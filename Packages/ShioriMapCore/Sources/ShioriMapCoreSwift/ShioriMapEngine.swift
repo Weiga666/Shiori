@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 #if canImport(Darwin)
 import Darwin
 #endif
@@ -1126,7 +1127,7 @@ public struct SHPreviewMapRoutingClient: ShioriMapRoutingClient {
 public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable {
     public static let shared = ShioriMapEngine()
 
-    private let ctx = shiori.ShioriMapContext()
+    private var ctx = shiori.ShioriMapContext()
     private var metaLock = pthread_rwlock_t()
     private var storedBundlePaths: SHMapBundlePaths?
     private var storedBundleVersionTag: String = "0"

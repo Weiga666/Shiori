@@ -241,19 +241,34 @@ public struct MapVersionManagerView: View {
             vault.refreshCatalog()
         }
         .sheet(isPresented: $showingMapImporter) {
+            #if canImport(UIKit)
             SHDocumentPickerSheet(contentTypes: [.item, .data, .zip]) { url in
+                showingMapImporter = false
                 Task { await vault.importMapPack(from: url) }
+            } onCancel: {
+                showingMapImporter = false
             }
+            #endif
         }
         .sheet(isPresented: $showingAlertsImporter) {
+            #if canImport(UIKit)
             SHDocumentPickerSheet(contentTypes: [.item, .data]) { url in
+                showingAlertsImporter = false
                 Task { await vault.importAlertsPatch(from: url) }
+            } onCancel: {
+                showingAlertsImporter = false
             }
+            #endif
         }
         .sheet(isPresented: $showingJunctionsImporter) {
+            #if canImport(UIKit)
             SHDocumentPickerSheet(contentTypes: [.item, .data]) { url in
+                showingJunctionsImporter = false
                 Task { await vault.importJunctionPack(from: url) }
+            } onCancel: {
+                showingJunctionsImporter = false
             }
+            #endif
         }
     }
 }
