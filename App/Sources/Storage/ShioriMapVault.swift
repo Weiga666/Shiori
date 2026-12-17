@@ -57,6 +57,9 @@ public struct SHInstalledMapInfo: Sendable, Equatable {
 @MainActor
 @Observable
 public final class ShioriMapVault {
+    /// Map pack format 3 = normalized ShioriMaster schema v2 (SNET0002, readable camera types).
+    nonisolated public static let minimumFormatVersion = 3
+
     public enum State: Sendable, Equatable {
         case notInstalled
         case extracting(progress: Double, currentEntry: String)
@@ -283,6 +286,11 @@ public final class ShioriMapVault {
             }
 
             let manifest = Self.readManifest(in: validRoot)
+            if let fmt = manifest?.format_version, fmt < Self.minimumFormatVersion {
+                try? FileManager.default.removeItem(at: stagingDir)
+                state = .failed("此圖資包為舊版格式（format \(fmt)），請匯入 format \(Self.minimumFormatVersion) 以上的新版圖資包。")
+                return
+            }
             let rawVersion = manifest?.pack_version
                 ?? securityScopedURL.deletingPathExtension().lastPathComponent
             let safeVersion = Self.sanitizeVersionFolderName(rawVersion)

@@ -204,7 +204,7 @@ int main(int argc, char** argv) {
     };
     std::ostringstream js;
     js << "{\n"
-       << "  \"format_version\": 2,\n"
+       << "  \"format_version\": 3,\n"
        << "  \"pack_version\": \"" << pack_version << "\",\n"
        << "  \"network_epoch\": \"" << stats.network_epoch << "\",\n"
        << "  \"built_at\": \"" << iso8601UtcNow() << "\",\n"

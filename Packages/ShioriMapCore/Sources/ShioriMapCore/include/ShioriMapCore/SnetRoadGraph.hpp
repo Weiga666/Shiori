@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "ShioriMapCore/GeoProjection.hpp"
 #include "ShioriMapCore/MappedFile.hpp"
 #include "ShioriMapCore/SnetFormat.hpp"
@@ -142,7 +142,7 @@ struct JunctionLocalGeometry {
     std::vector<float> active_route_xy; // Interleaved heading-up route polyline across the junction
 };
 
-// Zero-copy mmap road graph over routing.snet ("SNET0001")
+// Zero-copy mmap road graph over routing.snet ("SNET0002")
 class SnetRoadGraph {
 public:
     bool open(const std::filesystem::path& snet_path);
