@@ -86,7 +86,7 @@ public final class TripRecorder {
     }
 
     /// Audit #5 (v1.0.25): Single authoritative Section Speed completion entry written directly when
-    /// `NavSessionController` crosses a verified paired `camType == 5` End Gate.
+    /// `NavSessionController` crosses the verified paired section-end gate.
     public func recordCompletedSectionZone(
         startCameraID: Int32,
         coordinate: CLLocationCoordinate2D,
@@ -107,8 +107,8 @@ public final class TripRecorder {
             speedLimitKmh: speedLimitKmh,
             speedDeltaKmh: delta,
             lateralOffsetMeters: 0.0,
-            category: 2,
-            zoneLengthMeters: zoneLengthMeters
+            cameraType: .sectionStart,
+            sectionLengthMeters: zoneLengthMeters
         )
         cameraPassCount += 1
         if delta > 0 { overspeedCount += 1 }

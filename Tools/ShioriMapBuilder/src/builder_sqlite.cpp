@@ -65,10 +65,10 @@ bool buildSearchAndAlertsSqlite(
     const auto t0 = std::chrono::steady_clock::now();
     auto sec = [&]() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
 
-    // Read network_epoch from master meta_kv if not yet populated
+    // Read network_epoch from master meta if not yet populated
     if (stats.network_epoch.empty()) {
         sqlite3_stmt* st = nullptr;
-        if (sqlite3_prepare_v2(master_db, "SELECT value FROM meta_kv WHERE key='network_epoch';", -1, &st, nullptr) == SQLITE_OK) {
+        if (sqlite3_prepare_v2(master_db, "SELECT value FROM meta WHERE key='network_epoch';", -1, &st, nullptr) == SQLITE_OK) {
             if (sqlite3_step(st) == SQLITE_ROW) stats.network_epoch = colText(st, 0);
             sqlite3_finalize(st);
         }
@@ -86,23 +86,20 @@ bool buildSearchAndAlertsSqlite(
             PRAGMA page_size = 4096;
             PRAGMA journal_mode = OFF;
             PRAGMA synchronous = OFF;
-            CREATE TABLE meta_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE enforcement_cameras (
                 camera_id INTEGER PRIMARY KEY,
+                camera_type TEXT NOT NULL,
                 link_id INTEGER NOT NULL,
-                forward_se INTEGER NOT NULL,
-                dist_along_link_m INTEGER NOT NULL,
-                cam_type INTEGER NOT NULL,
-                category INTEGER NOT NULL,
+                direction TEXT NOT NULL,
+                offset_m INTEGER NOT NULL,
                 speed_limit_kmh INTEGER NOT NULL,
-                zone_length_m INTEGER NOT NULL,
-                end_camera_id INTEGER NOT NULL,
+                section_length_m INTEGER NOT NULL,
+                paired_camera_id INTEGER NOT NULL,
                 heading_deg REAL NOT NULL,
-                flags INTEGER NOT NULL,
                 road_name TEXT NOT NULL,
-                tech_flags INTEGER NOT NULL,
-                tech_item_count INTEGER NOT NULL,
-                tech_items_text TEXT NOT NULL,
+                enforcement_tags TEXT NOT NULL,
+                enforcement_label TEXT NOT NULL,
                 lon REAL NOT NULL,
                 lat REAL NOT NULL
             );
@@ -125,7 +122,7 @@ bool buildSearchAndAlertsSqlite(
         )SQL");
 
         {
-            auto* ins = prepOrDie(adb, "INSERT INTO meta_kv(key, value) VALUES (?,?);");
+            auto* ins = prepOrDie(adb, "INSERT INTO meta(key, value) VALUES (?,?);");
             sqlite3_bind_text(ins, 1, "network_epoch", -1, SQLITE_STATIC);
             sqlite3_bind_text(ins, 2, stats.network_epoch.c_str(), -1, SQLITE_TRANSIENT);
             stepReset(adb, ins);
@@ -135,32 +132,28 @@ bool buildSearchAndAlertsSqlite(
         uint64_t cam_cnt = 0;
         {
             auto* sel = prepOrDie(master_db,
-                "SELECT camera_id, link_id, forward_se, dist_along_link_m, cam_type, category, speed_limit_kmh,"
-                "zone_length_m, end_camera_id, heading_deg, flags, road_name, tech_flags, tech_item_count,"
-                "tech_items_text, geom FROM enforcement_cameras;");
+                "SELECT camera_id, camera_type, link_id, direction, offset_m, speed_limit_kmh, section_length_m,"
+                "paired_camera_id, heading_deg, road_name, enforcement_tags, enforcement_label, geom FROM enforcement_cameras;");
             auto* ins = prepOrDie(adb,
-                "INSERT OR REPLACE INTO enforcement_cameras VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);");
+                "INSERT OR REPLACE INTO enforcement_cameras VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?);");
             while (sqlite3_step(sel) == SQLITE_ROW) {
                 double lon = 0, lat = 0;
-                const auto* gb = static_cast<const uint8_t*>(sqlite3_column_blob(sel, 15));
-                if (!decodeGpkgPoint(gb, static_cast<size_t>(std::max(0, sqlite3_column_bytes(sel, 15))), lon, lat)) continue;
+                const auto* gb = static_cast<const uint8_t*>(sqlite3_column_blob(sel, 12));
+                if (!decodeGpkgPoint(gb, static_cast<size_t>(std::max(0, sqlite3_column_bytes(sel, 12))), lon, lat)) continue;
                 sqlite3_bind_int(ins, 1, sqlite3_column_int(sel, 0));
-                sqlite3_bind_int64(ins, 2, sqlite3_column_int64(sel, 1));
-                sqlite3_bind_int(ins, 3, sqlite3_column_int(sel, 2));
-                sqlite3_bind_int(ins, 4, sqlite3_column_int(sel, 3));
+                sqlite3_bind_text(ins, 2, colText(sel, 1).c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_int64(ins, 3, sqlite3_column_int64(sel, 2));
+                sqlite3_bind_text(ins, 4, colText(sel, 3).c_str(), -1, SQLITE_TRANSIENT);
                 sqlite3_bind_int(ins, 5, sqlite3_column_int(sel, 4));
                 sqlite3_bind_int(ins, 6, sqlite3_column_int(sel, 5));
                 sqlite3_bind_int(ins, 7, sqlite3_column_int(sel, 6));
                 sqlite3_bind_int(ins, 8, sqlite3_column_int(sel, 7));
-                sqlite3_bind_int(ins, 9, sqlite3_column_int(sel, 8));
-                sqlite3_bind_double(ins, 10, sqlite3_column_double(sel, 9));
-                sqlite3_bind_int(ins, 11, sqlite3_column_int(sel, 10));
+                sqlite3_bind_double(ins, 9, sqlite3_column_double(sel, 8));
+                sqlite3_bind_text(ins, 10, colText(sel, 9).c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(ins, 11, colText(sel, 10).c_str(), -1, SQLITE_TRANSIENT);
                 sqlite3_bind_text(ins, 12, colText(sel, 11).c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_int64(ins, 13, sqlite3_column_int64(sel, 12));
-                sqlite3_bind_int(ins, 14, sqlite3_column_int(sel, 13));
-                sqlite3_bind_text(ins, 15, colText(sel, 14).c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_double(ins, 16, lon);
-                sqlite3_bind_double(ins, 17, lat);
+                sqlite3_bind_double(ins, 13, lon);
+                sqlite3_bind_double(ins, 14, lat);
                 stepReset(adb, ins);
                 cam_cnt++;
             }
@@ -231,9 +224,9 @@ bool buildSearchAndAlertsSqlite(
 
             CREATE TABLE meta_stats (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
             CREATE TABLE admin_regions (
-                admin_id INTEGER PRIMARY KEY,
-                parent_id INTEGER NOT NULL,
-                level INTEGER NOT NULL,
+                region_id INTEGER PRIMARY KEY,
+                parent_id INTEGER,
+                level TEXT NOT NULL,
                 name TEXT NOT NULL
             );
             CREATE TABLE admin_polygons (
@@ -244,7 +237,7 @@ bool buildSearchAndAlertsSqlite(
             CREATE VIRTUAL TABLE admin_poly_rtree USING rtree(id, min_x, max_x, min_y, max_y);
 
             CREATE TABLE doorplates (
-                addr_id INTEGER PRIMARY KEY,
+                address_id INTEGER PRIMARY KEY,
                 county TEXT NOT NULL,
                 town TEXT NOT NULL,
                 road_name TEXT NOT NULL,
@@ -261,24 +254,23 @@ bool buildSearchAndAlertsSqlite(
                 lon REAL NOT NULL,
                 lat REAL NOT NULL
             );
-            CREATE TABLE link_doorplates (
+            CREATE TABLE link_addresses (
                 link_id INTEGER NOT NULL,
-                dist_along_link_m INTEGER NOT NULL,
-                addr_id INTEGER NOT NULL
+                offset_m INTEGER NOT NULL,
+                address_id INTEGER NOT NULL
             );
             CREATE TABLE pois (
                 poi_id INTEGER PRIMARY KEY,
                 name TEXT NOT NULL,
                 name_norm TEXT NOT NULL,
-                alias TEXT NOT NULL,
+                branch_name TEXT NOT NULL,
                 full_address TEXT NOT NULL,
                 phone TEXT NOT NULL,
-                kind_code INTEGER NOT NULL,
                 lon REAL NOT NULL,
                 lat REAL NOT NULL
             );
             CREATE VIRTUAL TABLE poi_rtree USING rtree(id, min_x, max_x, min_y, max_y);
-            CREATE VIRTUAL TABLE pois_fts USING fts5(name_norm, alias, content='pois', content_rowid='poi_id', tokenize='trigram');
+            CREATE VIRTUAL TABLE pois_fts USING fts5(name_norm, branch_name, content='pois', content_rowid='poi_id', tokenize='trigram');
 
             CREATE TABLE intersections (
                 inters_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -295,12 +287,13 @@ bool buildSearchAndAlertsSqlite(
 
         // admin_regions
         {
-            auto* sel = prepOrDie(master_db, "SELECT admin_id, parent_id, level, name FROM admin_regions;");
+            auto* sel = prepOrDie(master_db, "SELECT region_id, parent_id, level, name FROM admin_regions;");
             auto* ins = prepOrDie(sdb, "INSERT INTO admin_regions VALUES (?,?,?,?);");
             while (sqlite3_step(sel) == SQLITE_ROW) {
                 sqlite3_bind_int(ins, 1, sqlite3_column_int(sel, 0));
-                sqlite3_bind_int(ins, 2, sqlite3_column_int(sel, 1));
-                sqlite3_bind_int(ins, 3, sqlite3_column_int(sel, 2));
+                if (sqlite3_column_type(sel, 1) == SQLITE_NULL) sqlite3_bind_null(ins, 2);
+                else sqlite3_bind_int(ins, 2, sqlite3_column_int(sel, 1));
+                sqlite3_bind_text(ins, 3, colText(sel, 2).c_str(), -1, SQLITE_TRANSIENT);
                 sqlite3_bind_text(ins, 4, colText(sel, 3).c_str(), -1, SQLITE_TRANSIENT);
                 stepReset(sdb, ins);
             }
@@ -363,7 +356,7 @@ bool buildSearchAndAlertsSqlite(
             std::unordered_map<std::string, RoadCenter> roads_seen;
             roads_seen.reserve(80000);
 
-            auto* sel = prepOrDie(master_db, "SELECT addr_id, county, town, road_name, doorplate, full_address, geom FROM doorplates;");
+            auto* sel = prepOrDie(master_db, "SELECT address_id, county, town, road_name, doorplate, full_address, geom FROM doorplates;");
             auto* ins = prepOrDie(sdb, "INSERT INTO doorplates VALUES (?,?,?,?,?,?,?,?);");
             while (sqlite3_step(sel) == SQLITE_ROW) {
                 double lon = 0, lat = 0;
@@ -401,10 +394,10 @@ bool buildSearchAndAlertsSqlite(
         }
         std::cout << "  doorplates=" << dp_cnt << " [" << sec() << "s]\n";
 
-        // link_doorplates
+        // link_addresses
         {
-            auto* sel = prepOrDie(master_db, "SELECT link_id, dist_along_link_m, addr_id FROM link_doorplates;");
-            auto* ins = prepOrDie(sdb, "INSERT INTO link_doorplates VALUES (?,?,?);");
+            auto* sel = prepOrDie(master_db, "SELECT link_id, offset_m, address_id FROM link_addresses;");
+            auto* ins = prepOrDie(sdb, "INSERT INTO link_addresses VALUES (?,?,?);");
             while (sqlite3_step(sel) == SQLITE_ROW) {
                 sqlite3_bind_int64(ins, 1, sqlite3_column_int64(sel, 0));
                 sqlite3_bind_int(ins, 2, sqlite3_column_int(sel, 1));
@@ -418,13 +411,13 @@ bool buildSearchAndAlertsSqlite(
         // pois + poi_rtree
         uint64_t poi_cnt = 0;
         {
-            auto* sel = prepOrDie(master_db, "SELECT poi_id, name, alias, full_address, phone, kind_code, geom FROM pois;");
-            auto* ins = prepOrDie(sdb, "INSERT INTO pois VALUES (?,?,?,?,?,?,?,?,?);");
+            auto* sel = prepOrDie(master_db, "SELECT poi_id, name, branch_name, full_address, phone, geom FROM pois;");
+            auto* ins = prepOrDie(sdb, "INSERT INTO pois VALUES (?,?,?,?,?,?,?,?);");
             auto* ins_r = prepOrDie(sdb, "INSERT INTO poi_rtree(id, min_x, max_x, min_y, max_y) VALUES (?,?,?,?,?);");
             while (sqlite3_step(sel) == SQLITE_ROW) {
                 double lon = 0, lat = 0;
-                const auto* gb = static_cast<const uint8_t*>(sqlite3_column_blob(sel, 6));
-                if (!decodeGpkgPoint(gb, static_cast<size_t>(std::max(0, sqlite3_column_bytes(sel, 6))), lon, lat)) continue;
+                const auto* gb = static_cast<const uint8_t*>(sqlite3_column_blob(sel, 5));
+                if (!decodeGpkgPoint(gb, static_cast<size_t>(std::max(0, sqlite3_column_bytes(sel, 5))), lon, lat)) continue;
                 const sqlite3_int64 pid = sqlite3_column_int64(sel, 0);
                 const std::string nm = colText(sel, 1);
                 const std::string nm_norm = normalizeTaiwanSimple(nm);
@@ -434,9 +427,8 @@ bool buildSearchAndAlertsSqlite(
                 sqlite3_bind_text(ins, 4, colText(sel, 2).c_str(), -1, SQLITE_TRANSIENT);
                 sqlite3_bind_text(ins, 5, colText(sel, 3).c_str(), -1, SQLITE_TRANSIENT);
                 sqlite3_bind_text(ins, 6, colText(sel, 4).c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_int64(ins, 7, sqlite3_column_int64(sel, 5));
-                sqlite3_bind_double(ins, 8, lon);
-                sqlite3_bind_double(ins, 9, lat);
+                sqlite3_bind_double(ins, 7, lon);
+                sqlite3_bind_double(ins, 8, lat);
                 stepReset(sdb, ins);
 
                 sqlite3_bind_int64(ins_r, 1, pid);
@@ -491,7 +483,7 @@ bool buildSearchAndAlertsSqlite(
             CREATE INDEX idx_dp_road ON doorplates(road_name, doorplate);
             CREATE INDEX idx_dp_full ON doorplates(full_address);
             CREATE INDEX idx_rc_road ON road_catalog(road_name);
-            CREATE INDEX idx_ld_link ON link_doorplates(link_id, dist_along_link_m);
+            CREATE INDEX idx_la_link ON link_addresses(link_id, offset_m);
             CREATE INDEX idx_inters_a ON intersections(road_a);
             CREATE INDEX idx_inters_b ON intersections(road_b);
             COMMIT;

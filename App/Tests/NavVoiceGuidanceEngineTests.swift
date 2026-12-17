@@ -17,11 +17,11 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         roundaboutExitNumber: UInt8 = 0,
         isRoundaboutExit: Bool = false,
         roadFRC: UInt8 = 4,
-        actionSlot: UInt32 = 900001,
+        actionSlot: String = "turn_right",
         actionText: String = "右轉",
-        laneSlot: UInt32? = nil,
+        laneSlot: String? = nil,
         laneText: String? = nil,
-        laneEntrySlot: UInt32? = nil,
+        laneEntrySlot: String? = nil,
         laneEntryText: String? = nil
     ) -> SHVoiceGuidanceStep {
         SHVoiceGuidanceStep(
@@ -80,7 +80,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
 
     /// S1, S2, S3, S5: Signalized, Dual-Signal, First-After-Signal, and Lane Guidance Previews.
     func testPreviewScenariosS1ToS5() {
-        let s1 = makeStep(routeIdx: 1, distFromPrev: 800, atSignal: true, actionSlot: 900002, actionText: "左轉")
+        let s1 = makeStep(routeIdx: 1, distFromPrev: 800, atSignal: true, actionSlot: "turn_left", actionText: "左轉")
         let e1 = SHVoiceGuidanceEmission(
             priority: .p3Preview,
             tokens: NavVoiceGuidanceEngine.buildPreviewAnnouncement(
@@ -90,7 +90,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(e1.renderedDefaultText, "500 公尺後，在紅綠燈左轉")
 
         // S2: Dual signal
-        let s2 = makeStep(routeIdx: 1, distFromPrev: 300, atSignal: true, actionSlot: 900001, actionText: "右轉")
+        let s2 = makeStep(routeIdx: 1, distFromPrev: 300, atSignal: true, actionSlot: "turn_right", actionText: "右轉")
         let e2 = SHVoiceGuidanceEmission(
             priority: .p3Preview,
             tokens: NavVoiceGuidanceEngine.buildPreviewAnnouncement(
@@ -100,7 +100,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(e2.renderedDefaultText, "過下個紅綠燈後，在第二個紅綠燈右轉")
 
         // S3: First unsignalized intersection after signal
-        let s3 = makeStep(routeIdx: 1, distFromPrev: 260, atSignal: false, firstAfterSignal: true, actionSlot: 900001, actionText: "右轉")
+        let s3 = makeStep(routeIdx: 1, distFromPrev: 260, atSignal: false, firstAfterSignal: true, actionSlot: "turn_right", actionText: "右轉")
         let e3 = SHVoiceGuidanceEmission(
             priority: .p3Preview,
             tokens: NavVoiceGuidanceEngine.buildPreviewAnnouncement(
@@ -112,8 +112,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         // S5: With lane guidance
         let s5 = makeStep(
             routeIdx: 1, distFromPrev: 700, atSignal: true,
-            actionSlot: 900002, actionText: "左轉",
-            laneSlot: 800202, laneText: "請行駛左側兩車道"
+            actionSlot: "turn_left", actionText: "左轉",
+            laneSlot: "lane_left_two", laneText: "請行駛左側兩車道"
         )
         let e5Prev = SHVoiceGuidanceEmission(
             priority: .p3Preview,
@@ -132,9 +132,9 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
     /// S9: Triple close turns (A signal left -> 60m B unsignalized right -> 50m C signal left) enforcing depth <= 1
     /// and direct P2 substitution in POST_MANEUVER without duplicate PRE_MANEUVER!
     func testTripleCloseTurnsS9() {
-        let stepA = makeStep(routeIdx: 1, distFromPrev: 500, atSignal: true, actionSlot: 900002, actionText: "左轉")
-        let stepB = makeStep(routeIdx: 2, distFromPrev: 60, atSignal: false, actionSlot: 900001, actionText: "右轉")
-        let stepC = makeStep(routeIdx: 3, distFromPrev: 50, atSignal: true, actionSlot: 900002, actionText: "左轉")
+        let stepA = makeStep(routeIdx: 1, distFromPrev: 500, atSignal: true, actionSlot: "turn_left", actionText: "左轉")
+        let stepB = makeStep(routeIdx: 2, distFromPrev: 60, atSignal: false, actionSlot: "turn_right", actionText: "右轉")
+        let stepC = makeStep(routeIdx: 3, distFromPrev: 50, atSignal: true, actionSlot: "turn_left", actionText: "左轉")
 
         var engine = NavVoiceGuidanceEngine()
         engine.reset(steps: [stepA, stepB, stepC], initialSpeedKmh: 50.0) // D_close ≈ 69.4m, D_pre ≈ 97.2m, D_preview = 250m
@@ -181,7 +181,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
 
     /// S11: Sudden acceleration causes remaining distance to enter <= D_pre while in PREVIEW -> skips P3 and fires P2 directly.
     func testAccelerationStalenessSkipS11() {
-        let stepA = makeStep(routeIdx: 1, distFromPrev: 600, atSignal: true, actionSlot: 900002, actionText: "左轉")
+        let stepA = makeStep(routeIdx: 1, distFromPrev: 600, atSignal: true, actionSlot: "turn_left", actionText: "左轉")
         var engine = NavVoiceGuidanceEngine()
         engine.reset(steps: [stepA], initialSpeedKmh: 50.0)
 
@@ -215,8 +215,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         let rampStep = makeStep(
             routeIdx: 1, distFromPrev: 1200,
             category: .rampOrHighway, atSignal: false, roadFRC: 1,
-            actionSlot: 500502, actionText: "靠右出匝道",
-            laneSlot: 400100, laneText: "請行駛右側車道"
+            actionSlot: "ramp_exit_right", actionText: "靠右出匝道",
+            laneSlot: "lane_right", laneText: "請行駛右側車道"
         )
         let s14Pre = SHVoiceGuidanceEmission(
             priority: .p2PreManeuver,
@@ -229,7 +229,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         let tunnelStep = makeStep(
             routeIdx: 2, distFromPrev: 2000,
             category: .facilityOrSpecial, atSignal: false, roadFRC: 2,
-            actionSlot: 500300, actionText: "進入隧道"
+            actionSlot: "enter_tunnel", actionText: "進入隧道"
         )
         let s15Pre = SHVoiceGuidanceEmission(
             priority: .p2PreManeuver,
@@ -244,11 +244,11 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(s15Post.renderedDefaultText, "繼續行駛2 公里後，進入隧道")
 
         // S16: Signalized right turn -> 70m -> enter expressway
-        let turnRight = makeStep(routeIdx: 1, distFromPrev: 500, atSignal: true, actionSlot: 900001, actionText: "右轉")
+        let turnRight = makeStep(routeIdx: 1, distFromPrev: 500, atSignal: true, actionSlot: "turn_right", actionText: "右轉")
         let enterExpy = makeStep(
             routeIdx: 2, distFromPrev: 70,
             category: .rampOrHighway, atSignal: false, roadFRC: 1,
-            actionSlot: 500503, actionText: "進入快速道路"
+            actionSlot: "enter_expressway", actionText: "進入快速道路"
         )
         let s16Pre = SHVoiceGuidanceEmission(
             priority: .p2PreManeuver,
@@ -259,11 +259,11 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
 
     /// S12 & S13: Destination side prompt + arrival P1.
     func testDestinationArrivalS13() {
-        let turnRight = makeStep(routeIdx: 1, distFromPrev: 400, atSignal: true, actionSlot: 900001, actionText: "右轉")
+        let turnRight = makeStep(routeIdx: 1, distFromPrev: 400, atSignal: true, actionSlot: "turn_right", actionText: "右轉")
         let destRight = makeStep(
             routeIdx: 2, distFromPrev: 45,
             category: .destination, isDestination: true, destSide: .right,
-            actionSlot: 800301, actionText: "抵達目的地"
+            actionSlot: "arrive_action", actionText: "抵達目的地"
         )
         var engine = NavVoiceGuidanceEngine()
         engine.reset(steps: [turnRight, destRight], initialSpeedKmh: 50.0) // D_close ≈ 69.4m
@@ -301,7 +301,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         )
         XCTAssertEqual(emArrive?.priority, .p1Arrival)
         XCTAssertEqual(emArrive?.renderedDefaultText, "已抵達目的地，目的地就在您的右側")
-        XCTAssertEqual(emArrive?.tokens.map(\.slotID), [900016, 800303])
+        XCTAssertEqual(emArrive?.tokens.map(\.slotID), ["arrived", "dest_on_right"])
         XCTAssertEqual(engine.state, .arrived)
 
         // Bug #130: Subsequent ticks after reaching ARRIVED must NEVER repeat the arrival announcement
@@ -328,15 +328,15 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             roundaboutExitNumber: 0,
             isRoundaboutExit: false,
             roadFRC: 4,
-            actionSlotID: 900003,
+            actionSlotID: "go_straight",
             actionText: "繼續行駛",
-            laneSlotID: 800203,
+            laneSlotID: "lane_rightmost",
             laneText: "請行駛右側兩車道",
             laneEntrySlotID: nil,
             laneEntryText: nil,
             isStraightLaneKeep: true
         )
-        let nextTurn = makeStep(routeIdx: 2, distFromPrev: 500, atSignal: true, actionSlot: 900001, actionText: "右轉")
+        let nextTurn = makeStep(routeIdx: 2, distFromPrev: 500, atSignal: true, actionSlot: "turn_right", actionText: "右轉")
 
         var eng = NavVoiceGuidanceEngine()
         eng.reset(steps: [straightTrap, nextTurn], initialSpeedKmh: 50.0)
@@ -374,8 +374,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
     func testEnglishVoiceGuidancePhrasing() {
         let stepLeft = makeStep(
             routeIdx: 1, distFromPrev: 600, atSignal: true,
-            actionSlot: 900002, actionText: "左轉",
-            laneSlot: 800202, laneText: "請行駛左側兩車道"
+            actionSlot: "turn_left", actionText: "左轉",
+            laneSlot: "lane_left_two", laneText: "請行駛左側兩車道"
         )
         let prevTokens = NavVoiceGuidanceEngine.buildPreviewAnnouncement(
             step: stepLeft, nextStep: nil, remainingMeters: 500, nearPreviousSignal: false, dCloseMeters: 70, language: .english
@@ -395,7 +395,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         let arrTokens = NavVoiceGuidanceEngine.buildArrivalAnnouncement(side: .right, language: .english)
         let arrText = arrTokens.map(\.text).joined(separator: ", ")
         XCTAssertEqual(arrText, "you have arrived at your destination, your destination is on the right")
-        XCTAssertEqual(arrTokens.map(\.slotID), [900016, 800303])
+        XCTAssertEqual(arrTokens.map(\.slotID), ["arrived", "dest_on_right"])
     }
 
     /// Bug #69 & Req #22: Roundabout exit numbering + exit announcement & dual-signal spacing gating.
@@ -405,8 +405,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             routeIdx: 1, distFromPrev: 350,
             category: .facilityOrSpecial, atSignal: false,
             roundaboutExitNumber: 2, isRoundaboutExit: false,
-            actionSlot: 200009, actionText: "進入圓環",
-            laneEntrySlot: 500505, laneEntryText: "進入慢車道"
+            actionSlot: "roundabout_enter", actionText: "進入圓環",
+            laneEntrySlot: "enter_slow_lane", laneEntryText: "進入慢車道"
         )
         let rbPreview = SHVoiceGuidanceEmission(
             priority: .p3Preview,
@@ -421,8 +421,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             routeIdx: 2, distFromPrev: 110,
             category: .facilityOrSpecial, atSignal: false,
             roundaboutExitNumber: 2, isRoundaboutExit: true,
-            actionSlot: 200010, actionText: "請離開圓環",
-            laneEntrySlot: 500505, laneEntryText: "進入慢車道"
+            actionSlot: "roundabout_exit", actionText: "請離開圓環",
+            laneEntrySlot: "enter_slow_lane", laneEntryText: "進入慢車道"
         )
         let rbExitPre = SHVoiceGuidanceEmission(
             priority: .p2PreManeuver,
@@ -431,7 +431,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(rbExitPre.renderedDefaultText, "請離開圓環，然後，進入慢車道")
 
         // Req #22: Dual-signal when too close (< 35m) to 1st light switches to direct signal prompt
-        let sigStep = makeStep(routeIdx: 1, distFromPrev: 420, atSignal: true, actionSlot: 900001, actionText: "右轉")
+        let sigStep = makeStep(routeIdx: 1, distFromPrev: 420, atSignal: true, actionSlot: "turn_right", actionText: "右轉")
         var eng = NavVoiceGuidanceEngine()
         eng.reset(steps: [sigStep], initialSpeedKmh: 50.0) // D_preview ≈ 305.56m, D_preview + 150 ≈ 455.56m
         // First enter PREVIEW via departure P4 (>= D_preview + D_buffer = 455.56m)
@@ -456,8 +456,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(em?.renderedDefaultText, "在紅綠燈右轉")
 
         // Item #2: Consecutive urban turns 85m apart while slowing to 25 km/h MUST still chain with 「然後」!
-        let c1 = makeStep(routeIdx: 1, distFromPrev: 300, atSignal: true, actionSlot: 900001, actionText: "右轉")
-        let c2 = makeStep(routeIdx: 2, distFromPrev: 85, atSignal: false, actionSlot: 900002, actionText: "左轉")
+        let c1 = makeStep(routeIdx: 1, distFromPrev: 300, atSignal: true, actionSlot: "turn_right", actionText: "右轉")
+        let c2 = makeStep(routeIdx: 2, distFromPrev: 85, atSignal: false, actionSlot: "turn_left", actionText: "左轉")
         var eng2 = NavVoiceGuidanceEngine()
         eng2.reset(steps: [c1, c2], initialSpeedKmh: 25.0)
         let emChain = eng2.evaluateWithCurrentSpeed(
@@ -477,8 +477,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
     func testPostManeuverDistanceBandsAt40Kmh() {
         // Helper: complete step A at 40 km/h and enter POST_MANEUVER for step B at `initialRemB`
         func enterPostManeuverAt40Kmh(segmentB: Double, initialRemB: Double) -> (NavVoiceGuidanceEngine, SHVoiceGuidanceEmission?) {
-            let stepA = makeStep(routeIdx: 1, distFromPrev: 500, atSignal: true, actionSlot: 900001, actionText: "右轉")
-            let stepB = makeStep(routeIdx: 2, distFromPrev: segmentB, atSignal: true, actionSlot: 900002, actionText: "左轉")
+            let stepA = makeStep(routeIdx: 1, distFromPrev: 500, atSignal: true, actionSlot: "turn_right", actionText: "右轉")
+            let stepB = makeStep(routeIdx: 2, distFromPrev: segmentB, atSignal: true, actionSlot: "turn_left", actionText: "左轉")
             var eng = NavVoiceGuidanceEngine()
             eng.reset(steps: [stepA, stepB], initialSpeedKmh: 40.0)
             // Trigger P2 for A so we are in WAIT_COMPLETE
@@ -596,7 +596,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
     /// Req #86 (v1.0.43): Verifies unified zero-silence INIT_CHECK 4-band routing at 40 km/h
     /// (`D_pre ≈ 77.78m`, `D_postClose ≈ 112.78m`, `D_postP4Min = 250m`, `D_preview = 300m`, `D_buffer = 150m`).
     func testTightenedInitCheckBandsAt40Kmh() {
-        let stepA = makeStep(routeIdx: 1, distFromPrev: 600, atSignal: true, actionSlot: 900002, actionText: "左轉")
+        let stepA = makeStep(routeIdx: 1, distFromPrev: 600, atSignal: true, actionSlot: "turn_left", actionText: "左轉")
 
         // 1. rem < D_postClose (100m): immediate P2 -> WAIT_COMPLETE
         var eng1 = NavVoiceGuidanceEngine()
@@ -641,8 +641,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
     func testJapaneseVoiceGuidancePhrasing() {
         let stepA = makeStep(
             routeIdx: 1, distFromPrev: 600, atSignal: true,
-            actionSlot: 900002, actionText: "左轉",
-            laneSlot: 800202, laneText: "請行駛左側兩車道"
+            actionSlot: "turn_left", actionText: "左轉",
+            laneSlot: "lane_left_two", laneText: "請行駛左側兩車道"
         )
         let previewToks = NavVoiceGuidanceEngine.buildPreviewAnnouncement(
             step: stepA, nextStep: nil, remainingMeters: 500.0,
@@ -654,47 +654,47 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             step: stepA, remainingMeters: 1000.0, language: .japanese
         )
         XCTAssertEqual(postToks.map(\.text), ["このまま", "1キロ先", "左折です"])
-        XCTAssertEqual(postToks[1].slotID, 301000)
+        XCTAssertEqual(postToks[1].slotID, "dist_1km")
 
         // Req #90 (v1.0.48): Full 50m–900m & 1–20km customizable distance slots
-        XCTAssertEqual(SHVoiceSlotCatalog.distanceSlotID(forMeters: 40), 300050)
-        XCTAssertEqual(SHVoiceSlotCatalog.distanceSlotID(forMeters: 150), 300215)
-        XCTAssertEqual(SHVoiceSlotCatalog.distanceSlotID(forMeters: 900), 300900)
-        XCTAssertEqual(SHVoiceSlotCatalog.distanceSlotID(forMeters: 1500), 301500)
-        XCTAssertEqual(SHVoiceSlotCatalog.distanceSlotID(forMeters: 3000), 303000)
-        XCTAssertEqual(SHVoiceSlotCatalog.distanceSlotID(forMeters: 12000), 312000)
-        XCTAssertEqual(SHVoiceSlotCatalog.distanceSlotID(forMeters: 20000), 320000)
+        XCTAssertEqual(SHVoiceSlotCatalog.distanceSlotID(forMeters: 40), "dist_50m")
+        XCTAssertEqual(SHVoiceSlotCatalog.distanceSlotID(forMeters: 150), "dist_150m")
+        XCTAssertEqual(SHVoiceSlotCatalog.distanceSlotID(forMeters: 900), "dist_900m")
+        XCTAssertEqual(SHVoiceSlotCatalog.distanceSlotID(forMeters: 1500), "dist_1_5km")
+        XCTAssertEqual(SHVoiceSlotCatalog.distanceSlotID(forMeters: 3000), "dist_3km")
+        XCTAssertEqual(SHVoiceSlotCatalog.distanceSlotID(forMeters: 12000), "dist_12km")
+        XCTAssertEqual(SHVoiceSlotCatalog.distanceSlotID(forMeters: 20000), "dist_20km")
         XCTAssertNil(SHVoiceSlotCatalog.distanceSlotID(forMeters: 25000))
 
         let arrivalToks = NavVoiceGuidanceEngine.buildArrivalAnnouncement(side: .right, language: .japanese)
         XCTAssertEqual(arrivalToks.map(\.text), ["目的地に到着しました", "目的地は右側です"])
-        XCTAssertEqual(arrivalToks.map(\.slotID), [900016, 800303])
+        XCTAssertEqual(arrivalToks.map(\.slotID), ["arrived", "dest_on_right"])
 
         // Req #88 & #89 (v1.0.45): Neutral Japanese default catalog contains ZERO Zundamon 「なのだ」 phrasing,
         // while VOICEVOX Zundamon character presets carry dedicated 「〜なのだ！」 lines isolated from System TTS!
-        XCTAssertTrue(SHVoiceSlotCatalog.isEasterEggSlot(990001))
-        XCTAssertFalse(SHVoiceSlotCatalog.isEasterEggSlot(700006))
+        XCTAssertTrue(SHVoiceSlotCatalog.isEasterEggSlot("egg_depart"))
+        XCTAssertFalse(SHVoiceSlotCatalog.isEasterEggSlot("slow_down"))
         XCTAssertEqual(
-            SHVoiceSlotCatalog.defaultText(for: 990001, language: .japanese),
+            SHVoiceSlotCatalog.defaultText(for: "egg_depart", language: .japanese),
             "出発します！安全運転で行きましょう！"
         )
         XCTAssertFalse(
-            SHVoiceSlotCatalog.defaultText(for: 990003, language: .japanese).contains("なのだ")
+            SHVoiceSlotCatalog.defaultText(for: "egg_camera_passed", language: .japanese).contains("なのだ")
         )
         XCTAssertEqual(
-            SHVoiceSlotCatalog.voicevoxDefaultText(for: 990001, characterName: "ずんだもん", useZundamonTone: true),
+            SHVoiceSlotCatalog.voicevoxDefaultText(for: "egg_depart", characterName: "ずんだもん", useZundamonTone: true),
             "出発するのだ！安全運転で行くのだ！"
         )
         XCTAssertEqual(
-            SHVoiceSlotCatalog.voicevoxDefaultText(for: 990003, characterName: "ずんだもん", useZundamonTone: true),
+            SHVoiceSlotCatalog.voicevoxDefaultText(for: "egg_camera_passed", characterName: "ずんだもん", useZundamonTone: true),
             "オービスを安全に通過したのだ！さすがなのだ！"
         )
         XCTAssertEqual(
-            SHVoiceSlotCatalog.voicevoxDefaultText(for: 900002, characterName: "ずんだもん", useZundamonTone: true),
+            SHVoiceSlotCatalog.voicevoxDefaultText(for: "turn_left", characterName: "ずんだもん", useZundamonTone: true),
             "左折なのだ"
         )
         XCTAssertEqual(
-            SHVoiceSlotCatalog.voicevoxDefaultText(for: 900002, characterName: "四国めたん", useZundamonTone: false),
+            SHVoiceSlotCatalog.voicevoxDefaultText(for: "turn_left", characterName: "四国めたん", useZundamonTone: false),
             "左折です"
         )
     }
@@ -704,7 +704,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
     func testDenseTrafficLights50mApartAntiEarlyTurn() {
         // Scenario 1: 3 lights 50m apart (L1 at 100m, L2 at 50m, target L3 at 0m), 40 km/h
         do {
-            let target = makeStep(routeIdx: 1, distFromPrev: 600, atSignal: true, actionSlot: 900002, actionText: "左轉")
+            let target = makeStep(routeIdx: 1, distFromPrev: 600, atSignal: true, actionSlot: "turn_left", actionText: "左轉")
             var eng = NavVoiceGuidanceEngine(steps: [target])
             eng.updateSmoothedSpeed(speedKmh: 40.0, timestamp: 1.0)
             // Initial P4 at 600m
@@ -729,7 +729,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
 
         // Scenario 2: 2 lights 50m apart (L1 at 50m, target L2 at 0m), 40 km/h
         do {
-            let target = makeStep(routeIdx: 1, distFromPrev: 600, atSignal: true, actionSlot: 900002, actionText: "左轉")
+            let target = makeStep(routeIdx: 1, distFromPrev: 600, atSignal: true, actionSlot: "turn_left", actionText: "左轉")
             var eng = NavVoiceGuidanceEngine(steps: [target])
             eng.updateSmoothedSpeed(speedKmh: 40.0, timestamp: 1.0)
             _ = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 600 }, currentRouteStepIndex: 1) { _ in
@@ -762,7 +762,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
     /// Req #99 (v1.0.54 — Option A): Dense unsignalized intersections must hold P2 ("前方路口左轉")
     /// until clearing the intervening same-side turnable cross-street (with 22m safety floor)!
     func testDenseUnsignalizedIntersectionsHoldP2UntilCleared() {
-        let target = makeStep(routeIdx: 1, distFromPrev: 500, atSignal: false, actionSlot: 900002, actionText: "左轉")
+        let target = makeStep(routeIdx: 1, distFromPrev: 500, atSignal: false, actionSlot: "turn_left", actionText: "左轉")
         var eng = NavVoiceGuidanceEngine(steps: [target])
         eng.updateSmoothedSpeed(speedKmh: 40.0, timestamp: 1.0)
         // Initial P4 at 500m
@@ -799,7 +799,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             distFromPrev: 500,
             category: .rampOrHighway,
             atSignal: false,
-            actionSlot: 500505,
+            actionSlot: "enter_slow_lane",
             actionText: "進入慢車道"
         )
         var eng = NavVoiceGuidanceEngine(steps: [enterSlow])
@@ -967,7 +967,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         // 2. Single wide divided intersection (two TL vertices 26m apart, e.g. 師大路 × 水源路):
         //    Must NOT speak dual-signal in P3 OR P2, and must NOT stall P2 waiting for a second light!
         do {
-            let target = makeStep(routeIdx: 1, distFromPrev: 500, atSignal: true, actionSlot: 900002, actionText: "左轉")
+            let target = makeStep(routeIdx: 1, distFromPrev: 500, atSignal: true, actionSlot: "turn_left", actionText: "左轉")
             var eng = NavVoiceGuidanceEngine()
             eng.reset(steps: [target], initialSpeedKmh: 40.0)
             _ = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 500 }, currentRouteStepIndex: 1) { _ in
@@ -990,7 +990,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         // 3. Distant prior signal (317m apart, e.g. 師大路 × 汀州路 -> 師大路 × 水源路) while passing within <35m of 1st light:
         //    P3 at 340m must still give distance preview ("350 公尺後，在紅綠燈左轉"), NEVER bare "在紅綠燈左轉" 340m early!
         do {
-            let target = makeStep(routeIdx: 1, distFromPrev: 600, atSignal: true, actionSlot: 900002, actionText: "左轉")
+            let target = makeStep(routeIdx: 1, distFromPrev: 600, atSignal: true, actionSlot: "turn_left", actionText: "左轉")
             var eng = NavVoiceGuidanceEngine()
             eng.reset(steps: [target], initialSpeedKmh: 60.0) // D_preview ≈ 366.7m
             _ = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 600 }, currentRouteStepIndex: 1) { _ in

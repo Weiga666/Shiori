@@ -1013,7 +1013,7 @@ private struct VoiceSlotEditorSheet: View {
 
     private func finalizeClip(sourceURL: URL) async {
         var pack = ensureEditablePack()
-        let outFileName = "slot_\(slot.id).wav"
+        let outFileName = "\(slot.id).wav"
         let dstURL = audioManager.folderURL(for: pack.id).appendingPathComponent(outFileName)
         isNormalizingAudio = true
         defer { isNormalizingAudio = false }

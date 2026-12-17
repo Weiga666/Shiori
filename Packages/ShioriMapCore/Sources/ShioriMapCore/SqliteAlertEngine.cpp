@@ -2,6 +2,7 @@
 #include "ShioriMapCore/SnetRoadGraph.hpp"
 #include <sqlite3.h>
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <queue>
@@ -61,6 +62,51 @@ ApproachingCameraAlert makeAlert(const SpeedCameraRecord& rec, double dist_m, do
 
 } // namespace
 
+CameraType parseCameraType(std::string_view key) noexcept {
+    if (key == "mobile_speed") return CameraType::MobileSpeed;
+    if (key == "red_light") return CameraType::RedLight;
+    if (key == "red_light_speed") return CameraType::RedLightSpeed;
+    if (key == "section_start") return CameraType::SectionStart;
+    if (key == "section_end") return CameraType::SectionEnd;
+    if (key == "ai_enforcement") return CameraType::AiEnforcement;
+    return CameraType::FixedSpeed;
+}
+
+std::string_view cameraTypeKey(CameraType t) noexcept {
+    switch (t) {
+        case CameraType::FixedSpeed: return "fixed_speed";
+        case CameraType::MobileSpeed: return "mobile_speed";
+        case CameraType::RedLight: return "red_light";
+        case CameraType::RedLightSpeed: return "red_light_speed";
+        case CameraType::SectionStart: return "section_start";
+        case CameraType::SectionEnd: return "section_end";
+        case CameraType::AiEnforcement: return "ai_enforcement";
+    }
+    return "fixed_speed";
+}
+
+uint32_t parseEnforcementTags(std::string_view csv) noexcept {
+    static constexpr std::pair<std::string_view, uint32_t> kTags[] = {
+        {"red_light", kTagRedLight}, {"sign_violation", kTagSignViolation}, {"pedestrian_yield", kTagPedestrianYield},
+        {"double_white_line", kTagDoubleWhiteLine}, {"improper_turn", kTagImproperTurn},
+        {"scooter_two_stage", kTagScooterTwoStage}, {"scooter_box", kTagScooterBox}, {"box_junction", kTagBoxJunction},
+        {"illegal_uturn", kTagIllegalUturn}, {"noise", kTagNoise}, {"double_yellow_line", kTagDoubleYellowLine},
+        {"channelization", kTagChannelization},
+    };
+    uint32_t bits = 0;
+    size_t pos = 0;
+    while (pos < csv.size()) {
+        size_t end = csv.find(',', pos);
+        if (end == std::string_view::npos) end = csv.size();
+        const std::string_view tok = csv.substr(pos, end - pos);
+        for (const auto& [k, b] : kTags) {
+            if (tok == k) bits |= b;
+        }
+        pos = end + 1;
+    }
+    return bits;
+}
+
 bool SqliteAlertEngine::open(const std::filesystem::path& alerts_sqlite_path, const SnetRoadGraph* road_graph) {
     close();
     sqlite3* db = nullptr;
@@ -76,7 +122,7 @@ bool SqliteAlertEngine::open(const std::filesystem::path& alerts_sqlite_path, co
 
     // Read alerts metadata
     sqlite3_stmt* st = nullptr;
-    if (sqlite3_prepare_v2(db, "SELECT key, value FROM meta_kv;", -1, &st, nullptr) == SQLITE_OK) {
+    if (sqlite3_prepare_v2(db, "SELECT key, value FROM meta;", -1, &st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st) == SQLITE_ROW) {
             const std::string k = colStr(st, 0);
             if (k == "network_epoch") alerts_epoch_ = colStr(st, 1);
@@ -88,36 +134,34 @@ bool SqliteAlertEngine::open(const std::filesystem::path& alerts_sqlite_path, co
     // Load cameras
     if (sqlite3_prepare_v2(
             db,
-            "SELECT camera_id, link_id, forward_se, dist_along_link_m, cam_type, category, speed_limit_kmh,"
-            "zone_length_m, end_camera_id, heading_deg, flags, road_name, tech_flags, tech_item_count,"
-            "tech_items_text, lon, lat FROM enforcement_cameras;",
+            "SELECT camera_id, link_id, direction, offset_m, camera_type, speed_limit_kmh,"
+            "section_length_m, paired_camera_id, heading_deg, road_name, enforcement_tags,"
+            "enforcement_label, lon, lat FROM enforcement_cameras;",
             -1, &st, nullptr) == SQLITE_OK) {
         cameras_.reserve(16384);
         while (sqlite3_step(st) == SQLITE_ROW) {
             SpeedCameraRecord c{};
             c.camera_id = sqlite3_column_int(st, 0);
             c.global_link_id = static_cast<uint32_t>(sqlite3_column_int64(st, 1));
-            c.forward_se = sqlite3_column_int(st, 2) != 0;
+            c.forward_se = colStr(st, 2) != "backward";
             c.dist_along_link_m = static_cast<uint16_t>(sqlite3_column_int(st, 3));
-            c.cam_type = static_cast<uint8_t>(sqlite3_column_int(st, 4));
-            c.category = static_cast<uint8_t>(sqlite3_column_int(st, 5));
-            c.speed_limit_kmh = static_cast<uint8_t>(sqlite3_column_int(st, 6));
-            c.extra_length_m = static_cast<uint16_t>(sqlite3_column_int(st, 7));
-            c.end_camera_id = sqlite3_column_int(st, 8);
-            c.heading_deg = sqlite3_column_double(st, 9);
-            c.flags = static_cast<uint16_t>(sqlite3_column_int(st, 10));
-            c.road_name = colStr(st, 11);
-            c.tech_flags = static_cast<uint64_t>(sqlite3_column_int64(st, 12));
-            c.tech_item_count = static_cast<uint8_t>(sqlite3_column_int(st, 13));
-            c.tech_items_text = colStr(st, 14);
-            c.wgs84 = {sqlite3_column_double(st, 15), sqlite3_column_double(st, 16)};
+            c.camera_type = parseCameraType(colStr(st, 4));
+            c.speed_limit_kmh = static_cast<uint8_t>(sqlite3_column_int(st, 5));
+            c.section_length_m = static_cast<uint16_t>(sqlite3_column_int(st, 6));
+            c.paired_camera_id = sqlite3_column_int(st, 7);
+            c.heading_deg = sqlite3_column_double(st, 8);
+            c.road_name = colStr(st, 9);
+            c.enforcement_tags = parseEnforcementTags(colStr(st, 10));
+            c.enforcement_tag_count = static_cast<uint8_t>(std::popcount(c.enforcement_tags));
+            c.enforcement_label = colStr(st, 11);
+            c.wgs84 = {sqlite3_column_double(st, 12), sqlite3_column_double(st, 13)};
             const Twd97Coord pt = GeoProjection::wgs84ToTwd97(c.wgs84.lon, c.wgs84.lat);
             c.x = pt.x;
             c.y = pt.y;
 
             // Cross-version auto-binding when alerts.sqlite is updated independently from routing.snet!
             if (road_graph && road_graph->isOpen() &&
-                (!same_epoch || c.global_link_id >= road_graph->linkCount())) {
+                (!same_epoch || c.global_link_id == 0 || c.global_link_id >= road_graph->linkCount())) {
                 auto snap = road_graph->snapToRoad(
                     pt.x, pt.y, VehicleType::Car, RoadLayerFilter::Auto, 45.0,
                     std::optional<double>(c.heading_deg), false, std::nullopt, nullptr);
@@ -447,8 +491,8 @@ std::vector<VirtualGatePassEvent> SqliteAlertEngine::detectVirtualGateCrossings(
         ev.speed_limit_kmh = c.speed_limit_kmh;
         ev.speed_delta_kmh = (c.speed_limit_kmh > 0) ? (ev.pass_speed_kmh - c.speed_limit_kmh) : 0.0;
         ev.lateral_offset_m = lat_off;
-        ev.category = c.category;
-        ev.extra_length_m = c.extra_length_m;
+        ev.camera_type = c.camera_type;
+        ev.section_length_m = c.section_length_m;
         events.push_back(ev);
     }
     return events;
@@ -471,3 +515,4 @@ std::vector<CctvStation> SqliteAlertEngine::findNearbyCctv(Wgs84Coord center, do
 }
 
 } // namespace shiori
+

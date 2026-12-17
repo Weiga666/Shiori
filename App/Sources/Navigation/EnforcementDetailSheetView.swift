@@ -22,26 +22,26 @@ public struct EnforcementDetailSheetView: View {
     }
 
     private var iconName: String {
-        switch item.category {
-        case 2: return "gauge.with.dots.needle.67percent"
-        case 3, 6, 7: return "exclamationmark.triangle.fill"
-        case 1: return "car.side.and.exclamationmark"
-        default: return item.speedLimitKmh > 0 ? "camera.metering.spot" : "exclamationmark.triangle.fill"
+        switch item.cameraType {
+        case .sectionStart, .sectionEnd: return "gauge.with.dots.needle.67percent"
+        case .redLight, .redLightSpeed, .aiEnforcement: return "exclamationmark.triangle.fill"
+        case .mobileSpeed: return "car.side.and.exclamationmark"
+        case .fixedSpeed: return item.speedLimitKmh > 0 ? "camera.metering.spot" : "exclamationmark.triangle.fill"
         }
     }
 
     private var accentColor: Color {
-        switch item.category {
-        case 2: return .purple
-        case 3, 6, 7: return .orange
-        case 1: return .yellow
-        default: return .red
+        switch item.cameraType {
+        case .sectionStart, .sectionEnd: return .purple
+        case .redLight, .redLightSpeed, .aiEnforcement: return .orange
+        case .mobileSpeed: return .yellow
+        case .fixedSpeed: return .red
         }
     }
 
     private var matchingLiveSection: SHSectionSpeedZoneState? {
         guard let z = activeSectionZone else { return nil }
-        if z.startCameraID == item.cameraID || z.endCameraID == item.cameraID || item.category == 2 {
+        if z.startCameraID == item.cameraID || z.endCameraID == item.cameraID || item.cameraType.isSection {
             return z
         }
         return nil
@@ -87,18 +87,18 @@ public struct EnforcementDetailSheetView: View {
                     .shLiquidGlass(theme, cornerRadius: 22, prominent: true)
 
                     // Bug #61 Fix: Exact AI Tech Enforcement violation items decoded from alerts.sqlite!
-                    if !item.techItemsList.isEmpty {
+                    if !item.enforcementItems.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             Label(theme.tr(
-                                "本點位取締項目（共 \(item.techItemsList.count) 項）",
-                                "Enforced Violations (\(item.techItemsList.count))",
-                                "取締り対象項目（計 \(item.techItemsList.count) 件）"
+                                "本點位取締項目（共 \(item.enforcementItems.count) 項）",
+                                "Enforced Violations (\(item.enforcementItems.count))",
+                                "取締り対象項目（計 \(item.enforcementItems.count) 件）"
                             ), systemImage: "checklist")
                                 .font(.subheadline.bold())
                                 .foregroundStyle(.orange)
 
                             VStack(alignment: .leading, spacing: 8) {
-                                ForEach(item.techItemsList, id: \.self) { violation in
+                                ForEach(item.enforcementItems, id: \.self) { violation in
                                     HStack(spacing: 8) {
                                         Image(systemName: "exclamationmark.circle.fill")
                                             .font(.caption.bold())
@@ -169,12 +169,12 @@ public struct EnforcementDetailSheetView: View {
                         if let dist = item.distanceMeters, dist > 0 {
                             detailRow(title: theme.tr("前方距離", "Distance Ahead"), value: dist >= 1000 ? String(format: "%.1f km", dist / 1000.0) : "\(max(10, Int((dist / 10.0).rounded() * 10))) m")
                         }
-                        if item.zoneLengthMeters > 0 {
-                            detailRow(title: theme.tr("區間執法長度", "Zone Length"), value: theme.tr("\(item.zoneLengthMeters) 公尺", "\(item.zoneLengthMeters) m", "\(item.zoneLengthMeters) m"))
+                        if item.sectionLengthMeters > 0 {
+                            detailRow(title: theme.tr("區間執法長度", "Zone Length"), value: theme.tr("\(item.sectionLengthMeters) 公尺", "\(item.sectionLengthMeters) m", "\(item.sectionLengthMeters) m"))
                         }
                         detailRow(
-                            title: theme.tr("執法類型代碼", "Enforcement Code"),
-                            value: "Cat \(item.category) / Type \(item.camType)"
+                            title: theme.tr("執法類型", "Enforcement Type", "取締り種別"),
+                            value: item.cameraType.key
                         )
                         detailRow(
                             title: theme.tr("點位座標", "Coordinates"),

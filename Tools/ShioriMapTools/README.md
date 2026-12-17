@@ -18,12 +18,14 @@ ShioriMap-<version>.smap  ──► Transfer via AirDrop / iCloud Drive / Files 
 
 1. Open `ShioriMaster.gpkg` directly in **QGIS 3.x** (drag & drop onto the canvas).
 2. Key editable vector layers (all EPSG:4326):
-   - `road_links` / `road_nodes`: road network topology, speed limits (`speed_se`, `speed_es`), vehicle permissions (`allow_car`, `allow_bigbike`, `allow_scooter`), FRC class, ramps & signals.
-   - `enforcement_cameras`: fixed/red-light/AI-tech speed cameras (`category`, `speed_limit`, `direction_deg`, `enforcement_text`).
+   - `road_links` / `road_nodes`: road network topology, speed limits (`speed_fwd_kmh`, `speed_bwd_kmh`), vehicle permissions (`allow_car`, `allow_bigbike`, `allow_scooter`), `road_class` / `road_form` (see `lookup_road_class`, `lookup_road_form`), ramps & signals (`signal_fwd`, `signal_bwd`).
+   - `enforcement_cameras`: fixed/red-light/AI-tech speed cameras (`camera_type`, `speed_limit_kmh`, `heading_deg`, `enforcement_tags`, `enforcement_label`; see `lookup_camera_type`, `lookup_enforcement_tag`).
    - `section_corridors`: average-speed enforcement corridors.
    - `cctv_stations`: roadside live traffic cameras.
    - `pois` / `doorplates` / `intersections`: offline search records.
-   - `basemap_polygons` / `basemap_buildings`: land use, water, road surfaces, and 3D building heights.
+   - `basemap_polygons` / `basemap_buildings`: land use (`land_class`, `detail_level`), water, road surfaces, and 3D building heights (`building_class`, `height_m`).
+   - `turn_restrictions`, `lane_connections`, `signposts`, `junction_views`: readable text columns (e.g. `link_path` = `+12,-34`, `lane_arrows` = `L|S|SR`).
+   - `meta`: `schema_version` = 2, `network_epoch`, routing cost parameters (`routing_*`).
 3. To discover newly opened highways or interchanges from OpenStreetMap, run:
    ```bash
    python diff_osm_roads.py ShioriMaster.gpkg osm_roads.geojson new_roads_todo.geojson
@@ -43,7 +45,7 @@ Import the resulting `alerts.sqlite` (< 2 MB) directly inside **Shiori → Setti
 
 ## 3. Packing Custom Junction Illustrations (`junctions.spack`)
 
-Put your finished PNG/WebP junction drawings in a folder (filename stem = junction key, e.g. `2010002.png` or `2010002.webp`) and run:
+Put your finished PNG/WebP junction drawings in a folder (filename stem = junction key `j_<area>_<seq>`, e.g. `j_tpe_0001.png` or `j_fwy_0822.webp`; keys are listed in `junction_views.image_key`) and run:
 
 ```bash
 python pack_junctions.py ./my_junctions ./junctions.spack --convert-webp --quality 85 --tag 2026.12.17

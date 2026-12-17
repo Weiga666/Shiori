@@ -184,7 +184,7 @@ public struct SHRouteStep: Identifiable, Sendable {
     public let durationSeconds: Double
     public let coordinate: CLLocationCoordinate2D
     public let polylineVertexIndex: Int
-    public let voiceSemanticCode: UInt32
+    public let voiceKey: String
     public let isElevated: Bool
     public let isTunnel: Bool
     public let junctionEndVertexIndex: Int
@@ -211,7 +211,7 @@ public struct SHRouteStep: Identifiable, Sendable {
         durationSeconds: Double,
         coordinate: CLLocationCoordinate2D,
         polylineVertexIndex: Int,
-        voiceSemanticCode: UInt32,
+        voiceKey: String,
         isElevated: Bool,
         isTunnel: Bool,
         junctionEndVertexIndex: Int? = nil,
@@ -237,7 +237,7 @@ public struct SHRouteStep: Identifiable, Sendable {
         self.durationSeconds = durationSeconds
         self.coordinate = coordinate
         self.polylineVertexIndex = polylineVertexIndex
-        self.voiceSemanticCode = voiceSemanticCode
+        self.voiceKey = voiceKey
         self.isElevated = isElevated
         self.isTunnel = isTunnel
         self.junctionEndVertexIndex = junctionEndVertexIndex ?? polylineVertexIndex
@@ -514,74 +514,109 @@ public struct SHIntersectionItem: Identifiable, Sendable {
     public let coordinate: CLLocationCoordinate2D
 }
 
+/// Enforcement camera type (alerts.sqlite `camera_type`). Raw values mirror `shiori::CameraType`.
+public enum SHCameraType: UInt8, Sendable, Codable, CaseIterable, Equatable, Hashable {
+    case fixedSpeed = 1
+    case mobileSpeed = 2
+    case redLight = 3
+    case redLightSpeed = 4
+    case sectionStart = 5
+    case sectionEnd = 6
+    case aiEnforcement = 7
+
+    /// Stable text key used in alerts.sqlite and the live map tiles.
+    public var key: String {
+        switch self {
+        case .fixedSpeed: return "fixed_speed"
+        case .mobileSpeed: return "mobile_speed"
+        case .redLight: return "red_light"
+        case .redLightSpeed: return "red_light_speed"
+        case .sectionStart: return "section_start"
+        case .sectionEnd: return "section_end"
+        case .aiEnforcement: return "ai_enforcement"
+        }
+    }
+
+    public init(key: String) {
+        self = SHCameraType.allCases.first(where: { $0.key == key }) ?? .fixedSpeed
+    }
+
+    public init(rawCode: UInt8) {
+        self = SHCameraType(rawValue: rawCode) ?? .fixedSpeed
+    }
+
+    public var isSection: Bool { self == .sectionStart || self == .sectionEnd }
+    /// Intersection-type enforcement (red light / AI) that is relevant regardless of corridor speed.
+    public var isIntersectionEnforcement: Bool { self == .redLight || self == .redLightSpeed || self == .aiEnforcement }
+}
+
 public struct SHSpeedCameraAlert: Identifiable, Sendable {
     public let id: Int32
     public let coordinate: CLLocationCoordinate2D
     public let distanceMeters: Double
     public let speedLimitKmh: Int
-    public let category: UInt8
-    public let extraZoneLengthMeters: Int
+    public let cameraType: SHCameraType
+    public let sectionLengthMeters: Int
     public let isOverspeed: Bool
     public let overspeedDeltaKmh: Double
-    public let camType: UInt8
     public let globalLinkID: UInt32
-    public let endCameraID: Int32
+    public let pairedCameraID: Int32
     public let roadName: String
-    public let techFlags: UInt64
-    public let techItemCount: UInt8
-    public let techItemsText: String
+    public let enforcementTags: UInt32
+    public let enforcementTagCount: UInt8
+    public let enforcementLabel: String
 
     public init(
         id: Int32,
         coordinate: CLLocationCoordinate2D,
         distanceMeters: Double,
         speedLimitKmh: Int,
-        category: UInt8,
-        extraZoneLengthMeters: Int,
-        isOverspeed: Bool,
-        overspeedDeltaKmh: Double,
-        camType: UInt8 = 0,
+        cameraType: SHCameraType,
+        sectionLengthMeters: Int = 0,
+        isOverspeed: Bool = false,
+        overspeedDeltaKmh: Double = 0,
         globalLinkID: UInt32 = 0,
-        endCameraID: Int32 = 0,
+        pairedCameraID: Int32 = 0,
         roadName: String = "",
-        techFlags: UInt64 = 0,
-        techItemCount: UInt8 = 0,
-        techItemsText: String = ""
+        enforcementTags: UInt32 = 0,
+        enforcementTagCount: UInt8 = 0,
+        enforcementLabel: String = ""
     ) {
         self.id = id
         self.coordinate = coordinate
         self.distanceMeters = distanceMeters
         self.speedLimitKmh = speedLimitKmh
-        self.category = category
-        self.extraZoneLengthMeters = extraZoneLengthMeters
+        self.cameraType = cameraType
+        self.sectionLengthMeters = sectionLengthMeters
         self.isOverspeed = isOverspeed
         self.overspeedDeltaKmh = overspeedDeltaKmh
-        self.camType = camType
         self.globalLinkID = globalLinkID
-        self.endCameraID = endCameraID
+        self.pairedCameraID = pairedCameraID
         self.roadName = roadName
-        self.techFlags = techFlags
-        self.techItemCount = techItemCount
-        self.techItemsText = techItemsText
+        self.enforcementTags = enforcementTags
+        self.enforcementTagCount = enforcementTagCount
+        self.enforcementLabel = enforcementLabel
     }
 
-    public var techItemsList: [String] {
-        guard !techItemsText.isEmpty else { return [] }
-        return techItemsText.split(separator: "、").map(String.init)
+    /// Individual enforced violations (Traditional Chinese labels, e.g. "闖紅燈").
+    public var enforcementItems: [String] {
+        guard !enforcementLabel.isEmpty else { return [] }
+        return enforcementLabel.split(separator: "、").map(String.init)
     }
 
-    public var categoryLabel: String {
-        switch category {
-        case 2: return camType == 5 ? "區間終點" : "區間測速"
-        case 3: return "闖紅燈測速"
-        case 7: return "闖紅燈照相"
-        case 6:
-            if techItemCount == 1 && !techItemsText.isEmpty {
-                return techItemsText
+    public var typeLabel: String {
+        switch cameraType {
+        case .sectionStart: return "區間測速"
+        case .sectionEnd: return "區間終點"
+        case .redLightSpeed: return "闖紅燈測速"
+        case .redLight: return "闖紅燈照相"
+        case .aiEnforcement:
+            if enforcementTagCount == 1 && !enforcementLabel.isEmpty {
+                return enforcementLabel
             }
-            return techItemCount >= 2 ? "多種科技執法" : "科技執法"
-        case 1: return "常有取締"
-        default: return speedLimitKmh > 0 ? "固定測速" : "科技執法"
+            return enforcementTagCount >= 2 ? "多種科技執法" : "科技執法"
+        case .mobileSpeed: return "常有取締"
+        case .fixedSpeed: return speedLimitKmh > 0 ? "固定測速" : "科技執法"
         }
     }
 }
@@ -638,40 +673,40 @@ public struct SHSectionSpeedZoneState: Sendable, Equatable {
 public struct SHEnforcementDetailItem: Identifiable, Sendable, Equatable {
     public let id: Int32
     public let cameraID: Int32
-    public let category: UInt8
-    public let camType: UInt8
+    public let cameraType: SHCameraType
     public let speedLimitKmh: Int
-    public let zoneLengthMeters: Int
+    public let sectionLengthMeters: Int
     public let roadName: String
     public let distanceMeters: Double?
     public let latitude: Double
     public let longitude: Double
-    public let techFlags: UInt64
-    public let techItemCount: UInt8
-    public let techItemsText: String
+    public let enforcementTags: UInt32
+    public let enforcementTagCount: UInt8
+    public let enforcementLabel: String
     public let descriptionText: String
 
     public var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
     }
 
-    public var techItemsList: [String] {
-        guard !techItemsText.isEmpty else { return [] }
-        return techItemsText.split(separator: "、").map(String.init)
+    public var enforcementItems: [String] {
+        guard !enforcementLabel.isEmpty else { return [] }
+        return enforcementLabel.split(separator: "、").map(String.init)
     }
 
     public var title: String {
-        switch category {
-        case 2: return camType == 5 ? "區間測速終點門架" : "區間測速起點門架"
-        case 3: return "闖紅燈兼測速照相"
-        case 7: return "闖紅燈照相"
-        case 6:
-            if techItemCount == 1 && !techItemsText.isEmpty {
-                return "科技執法・\(techItemsText)"
+        switch cameraType {
+        case .sectionStart: return "區間測速起點門架"
+        case .sectionEnd: return "區間測速終點門架"
+        case .redLightSpeed: return "闖紅燈兼測速照相"
+        case .redLight: return "闖紅燈照相"
+        case .aiEnforcement:
+            if enforcementTagCount == 1 && !enforcementLabel.isEmpty {
+                return "科技執法・\(enforcementLabel)"
             }
-            return techItemCount >= 2 ? "多功能科技執法（\(techItemCount) 項取締）" : Self.inferredTechEnforcementTitle(roadName: roadName)
-        case 1: return "常有流動測速取締"
-        default: return speedLimitKmh > 0 ? "固定式測速照相" : "科技執法監測點"
+            return enforcementTagCount >= 2 ? "多功能科技執法（\(enforcementTagCount) 項取締）" : Self.inferredTechEnforcementTitle(roadName: roadName)
+        case .mobileSpeed: return "常有流動測速取締"
+        case .fixedSpeed: return speedLimitKmh > 0 ? "固定式測速照相" : "科技執法監測點"
         }
     }
 
@@ -687,78 +722,71 @@ public struct SHEnforcementDetailItem: Identifiable, Sendable, Equatable {
 
     public init(
         cameraID: Int32,
-        category: UInt8,
-        camType: UInt8 = 0,
+        cameraType: SHCameraType,
         speedLimitKmh: Int,
-        zoneLengthMeters: Int = 0,
+        sectionLengthMeters: Int = 0,
         roadName: String = "",
         distanceMeters: Double? = nil,
         coordinate: CLLocationCoordinate2D,
-        techFlags: UInt64 = 0,
-        techItemCount: UInt8 = 0,
-        techItemsText: String = "",
+        enforcementTags: UInt32 = 0,
+        enforcementTagCount: UInt8 = 0,
+        enforcementLabel: String = "",
         descriptionText: String? = nil
     ) {
         self.id = cameraID != 0 ? cameraID : Int32(clamping: Int((coordinate.latitude * 100_000).rounded()) ^ Int((coordinate.longitude * 100_000).rounded()))
         self.cameraID = cameraID
-        self.category = category
-        self.camType = camType
+        self.cameraType = cameraType
         self.speedLimitKmh = speedLimitKmh
-        self.zoneLengthMeters = zoneLengthMeters
+        self.sectionLengthMeters = sectionLengthMeters
         self.roadName = roadName
         self.distanceMeters = distanceMeters
         self.latitude = coordinate.latitude
         self.longitude = coordinate.longitude
-        self.techFlags = techFlags
-        self.techItemCount = techItemCount
-        self.techItemsText = techItemsText
+        self.enforcementTags = enforcementTags
+        self.enforcementTagCount = enforcementTagCount
+        self.enforcementLabel = enforcementLabel
         self.descriptionText = descriptionText ?? Self.defaultDescription(
-            category: category,
-            camType: camType,
+            cameraType: cameraType,
             speedLimitKmh: speedLimitKmh,
-            zoneLengthMeters: zoneLengthMeters,
+            sectionLengthMeters: sectionLengthMeters,
             roadName: roadName,
-            techItemsText: techItemsText
+            enforcementLabel: enforcementLabel
         )
     }
 
     public static func defaultDescription(
-        category: UInt8,
-        camType: UInt8,
+        cameraType: SHCameraType,
         speedLimitKmh: Int,
-        zoneLengthMeters: Int,
+        sectionLengthMeters: Int,
         roadName: String = "",
-        techItemsText: String = ""
+        enforcementLabel: String = ""
     ) -> String {
-        if category == 2 || camType == 4 || camType == 5 {
-            if zoneLengthMeters > 0 {
-                return "偵測路段平均車速（區間全長約 \(zoneLengthMeters) 公尺），請控制定速避免均速超標。"
+        switch cameraType {
+        case .sectionStart, .sectionEnd:
+            if sectionLengthMeters > 0 {
+                return "偵測路段平均車速（區間全長約 \(sectionLengthMeters) 公尺），請控制定速避免均速超標。"
             }
             return "區間平均車速執法起訖門架，計算通過起迄點之平均時速。"
-        }
-        if category == 7 || camType == 2 {
+        case .redLight:
             return "固定式闖紅燈與越線停等自動化照相取締點（無測速功能），路口切勿搶黃燈與超越停止線。"
-        }
-        if category == 3 || camType == 3 {
+        case .redLightSpeed:
             return speedLimitKmh > 0
                 ? "固定式闖紅燈兼測速照相（速限 \(speedLimitKmh) km/h），同時偵測超速、闖紅燈與越線。"
                 : "路口闖紅燈、越線停等自動化照相取締點。"
-        }
-        if category == 6 || camType == 6 || speedLimitKmh == 0 {
-            if !techItemsText.isEmpty {
-                return "本點位 AI 科技執法自動錄影舉發項目：\(techItemsText)。請務必遵守標誌標線與路口停讓規定。"
-            }
-            if roadName.contains("國道") || roadName.contains("快速") || roadName.contains("高架") || roadName.contains("交流道") || roadName.contains("匝道") {
-                return "高快速道路／匝道 AI 科技執法：自動偵測違規跨線、插隊或禁行違規行為。"
-            }
-            return "市區路口 AI 科技執法監測點，請依標誌標線與號誌行駛並禮讓行人。"
-        }
-        if category == 1 {
+        case .mobileSpeed:
             return "常有警政移動式三腳架或巡邏測速取締熱區，請依速限平穩行駛。"
+        case .aiEnforcement, .fixedSpeed:
+            if cameraType == .aiEnforcement || speedLimitKmh == 0 {
+                if !enforcementLabel.isEmpty {
+                    return "本點位 AI 科技執法自動錄影舉發項目：\(enforcementLabel)。請務必遵守標誌標線與路口停讓規定。"
+                }
+                if roadName.contains("國道") || roadName.contains("快速") || roadName.contains("高架") || roadName.contains("交流道") || roadName.contains("匝道") {
+                    return "高快速道路／匝道 AI 科技執法：自動偵測違規跨線、插隊或禁行違規行為。"
+                }
+                return "市區路口 AI 科技執法監測點，請依標誌標線與號誌行駛並禮讓行人。"
+            }
+            return "固定式測速桿，偵測行經車輛瞬時車速是否超過速限 \(speedLimitKmh) km/h。"
         }
-        return speedLimitKmh > 0
-            ? "固定式測速桿，偵測行經車輛瞬時車速是否超過速限 \(speedLimitKmh) km/h。"
-            : "固定式執法攝影監測點，請依道路標線行駛。"
     }
 }
 
@@ -772,8 +800,8 @@ public struct SHVirtualGateEvent: Identifiable, Sendable, Codable {
     public let speedLimitKmh: Int
     public let speedDeltaKmh: Double
     public let lateralOffsetMeters: Double
-    public let category: UInt8
-    public let zoneLengthMeters: Int
+    public let cameraType: SHCameraType
+    public let sectionLengthMeters: Int
 
     public init(
         id: UUID,
@@ -785,8 +813,8 @@ public struct SHVirtualGateEvent: Identifiable, Sendable, Codable {
         speedLimitKmh: Int,
         speedDeltaKmh: Double,
         lateralOffsetMeters: Double,
-        category: UInt8,
-        zoneLengthMeters: Int
+        cameraType: SHCameraType,
+        sectionLengthMeters: Int
     ) {
         self.id = id
         self.cameraID = cameraID
@@ -797,8 +825,8 @@ public struct SHVirtualGateEvent: Identifiable, Sendable, Codable {
         self.speedLimitKmh = speedLimitKmh
         self.speedDeltaKmh = speedDeltaKmh
         self.lateralOffsetMeters = lateralOffsetMeters
-        self.category = category
-        self.zoneLengthMeters = zoneLengthMeters
+        self.cameraType = cameraType
+        self.sectionLengthMeters = sectionLengthMeters
     }
 }
 
@@ -994,7 +1022,7 @@ public struct SHPreviewMapRoutingClient: ShioriMapRoutingClient {
                 durationSeconds: 0,
                 coordinate: origin,
                 polylineVertexIndex: 0,
-                voiceSemanticCode: 900001,
+                voiceKey: "turn_right",
                 isElevated: false,
                 isTunnel: false
             ),
@@ -1006,7 +1034,7 @@ public struct SHPreviewMapRoutingClient: ShioriMapRoutingClient {
                 durationSeconds: 45,
                 coordinate: mid,
                 polylineVertexIndex: 1,
-                voiceSemanticCode: 500528,
+                voiceKey: "turn_left",
                 isElevated: false,
                 isTunnel: false
             ),
@@ -1018,7 +1046,7 @@ public struct SHPreviewMapRoutingClient: ShioriMapRoutingClient {
                 durationSeconds: 95,
                 coordinate: destination,
                 polylineVertexIndex: 2,
-                voiceSemanticCode: 900016,
+                voiceKey: "arrived",
                 isElevated: false,
                 isTunnel: false
             )
@@ -1109,10 +1137,9 @@ public struct SHPreviewMapRoutingClient: ShioriMapRoutingClient {
     public func cameraDetails(id: Int32) async -> SHEnforcementDetailItem? {
         SHEnforcementDetailItem(
             cameraID: id,
-            category: 5,
-            camType: 1,
+            cameraType: .fixedSpeed,
             speedLimitKmh: 50,
-            zoneLengthMeters: 0,
+            sectionLengthMeters: 0,
             roadName: "仁愛路四段",
             distanceMeters: nil,
             coordinate: CLLocationCoordinate2D(latitude: 25.0375, longitude: 121.5498)
@@ -1123,7 +1150,7 @@ public struct SHPreviewMapRoutingClient: ShioriMapRoutingClient {
 // MARK: - Production Lock-Free RCU Concurrent C++20 Engine (`ShioriMapCore v2`)
 
 /// Production map engine backed by `ShioriMapContext`'s lock-free RCU immutable snapshots (`std::shared_ptr<const Snapshot>`),
-/// zero-copy `mmap` PMTiles v3 + SNET0001 + SPACK001, and native SQLite3 FTS5 + R-Tree.
+/// zero-copy `mmap` PMTiles v3 + SNET0002 + SPACK001, and native SQLite3 FTS5 + R-Tree.
 public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable {
     public static let shared = ShioriMapEngine()
 
@@ -1420,7 +1447,7 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
                 durationSeconds: st.duration_sec,
                 coordinate: CLLocationCoordinate2D(latitude: st.location.lat, longitude: st.location.lon),
                 polylineVertexIndex: Int(st.polyline_vertex_index),
-                voiceSemanticCode: st.voice_semantic_code,
+                voiceKey: String(st.voice_key),
                 isElevated: st.is_elevated,
                 isTunnel: st.is_tunnel,
                 junctionEndVertexIndex: Int(st.junction_end_vertex_index),
@@ -1749,17 +1776,16 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
             coordinate: CLLocationCoordinate2D(latitude: a.camera.wgs84.lat, longitude: a.camera.wgs84.lon),
             distanceMeters: a.distance_m,
             speedLimitKmh: Int(a.camera.speed_limit_kmh),
-            category: a.camera.category,
-            extraZoneLengthMeters: Int(a.camera.extra_length_m),
+            cameraType: SHCameraType(rawCode: a.camera.camera_type.rawValue),
+            sectionLengthMeters: Int(a.camera.section_length_m),
             isOverspeed: a.is_overspeed,
             overspeedDeltaKmh: a.overspeed_kmh,
-            camType: a.camera.cam_type,
             globalLinkID: a.camera.global_link_id,
-            endCameraID: a.camera.end_camera_id,
+            pairedCameraID: a.camera.paired_camera_id,
             roadName: String(a.camera.road_name),
-            techFlags: a.camera.tech_flags,
-            techItemCount: a.camera.tech_item_count,
-            techItemsText: String(a.camera.tech_items_text)
+            enforcementTags: a.camera.enforcement_tags,
+            enforcementTagCount: a.camera.enforcement_tag_count,
+            enforcementLabel: String(a.camera.enforcement_label)
         )
     }
 
@@ -1770,16 +1796,15 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
             guard cam.camera_id != 0 else { return nil }
             return SHEnforcementDetailItem(
                 cameraID: cam.camera_id,
-                category: cam.category,
-                camType: cam.cam_type,
+                cameraType: SHCameraType(rawCode: cam.camera_type.rawValue),
                 speedLimitKmh: Int(cam.speed_limit_kmh),
-                zoneLengthMeters: Int(cam.extra_length_m),
+                sectionLengthMeters: Int(cam.section_length_m),
                 roadName: String(cam.road_name),
                 distanceMeters: nil,
                 coordinate: CLLocationCoordinate2D(latitude: cam.wgs84.lat, longitude: cam.wgs84.lon),
-                techFlags: cam.tech_flags,
-                techItemCount: cam.tech_item_count,
-                techItemsText: String(cam.tech_items_text)
+                enforcementTags: cam.enforcement_tags,
+                enforcementTagCount: cam.enforcement_tag_count,
+                enforcementLabel: String(cam.enforcement_label)
             )
         }
     }
@@ -1875,8 +1900,8 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
                     speedLimitKmh: Int(ev.speed_limit_kmh),
                     speedDeltaKmh: ev.speed_delta_kmh,
                     lateralOffsetMeters: ev.lateral_offset_m,
-                    category: ev.category,
-                    zoneLengthMeters: Int(ev.extra_length_m)
+                    cameraType: SHCameraType(rawCode: ev.camera_type.rawValue),
+                    sectionLengthMeters: Int(ev.section_length_m)
                 ))
             }
             return out

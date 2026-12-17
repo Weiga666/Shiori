@@ -325,7 +325,7 @@ extension NavSessionController {
                         durationSeconds: st.durationSeconds,
                         coordinate: wp.coordinate,
                         polylineVertexIndex: st.polylineVertexIndex + vtxOffset,
-                        voiceSemanticCode: 900018, // 已到達中途點
+                        voiceKey: "waypoint_reached", // 已到達中途點
                         isElevated: st.isElevated,
                         isTunnel: st.isTunnel,
                         junctionEndVertexIndex: st.junctionEndVertexIndex + vtxOffset,
@@ -341,7 +341,7 @@ extension NavSessionController {
                         durationSeconds: st.durationSeconds,
                         coordinate: st.coordinate,
                         polylineVertexIndex: st.polylineVertexIndex + vtxOffset,
-                        voiceSemanticCode: st.voiceSemanticCode,
+                        voiceKey: st.voiceKey,
                         isElevated: st.isElevated,
                         isTunnel: st.isTunnel,
                         junctionEndVertexIndex: st.junctionEndVertexIndex + vtxOffset,

@@ -979,22 +979,21 @@ public struct RootNavigationShellView: View {
 
     private func presentEnforcementDetail(_ item: SHEnforcementDetailItem) {
         activeSheet = .enforcementDetail(item)
-        let needsTechEnrich = (item.category == 6 || item.camType == 6) && item.techItemsText.isEmpty
-        if item.cameraID != 0 && (item.roadName.isEmpty || (item.category == 2 && item.zoneLengthMeters == 0) || needsTechEnrich) {
+        let needsTechEnrich = item.cameraType == .aiEnforcement && item.enforcementLabel.isEmpty
+        if item.cameraID != 0 && (item.roadName.isEmpty || (item.cameraType.isSection && item.sectionLengthMeters == 0) || needsTechEnrich) {
             Task {
                 if let enriched = await nav.routingClient.cameraDetails(id: item.cameraID) {
                     let merged = SHEnforcementDetailItem(
                         cameraID: enriched.cameraID,
-                        category: enriched.category,
-                        camType: enriched.camType,
+                        cameraType: enriched.cameraType,
                         speedLimitKmh: enriched.speedLimitKmh > 0 ? enriched.speedLimitKmh : item.speedLimitKmh,
-                        zoneLengthMeters: enriched.zoneLengthMeters > 0 ? enriched.zoneLengthMeters : item.zoneLengthMeters,
+                        sectionLengthMeters: enriched.sectionLengthMeters > 0 ? enriched.sectionLengthMeters : item.sectionLengthMeters,
                         roadName: !enriched.roadName.isEmpty ? enriched.roadName : item.roadName,
                         distanceMeters: item.distanceMeters,
                         coordinate: enriched.coordinate,
-                        techFlags: enriched.techFlags != 0 ? enriched.techFlags : item.techFlags,
-                        techItemCount: enriched.techItemCount > 0 ? enriched.techItemCount : item.techItemCount,
-                        techItemsText: !enriched.techItemsText.isEmpty ? enriched.techItemsText : item.techItemsText
+                        enforcementTags: enriched.enforcementTags != 0 ? enriched.enforcementTags : item.enforcementTags,
+                        enforcementTagCount: enriched.enforcementTagCount > 0 ? enriched.enforcementTagCount : item.enforcementTagCount,
+                        enforcementLabel: !enriched.enforcementLabel.isEmpty ? enriched.enforcementLabel : item.enforcementLabel
                     )
                     if case .enforcementDetail(let current) = activeSheet, current.cameraID == item.cameraID {
                         activeSheet = .enforcementDetail(merged)
@@ -1023,7 +1022,7 @@ public struct RootNavigationShellView: View {
             }
             return
         }
-        if ext == "svoice" || ext == "nvpack" || ext == "nvpak" {
+        if ext == "svoice" {
             Task {
                 _ = try? await audio.importVoicePack(from: url)
                 hasCompletedWelcomeIntro = true
@@ -1051,7 +1050,7 @@ public struct RootNavigationShellView: View {
             }
             return
         }
-        if ext == "sbak" || ext == "nkbak" {
+        if ext == "sbak" {
             Task {
                 try? await backup.restoreBackupArchive(from: url)
                 theme.reloadFromUserDefaults()

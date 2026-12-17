@@ -56,20 +56,11 @@ public enum MapStyleGenerator {
                 "paint": [
                     "fill-color": [
                         "match", ["get", "class"],
-                        "RIVER", water,
-                        "RIV", water,
-                        "SEA", water,
-                        "LAKE", water,
-                        "LAK", water,
-                        "PARK", park,
-                        "GRN", park,
-                        "25GR", park,
-                        "25PA", park,
-                        "ROAD_0", roadSurface,
-                        "HROAD", roadSurface,
-                        "TUNNEL", isDark ? "#172554" : "#E2E8F0",
-                        "town", landTown,
-                        "BORDER", landTown,
+                        ["water_river", "water_lake"], water,
+                        ["park", "greenery"], park,
+                        ["road_surface", "highway_surface"], roadSurface,
+                        "tunnel_surface", isDark ? "#172554" : "#E2E8F0",
+                        ["urban_area", "admin_area"], landTown,
                         isDark ? "#131F34" : "#E5E7EB"
                     ],
                     "fill-opacity": 0.94
@@ -437,9 +428,9 @@ public enum MapStyleGenerator {
                 "minzoom": 15,
                 "layout": [
                     "icon-image": [
-                        "match", ["get", "category"],
-                        2, "shiori-icon-camera-section",
-                        [3, 6, 7], "shiori-icon-camera-redlight",
+                        "match", ["get", "camera_type"],
+                        ["section_start", "section_end"], "shiori-icon-camera-section",
+                        ["red_light", "red_light_speed", "ai_enforcement"], "shiori-icon-camera-redlight",
                         "shiori-icon-camera-fixed"
                     ],
                     "icon-size": ["interpolate", ["exponential", 1.4], ["zoom"], 15, 0.74, 16, 0.88, 17, 1.0],

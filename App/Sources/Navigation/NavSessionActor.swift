@@ -576,7 +576,7 @@ public final class NavSessionController {
 
         sensorFusion.start()
         tripRecorder.beginTripIfNeeded(modeLabel: "導航行程", vehicle: preferences.vehicle, destinationTitle: title)
-        // Bug #71, Req #25 & Bug #141 (v1.0.65): Evaluate INIT_CHECK immediately and prepend "開始導航" (990001)
+        // Bug #71, Req #25 & Bug #141 (v1.0.65): Evaluate INIT_CHECK immediately and prepend "開始導航" (egg_depart)
         // BEFORE initial road guidance in one atomic sequence so start-navigation voice ALWAYS plays first!
         voiceGuidanceEngine.language = audioManager.voiceLanguage
         let initialEmission: SHVoiceGuidanceEmission? = themeManager.enableVoiceGuidance
@@ -607,13 +607,13 @@ public final class NavSessionController {
             lastVoiceDebugSummary = "[\(pTag) 啟程] \(initialEmission.renderedDefaultText)"
             var combinedTokens: [SHVoiceToken] = []
             if voiceGuidanceEngine.state != .arrived,
-               let departToken = audioManager.consumeEasterEggTokenIfEligible(slotID: 990001, cooldownSeconds: 30.0) {
+               let departToken = audioManager.consumeEasterEggTokenIfEligible(slotID: "egg_depart", cooldownSeconds: 30.0) {
                 combinedTokens.append(departToken)
             }
             combinedTokens.append(contentsOf: initialEmission.tokens)
             audioManager.enqueueNavigationTokens(combinedTokens, priority: initialEmission.priority)
             if voiceGuidanceEngine.state == .arrived {
-                audioManager.enqueueEasterEggPrompt(slotID: 990002, cooldownSeconds: 60.0, allowQueueIfBusy: true)
+                audioManager.enqueueEasterEggPrompt(slotID: "egg_arrived", cooldownSeconds: 60.0, allowQueueIfBusy: true)
                 completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: false)
                 return
             }
@@ -621,8 +621,8 @@ public final class NavSessionController {
             completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: false)
             return
         } else if themeManager.enableVoiceGuidance {
-            // Req #76 (v1.0.33): Playful Depart Cheer Easter Egg (slot 990001 — solo fallback if no initial maneuver)
-            audioManager.enqueueEasterEggPrompt(slotID: 990001, cooldownSeconds: 30.0, allowQueueIfBusy: true)
+            // Req #76 (v1.0.33): Playful Depart Cheer Easter Egg (slot egg_depart — solo fallback if no initial maneuver)
+            audioManager.enqueueEasterEggPrompt(slotID: "egg_depart", cooldownSeconds: 30.0, allowQueueIfBusy: true)
         }
         let firstStep = route.steps[min(currentStepIndex, max(0, route.steps.count - 1))]
         NavLiveActivityController.shared.startOrUpdate(
@@ -649,9 +649,9 @@ public final class NavSessionController {
             if driveMode == .activeNavigation {
                 destinationEtaWeather = weather
             }
-            // Req #76: Rainy destination reminder Easter Egg (slot 990008) when >= 60% rain chance
+            // Req #76: Rainy destination reminder Easter Egg (slot egg_rain_alert) when >= 60% rain chance
             if themeManager.enableVoiceGuidance && weather.precipitationProbabilityPercent >= 60 {
-                audioManager.enqueueEasterEggPrompt(slotID: 990008, cooldownSeconds: 300.0, allowQueueIfBusy: true)
+                audioManager.enqueueEasterEggPrompt(slotID: "egg_rain_alert", cooldownSeconds: 300.0, allowQueueIfBusy: true)
             }
         }
     }
@@ -757,7 +757,7 @@ public final class NavSessionController {
                 priority: .p1Arrival,
                 allowSoftYield: false
             )
-            audioManager.enqueueEasterEggPrompt(slotID: 990002, cooldownSeconds: 60.0, allowQueueIfBusy: true)
+            audioManager.enqueueEasterEggPrompt(slotID: "egg_arrived", cooldownSeconds: 60.0, allowQueueIfBusy: true)
         }
         // Stop simulation WITHOUT killing audio so "已抵達目的地" finishes cleanly!
         stopSimulation(restoreRealLocation: wasSimulating, playEndPrompt: false, stopAudio: false)
@@ -897,7 +897,7 @@ public final class NavSessionController {
 
         if driveMode == .activeNavigation, let dest = destinationCoordinate {
             if themeManager.enableVoiceGuidance {
-                audioManager.enqueuePrompt(slotID: 900013)
+                audioManager.enqueuePrompt(slotID: "reroute")
             }
             if let rerouted = await routingClient.calculateRoute(
                 from: currentCoordinate,
@@ -1316,15 +1316,15 @@ public final class NavSessionController {
         }
 
         let cams = rawCams.filter { cam in
-            // Bug #43/#44: camType == 5 (Section Speed END gate) is tracked internally by updateSectionSpeedZoneMonitor
-            let camDistCap = ((cam.camType == 4) ? sectionStartCamDist : dynamicCamDist) + earlyCameraLeadInBoost
-            guard cam.camType != 5, cam.distanceMeters <= camDistCap else { return false }
-            switch cam.category {
-            case 2:
+            // Bug #43/#44: section_end gates is tracked internally by updateSectionSpeedZoneMonitor
+            let camDistCap = ((cam.cameraType == .sectionStart) ? sectionStartCamDist : dynamicCamDist) + earlyCameraLeadInBoost
+            guard cam.cameraType != .sectionEnd, cam.distanceMeters <= camDistCap else { return false }
+            switch cam.cameraType {
+            case .sectionStart, .sectionEnd:
                 return themeManager.enableSectionSpeedAlerts
-            case 3, 6, 7:
+            case .redLight, .redLightSpeed, .aiEnforcement:
                 return themeManager.enableTechEnforcementAlerts
-            default:
+            case .fixedSpeed, .mobileSpeed:
                 return themeManager.enableFixedCameraAlerts
             }
         }
@@ -1337,14 +1337,14 @@ public final class NavSessionController {
             let distToAnnounced = Self.planarApproxDistanceMeters(currentCoordinate, announced.coordinate)
             if !stillAhead {
                 // Only play passing chime if we physically passed nearby (not a route reset, mode switch, or Section Speed Start Gate)
-                if driveMode != .idle && announced.camType != 4 && distToAnnounced <= 180.0 &&
+                if driveMode != .idle && announced.cameraType != .sectionStart && distToAnnounced <= 180.0 &&
                    themeManager.enableVoiceGuidance &&
                    (sample.timestamp - lastCameraPassedChimeTimestamp) >= 2.0 {
                     lastCameraPassedChimeTimestamp = sample.timestamp
                     audioManager.playCameraPassedChime()
-                    // Req #76: Safe Speed Camera Pass Easter Egg (slot 990003) when clearing within legal grace limit!
+                    // Req #76: Safe Speed Camera Pass Easter Egg (slot egg_camera_passed) when clearing within legal grace limit!
                     if announced.speedLimitKmh > 0 && currentSpeedKmh <= Double(announced.speedLimitKmh + themeManager.overspeedToleranceKmh) {
-                        audioManager.enqueueEasterEggPrompt(slotID: 990003, cooldownSeconds: 90.0, allowQueueIfBusy: false)
+                        audioManager.enqueueEasterEggPrompt(slotID: "egg_camera_passed", cooldownSeconds: 90.0, allowQueueIfBusy: false)
                     }
                 }
                 activeAnnouncedCamera = nil
@@ -1393,10 +1393,10 @@ public final class NavSessionController {
             } else {
                 targetCam = cams.first(where: { cam in
                     // Bug #43: While inside a section speed zone, do not announce redundant section-start alerts
-                    if activeSectionSpeedZone != nil && cam.camType == 4 {
+                    if activeSectionSpeedZone != nil && cam.cameraType == .sectionStart {
                         return false
                     }
-                    let camLimitDist = (cam.camType == 4) ? sectionStartCamDist : dynamicCamDist
+                    let camLimitDist = (cam.cameraType == .sectionStart) ? sectionStartCamDist : dynamicCamDist
                     guard cam.distanceMeters <= camLimitDist else { return false }
                     // Item #5 Strict Post-Turn Barrier: NEVER announce ANY enforcement camera located past the next turn/ramp!
                     if let turnLim = upcomingActionRawDistanceLimit, cam.distanceMeters > turnLim {
@@ -1407,7 +1407,7 @@ public final class NavSessionController {
             }
 
             if let nearestCam = targetCam,
-               nearestCam.distanceMeters <= (((nearestCam.camType == 4) ? sectionStartCamDist : dynamicCamDist) + earlyCameraLeadInBoost),
+               nearestCam.distanceMeters <= (((nearestCam.cameraType == .sectionStart) ? sectionStartCamDist : dynamicCamDist) + earlyCameraLeadInBoost),
                Self.shouldSpeakEnforcementAlert(for: nearestCam, snap: effectiveSnap) {
                 let tol = Double(themeManager.overspeedToleranceKmh)
                 let exceedsWithTol = nearestCam.speedLimitKmh > 0 &&
@@ -1418,7 +1418,7 @@ public final class NavSessionController {
                 // voice is toggled off or later interrupted by a turn prompt) so the P0 overspeed beep strictly
                 // waits until AFTER the camera's announcement timing!
                 let alreadyAnnounced = (announcedCameraCoords[nearestCam.id] != nil)
-                if !alreadyAnnounced && (!deferCameraForImminentP2 || nearestCam.camType == 4) {
+                if !alreadyAnnounced && (!deferCameraForImminentP2 || nearestCam.cameraType == .sectionStart) {
                     announcedCameraCoords[nearestCam.id] = nearestCam.coordinate
                     activeAnnouncedCamera = nearestCam
                     if themeManager.enableVoiceGuidance {
@@ -1430,7 +1430,7 @@ public final class NavSessionController {
                             case .traditionalChinese: return "限速 \(spd) 公里"
                             }
                         }
-                        if nearestCam.camType == 4 {
+                        if nearestCam.cameraType == .sectionStart {
                             // Bug #53 Fix: Section Speed Start Gate approaching uses P2 protected so overspeed NEVER suppresses it!
                             let distTok = NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true, language: vLang)
                             let sectionStartText: String = {
@@ -1443,7 +1443,7 @@ public final class NavSessionController {
                             var tokens: [SHVoiceToken] = [
                                 distTok,
                                 SHVoiceToken(
-                                    slotID: 700804,
+                                    slotID: "cam_section",
                                     text: sectionStartText,
                                     pauseAfter: nearestCam.speedLimitKmh > 0
                                 )
@@ -1458,13 +1458,13 @@ public final class NavSessionController {
                                 protected: true,
                                 deferBehindActiveNavigation: true
                             )
-                        } else if nearestCam.category == 6 || nearestCam.camType == 6 {
+                        } else if nearestCam.cameraType == .aiEnforcement {
                             // Bug #61 Fix: Speak exact official AI tech-enforcement violation item decoded from alerts.sqlite!
                             var tokens: [SHVoiceToken] = []
                             if nearestCam.distanceMeters >= 70.0 {
                                 tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true, language: vLang))
                             }
-                            if nearestCam.techItemCount == 1 && !nearestCam.techItemsText.isEmpty {
+                            if nearestCam.enforcementTagCount == 1 && !nearestCam.enforcementLabel.isEmpty {
                                 let aiPrefix: String = {
                                     switch vLang {
                                     case .english: return "automated enforcement ahead"
@@ -1473,39 +1473,39 @@ public final class NavSessionController {
                                     }
                                 }()
                                 tokens.append(SHVoiceToken(
-                                    slotID: 700806,
+                                    slotID: "cam_ai",
                                     text: aiPrefix,
                                     pauseAfter: true
                                 ))
-                                let itemSlotID = SHVoiceSlotCatalog.techEnforcementSlotID(forZhItem: nearestCam.techItemsText)
-                                let itemSpoken = SHVoiceSlotCatalog.translateTechEnforcementItem(nearestCam.techItemsText, to: vLang)
+                                let itemSlotID = SHVoiceSlotCatalog.techEnforcementSlotID(forZhItem: nearestCam.enforcementLabel)
+                                let itemSpoken = SHVoiceSlotCatalog.translateTechEnforcementItem(nearestCam.enforcementLabel, to: vLang)
                                 tokens.append(SHVoiceToken(slotID: itemSlotID, text: itemSpoken, pauseAfter: false))
-                            } else if nearestCam.techItemCount >= 2 {
-                                let multiAiText = SHVoiceSlotCatalog.defaultText(for: 700900, language: vLang)
+                            } else if nearestCam.enforcementTagCount >= 2 {
+                                let multiAiText = SHVoiceSlotCatalog.defaultText(for: "cam_ai_multi", language: vLang)
                                 tokens.append(SHVoiceToken(
-                                    slotID: 700900,
+                                    slotID: "cam_ai_multi",
                                     text: multiAiText,
                                     pauseAfter: false
                                 ))
                             } else {
-                                tokens.append(SHVoiceToken(slotID: 700806, text: SHVoiceSlotCatalog.defaultText(for: 700806, language: vLang), pauseAfter: false))
+                                tokens.append(SHVoiceToken(slotID: "cam_ai", text: SHVoiceSlotCatalog.defaultText(for: "cam_ai", language: vLang), pauseAfter: false))
                             }
                             audioManager.enqueueSafetyTokens(tokens, priority: .p3Preview)
                         } else {
-                            // Bug #60 Fix: Speak exact enforcement type name matching alerts.sqlite b12!
-                            let camSlot: UInt32
-                            if nearestCam.category == 2 {
-                                camSlot = 700804 // 有區間測速
-                            } else if nearestCam.category == 1 {
-                                camSlot = 700801 // 常有員警取締超速
-                            } else if nearestCam.category == 7 || nearestCam.camType == 2 {
-                                camSlot = 700805 // 有闖紅燈照相
-                            } else if nearestCam.category == 3 || nearestCam.camType == 3 {
-                                camSlot = 700803 // 有闖紅燈兼測速照相
+                            // Bug #60 Fix: Speak exact enforcement type name matching alerts.sqlite camera_type!
+                            let camSlot: String
+                            if nearestCam.cameraType.isSection {
+                                camSlot = "cam_section" // 有區間測速
+                            } else if nearestCam.cameraType == .mobileSpeed {
+                                camSlot = "cam_mobile_speed" // 常有員警取締超速
+                            } else if nearestCam.cameraType == .redLight {
+                                camSlot = "cam_red_light" // 有闖紅燈照相
+                            } else if nearestCam.cameraType == .redLightSpeed {
+                                camSlot = "cam_red_light_speed" // 有闖紅燈兼測速照相
                             } else if nearestCam.speedLimitKmh == 0 {
-                                camSlot = 700806 // 有科技執法
+                                camSlot = "cam_ai" // 有科技執法
                             } else {
-                                camSlot = 700800 // 有固定測速照相
+                                camSlot = "cam_fixed_speed" // 有固定測速照相
                             }
 
                             var tokens: [SHVoiceToken] = []
@@ -1524,13 +1524,13 @@ public final class NavSessionController {
                             audioManager.enqueueSafetyTokens(tokens, priority: .p3Preview)
                         }
                     }
-                } else if themeManager.enableVoiceGuidance && themeManager.enableOverspeedWarning && exceedsWithTol && nearestCam.camType != 4 {
+                } else if themeManager.enableVoiceGuidance && themeManager.enableOverspeedWarning && exceedsWithTol && nearestCam.cameraType != .sectionStart {
                     if sample.timestamp - lastOverspeedVoiceTimestamp >= 15.0 {
                         lastOverspeedVoiceTimestamp = sample.timestamp
-                        // Req #88 (v1.0.45): Only play Easter Egg overspeed scold (990004) when active .svoice has 990004 audio OR VOICEVOX is active!
-                        // Default System TTS ALWAYS speaks standard 700006 warning instead.
-                        let useEasterEggScold = audioManager.canPlayEasterEggVoice(for: 990004)
-                        let overSlot: UInt32 = useEasterEggScold ? 990004 : 700006
+                        // Req #88 (v1.0.45): Only play Easter Egg overspeed scold (egg_overspeed) when active .svoice has egg_overspeed audio OR VOICEVOX is active!
+                        // Default System TTS ALWAYS speaks standard slow_down warning instead.
+                        let useEasterEggScold = audioManager.canPlayEasterEggVoice(for: "egg_overspeed")
+                        let overSlot: String = useEasterEggScold ? "egg_overspeed" : "slow_down"
                         audioManager.enqueueSafetyTokens(
                             [SHVoiceToken(slotID: overSlot, text: SHVoiceSlotCatalog.defaultText(for: overSlot, language: audioManager.voiceLanguage), pauseAfter: false)],
                             priority: .p2PreManeuver
@@ -1565,7 +1565,7 @@ public final class NavSessionController {
 
         // Req #52, #53 (v1.0.24) + Bug #95 (v1.0.31): Highest-Priority `P0` Continuous Overspeed Beep
         // Sounds continuously whenever:
-        //  (A) An approaching speed-enforced camera (`camType != 4`, `speedLimitKmh > 0`) HAS ALREADY REACHED its
+        //  (A) An approaching speed-enforced camera (not a section-start gate, `speedLimitKmh > 0`) HAS ALREADY REACHED its
         //      announcement timing (`announcedCameraCoords[cam.id] != nil` — including if that camera announcement
         //      was subsequently interrupted by a turn prompt!) AND its intro speech is no longer actively playing,
         //      while speed exceeds `limit + tolerance`, OR
@@ -1576,7 +1576,7 @@ public final class NavSessionController {
             themeManager.enableOverspeedWarning &&
             !audioManager.isSpeakingSafetyAlert &&
             (approachingCameras.first.map { cam in
-                cam.speedLimitKmh > 0 && cam.camType != 4 &&
+                cam.speedLimitKmh > 0 && cam.cameraType != .sectionStart &&
                 announcedCameraCoords[cam.id] != nil &&
                 cam.distanceMeters <= (dynamicCamDist + earlyCameraLeadInBoost) &&
                 currentSpeedKmh > (Double(cam.speedLimitKmh) + overspeedTol)
@@ -1603,7 +1603,7 @@ public final class NavSessionController {
         if driveMode == .cruiseRadar &&
            (!approachingCameras.isEmpty || activeSectionSpeedZone != nil || currentSpeedKmh >= 8.0) {
             let camText: String? = approachingCameras.first.map { cam in
-                "\(cam.categoryLabel) \(Int(cam.distanceMeters))m"
+                "\(cam.typeLabel) \(Int(cam.distanceMeters))m"
             }
             NavLiveActivityController.shared.startOrUpdate(
                 destination: "測速守護",
@@ -1682,7 +1682,7 @@ public final class NavSessionController {
                 consecutiveOffRouteSamples = 0
                 // Req #26 Fix: Reroute prompt ("偏離行程，重新規劃路線") is OFF by default; only speak if user enabled it!
                 if themeManager.enableVoiceGuidance && themeManager.enableRerouteVoicePrompt {
-                    audioManager.enqueuePrompt(slotID: 900013)
+                    audioManager.enqueuePrompt(slotID: "reroute")
                 }
                 // Bug #23, #47 & #128 Fix: Preserve committed surface/elevated layer on reroute (never let a rejected raw snap override!)
                 var reroutePrefs = preferences
@@ -1713,9 +1713,9 @@ public final class NavSessionController {
                     rerouteBufferMeters: rerouteBufferM
                 ) {
                     applyNewActiveRoute(rerouted)
-                    // Req #76: Playful Reroute Cheer Easter Egg (slot 990006)
+                    // Req #76: Playful Reroute Cheer Easter Egg (slot egg_reroute)
                     if themeManager.enableVoiceGuidance {
-                        audioManager.enqueueEasterEggPrompt(slotID: 990006, cooldownSeconds: 60.0, allowQueueIfBusy: true)
+                        audioManager.enqueueEasterEggPrompt(slotID: "egg_reroute", cooldownSeconds: 60.0, allowQueueIfBusy: true)
                     }
                 }
                 isRerouting = false
@@ -1742,7 +1742,7 @@ public final class NavSessionController {
             waypoints.removeFirst()
             if themeManager.enableVoiceGuidance {
                 audioManager.enqueueNavigationTokens(
-                    [SHVoiceToken(slotID: 900018, text: SHVoiceSlotCatalog.defaultText(for: 900018, language: audioManager.voiceLanguage), pauseAfter: false)],
+                    [SHVoiceToken(slotID: "waypoint_reached", text: SHVoiceSlotCatalog.defaultText(for: "waypoint_reached", language: audioManager.voiceLanguage), pauseAfter: false)],
                     priority: .p1Arrival,
                     allowSoftYield: false
                 )
@@ -1859,9 +1859,9 @@ public final class NavSessionController {
                     priority: voiceEmission.priority,
                     allowSoftYield: allowSoftYield
                 )
-                // Req #76: Arrival Celebration Easter Egg (slot 990002) right after reaching destination
+                // Req #76: Arrival Celebration Easter Egg (slot egg_arrived) right after reaching destination
                 if voiceEmission.priority == .p1Arrival && voiceGuidanceEngine.state == .arrived {
-                    audioManager.enqueueEasterEggPrompt(slotID: 990002, cooldownSeconds: 60.0, allowQueueIfBusy: true)
+                    audioManager.enqueueEasterEggPrompt(slotID: "egg_arrived", cooldownSeconds: 60.0, allowQueueIfBusy: true)
                 }
             }
         }
@@ -1880,14 +1880,14 @@ public final class NavSessionController {
             return
         }
 
-        // Req #76: 1-Hour Continuous Drive Fatigue Break Reminder Easter Egg (slot 990005)
+        // Req #76: 1-Hour Continuous Drive Fatigue Break Reminder Easter Egg (slot egg_rest_break)
         if driveMode != .idle && currentSpeedKmh >= 10.0 {
             if driveSessionStartTimestamp == 0 {
                 driveSessionStartTimestamp = sample.timestamp
             } else if !didPlayFatigueBreakEasterEgg && (sample.timestamp - driveSessionStartTimestamp) >= 3600.0 {
                 didPlayFatigueBreakEasterEgg = true
                 if themeManager.enableVoiceGuidance {
-                    audioManager.enqueueEasterEggPrompt(slotID: 990005, cooldownSeconds: 3600.0, allowQueueIfBusy: true)
+                    audioManager.enqueueEasterEggPrompt(slotID: "egg_rest_break", cooldownSeconds: 3600.0, allowQueueIfBusy: true)
                 }
             }
         }
@@ -2000,7 +2000,7 @@ public final class NavSessionController {
         }
 
         let camBadge: String? = approachingCameras.first.flatMap { cam in
-            cam.distanceMeters <= dynamicCamDist ? "\(cam.categoryLabel) \(Int(cam.distanceMeters))m" : nil
+            cam.distanceMeters <= dynamicCamDist ? "\(cam.typeLabel) \(Int(cam.distanceMeters))m" : nil
         }
         NavLiveActivityController.shared.startOrUpdate(
             destination: destinationName,
@@ -2015,28 +2015,28 @@ public final class NavSessionController {
         )
     }
 
-    private static func distanceVoiceSlot(forMeters meters: Double) -> UInt32? {
-        if meters >= 1750.0 { return 302000 } // 兩公里後
-        if meters >= 1250.0 { return 301500 } // 一點五公里後
-        if meters >= 950.0  { return 301000 } // 一公里後
-        if meters >= 850.0  { return 300900 } // 九百公尺後
-        if meters >= 750.0  { return 300800 } // 八百公尺後
-        if meters >= 650.0  { return 300700 } // 七百公尺後
-        if meters >= 550.0  { return 300600 } // 六百公尺後
-        if meters >= 450.0  { return 300500 } // 五百公尺後
-        if meters >= 350.0  { return 300400 } // 四百公尺後
-        if meters >= 250.0  { return 300300 } // 三百公尺後
-        if meters >= 175.0  { return 300220 } // 兩百公尺後
-        if meters >= 125.0  { return 300215 } // 一百五十公尺後
-        if meters >= 70.0   { return 300210 } // 一百公尺後
+    private static func distanceVoiceSlot(forMeters meters: Double) -> String? {
+        if meters >= 1750.0 { return "dist_2km" } // 兩公里後
+        if meters >= 1250.0 { return "dist_1_5km" } // 一點五公里後
+        if meters >= 950.0  { return "dist_1km" } // 一公里後
+        if meters >= 850.0  { return "dist_900m" } // 九百公尺後
+        if meters >= 750.0  { return "dist_800m" } // 八百公尺後
+        if meters >= 650.0  { return "dist_700m" } // 七百公尺後
+        if meters >= 550.0  { return "dist_600m" } // 六百公尺後
+        if meters >= 450.0  { return "dist_500m" } // 五百公尺後
+        if meters >= 350.0  { return "dist_400m" } // 四百公尺後
+        if meters >= 250.0  { return "dist_300m" } // 三百公尺後
+        if meters >= 175.0  { return "dist_200m" } // 兩百公尺後
+        if meters >= 125.0  { return "dist_150m" } // 一百五十公尺後
+        if meters >= 70.0   { return "dist_100m" } // 一百公尺後
         return nil
     }
 
-    private static func midTurnDistanceVoiceSlot(forMeters meters: Double) -> UInt32? {
+    private static func midTurnDistanceVoiceSlot(forMeters meters: Double) -> String? {
         // Bug #19 Fix: Conservative floor thresholds so spoken meters never overestimate true turn distance
-        if meters >= 185.0 { return 300220 }       // 兩百公尺後
-        if meters >= 135.0 { return 300215 }       // 一百五十公尺後
-        if meters >= 85.0  { return 300210 }       // 一百公尺後
+        if meters >= 185.0 { return "dist_200m" }       // 兩百公尺後
+        if meters >= 135.0 { return "dist_150m" }       // 一百五十公尺後
+        if meters >= 85.0  { return "dist_100m" }       // 一百公尺後
         return nil
     }
 
@@ -2057,8 +2057,8 @@ public final class NavSessionController {
         // cross-streets strictly between the vehicle and at least 12m before the target turn intersection!
         var interveningUnsigCount = 0
         if !vStep.atSignal && vStep.category == .intersectionTurn {
-            let isLeftTurn = [UInt32(900002), 900007, 900009, 400300, 900050].contains(vStep.actionSlotID)
-            let isRightTurn = [UInt32(900001), 900004, 900006].contains(vStep.actionSlotID)
+            let isLeftTurn = ["turn_left", "turn_slight_left", "turn_sharp_left", "turn_u", "turn_two_stage_left"].contains(vStep.actionSlotID)
+            let isRightTurn = ["turn_right", "turn_slight_right", "turn_sharp_right"].contains(vStep.actionSlotID)
             let candidates: [Int] = isLeftTurn
                 ? route.unsignalizedLeftTurnVertexIndices
                 : (isRightTurn ? route.unsignalizedRightTurnVertexIndices : [])
@@ -2129,10 +2129,9 @@ public final class NavSessionController {
     }
 
     /// Bug #38 (2) + #53 Fix: Show enforcement visually early on HUD, but defer spoken warning until entering that
-    /// enforced corridor — while ALWAYS allowing verified Section Speed Start Gates (`camType == 4`) and intersection cameras!
+    /// enforced corridor — while ALWAYS allowing verified Section Speed Start Gates (`section_start`) and intersection cameras!
     private static func shouldSpeakEnforcementAlert(for cam: SHSpeedCameraAlert, snap: SHRoadSnapInfo?) -> Bool {
-        if cam.camType == 4 || cam.category == 3 || cam.category == 6 || cam.category == 7 ||
-           cam.camType == 2 || cam.camType == 3 || cam.camType == 6 {
+        if cam.cameraType == .sectionStart || cam.cameraType.isIntersectionEnforcement {
             return true
         }
         guard let snap else { return false }
@@ -2251,32 +2250,32 @@ public final class NavSessionController {
     }
 
     private static func turnActionSpeechText(for step: SHRouteStep) -> String {
-        switch step.voiceSemanticCode {
-        case 900001: return "請右轉"
-        case 900002: return "請左轉"
-        case 900004: return "請往右前方行駛"
-        case 900006: return "請轉右後方行駛"
-        case 900007: return "請往左前方行駛"
-        case 900009: return "請轉左後方行駛"
-        case 400300: return "請迴轉"
-        case 900050: return "請兩段式左轉"
-        case 200009: return "請進入圓環"
-        case 500504: return "請進入快車道"
-        case 500505: return "請進入慢車道"
-        case 500500: return "請離開高速公路"
-        case 500501: return "請進入高速公路"
-        case 500502: return "請出匝道"
-        case 500503: return "請進入快速道路"
-        case 500511: return "請靠右進匝道"
-        case 500518: return "請靠左離開高速公路"
-        case 500519: return "請靠右離開高速公路"
-        case 500522: return "請靠左進匝道"
-        case 500525: return "請左轉進匝道"
-        case 500526: return "請右轉進匝道"
-        case 500529: return "請靠左進入快速道路"
-        case 500530: return "請靠右進入快速道路"
-        case 500533: return "請靠左進入高速公路"
-        case 500534: return "請靠右進入高速公路"
+        switch step.voiceKey {
+        case "turn_right": return "請右轉"
+        case "turn_left": return "請左轉"
+        case "turn_slight_right": return "請往右前方行駛"
+        case "turn_sharp_right": return "請轉右後方行駛"
+        case "turn_slight_left": return "請往左前方行駛"
+        case "turn_sharp_left": return "請轉左後方行駛"
+        case "turn_u": return "請迴轉"
+        case "turn_two_stage_left": return "請兩段式左轉"
+        case "roundabout_enter": return "請進入圓環"
+        case "enter_fast_lane": return "請進入快車道"
+        case "enter_slow_lane": return "請進入慢車道"
+        case "exit_freeway": return "請離開高速公路"
+        case "enter_freeway": return "請進入高速公路"
+        case "ramp_exit_right": return "請出匝道"
+        case "enter_expressway": return "請進入快速道路"
+        case "ramp_keep_right": return "請靠右進匝道"
+        case "exit_freeway_left": return "請靠左離開高速公路"
+        case "exit_freeway_right": return "請靠右離開高速公路"
+        case "ramp_keep_left": return "請靠左進匝道"
+        case "ramp_turn_left": return "請左轉進匝道"
+        case "ramp_turn_right": return "請右轉進匝道"
+        case "enter_expressway_left": return "請靠左進入快速道路"
+        case "enter_expressway_right": return "請靠右進入快速道路"
+        case "enter_freeway_left": return "請靠左進入高速公路"
+        case "enter_freeway_right": return "請靠右進入高速公路"
         default:
             switch step.maneuver {
             case .turnRight: return "請右轉"
@@ -2295,19 +2294,19 @@ public final class NavSessionController {
         }
     }
 
-    static func speedLimitVoiceSlot(forKmh kmh: Int) -> UInt32? {
+    static func speedLimitVoiceSlot(forKmh kmh: Int) -> String? {
         switch kmh {
-        case 15: return 700010
-        case 20: return 700020
-        case 30: return 700030
-        case 40: return 700040
-        case 50: return 700050
-        case 60: return 700060
-        case 70: return 700070
-        case 80: return 700080
-        case 90: return 700090
-        case 100: return 700100
-        case 110: return 700110
+        case 15: return "limit_15"
+        case 20: return "limit_20"
+        case 30: return "limit_30"
+        case 40: return "limit_40"
+        case 50: return "limit_50"
+        case 60: return "limit_60"
+        case 70: return "limit_70"
+        case 80: return "limit_80"
+        case 90: return "limit_90"
+        case 100: return "limit_100"
+        case 110: return "limit_110"
         default: return nil
         }
     }

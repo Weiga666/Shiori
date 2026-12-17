@@ -211,12 +211,12 @@ bool SqliteSearchEngine::open(const std::filesystem::path& search_sqlite_path) {
         sqlite3_finalize(st);
     }
 
-    if (sqlite3_prepare_v2(search_db_, "SELECT admin_id, parent_id, level, name FROM admin_regions ORDER BY admin_id;", -1, &st, nullptr) == SQLITE_OK) {
+    if (sqlite3_prepare_v2(search_db_, "SELECT region_id, COALESCE(parent_id, 0), level, name FROM admin_regions ORDER BY region_id;", -1, &st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st) == SQLITE_ROW) {
             AdminItem it;
             it.id = static_cast<uint16_t>(sqlite3_column_int(st, 0));
             it.parent_id = static_cast<int16_t>(sqlite3_column_int(st, 1));
-            it.level = static_cast<uint8_t>(sqlite3_column_int(st, 2));
+            it.level = (colText(st, 2) == "county") ? 1u : 2u;
             it.name = colText(st, 3);
             admins_.push_back(std::move(it));
         }
@@ -226,10 +226,10 @@ bool SqliteSearchEngine::open(const std::filesystem::path& search_sqlite_path) {
     // Pre-prepare hot 4Hz statements on dedicated track_db_ handle
     sqlite3_prepare_v2(
         track_db_,
-        "SELECT d.doorplate, ld.dist_along_link_m FROM link_doorplates ld "
-        "JOIN doorplates d ON d.addr_id = ld.addr_id "
-        "WHERE ld.link_id = ? "
-        "ORDER BY ABS(ld.dist_along_link_m - ?) LIMIT 1;",
+        "SELECT d.doorplate, la.offset_m FROM link_addresses la "
+        "JOIN doorplates d ON d.address_id = la.address_id "
+        "WHERE la.link_id = ? "
+        "ORDER BY ABS(la.offset_m - ?) LIMIT 1;",
         -1, &stmt_link_dp_, nullptr);
 
     sqlite3_prepare_v2(
@@ -320,10 +320,10 @@ std::vector<AddressResult> SqliteSearchEngine::searchAddress(std::string_view qu
     }
     for (const auto& ad : admins_) {
         if (ad.level != 2 || ad.name.empty()) continue;
-        if (matched_county_id >= 0 && ad.parent_id != matched_county_id) continue;
+        if (matched_county_id > 0 && ad.parent_id != matched_county_id) continue;
         if (rem.rfind(ad.name, 0) == 0) {
             town_filter = ad.name;
-            if (county_filter.empty() && ad.parent_id >= 0) {
+            if (county_filter.empty() && ad.parent_id > 0) {
                 for (const auto& c : admins_) {
                     if (c.id == ad.parent_id) { county_filter = c.name; break; }
                 }
@@ -466,15 +466,15 @@ std::vector<PoiResult> SqliteSearchEngine::searchPoi(
         // combined with R-Tree bounding filter for blazing speed!
         const bool use_fts = (kw.size() >= 6); // >= 2 CJK chars for trigram/bigram FTS5
         const char* sql_fts =
-            "SELECT p.poi_id, p.name, p.alias, p.full_address, p.phone, p.kind_code, p.lon, p.lat "
+            "SELECT p.poi_id, p.name, p.branch_name, p.full_address, p.phone, 0, p.lon, p.lat "
             "FROM pois_fts f JOIN pois p ON p.poi_id = f.rowid "
             "WHERE pois_fts MATCH ? AND p.lon BETWEEN ? AND ? AND p.lat BETWEEN ? AND ? "
             "LIMIT 500;";
         const char* sql_rtree =
-            "SELECT p.poi_id, p.name, p.alias, p.full_address, p.phone, p.kind_code, p.lon, p.lat "
+            "SELECT p.poi_id, p.name, p.branch_name, p.full_address, p.phone, 0, p.lon, p.lat "
             "FROM poi_rtree r JOIN pois p ON p.poi_id = r.id "
             "WHERE r.min_x >= ? AND r.max_x <= ? AND r.min_y >= ? AND r.max_y <= ? "
-            "AND (p.name_norm LIKE ? OR p.alias LIKE ?) LIMIT 500;";
+            "AND (p.name_norm LIKE ? OR p.branch_name LIKE ?) LIMIT 500;";
 
         if (use_fts && sqlite3_prepare_v2(search_db_, sql_fts, -1, &st, nullptr) == SQLITE_OK) {
             const std::string fts_q = "\"" + kw + "\"";
@@ -494,7 +494,7 @@ std::vector<PoiResult> SqliteSearchEngine::searchPoi(
         }
     } else {
         const char* sql_near =
-            "SELECT p.poi_id, p.name, p.alias, p.full_address, p.phone, p.kind_code, p.lon, p.lat "
+            "SELECT p.poi_id, p.name, p.branch_name, p.full_address, p.phone, 0, p.lon, p.lat "
             "FROM poi_rtree r JOIN pois p ON p.poi_id = r.id "
             "WHERE r.min_x >= ? AND r.max_x <= ? AND r.min_y >= ? AND r.max_y <= ? LIMIT 400;";
         if (sqlite3_prepare_v2(search_db_, sql_near, -1, &st, nullptr) == SQLITE_OK) {

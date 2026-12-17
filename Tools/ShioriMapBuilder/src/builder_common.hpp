@@ -3,6 +3,8 @@
 #include "ShioriMapCore/SnetFormat.hpp"
 #include <sqlite3.h>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -121,6 +123,99 @@ inline bool decodeGpkgPolygons(const uint8_t* blob, size_t len,
         return !out.empty();
     }
     return false;
+}
+
+// ============================================================================
+// ShioriMaster.gpkg (schema v2) readable vocabulary -> compact SNET values
+// ============================================================================
+inline uint8_t roadClassFromText(const std::string& s) noexcept {
+    static const std::pair<const char*, uint8_t> kMap[] = {
+        {"freeway", 0}, {"expressway", 1}, {"highway", 2}, {"arterial", 3}, {"major_road", 4}, {"minor_road", 5},
+        {"collector", 6}, {"local", 7}, {"alley", 8}, {"lane", 9}, {"track", 10},
+    };
+    for (const auto& [k, v] : kMap) if (s == k) return v;
+    return 7;
+}
+
+inline uint8_t roadFormFromText(const std::string& s) noexcept {
+    using F = shiori::SnetRoadForm;
+    static const std::pair<const char*, F> kMap[] = {
+        {"normal", F::Normal}, {"roundabout", F::Roundabout}, {"junction_connector", F::JunctionConnector},
+        {"fast_lane", F::FastLane}, {"slow_lane", F::SlowLane}, {"lane_connector", F::LaneConnector},
+        {"frontage_road", F::FrontageRoad}, {"turn_bay", F::TurnBay}, {"divided_road", F::DividedRoad},
+        {"under_viaduct", F::UnderViaduct}, {"arterial_viaduct", F::ArterialViaduct}, {"freeway_viaduct", F::FreewayViaduct},
+        {"expressway_viaduct", F::ExpresswayViaduct}, {"overpass", F::Overpass}, {"bridge", F::Bridge},
+        {"small_bridge", F::SmallBridge}, {"tunnel", F::Tunnel}, {"underpass", F::Underpass},
+        {"underpass_surface", F::UnderpassSurface}, {"freeway_ramp", F::FreewayRamp},
+        {"system_interchange_ramp", F::SystemInterchangeRamp}, {"interchange_ramp", F::InterchangeRamp},
+        {"service_area", F::ServiceArea}, {"mountain_road", F::MountainRoad}, {"rural_track", F::RuralTrack},
+        {"restricted_lane", F::RestrictedLane}, {"mixed_road", F::MixedRoad}, {"port_industrial_road", F::PortIndustrialRoad},
+    };
+    for (const auto& [k, v] : kMap) if (s == k) return static_cast<uint8_t>(v);
+    return static_cast<uint8_t>(F::Normal);
+}
+
+// "+12,-34" -> states ((id << 1) | (backward ? 1 : 0)); unsigned entries are treated as forward
+inline std::vector<uint32_t> parseLinkPath(const std::string& s) {
+    std::vector<uint32_t> out;
+    size_t pos = 0;
+    while (pos < s.size()) {
+        size_t end = s.find(',', pos);
+        if (end == std::string::npos) end = s.size();
+        std::string tok = s.substr(pos, end - pos);
+        bool backward = false;
+        if (!tok.empty() && (tok[0] == '+' || tok[0] == '-')) {
+            backward = (tok[0] == '-');
+            tok.erase(0, 1);
+        }
+        if (!tok.empty()) {
+            const uint32_t id = static_cast<uint32_t>(std::strtoul(tok.c_str(), nullptr, 10));
+            out.push_back((id << 1) | (backward ? 1u : 0u));
+        }
+        pos = end + 1;
+    }
+    return out;
+}
+
+// "all" | "sun,mon,..." -> bit0=Sun..bit6=Sat
+inline uint8_t daysMaskFromText(const std::string& s) noexcept {
+    if (s.empty() || s == "all") return 0x7Fu;
+    static const char* kDays[7] = {"sun", "mon", "tue", "wed", "thu", "fri", "sat"};
+    uint8_t m = 0;
+    for (int i = 0; i < 7; ++i) {
+        if (s.find(kDays[i]) != std::string::npos) m |= static_cast<uint8_t>(1u << i);
+    }
+    return m ? m : 0x7Fu;
+}
+
+// "MM-DD" -> MMDD, "HH:MM" -> HHMM
+inline uint16_t mmddFromText(const std::string& s) noexcept {
+    unsigned a = 0, b = 0;
+    if (std::sscanf(s.c_str(), "%u-%u", &a, &b) == 2) return static_cast<uint16_t>(a * 100u + b);
+    return 101u;
+}
+inline uint16_t hhmmFromText(const std::string& s) noexcept {
+    unsigned a = 0, b = 0;
+    if (std::sscanf(s.c_str(), "%u:%u", &a, &b) == 2) return static_cast<uint16_t>(a * 100u + b);
+    return 0u;
+}
+
+// "L|SR|S" -> per-lane kLaneArrow* bits
+inline std::vector<uint8_t> laneArrowsFromText(const std::string& s) {
+    std::vector<uint8_t> out;
+    uint8_t cur = 0;
+    for (char ch : s) {
+        switch (ch) {
+            case 'L': cur |= shiori::kLaneArrowLeft; break;
+            case 'S': cur |= shiori::kLaneArrowStraight; break;
+            case 'R': cur |= shiori::kLaneArrowRight; break;
+            case 'U': cur |= shiori::kLaneArrowUTurn; break;
+            case '|': out.push_back(cur); cur = 0; break;
+            default: break;
+        }
+    }
+    if (!s.empty()) out.push_back(cur);
+    return out;
 }
 
 bool buildRoutingSnet(sqlite3* master_db, const std::filesystem::path& out_snet, BuildStats& stats);

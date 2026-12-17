@@ -60,10 +60,16 @@ def merge_cameras_csv(gpkg_path: Path, csv_path: Path, dedup_radius_m: float = 3
     cur = con.cursor()
 
     existing = []
-    for row in cur.execute("SELECT cam_id, lon, lat, speed_limit, direction_deg FROM enforcement_cameras"):
-        existing.append(row)
+    # Camera positions are read from the GeoPackage point blob (header 8 bytes + WKB point).
+    for cid, limit, heading, geom in cur.execute(
+        "SELECT camera_id, speed_limit_kmh, heading_deg, geom FROM enforcement_cameras"
+    ):
+        if not geom or len(geom) < 29:
+            continue
+        lon, lat = struct.unpack_from("<dd", geom, 8 + 5)
+        existing.append((cid, lon, lat, limit, heading))
 
-    next_id = (cur.execute("SELECT COALESCE(MAX(cam_id), 0) FROM enforcement_cameras").fetchone()[0]) + 1
+    next_id = (cur.execute("SELECT COALESCE(MAX(camera_id), 0) FROM enforcement_cameras").fetchone()[0]) + 1
     now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     inserted = 0
@@ -89,7 +95,6 @@ def merge_cameras_csv(gpkg_path: Path, csv_path: Path, dedup_radius_m: float = 3
             address = (row.get("Address") or row.get("設置地點") or row.get("location") or "").strip()
             dir_text = (row.get("direct") or row.get("拍攝方向") or row.get("direction") or "").strip()
             heading = parse_heading(dir_text)
-            bidir = 1 if ("雙向" in dir_text or dir_text == "") else 0
 
             matched_id = None
             for cid, elon, elat, _elim, _edeg in existing:
@@ -100,7 +105,7 @@ def merge_cameras_csv(gpkg_path: Path, csv_path: Path, dedup_radius_m: float = 3
 
             if matched_id is not None:
                 cur.execute(
-                    "UPDATE enforcement_cameras SET speed_limit = ?, updated_at = ? WHERE cam_id = ? AND source != 'manual'",
+                    "UPDATE enforcement_cameras SET speed_limit_kmh = ?, updated_at = ? WHERE camera_id = ? AND source != 'manual'",
                     (speed_limit, now_iso, matched_id),
                 )
                 updated += 1
@@ -108,12 +113,13 @@ def merge_cameras_csv(gpkg_path: Path, csv_path: Path, dedup_radius_m: float = 3
                 cur.execute(
                     """
                     INSERT INTO enforcement_cameras (
-                        cam_id, category, speed_limit, direction_deg, bidirectional,
-                        enforcement_text, address, lon, lat, source, updated_at, geom
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        camera_id, camera_type, link_id, direction, offset_m, speed_limit_kmh,
+                        section_length_m, paired_camera_id, heading_deg, road_name,
+                        enforcement_tags, enforcement_label, source, updated_at, geom
+                    ) VALUES (?, 'fixed_speed', 0, 'forward', 0, ?, 0, 0, ?, ?, '', '', 'opendata', ?, ?)
                     """,
-                    (next_id, 1, speed_limit, heading, bidir, "", address, lon, lat, "opendata", now_iso,
-                     make_gpkg_point(lon, lat)),
+                    # link_id = 0: the app engine snaps the camera onto the road graph when it loads alerts.sqlite.
+                    (next_id, speed_limit, heading, address, now_iso, make_gpkg_point(lon, lat)),
                 )
                 existing.append((next_id, lon, lat, speed_limit, heading))
                 next_id += 1

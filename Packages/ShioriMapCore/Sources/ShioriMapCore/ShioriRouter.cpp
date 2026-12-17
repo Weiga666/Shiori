@@ -1,4 +1,5 @@
 #include "ShioriMapCore/ShioriRouter.hpp"
+#include "ShioriMapCore/VoiceKeys.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -223,7 +224,7 @@ int detectDivergingForkSide(const SnetRoadGraph& net, uint32_t node_id,
         if (alt.isRoundabout()) continue;
         // On surface corridors, ignore internal intersection box stubs (fac==11); when entering a ramp,
         // keep fac==11 if it is the competing surface road (e.g. 敦化南路快車道 -> 敦化南路入口匝道 vs 基隆路三段)!
-        if (alt.rawFacilityCode() == 11u && !cur_cl.isRamp()) continue;
+        if (alt.isJunctionConnector() && !cur_cl.isRamp()) continue;
 
         // Ignore minor side streets / alleys branching off a major road
         if (!on_elevated_or_highway && !alt.isRamp() && !alt.isElevated() && cur_cl.frc > 3) {
@@ -513,14 +514,14 @@ inline StepLaneGuidance computeStepLaneGuidance(
     bool is_hook,
     bool has_fork,
     bool has_junction_img,
-    uint32_t vcode,
+    std::string_view vcode,
     VehicleType vt,
     bool allow_straight_trap = false) {
     if (step_idx == 0 || step_idx >= state_seq.size()) return {};
     if (mtype == ManeuverType::Depart || mtype == ManeuverType::Arrive) return {};
     // Suppress on generic straight continuation unless there is a multi-branch fork, junction diagram,
     // or explicit straight-road turn-only trap-lane evaluation (Bug #94, v1.0.30).
-    if (mtype == ManeuverType::Continue && !has_fork && !has_junction_img && !allow_straight_trap && vcode == 900003u) {
+    if (mtype == ManeuverType::Continue && !has_fork && !has_junction_img && !allow_straight_trap && vcode == voice::kGoStraight) {
         return {};
     }
 
@@ -537,7 +538,7 @@ inline StepLaneGuidance computeStepLaneGuidance(
 
     // If prev_cl is a short intersection box without its own LaneCon entry, walk back one link to the real approach
     if (lg.lane_count < 2u && step_idx >= 2u &&
-        (prev_cl.length_m <= 28u || prev_cl.rawFacilityCode() == 11u)) {
+        (prev_cl.length_m <= 28u || prev_cl.isJunctionConnector())) {
         uint32_t prev_next[6]{};
         size_t pcnt = 0;
         for (size_t k = step_idx - 1; k < state_seq.size() && pcnt < 6u; ++k) {
@@ -669,8 +670,8 @@ double ShioriRouter::edgeCostSeconds(uint32_t global_link_id, const SnetLink& cl
         }
     }
 
-    // Penalize dead-end/narrow alley facility code (27)
-    if (cl.rawFacilityCode() == 27) {
+    // Penalize restricted / narrow lanes
+    if (cl.isRestrictedLane()) {
         cost *= 1.6;
     }
     if (opts.avoid_tolls && cl.frc == 0) {
@@ -782,7 +783,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             dep_st.duration_sec = res.total_duration_sec;
             dep_st.location = res.geometry.front();
             dep_st.polyline_vertex_index = 0u;
-            dep_st.voice_semantic_code = 900003u;
+            dep_st.voice_key = voice::kGoStraight;
             dep_st.is_elevated = s_link.isElevated();
             dep_st.is_tunnel = s_link.isTunnel();
             res.steps.push_back(std::move(dep_st));
@@ -792,7 +793,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             arr_st.road_name = rname;
             arr_st.location = res.geometry.back();
             arr_st.polyline_vertex_index = static_cast<uint32_t>(res.geometry.size() - 1);
-            arr_st.voice_semantic_code = 900016u;
+            arr_st.voice_key = voice::kArrived;
             res.steps.push_back(std::move(arr_st));
             res.success = true;
             const auto t1 = std::chrono::steady_clock::now();
@@ -1511,7 +1512,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             // across a real `> 20m` road link (e.g. 安興路 41m unnamed connector) or an orthogonal turn (swallowing right/left turns)!
             size_t forward_limit = link_end_vtx[i];
             const double cl_own_brg = polylineChordBearing(poly, true, 22.0);
-            const bool cl_is_box = (cl.rawFacilityCode() == 11u && cl.length_m <= 55u);
+            const bool cl_is_box = (cl.isJunctionConnector() && cl.length_m <= 55u);
             const bool cl_is_tiny_stub = (cl.length_m <= 20u &&
                                           (rname.empty() ||
                                            normalizeRoadBaseName(rname) == normalizeRoadBaseName(cur_rname) ||
@@ -1526,14 +1527,14 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                     lookthrough_end_idx = i + 1;
                     forward_limit = link_end_vtx[i + 1];
                     const std::string next_rname = net_.roadName(next_cl.name_str_off);
-                    const bool next_is_box = (next_cl.rawFacilityCode() == 11u);
+                    const bool next_is_box = (next_cl.isJunctionConnector());
                     const bool next_is_tiny = (next_cl.length_m <= 18u && next_rname.empty());
                     if (cl.length_m + next_cl.length_m <= 55u && !next_cl.isRamp() && !next_cl.isRoundabout() &&
                         i + 2 < n_links && (next_is_box || next_is_tiny)) {
                         const auto& next2_cl = net_.link(state_seq[i + 2] >> 1);
                         const double next2_brg = polylineChordBearing(link_polys[i + 2], true, 22.0);
                         const double max_peek_bend2 = next_is_box ? 55.0 : 42.0;
-                        const bool next2_is_tiny_box = (next2_cl.rawFacilityCode() == 11u && next2_cl.length_m <= 15u);
+                        const bool next2_is_tiny_box = (next2_cl.isJunctionConnector() && next2_cl.length_m <= 15u);
                         if (next2_is_tiny_box || next_brg < 0.0 || next2_brg < 0.0 || angleDiffDeg(next_brg, next2_brg) < max_peek_bend2) {
                             lookthrough_end_idx = i + 2;
                             forward_limit = link_end_vtx[i + 2];
@@ -1632,7 +1633,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
 
         // Bug #46 Fix: Also detect shallow-fork channelized right-turn lanes (`>= 20 deg` with fork onto a different road)
         const bool is_channelized_turn_lane = (std::abs(delta) >= 20.0 && has_fork && base_name_changed &&
-                                               (cl.rawFacilityCode() == 11u || cl.length_m <= 85u));
+                                               (cl.isJunctionConnector() || cl.length_m <= 85u));
         const bool significant_turn = !skip_dup_turn &&
             (is_divided_uturn || parallel_lane_switch_dir != 0 || std::abs(delta) >= 45.0 ||
              (std::abs(delta) > 30.0 && (has_fork || base_name_changed)) ||
@@ -1715,7 +1716,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                     const auto& lcl = net_.link(lst >> 1);
                     // Bug #132 (v1.0.60): Only inherit TL from genuine intersection-box or tiny <=20m stubs,
                     // never stealing a traffic light 40m down an outgoing road link!
-                    if (lcl.rawFacilityCode() == 11u || lcl.length_m <= 20u) {
+                    if (lcl.isJunctionConnector() || lcl.length_m <= 20u) {
                         if (((lst & 1u) == 0) ? lcl.hasTrafficLightSE() : lcl.hasTrafficLightES()) {
                             approach_has_tl = true;
                             break;
@@ -1824,7 +1825,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             prev_cl.frc >= 1u && prev_cl.frc <= 6u && !prev_cl.isRamp() && !cl.isRamp() &&
             std::abs(delta) < 30.0) {
             auto cand_lg = computeStepLaneGuidance(
-                net_, state_seq, i, ManeuverType::Continue, false, false, false, 900003u, opts.vehicle, true);
+                net_, state_seq, i, ManeuverType::Continue, false, false, false, voice::kGoStraight, opts.vehicle, true);
             if (isGenuineStraightLaneTrap(cand_lg, prev_cl, opts.vehicle)) {
                 const uint16_t sig = static_cast<uint16_t>(
                     (static_cast<uint16_t>(cand_lg.lane_count) << 8) | cand_lg.recommended_mask);
@@ -1846,7 +1847,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             dep_step.duration_sec = seg_dur;
             dep_step.location = GeoProjection::twd97ToWgs84(poly.front().x, poly.front().y);
             dep_step.polyline_vertex_index = step_vtx_idx;
-            dep_step.voice_semantic_code = 900003u;
+            dep_step.voice_key = voice::kGoStraight;
             dep_step.is_elevated = cl.isElevated();
             dep_step.is_tunnel = cl.isTunnel();
             dep_step.junction_end_vertex_index = step_vtx_idx;
@@ -1859,7 +1860,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                     entered_expressway || exited_expressway || switched_fast_slow ||
                     fork_side != 0 || !junc_img.empty() || name_changed || straight_lane_trap)) {
             ManeuverType mtype = ManeuverType::Continue;
-            uint32_t vcode = 900003u; // 請直行 (silent continuation)
+            std::string_view vcode = voice::kGoStraight; // 請直行 (silent continuation)
             uint8_t rb_exit_num = 0;
             bool is_rb_exit = false;
             bool rb_exit_enters_fast = false;
@@ -1887,10 +1888,10 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
 
             if (is_hook) {
                 mtype = ManeuverType::TwoStageLeftTurn;
-                vcode = 900050u; // 請兩段式左轉
+                vcode = voice::kTurnTwoStageLeft; // 請兩段式左轉
             } else if (is_divided_uturn) {
                 mtype = ManeuverType::UTurn;
-                vcode = 400300u; // 請迴轉
+                vcode = voice::kTurnU; // 請迴轉
                 // Bug #66 Fix: Consume all intermediate cutout links AND any immediate <=35m merge link
                 // so a divided-median U-turn NEVER emits a spurious follow-up "然後向左轉"!
                 consumed_until_idx = std::max(consumed_until_idx, lookthrough_end_idx);
@@ -1899,13 +1900,13 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                 }
             } else if (entered_tunnel) {
                 mtype = ManeuverType::EnterTunnel;
-                vcode = cl.isUnderpass() ? 500201u : 500300u; // 請進入地下道 / 請進入隧道
+                vcode = cl.isUnderpass() ? voice::kEnterUnderpass : voice::kEnterTunnel; // 請進入地下道 / 請進入隧道
             } else if (entered_roundabout) {
                 // Bug #69 + Item #4 (v1.0.20) Fix: Count ONLY drivable outgoing exit spokes in travel order around the circle,
                 // merging ONLY adjacent parallel lanes of the SAME exit spoke (arc <= 45m & bearing diff <= 42 deg),
                 // NEVER collapsing opposite-direction spokes of the same road (e.g. Renai Circle: Dunhua N = #1, Renai W = #2, Dunhua S = #3)!
                 mtype = ManeuverType::EnterRoundabout;
-                vcode = 200009u; // 請進入圓環
+                vcode = voice::kRoundaboutEnter; // 請進入圓環
                 struct SeenExitSpoke {
                     std::string base_name;
                     double bearing_deg = -1.0;
@@ -1975,18 +1976,18 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             } else if (exited_roundabout) {
                 // Bug #69 Fix: Explicit roundabout exit prompt ("請離開圓環，進入快/慢車道")
                 mtype = ManeuverType::SlightRight;
-                vcode = 200010u; // 離開圓環
+                vcode = voice::kRoundaboutExit; // 離開圓環
                 is_rb_exit = true;
             } else if (exited_freeway) {
                 const double ramp_net_delta = measureRampCurvature(140.0);
                 if (delta < -8.0 || ramp_net_delta < -16.0 || fork_side < 0) {
-                    vcode = 500518u; // 靠左離開高速公路
+                    vcode = voice::kExitFreewayLeft; // 靠左離開高速公路
                     mtype = ManeuverType::EnterRampLeft;
                 } else if (delta > 8.0 || ramp_net_delta > 16.0 || cl.isRamp() || has_fork || fork_side > 0) {
-                    vcode = 500519u; // 靠右離開高速公路
+                    vcode = voice::kExitFreewayRight; // 靠右離開高速公路
                     mtype = ManeuverType::EnterRamp;
                 } else {
-                    vcode = 500500u; // 離開高速公路
+                    vcode = voice::kExitFreeway; // 離開高速公路
                     mtype = ManeuverType::EnterRamp;
                 }
                 // Item #3 Fix: Absorb immediate short ramp-connector link (<= 45m) so highway exit is ONE single maneuver!
@@ -2002,27 +2003,27 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                 if (!cl.isRamp() && cl.isElevated() && !has_fork && fork_side == 0 &&
                     std::abs(delta) < 15.0 && std::abs(ramp_net_delta) < 18.0) {
                     mtype = ManeuverType::Continue;
-                    vcode = 900003u;
+                    vcode = voice::kGoStraight;
                 } else if (delta < -8.0 || ramp_net_delta < -16.0 || fork_side < 0) {
-                    vcode = 500541u; // 靠左離開快速道路
+                    vcode = voice::kExitExpresswayLeft; // 靠左離開快速道路
                     mtype = ManeuverType::EnterRampLeft;
                 } else if (delta > 8.0 || ramp_net_delta > 16.0 || cl.isRamp() || has_fork || fork_side > 0) {
-                    vcode = 500542u; // 靠右離開快速道路
+                    vcode = voice::kExitExpresswayRight; // 靠右離開快速道路
                     mtype = ManeuverType::EnterRamp;
                 } else {
-                    vcode = 500540u; // 離開快速道路
+                    vcode = voice::kExitExpressway; // 離開快速道路
                     mtype = ManeuverType::EnterRamp;
                 }
-                if (vcode != 900003u && i + 1 < n_links && link_seg_dist[i + 1] <= 45.0 &&
+                if (vcode != voice::kGoStraight && i + 1 < n_links && link_seg_dist[i + 1] <= 45.0 &&
                     net_.link(state_seq[i + 1] >> 1).isRamp() && !cl.isRamp()) {
                     consumed_until_idx = std::max(consumed_until_idx, i + 1);
                 }
             } else if (entered_ramp) {
                 // Bug #51 + Item #1 (v1.0.20) Fix: Consult lane connectivity approach lane side FIRST!
                 // On inner/fast-lane viaduct up-ramps (e.g. 建國高架 / 信義路入口匝道 where LaneCon recommends leftmost lane bit 0),
-                // ALWAYS classify as 靠左上匝道 (500522) even if the ramp curves slightly right as it climbs onto the viaduct!
+                // ALWAYS classify as 靠左上匝道 (ramp_keep_left) even if the ramp curves slightly right as it climbs onto the viaduct!
                 const auto r_lg = computeStepLaneGuidance(
-                    net_, state_seq, i, ManeuverType::EnterRamp, false, has_fork, !junc_img.empty(), 500511u, opts.vehicle);
+                    net_, state_seq, i, ManeuverType::EnterRamp, false, has_fork, !junc_img.empty(), voice::kRampKeepRight, opts.vehicle);
                 const uint8_t r_lanes = r_lg.lane_count;
                 const uint8_t r_mask = r_lg.recommended_mask;
                 const bool ramp_lane_left_only = (r_lanes >= 2u && r_mask != 0u &&
@@ -2035,42 +2036,42 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                 if (ramp_lane_left_only) {
                     if (delta < -52.0) {
                         mtype = ManeuverType::TurnLeft;
-                        vcode = 500525u; // 左轉上匝道
+                        vcode = voice::kRampTurnLeft; // 左轉上匝道
                     } else {
                         mtype = ManeuverType::EnterRampLeft;
-                        vcode = 500522u; // 靠左上匝道
+                        vcode = voice::kRampKeepLeft; // 靠左上匝道
                     }
                 } else if (delta > 52.0 && (!fork_side || fork_side > 0 || ramp_lane_right_only)) {
                     mtype = ManeuverType::TurnRight;
-                    vcode = 500526u; // 右轉上匝道
+                    vcode = voice::kRampTurnRight; // 右轉上匝道
                 } else if (delta < -52.0) {
                     mtype = ManeuverType::TurnLeft;
-                    vcode = 500525u; // 左轉上匝道
+                    vcode = voice::kRampTurnLeft; // 左轉上匝道
                 } else if (!ramp_lane_right_only &&
                            (delta < -8.0 || ramp_net_delta < -16.0 || fork_side < 0 || (has_fork && delta < -2.5))) {
                     mtype = ManeuverType::EnterRampLeft;
-                    vcode = 500522u; // 靠左上匝道
+                    vcode = voice::kRampKeepLeft; // 靠左上匝道
                 } else {
                     mtype = ManeuverType::EnterRamp;
-                    vcode = 500511u; // 靠右上匝道
+                    vcode = voice::kRampKeepRight; // 靠右上匝道
                 }
             } else if (entered_freeway) {
                 // Item #3 Fix: If merging naturally from an on-ramp (prev_cl.isRamp()) with no fork or turn,
                 // do NOT emit a duplicate "進入高速公路" announcement right after "靠右上匝道"!
                 if (prev_cl.isRamp() && !has_fork && fork_side == 0 && !significant_turn) {
                     mtype = ManeuverType::Continue;
-                    vcode = 900003u;
+                    vcode = voice::kGoStraight;
                 } else {
-                    vcode = (delta < -35.0) ? 500533u : ((delta > 35.0) ? 500534u : 500501u); // 請進入高速公路
+                    vcode = (delta < -35.0) ? voice::kEnterFreewayLeft : ((delta > 35.0) ? voice::kEnterFreewayRight : voice::kEnterFreeway); // 請進入高速公路
                     mtype = (delta < -15.0) ? ManeuverType::EnterRampLeft : ManeuverType::EnterRamp;
                 }
             } else if (entered_expressway) {
                 // Item #3 Fix: Suppress redundant "進入快速道路" right after on-ramp merge when there is no fork!
                 if (prev_cl.isRamp() && !has_fork && fork_side == 0 && !significant_turn) {
                     mtype = ManeuverType::Continue;
-                    vcode = 900003u;
+                    vcode = voice::kGoStraight;
                 } else {
-                    vcode = (delta < -35.0) ? 500529u : ((delta > 35.0) ? 500530u : 500503u); // 請進入快速道路
+                    vcode = (delta < -35.0) ? voice::kEnterExpresswayLeft : ((delta > 35.0) ? voice::kEnterExpresswayRight : voice::kEnterExpressway); // 請進入快速道路
                     mtype = (delta < -15.0) ? ManeuverType::EnterRampLeft : ManeuverType::EnterRamp;
                 }
             } else if (switched_fast_slow) {
@@ -2078,10 +2079,10 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                 // and consume the cutout connector links so it NEVER speaks "左轉再右轉" or "右轉再左轉"!
                 if (parallel_lane_switch_dir < 0 || (parallel_lane_switch_dir == 0 && cl.isFastLane())) {
                     mtype = ManeuverType::SlightLeft;
-                    vcode = 500504u; // 靠左進入快車道
+                    vcode = voice::kEnterFastLane; // 靠左進入快車道
                 } else {
                     mtype = ManeuverType::SlightRight;
-                    vcode = 500505u; // 靠右進入慢車道
+                    vcode = voice::kEnterSlowLane; // 靠右進入慢車道
                 }
                 if (parallel_lane_switch_dir != 0) {
                     lookthrough_end_idx = std::max(lookthrough_end_idx, lane_switch_end_idx);
@@ -2098,36 +2099,36 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                 // Bug #32 + #67 Fix: U-turns in Taiwan right-hand traffic are leftward (<= -140 deg) or return to the
                 // exact same base road name; a sharp right (> +120 deg) onto a DIFFERENT road is SharpRight (轉右後方行駛)!
                 mtype = ManeuverType::UTurn;
-                vcode = 400300u; // 請迴轉
+                vcode = voice::kTurnU; // 請迴轉
             } else if (!skip_dup_turn && delta > 120.0) {
                 mtype = ManeuverType::SharpRight;
-                vcode = 900006u; // 請轉右後方行駛
+                vcode = voice::kTurnSharpRight; // 請轉右後方行駛
             } else if (!skip_dup_turn && (delta > 52.0 || (delta > 40.0 && base_name_changed && !cl.isRamp()))) {
                 mtype = ManeuverType::TurnRight;
-                vcode = 900001u; // 請右轉
+                vcode = voice::kTurnRight; // 請右轉
             } else if (!skip_dup_turn && delta > 30.0 && (has_fork || base_name_changed)) {
                 mtype = ManeuverType::SlightRight;
-                vcode = 900004u; // 請往右前方行駛
+                vcode = voice::kTurnSlightRight; // 請往右前方行駛
             } else if (!skip_dup_turn && delta >= 20.0 && is_channelized_turn_lane) {
                 mtype = ManeuverType::SlightRight;
-                vcode = 900004u; // 右轉專用道／靠右分流
+                vcode = voice::kTurnSlightRight; // 右轉專用道／靠右分流
             } else if (!skip_dup_turn && delta < -120.0) {
                 mtype = ManeuverType::SharpLeft;
-                vcode = 900009u; // 請轉左後方行駛
+                vcode = voice::kTurnSharpLeft; // 請轉左後方行駛
             } else if (!skip_dup_turn && (delta < -52.0 || (delta < -40.0 && base_name_changed && !cl.isRamp()))) {
                 mtype = ManeuverType::TurnLeft;
-                vcode = 900002u; // 請左轉
+                vcode = voice::kTurnLeft; // 請左轉
             } else if (!skip_dup_turn && delta < -30.0 && (has_fork || base_name_changed)) {
                 mtype = ManeuverType::SlightLeft;
-                vcode = 900007u; // 請往左前方行駛
+                vcode = voice::kTurnSlightLeft; // 請往左前方行駛
             } else if (!skip_dup_turn && fork_side != 0) {
                 // Bug #72 Fix: Shallow diverging Y-fork (e.g. ZhongAn Bridge) announces Keep Left / Keep Right!
                 if (fork_side < 0) {
                     mtype = ManeuverType::SlightLeft;
-                    vcode = 400201u; // 靠左行駛
+                    vcode = voice::kKeepLeft; // 靠左行駛
                 } else {
                     mtype = ManeuverType::SlightRight;
-                    vcode = 400101u; // 靠右行駛
+                    vcode = voice::kKeepRight; // 靠右行駛
                 }
             }
 
@@ -2169,7 +2170,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             // name of lookthrough_end_idx and suppress duplicate turn creation for intermediate connector links!
             std::string display_rname = rname;
             uint8_t display_frc = cl.frc;
-            if (lookthrough_end_idx > i && vcode != 900003u && lookthrough_end_idx < n_links) {
+            if (lookthrough_end_idx > i && vcode != voice::kGoStraight && lookthrough_end_idx < n_links) {
                 const auto& next_cl = net_.link(state_seq[lookthrough_end_idx] >> 1);
                 const std::string next_rname = net_.roadName(next_cl.name_str_off);
                 if (!next_rname.empty()) display_rname = next_rname;
@@ -2177,15 +2178,15 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                 consumed_until_idx = lookthrough_end_idx;
             }
 
-            // Req #17: Detect turning/merging onto a boulevard fast lane (facil_type==12) or slow lane (facil_type==13)
+            // Req #17: Detect turning/merging onto a boulevard fast lane (fast_lane) or slow lane (slow_lane)
             const auto& dest_cl = (lookthrough_end_idx > i && lookthrough_end_idx < n_links)
                                       ? net_.link(state_seq[lookthrough_end_idx] >> 1)
                                       : cl;
-            const bool is_real_turn_for_lane = (vcode != 900003u && vcode != 500504u && vcode != 500505u && !entered_tunnel);
+            const bool is_real_turn_for_lane = (vcode != voice::kGoStraight && vcode != voice::kEnterFastLane && vcode != voice::kEnterSlowLane && !entered_tunnel);
             const bool enters_fast = rb_exit_enters_fast || (is_real_turn_for_lane && dest_cl.frc > 1 && dest_cl.isFastLane() && !prev_cl.isFastLane());
             const bool enters_slow = rb_exit_enters_slow || (is_real_turn_for_lane && dest_cl.frc > 1 && dest_cl.isSlowLane() && !prev_cl.isSlowLane());
 
-            if (vcode != 900003u) {
+            if (vcode != voice::kGoStraight) {
                 // Bug #86 Fix: When a multi-link U-turn / cutout consumed intermediate links up to `consumed_until_idx`,
                 // advance `last_turn_vtx_idx` to the start of `consumed_until_idx` so the link right after it NEVER
                 // walks backward across the perpendicular cutout (e.g. 萬板路) and invents a phantom follow-up TurnLeft!
@@ -2198,10 +2199,10 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             }
             if (!display_rname.empty()) cur_rname = display_rname;
             StepLaneGuidance step_lg{};
-            if (straight_lane_trap && mtype == ManeuverType::Continue && vcode == 900003u) {
+            if (straight_lane_trap && mtype == ManeuverType::Continue && vcode == voice::kGoStraight) {
                 step_lg = std::move(precomputed_trap_lg);
             } else {
-                const bool check_name_change_trap = (mtype == ManeuverType::Continue && vcode == 900003u &&
+                const bool check_name_change_trap = (mtype == ManeuverType::Continue && vcode == voice::kGoStraight &&
                                                      !has_fork && junc_img.empty() &&
                                                      cur_link_start_dist >= 35.0 &&
                                                      prev_cl.frc >= 1u && prev_cl.frc <= 6u &&
@@ -2223,7 +2224,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                     }
                 }
             }
-            if (mtype == ManeuverType::Continue && vcode == 900003u &&
+            if (mtype == ManeuverType::Continue && vcode == voice::kGoStraight &&
                 junc_img.empty() && !has_fork &&
                 step_lg.lane_count >= 2u && step_lg.recommended_mask != 0u) {
                 last_straight_trap_dist = cur_link_start_dist;
@@ -2232,14 +2233,14 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             }
             const uint8_t step_lanes = step_lg.lane_count;
             const uint8_t step_lane_mask = step_lg.recommended_mask;
-            // Bug #88 (v1.0.24) + Bug #90 (v1.0.26) Fix: Promote silent `Continue (900003)` at official junction view table
+            // Bug #88 (v1.0.24) + Bug #90 (v1.0.26) Fix: Promote silent `Continue (go_straight)` at official junction view table
             // junction splits (`!junc_img.empty()`) with one-sided lane connectivity lane restriction (`left_only` / `right_only`)
-            // to Keep Left (400201) / Keep Right (400101) when:
+            // to Keep Left (keep_left) / Keep Right (keep_right) when:
             //   (a) on elevated/expressway/freeway decks (e.g. 基隆路高架往南 -> 水源快 / 福和橋, ~1.7 deg gore), OR
             //   (b) on surface arterial splits that genuinely bend or fork in the recommended direction (|delta| >= 12 deg
             //       or has_fork, e.g. 中正路 under 中和交流道 -> left 2 lanes -28 deg toward 秀朗橋 雙和醫院)!
             // Flat straight underpass portals (|delta| < 12 deg, !has_fork, surface) stay silent (0 bogus turns on Zhongxiao E Rd).
-            if (vcode == 900003u && !junc_img.empty() && step_lanes >= 2u && step_lane_mask != 0u) {
+            if (vcode == voice::kGoStraight && !junc_img.empty() && step_lanes >= 2u && step_lane_mask != 0u) {
                 const bool is_elevated_or_hwy = (cl.frc <= 1 || prev_cl.frc <= 1 || cl.isElevated() || prev_cl.isElevated());
                 const uint8_t left_bit = 0x01u;
                 const uint8_t right_bit = static_cast<uint8_t>(1u << (step_lanes - 1u));
@@ -2247,11 +2248,11 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                 const bool right_only = (step_lane_mask & right_bit) != 0u && (step_lane_mask & left_bit) == 0u;
                 if (left_only && (is_elevated_or_hwy || delta <= -15.0)) {
                     mtype = ManeuverType::SlightLeft;
-                    vcode = 400201u; // 靠左行駛
+                    vcode = voice::kKeepLeft; // 靠左行駛
                     last_turn_vtx_idx = step_vtx_idx;
                 } else if (right_only && (is_elevated_or_hwy || delta >= 15.0)) {
                     mtype = ManeuverType::SlightRight;
-                    vcode = 400101u; // 靠右行駛
+                    vcode = voice::kKeepRight; // 靠右行駛
                     last_turn_vtx_idx = step_vtx_idx;
                 }
             }
@@ -2273,7 +2274,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                                    : net_.resolveLaneArrowMasks(step_lanes, step_lane_mask, static_cast<uint8_t>(mtype));
             res.steps.push_back({mtype, display_rname.empty() ? cur_rname : display_rname, junc_img, seg_dist, seg_dur,
                                  GeoProjection::twd97ToWgs84(poly.front().x, poly.front().y),
-                                 step_vtx_idx, vcode, cl.isElevated(), cl.isTunnel(),
+                                 step_vtx_idx, std::string(vcode), cl.isElevated(), cl.isTunnel(),
                                  junc_end_vtx, approach_has_tl, display_frc,
                                  step_lanes, step_lane_mask, enters_fast, enters_slow,
                                  step_is_first_after_signal, rb_exit_num, is_rb_exit,
@@ -2295,7 +2296,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         while (k < res.steps.size()) {
             const auto& s = res.steps[k];
             const bool is_straight_trap_step = (s.maneuver == ManeuverType::Continue &&
-                                                s.voice_semantic_code == 900003u &&
+                                                s.voice_key == voice::kGoStraight &&
                                                 s.junction_image_name.empty() &&
                                                 s.lane_count >= 2u &&
                                                 s.recommended_lane_mask != 0u);
@@ -2304,7 +2305,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                 for (size_t j = k + 1u; j < res.steps.size(); ++j) {
                     const auto& sj = res.steps[j];
                     const bool is_silent_cont = (sj.maneuver == ManeuverType::Continue &&
-                                                 sj.voice_semantic_code == 900003u &&
+                                                 sj.voice_key == voice::kGoStraight &&
                                                  sj.lane_count < 2u);
                     if (!is_silent_cont) break;
                     dist_to_next_action += sj.distance_m;
@@ -2327,7 +2328,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         arr_step.road_name = cur_rname;
         arr_step.location = res.geometry.back();
         arr_step.polyline_vertex_index = last_vtx;
-        arr_step.voice_semantic_code = 900016u;
+        arr_step.voice_key = voice::kArrived;
         arr_step.junction_end_vertex_index = last_vtx;
         res.steps.push_back(std::move(arr_step));
     }

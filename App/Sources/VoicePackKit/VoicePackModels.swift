@@ -1,4 +1,4 @@
-import Foundation
+﻿import Foundation
 import AVFoundation
 import CoreMedia
 import CryptoKit
@@ -19,18 +19,18 @@ public struct SHCustomVoicePackManifest: Identifiable, Codable, Sendable, Equata
     public var packName: String
     public var authorName: String
     public var createdAt: Date = Date()
-    /// Maps `SHVoiceSlot.id` (`UInt32`) -> relative audio filename inside pack folder (e.g. `"slot_500528.wav"`)
-    public var slotFiles: [UInt32: String] = [:]
-    /// Req #78 (v1.0.35): Optional per-language custom TTS text overrides bundled in `.svoice` (`[bcp47: [slotID: text]]`).
-    public var customTexts: [String: [UInt32: String]]? = nil
+    /// Maps `SHVoiceSlot.id` (semantic key, e.g. `"turn_left"`) -> relative audio filename inside pack folder (e.g. `"turn_left.wav"`)
+    public var slotFiles: [String: String] = [:]
+    /// Req #78 (v1.0.35): Optional per-language custom TTS text overrides bundled in `.svoice` (`[bcp47: [slotKey: text]]`).
+    public var customTexts: [String: [String: String]]? = nil
 
     public init(
         id: UUID = UUID(),
         packName: String,
         authorName: String = "自訂錄製",
         createdAt: Date = Date(),
-        slotFiles: [UInt32: String] = [:],
-        customTexts: [String: [UInt32: String]]? = nil
+        slotFiles: [String: String] = [:],
+        customTexts: [String: [String: String]]? = nil
     ) {
         self.id = id
         self.packName = packName
@@ -44,8 +44,15 @@ public struct SHCustomVoicePackManifest: Identifiable, Codable, Sendable, Equata
         case id, packName, authorName, createdAt, slotFiles, customTexts
     }
 
-    /// Bug #117 (v1.0.47): Tolerant decoder accepting BOTH standard JSON object `"slotFiles": {"900001": "slot_900001.wav"}`
-    /// (per custom voice pack spec) AND legacy Swift `[UInt32: String]` alternating-array encoding, with optional `id`/`authorName`/`createdAt`.
+    /// Normalizes a manifest slot key; returns nil for empty or purely numeric (unsupported legacy) keys.
+    static func normalizedSlotKey(_ raw: String) -> String? {
+        let k = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !k.isEmpty, !k.allSatisfy({ $0.isNumber }) else { return nil }
+        return k
+    }
+
+    /// Decoder for the `.svoice` manifest: `"slotFiles": {"turn_right": "turn_right.wav"}` keyed by semantic slot keys,
+    /// with optional `id`/`authorName`/`createdAt`.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         if let uuid = try? c.decode(UUID.self, forKey: .id) {
@@ -69,32 +76,28 @@ public struct SHCustomVoicePackManifest: Identifiable, Codable, Sendable, Equata
             self.createdAt = Date()
         }
 
-        var parsedSlots: [UInt32: String] = [:]
+        var parsedSlots: [String: String] = [:]
         if let strMap = try? c.decode([String: String].self, forKey: .slotFiles) {
             for (k, v) in strMap {
-                if let sid = UInt32(k.trimmingCharacters(in: .whitespacesAndNewlines)), !v.isEmpty {
-                    parsedSlots[sid] = v
+                if let key = Self.normalizedSlotKey(k), !v.isEmpty {
+                    parsedSlots[key] = v
                 }
             }
-        } else if let legacyMap = try? c.decode([UInt32: String].self, forKey: .slotFiles) {
-            parsedSlots = legacyMap
         }
         self.slotFiles = parsedSlots
 
         if let strTexts = try? c.decode([String: [String: String]].self, forKey: .customTexts) {
-            var out: [String: [UInt32: String]] = [:]
+            var out: [String: [String: String]] = [:]
             for (lang, inner) in strTexts {
-                var innerOut: [UInt32: String] = [:]
+                var innerOut: [String: String] = [:]
                 for (k, v) in inner {
-                    if let sid = UInt32(k.trimmingCharacters(in: .whitespacesAndNewlines)), !v.isEmpty {
-                        innerOut[sid] = v
+                    if let key = Self.normalizedSlotKey(k), !v.isEmpty {
+                        innerOut[key] = v
                     }
                 }
                 if !innerOut.isEmpty { out[lang] = innerOut }
             }
             self.customTexts = out.isEmpty ? nil : out
-        } else if let legacyTexts = try? c.decode([String: [UInt32: String]].self, forKey: .customTexts) {
-            self.customTexts = legacyTexts.isEmpty ? nil : legacyTexts
         } else {
             self.customTexts = nil
         }
@@ -106,13 +109,9 @@ public struct SHCustomVoicePackManifest: Identifiable, Codable, Sendable, Equata
         try c.encode(packName, forKey: .packName)
         try c.encode(authorName, forKey: .authorName)
         try c.encode(createdAt, forKey: .createdAt)
-        let strSlots = Dictionary(uniqueKeysWithValues: slotFiles.map { (String($0.key), $0.value) })
-        try c.encode(strSlots, forKey: .slotFiles)
+        try c.encode(slotFiles, forKey: .slotFiles)
         if let customTexts, !customTexts.isEmpty {
-            let strTexts = customTexts.mapValues { inner in
-                Dictionary(uniqueKeysWithValues: inner.map { (String($0.key), $0.value) })
-            }
-            try c.encode(strTexts, forKey: .customTexts)
+            try c.encode(customTexts, forKey: .customTexts)
         }
     }
 }
@@ -144,7 +143,7 @@ public enum SHVoiceScriptTarget: Hashable, Sendable {
 
 /// Req #78 & #89 (v1.0.45): Strict playback resolution order for every voice slot:
 /// `customAudio` (imported/recorded clip) > VOICEVOX character script pack (when active) OR System TTS text;
-/// Easter Egg slots (`990001`–`990008`) resolve to `.disabledOnSystemTTS` when using System TTS without audio.
+/// Easter Egg slots (`egg_depart`–`egg_rain_alert`) resolve to `.disabledOnSystemTTS` when using System TTS without audio.
 public enum SHVoiceSlotSource: Sendable, Equatable {
     case customAudio
     case voicevoxCustomScript
@@ -496,8 +495,8 @@ public struct SHAudioDeviceVoiceProfile: Codable, Equatable, Sendable, Identifia
     }
 }
 
-/// Manages custom `.svoice` voice packs, automatic per-slot fallback to `MAP/SND/voice slots`,
-/// native `zh-TW` TTS for signalized traffic-light turn guidance (`800111`), urgent turn preemption,
+/// Manages custom `.svoice` voice packs, automatic per-slot fallback to the built-in TTS voice,
+/// native `zh-TW` TTS for signalized traffic-light turn guidance (`prefix_at_signal`), urgent turn preemption,
 /// background music ducking (`.duckOthers`), and helmet Bluetooth intercom anti-clipping lead-in silence (`0~500ms`).
 @MainActor
 @Observable
@@ -521,8 +520,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     @ObservationIgnored private var isApplyingDeviceProfile: Bool = false
     @ObservationIgnored private var packFolderURLsByID: [UUID: URL] = [:]
     /// Req #78 (v1.0.35): Per-language user-edited TTS text overrides (`[SHVoiceLanguage.rawValue: [slotID: customText]]`),
-    /// persisted under `"shiori.voice.customTtsTexts.v1"` so it is automatically included in `.sbak` backups!
-    public private(set) var customTtsTextsByLanguage: [String: [UInt32: String]] = [:]
+    /// persisted under `"shiori.voice.customTtsTexts.v2"` so it is automatically included in `.sbak` backups!
+    public private(set) var customTtsTextsByLanguage: [String: [String: String]] = [:]
     public var activePackID: UUID? {
         didSet {
             UserDefaults.standard.set(activePackID?.uuidString, forKey: "shiori.voice.activePackID")
@@ -547,7 +546,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// Req #108 (v1.0.59) — ShioriTM `iOSMediaPlayerType == 1` (default `true`): Duck other apps while speaking.
     public var duckOtherAppsDuringSpeech: Bool {
         didSet {
-            UserDefaults.standard.set(duckOtherAppsDuringSpeech, forKey: "shiori.voice.nk.duckOtherApps")
+            UserDefaults.standard.set(duckOtherAppsDuringSpeech, forKey: "shiori.voice.audio.duckOtherApps")
             saveCurrentSettingsToActiveDeviceProfile()
             if oldValue != duckOtherAppsDuringSpeech && isContinuousVolumeTestPlaying {
                 startContinuousVolumeTest()
@@ -557,7 +556,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// Req #108 (v1.0.59) — ShioriTM `promptInterruptSpokenAudio` (default `true`): Pause podcasts/audiobooks while speaking.
     public var interruptSpokenAudioDuringSpeech: Bool {
         didSet {
-            UserDefaults.standard.set(interruptSpokenAudioDuringSpeech, forKey: "shiori.voice.nk.interruptSpokenAudio")
+            UserDefaults.standard.set(interruptSpokenAudioDuringSpeech, forKey: "shiori.voice.audio.interruptSpokenAudio")
             saveCurrentSettingsToActiveDeviceProfile()
             if oldValue != interruptSpokenAudioDuringSpeech && isContinuousVolumeTestPlaying {
                 startContinuousVolumeTest()
@@ -568,7 +567,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// (automatically falling back to `AVAudioSession.Mode.default` so it never conflicts with cellular/VoIP audio).
     public var playVoiceDuringPhoneCall: Bool {
         didSet {
-            UserDefaults.standard.set(playVoiceDuringPhoneCall, forKey: "shiori.voice.nk.playVoiceDuringCall")
+            UserDefaults.standard.set(playVoiceDuringPhoneCall, forKey: "shiori.voice.audio.playVoiceDuringCall")
             saveCurrentSettingsToActiveDeviceProfile()
         }
     }
@@ -576,7 +575,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// (`.playAndRecord` + `.voiceChat` + `.allowBluetooth`) ONLY when Bluetooth audio output (A2DP/HFP/LE) is connected.
     public var promptPlayAsPhoneCallOnBluetooth: Bool {
         didSet {
-            UserDefaults.standard.set(promptPlayAsPhoneCallOnBluetooth, forKey: "shiori.voice.nk.btPlayAsPhoneCall")
+            UserDefaults.standard.set(promptPlayAsPhoneCallOnBluetooth, forKey: "shiori.voice.audio.btPlayAsPhoneCall")
             saveCurrentSettingsToActiveDeviceProfile()
             if oldValue != promptPlayAsPhoneCallOnBluetooth && isContinuousVolumeTestPlaying {
                 startContinuousVolumeTest()
@@ -586,7 +585,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// Req #108 (v1.0.59) — ShioriTM `useMediaSessionToPlayIndication` (default `false`): Force `.default` Media mode instead of `.voicePrompt`.
     public var useMediaSessionForPrompts: Bool {
         didSet {
-            UserDefaults.standard.set(useMediaSessionForPrompts, forKey: "shiori.voice.nk.useMediaSession")
+            UserDefaults.standard.set(useMediaSessionForPrompts, forKey: "shiori.voice.audio.useMediaSession")
             saveCurrentSettingsToActiveDeviceProfile()
             if oldValue != useMediaSessionForPrompts && isContinuousVolumeTestPlaying {
                 startContinuousVolumeTest()
@@ -597,7 +596,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// When `useMediaSessionForPrompts` is enabled, apply Media mode only in cruise/free-drive mode (active navigation keeps `.voicePrompt`).
     public var useMediaSessionOnlyOnFreeDrive: Bool {
         didSet {
-            UserDefaults.standard.set(useMediaSessionOnlyOnFreeDrive, forKey: "shiori.voice.nk.useMediaOnlyOnFreeDrive")
+            UserDefaults.standard.set(useMediaSessionOnlyOnFreeDrive, forKey: "shiori.voice.audio.useMediaOnlyOnFreeDrive")
             saveCurrentSettingsToActiveDeviceProfile()
             if oldValue != useMediaSessionOnlyOnFreeDrive && isContinuousVolumeTestPlaying {
                 startContinuousVolumeTest()
@@ -657,7 +656,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             saveCurrentSettingsToActiveDeviceProfile()
         }
     }
-    /// Req #76 (v1.0.33): Enables playful Easter Egg voice prompts (Slots 990001–990008, Zundamon Japanese scripts
+    /// Req #76 (v1.0.33): Enables playful Easter Egg voice prompts (Slots egg_depart–egg_rain_alert, Zundamon Japanese scripts
     /// out-of-the-box via TTS or custom imported VOICEVOX `.wav`/`.mp3`/`.m4a` files). Never blocks safety prompts!
     public var enableEasterEggVoices: Bool {
         didSet {
@@ -725,7 +724,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     @ObservationIgnored private let callObserver = CXCallObserver()
     #endif
     @ObservationIgnored private var isAudioSessionActive: Bool = false
-    @ObservationIgnored private var lastEasterEggTimestamps: [UInt32: TimeInterval] = [:]
+    @ObservationIgnored private var lastEasterEggTimestamps: [String: TimeInterval] = [:]
     @ObservationIgnored private var boostedCustomClipCache: [String: Data] = [:]
 
     public static var voicePacksRootDirectory: URL {
@@ -747,12 +746,12 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public override init() {
         let savedMs = UserDefaults.standard.object(forKey: "shiori.voice.btLeadInMs") as? Int
         self.bluetoothLeadInSilenceMs = savedMs ?? 220
-        self.duckOtherAppsDuringSpeech = UserDefaults.standard.object(forKey: "shiori.voice.nk.duckOtherApps") as? Bool ?? true
-        self.interruptSpokenAudioDuringSpeech = UserDefaults.standard.object(forKey: "shiori.voice.nk.interruptSpokenAudio") as? Bool ?? true
-        self.playVoiceDuringPhoneCall = UserDefaults.standard.object(forKey: "shiori.voice.nk.playVoiceDuringCall") as? Bool ?? true
-        self.promptPlayAsPhoneCallOnBluetooth = UserDefaults.standard.object(forKey: "shiori.voice.nk.btPlayAsPhoneCall") as? Bool ?? false
-        self.useMediaSessionForPrompts = UserDefaults.standard.object(forKey: "shiori.voice.nk.useMediaSession") as? Bool ?? false
-        self.useMediaSessionOnlyOnFreeDrive = UserDefaults.standard.object(forKey: "shiori.voice.nk.useMediaOnlyOnFreeDrive") as? Bool ?? true
+        self.duckOtherAppsDuringSpeech = UserDefaults.standard.object(forKey: "shiori.voice.audio.duckOtherApps") as? Bool ?? true
+        self.interruptSpokenAudioDuringSpeech = UserDefaults.standard.object(forKey: "shiori.voice.audio.interruptSpokenAudio") as? Bool ?? true
+        self.playVoiceDuringPhoneCall = UserDefaults.standard.object(forKey: "shiori.voice.audio.playVoiceDuringCall") as? Bool ?? true
+        self.promptPlayAsPhoneCallOnBluetooth = UserDefaults.standard.object(forKey: "shiori.voice.audio.btPlayAsPhoneCall") as? Bool ?? false
+        self.useMediaSessionForPrompts = UserDefaults.standard.object(forKey: "shiori.voice.audio.useMediaSession") as? Bool ?? false
+        self.useMediaSessionOnlyOnFreeDrive = UserDefaults.standard.object(forKey: "shiori.voice.audio.useMediaOnlyOnFreeDrive") as? Bool ?? true
         let savedVol = UserDefaults.standard.object(forKey: "shiori.voice.volume") as? Double
         self.voiceVolume = (savedVol != nil) ? min(1.0, max(0.0, savedVol!)) : 1.0
         if let savedLevel = UserDefaults.standard.object(forKey: "shiori.voice.boostLevel") as? Int,
@@ -1115,7 +1114,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
             if let packID,
                let pack = self.installedPacks.first(where: { $0.id == packID }) {
-                let preferredSlots: [UInt32] = [900001, 200002, 200001, 700001, 900016]
+                let preferredSlots: [String] = ["turn_right", "turn_left", "go_straight", "drive_safely", "arrived"]
                 if let slotID = preferredSlots.first(where: { pack.slotFiles[$0] != nil }) ?? pack.slotFiles.keys.sorted().first,
                    let rel = pack.slotFiles[slotID] {
                     let fileURL = self.folderURL(for: packID).appendingPathComponent(rel)
@@ -1129,14 +1128,14 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 }
             }
             if baseWav == nil && useVv {
-                let phrase = self.voicevox.effectiveScript(for: 700007)
+                let phrase = self.voicevox.effectiveScript(for: "drive_safely")
                 if let vvmWav = await self.voicevox.synthesizeLoudnessBoostedWav(phrase: phrase, highBoost: self.voiceLoudnessBoost, applyTone: false) {
                     baseWav = vvmWav
                     sourceLabel = "VOICEVOX 循環"
                 }
             }
             if baseWav == nil {
-                let phrase = SHVoiceSlotCatalog.defaultText(for: 700007, language: lang)
+                let phrase = SHVoiceSlotCatalog.defaultText(for: "drive_safely", language: lang)
                 if let ttsWav = await self.synthesizeBoostedSpeechWav(phrase: phrase, language: lang) {
                     baseWav = ttsWav
                     sourceLabel = "系統語音循環"
@@ -1232,7 +1231,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public func previewActiveVoiceSample() {
         if let packID = activePackID,
            let pack = installedPacks.first(where: { $0.id == packID }) {
-            let preferredSlots: [UInt32] = [900001, 200002, 200001, 700001, 900016]
+            let preferredSlots: [String] = ["turn_right", "turn_left", "go_straight", "drive_safely", "arrived"]
             if let slotID = preferredSlots.first(where: { pack.slotFiles[$0] != nil })
                 ?? pack.slotFiles.keys.sorted().first {
                 previewCustomSlot(slotID, in: packID)
@@ -1240,7 +1239,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             }
         }
         Task { @MainActor [weak self] in
-            await self?.previewEffectiveSlot(900001)
+            await self?.previewEffectiveSlot("turn_right")
         }
     }
 
@@ -1249,12 +1248,12 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         isApplyingDeviceProfile = true
         let savedMs = UserDefaults.standard.object(forKey: "shiori.voice.btLeadInMs") as? Int
         self.bluetoothLeadInSilenceMs = savedMs ?? 220
-        self.duckOtherAppsDuringSpeech = UserDefaults.standard.object(forKey: "shiori.voice.nk.duckOtherApps") as? Bool ?? true
-        self.interruptSpokenAudioDuringSpeech = UserDefaults.standard.object(forKey: "shiori.voice.nk.interruptSpokenAudio") as? Bool ?? true
-        self.playVoiceDuringPhoneCall = UserDefaults.standard.object(forKey: "shiori.voice.nk.playVoiceDuringCall") as? Bool ?? true
-        self.promptPlayAsPhoneCallOnBluetooth = UserDefaults.standard.object(forKey: "shiori.voice.nk.btPlayAsPhoneCall") as? Bool ?? false
-        self.useMediaSessionForPrompts = UserDefaults.standard.object(forKey: "shiori.voice.nk.useMediaSession") as? Bool ?? false
-        self.useMediaSessionOnlyOnFreeDrive = UserDefaults.standard.object(forKey: "shiori.voice.nk.useMediaOnlyOnFreeDrive") as? Bool ?? true
+        self.duckOtherAppsDuringSpeech = UserDefaults.standard.object(forKey: "shiori.voice.audio.duckOtherApps") as? Bool ?? true
+        self.interruptSpokenAudioDuringSpeech = UserDefaults.standard.object(forKey: "shiori.voice.audio.interruptSpokenAudio") as? Bool ?? true
+        self.playVoiceDuringPhoneCall = UserDefaults.standard.object(forKey: "shiori.voice.audio.playVoiceDuringCall") as? Bool ?? true
+        self.promptPlayAsPhoneCallOnBluetooth = UserDefaults.standard.object(forKey: "shiori.voice.audio.btPlayAsPhoneCall") as? Bool ?? false
+        self.useMediaSessionForPrompts = UserDefaults.standard.object(forKey: "shiori.voice.audio.useMediaSession") as? Bool ?? false
+        self.useMediaSessionOnlyOnFreeDrive = UserDefaults.standard.object(forKey: "shiori.voice.audio.useMediaOnlyOnFreeDrive") as? Bool ?? true
         let savedVol = UserDefaults.standard.object(forKey: "shiori.voice.volume") as? Double
         self.voiceVolume = (savedVol != nil) ? min(1.0, max(0.0, savedVol!)) : 1.0
         if let savedLevel = UserDefaults.standard.object(forKey: "shiori.voice.boostLevel") as? Int,
@@ -1285,11 +1284,11 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
     // MARK: - Req #78 (v1.0.35): Per-Slot Custom TTS Text Overrides & 3-Tier Source Resolution
 
-    private static let customTtsDefaultsKey = "shiori.voice.customTtsTexts.v1"
+    private static let customTtsDefaultsKey = "shiori.voice.customTtsTexts.v2"
 
-    private static func loadCustomTtsTextsFromDefaults() -> [String: [UInt32: String]] {
+    private static func loadCustomTtsTextsFromDefaults() -> [String: [String: String]] {
         guard let data = UserDefaults.standard.data(forKey: customTtsDefaultsKey),
-              let decoded = try? JSONDecoder().decode([String: [UInt32: String]].self, from: data) else {
+              let decoded = try? JSONDecoder().decode([String: [String: String]].self, from: data) else {
             return [:]
         }
         return decoded
@@ -1301,7 +1300,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    public func hasCustomAudioClip(for slotID: UInt32) -> Bool {
+    public func hasCustomAudioClip(for slotID: String) -> Bool {
         guard let packID = activePackID,
               let pack = installedPacks.first(where: { $0.id == packID }),
               let relFile = pack.slotFiles[slotID] else {
@@ -1330,18 +1329,18 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         return .systemTTS(voiceLanguage)
     }
 
-    /// Req #88 (v1.0.45): Default System TTS is STRICTLY prohibited from speaking Easter Egg prompts (`990001`–`990008`).
+    /// Req #88 (v1.0.45): Default System TTS is STRICTLY prohibited from speaking Easter Egg prompts (`egg_depart`–`egg_rain_alert`).
     /// Easter Eggs may ONLY play when `enableEasterEggVoices == true` AND either:
     /// 1. The active custom `.svoice` has an imported/recorded audio clip for `slotID`, OR
     /// 2. A VOICEVOX `.vvm` character pack is actively enabled (`isVoicevoxSpeechActive`).
-    public func canPlayEasterEggVoice(for slotID: UInt32) -> Bool {
+    public func canPlayEasterEggVoice(for slotID: String) -> Bool {
         guard enableEasterEggVoices else { return false }
         return hasCustomAudioClip(for: slotID) || isVoicevoxSpeechActive
     }
 
     /// Returns the user-edited custom System TTS text for `(language, slotID)` if modified, or `nil` when using default text.
     /// Completely isolated from VOICEVOX character script packs!
-    public func customTtsText(for slotID: UInt32, language: SHVoiceLanguage? = nil) -> String? {
+    public func customTtsText(for slotID: String, language: SHVoiceLanguage? = nil) -> String? {
         let langKey = (language ?? voiceLanguage).rawValue
         if let packID = activePackID,
            let pack = installedPacks.first(where: { $0.id == packID }),
@@ -1357,7 +1356,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     }
 
     /// Effective System TTS text after applying user custom text override (or clean built-in default if unchanged).
-    public func effectiveTtsText(for slotID: UInt32, language: SHVoiceLanguage? = nil, fallback: String? = nil) -> String {
+    public func effectiveTtsText(for slotID: String, language: SHVoiceLanguage? = nil, fallback: String? = nil) -> String {
         let lang = language ?? voiceLanguage
         if let custom = customTtsText(for: slotID, language: lang) {
             return custom
@@ -1370,7 +1369,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     }
 
     /// Built-in default script for a specific `SHVoiceScriptTarget` (System TTS language vs VOICEVOX character pack).
-    public func defaultScript(for slotID: UInt32, target: SHVoiceScriptTarget) -> String {
+    public func defaultScript(for slotID: String, target: SHVoiceScriptTarget) -> String {
         switch target {
         case .systemTTS(let lang):
             return SHVoiceSlotCatalog.defaultText(for: slotID, language: lang)
@@ -1380,7 +1379,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     }
 
     /// User-edited custom script for a specific `SHVoiceScriptTarget` (strictly isolated between System TTS & VOICEVOX characters).
-    public func customScript(for slotID: UInt32, target: SHVoiceScriptTarget) -> String? {
+    public func customScript(for slotID: String, target: SHVoiceScriptTarget) -> String? {
         switch target {
         case .systemTTS(let lang):
             return customTtsText(for: slotID, language: lang)
@@ -1390,7 +1389,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     }
 
     /// Effective script for a specific `SHVoiceScriptTarget` (`customScript > defaultScript`).
-    public func effectiveScript(for slotID: UInt32, target: SHVoiceScriptTarget, fallback: String? = nil) -> String {
+    public func effectiveScript(for slotID: String, target: SHVoiceScriptTarget, fallback: String? = nil) -> String {
         switch target {
         case .systemTTS(let lang):
             return effectiveTtsText(for: slotID, language: lang, fallback: fallback)
@@ -1399,7 +1398,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    public func setCustomScript(_ text: String?, for slotID: UInt32, target: SHVoiceScriptTarget) {
+    public func setCustomScript(_ text: String?, for slotID: String, target: SHVoiceScriptTarget) {
         switch target {
         case .systemTTS(let lang):
             setCustomTtsText(text, for: slotID, language: lang)
@@ -1427,7 +1426,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     }
 
     /// Reports which tier currently governs playback for `slotID` under `target` (defaults to `activeScriptTarget`).
-    public func playbackSource(for slotID: UInt32, target: SHVoiceScriptTarget? = nil) -> SHVoiceSlotSource {
+    public func playbackSource(for slotID: String, target: SHVoiceScriptTarget? = nil) -> SHVoiceSlotSource {
         if hasCustomAudioClip(for: slotID) {
             return .customAudio
         }
@@ -1449,7 +1448,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    public func setCustomTtsText(_ text: String?, for slotID: UInt32, language: SHVoiceLanguage? = nil) {
+    public func setCustomTtsText(_ text: String?, for slotID: String, language: SHVoiceLanguage? = nil) {
         let lang = language ?? voiceLanguage
         let langKey = lang.rawValue
         let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1566,7 +1565,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else { continue }
             for url in items {
                 let ext = url.pathExtension.lowercased()
-                guard ext == "svoice" || ext == "nvpack" || ext == "nvpak" else { continue }
+                guard ext == "svoice" else { continue }
                 if seen.insert(url.standardizedFileURL.path).inserted {
                     archives.append(url)
                 }
@@ -1614,7 +1613,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    public func removeSlotOverride(slotID: UInt32, in packID: UUID) {
+    public func removeSlotOverride(slotID: String, in packID: UUID) {
         guard var pack = installedPacks.first(where: { $0.id == packID }) else { return }
         if let fileName = pack.slotFiles.removeValue(forKey: slotID) {
             try? FileManager.default.removeItem(at: folderURL(for: packID).appendingPathComponent(fileName))
@@ -1649,8 +1648,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// Bug #117 (v1.0.47): Bulletproof `.svoice` / `.zip` importer:
     /// - Copies security-scoped archive locally before unzipping so iCloud / external storage providers never fail.
     /// - Finds `manifest.json` even when zipped inside a single wrapper subfolder (ignoring `__MACOSX`).
-    /// - Tolerates standard JSON object `slotFiles`, legacy array `slotFiles`, missing `id`/`createdAt`, AND case mismatches on APFS.
-    /// - Auto-discovers `slot_<ID>.<ext>` / `<ID>.<ext>` audio files even if `manifest.json` is omitted!
+    /// - Reads `slotFiles` keyed by semantic slot keys, tolerating missing `id`/`createdAt` AND case mismatches on APFS.
+    /// - Auto-discovers `<slotKey>.<ext>` audio files (e.g. `turn_left.wav`) even if `manifest.json` is omitted!
     @discardableResult
     public func importVoicePack(from incomingURL: URL) async throws -> SHCustomVoicePackManifest {
         let didAccess = incomingURL.startAccessingSecurityScopedResource()
@@ -1663,6 +1662,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         try FileManager.default.copyItem(at: incomingURL, to: localZipURL)
 
         let rootVoiceDir = Self.voicePacksRootDirectory
+        let knownSlotKeys: Set<String> = Set(SHVoiceSlotCatalog.allSlots.map { $0.id })
         let importedManifest: SHCustomVoicePackManifest = try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let fm = FileManager.default
@@ -1698,7 +1698,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                     let audioExts: Set<String> = ["wav", "mp3", "m4a", "caf", "aac", "aiff"]
                     var relFilesByLower: [String: String] = [:]
                     var baseNameByLower: [String: String] = [:]
-                    var autoDiscoveredSlots: [UInt32: String] = [:]
+                    var autoDiscoveredSlots: [String: String] = [:]
                     let rootPathPrefix = contentRoot.standardizedFileURL.path.hasSuffix("/")
                         ? contentRoot.standardizedFileURL.path
                         : contentRoot.standardizedFileURL.path + "/"
@@ -1715,11 +1715,10 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                             relFilesByLower[relPath.lowercased()] = relPath
                             baseNameByLower[fileURL.lastPathComponent.lowercased()] = relPath
 
-                            // Auto-detect `slot_900001.wav` or `900001.wav`
-                            var stem = fileURL.deletingPathExtension().lastPathComponent.lowercased()
-                            if stem.hasPrefix("slot_") { stem = String(stem.dropFirst(5)) }
-                            if let sid = UInt32(stem), autoDiscoveredSlots[sid] == nil {
-                                autoDiscoveredSlots[sid] = relPath
+                            // Auto-detect `<slotKey>.<ext>` (e.g. `turn_left.wav`)
+                            let stem = fileURL.deletingPathExtension().lastPathComponent.lowercased()
+                            if knownSlotKeys.contains(stem), autoDiscoveredSlots[stem] == nil {
+                                autoDiscoveredSlots[stem] = relPath
                             }
                         }
                     }
@@ -1741,7 +1740,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                     }
 
                     // Normalize `slotFiles` relative paths against actual extracted files (case-insensitive)
-                    var verifiedSlots: [UInt32: String] = [:]
+                    var verifiedSlots: [String: String] = [:]
                     for (sid, rawRel) in manifest.slotFiles {
                         let cleanRel = rawRel.trimmingCharacters(in: .whitespacesAndNewlines)
                             .replacingOccurrences(of: "\\", with: "/")
@@ -1757,7 +1756,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                             }
                         }
                     }
-                    // Merge any auto-discovered `slot_<ID>` files not explicitly listed in manifest
+                    // Merge any auto-discovered `<slotKey>.<ext>` files not explicitly listed in manifest
                     for (sid, rel) in autoDiscoveredSlots where verifiedSlots[sid] == nil {
                         verifiedSlots[sid] = rel
                     }
@@ -1767,7 +1766,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                         throw NSError(
                             domain: "VoicePackKit",
                             code: 422,
-                            userInfo: [NSLocalizedDescriptionKey: "語音包內找不到有效的音檔或 manifest.json（請確認壓縮包為 ZIP 格式並包含 slot_*.wav/.mp3/.m4a）"]
+                            userInfo: [NSLocalizedDescriptionKey: "語音包內找不到有效的音檔或 manifest.json（請確認壓縮包為 ZIP 格式並包含 <語音鍵>.wav/.mp3/.m4a，例如 turn_left.wav）"]
                         )
                     }
 
@@ -1915,7 +1914,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                             currentClause.append("、")
                         }
                     } else {
-                        let delay: Double = (token.slotID == 800116) ? 0.12 : 0.22
+                        let delay: Double = (token.slotID == "connector_then") ? 0.12 : 0.22
                         flushClause(pauseAfterSec: delay)
                     }
                 }
@@ -2106,15 +2105,15 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    public func enqueuePrompt(slotID: UInt32, urgent: Bool = false) {
+    public func enqueuePrompt(slotID: String, urgent: Bool = false) {
         enqueuePromptSequence([slotID], urgent: urgent)
     }
 
-    public func enqueuePromptSequence(_ slotIDs: [UInt32], urgent: Bool = false) {
+    public func enqueuePromptSequence(_ slotIDs: [String], urgent: Bool = false) {
         guard !isMuted, !slotIDs.isEmpty else { return }
         let lang = voiceLanguage
         let tokens = slotIDs.map { SHVoiceToken(slotID: $0, text: SHVoiceSlotCatalog.defaultText(for: $0, language: lang)) }
-        let isSafety = slotIDs.contains(where: { $0 >= 700000 && $0 < 701000 && $0 != 700007 })
+        let isSafety = slotIDs.contains(where: { Self.isSafetySlotKey($0) })
         if isSafety {
             enqueueSafetyTokens(tokens, priority: urgent ? .p2PreManeuver : .p3Preview)
         } else {
@@ -2122,35 +2121,40 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    public func enqueueTrafficLightTurnPrompt(turnSlotID: UInt32, turnSpeechText: String, urgent: Bool = false) {
+    /// Safety/enforcement slots (speed cameras, speed limits, AI enforcement items, slow-down warning).
+    static func isSafetySlotKey(_ key: String) -> Bool {
+        key.hasPrefix("cam_") || key.hasPrefix("limit_") || key.hasPrefix("ai_") || key == "slow_down"
+    }
+
+    public func enqueueTrafficLightTurnPrompt(turnSlotID: String, turnSpeechText: String, urgent: Bool = false) {
         let lang = voiceLanguage
         let tokens: [SHVoiceToken]
         switch lang {
         case .english:
             tokens = [
                 SHVoiceToken(slotID: turnSlotID, text: turnSpeechText.isEmpty ? "turn" : turnSpeechText),
-                SHVoiceToken(slotID: 800111, text: SHVoiceSlotCatalog.defaultText(for: 800111, language: .english))
+                SHVoiceToken(slotID: "prefix_at_signal", text: SHVoiceSlotCatalog.defaultText(for: "prefix_at_signal", language: .english))
             ]
         case .japanese:
             tokens = [
-                SHVoiceToken(slotID: 800111, text: SHVoiceSlotCatalog.defaultText(for: 800111, language: .japanese)),
+                SHVoiceToken(slotID: "prefix_at_signal", text: SHVoiceSlotCatalog.defaultText(for: "prefix_at_signal", language: .japanese)),
                 SHVoiceToken(slotID: turnSlotID, text: turnSpeechText.isEmpty ? "曲がります" : turnSpeechText)
             ]
         case .traditionalChinese:
             tokens = [
-                SHVoiceToken(slotID: 800111, text: SHVoiceSlotCatalog.defaultText(for: 800111, language: .traditionalChinese)),
+                SHVoiceToken(slotID: "prefix_at_signal", text: SHVoiceSlotCatalog.defaultText(for: "prefix_at_signal", language: .traditionalChinese)),
                 SHVoiceToken(slotID: turnSlotID, text: turnSpeechText.isEmpty ? "轉彎" : turnSpeechText)
             ]
         }
         enqueueNavigationTokens(tokens, priority: urgent ? .p2PreManeuver : .p3Preview)
     }
 
-    /// Req #76 & #88 (v1.0.45): Plays a non-intrusive Easter Egg voice slot (`990001`–`990008`).
+    /// Req #76 & #88 (v1.0.45): Plays a non-intrusive Easter Egg voice slot (`egg_depart`–`egg_rain_alert`).
     /// STRICT RULE: Default System TTS is NEVER permitted to speak Easter Eggs!
     /// Only triggers when `enableEasterEggVoices == true` AND either:
     /// - The active `.svoice` has an imported/recorded audio clip for `slotID`, OR
     /// - A VOICEVOX `.vvm` character pack is actively enabled (`isVoicevoxSpeechActive`).
-    public func enqueueEasterEggPrompt(slotID: UInt32, cooldownSeconds: TimeInterval = 30.0, allowQueueIfBusy: Bool = false) {
+    public func enqueueEasterEggPrompt(slotID: String, cooldownSeconds: TimeInterval = 30.0, allowQueueIfBusy: Bool = false) {
         guard canPlayNavigationAudioNow(), !isOverspeedAlarmActive, canPlayEasterEggVoice(for: slotID) else { return }
         let now = Date().timeIntervalSince1970
         if let last = lastEasterEggTimestamps[slotID], (now - last) < cooldownSeconds {
@@ -2175,10 +2179,10 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         enqueueNavigationTokens(tokens, priority: .p4PostManeuver, allowSoftYield: true)
     }
 
-    /// Bug #141 (v1.0.65): Returns an eligible Easter Egg token (e.g. `990001` "開始導航") and marks its
+    /// Bug #141 (v1.0.65): Returns an eligible Easter Egg token (e.g. `egg_depart` "開始導航") and marks its
     /// cooldown so callers can prepend it atomically BEFORE initial route guidance tokens — ensuring
     /// "開始導航" ALWAYS plays first, followed naturally by the initial road direction!
-    public func consumeEasterEggTokenIfEligible(slotID: UInt32, cooldownSeconds: TimeInterval = 30.0) -> SHVoiceToken? {
+    public func consumeEasterEggTokenIfEligible(slotID: String, cooldownSeconds: TimeInterval = 30.0) -> SHVoiceToken? {
         guard canPlayNavigationAudioNow(), !isOverspeedAlarmActive, canPlayEasterEggVoice(for: slotID) else { return nil }
         let now = Date().timeIntervalSince1970
         if let last = lastEasterEggTimestamps[slotID], (now - last) < cooldownSeconds {
@@ -2292,7 +2296,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// Previews the effective output for a catalog slot under `target` (defaults to `activeScriptTarget`):
     /// 1. Custom Audio Clip (highest priority) > 2. VOICEVOX Character Script OR System TTS Script.
     /// Respects Req #88: System TTS preview refuses un-recorded Easter Egg slots instead of leaking TTS.
-    public func previewEffectiveSlot(_ slotID: UInt32, target: SHVoiceScriptTarget? = nil) async {
+    public func previewEffectiveSlot(_ slotID: String, target: SHVoiceScriptTarget? = nil) async {
         stopAllPlayback()
         if let packID = activePackID, hasCustomAudioClip(for: slotID) {
             previewCustomSlot(slotID, in: packID)
@@ -2325,7 +2329,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     }
 
     /// Previews a slot strictly through the active VOICEVOX `.vvm` character script pack.
-    public func previewVoicevoxSlot(_ slotID: UInt32) async {
+    public func previewVoicevoxSlot(_ slotID: String) async {
         guard voicevox.isActive else { return }
         let text = voicevox.effectiveScript(for: slotID)
         await previewScriptText(text, target: .voicevoxCharacter(voicevox.activeCharacterKey))
@@ -2337,13 +2341,13 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     }
 
     /// Previews the effective text for a catalog slot under the currently active script target.
-    public func previewDefaultSlot(_ slotID: UInt32) async {
+    public func previewDefaultSlot(_ slotID: String) async {
         let target = activeScriptTarget
         let text = effectiveScript(for: slotID, target: target)
         await previewScriptText(text, target: target)
     }
 
-    public func previewCustomSlot(_ slotID: UInt32, in packID: UUID) {
+    public func previewCustomSlot(_ slotID: String, in packID: UUID) {
         stopAllPlayback()
         guard let pack = installedPacks.first(where: { $0.id == packID }),
               let rel = pack.slotFiles[slotID] else { return }

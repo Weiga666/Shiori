@@ -748,34 +748,36 @@ public extension SHRoadLayerLock {
 }
 
 public extension SHSpeedCameraAlert {
-    func localizedCategoryLabel(_ lang: SHAppLanguage) -> String {
+    func localizedTypeLabel(_ lang: SHAppLanguage) -> String {
         switch lang {
-        case .traditionalChinese: return categoryLabel
+        case .traditionalChinese: return typeLabel
         case .english:
-            switch category {
-            case 2: return camType == 5 ? "Zone End" : "Avg Speed"
-            case 3: return "Red Light + Speed"
-            case 7: return "Red Light Cam"
-            case 6:
-                if techItemCount == 1 && !techItemsText.isEmpty {
-                    return SHAppLocalizer.techViolation(techItemsText, lang: .english)
+            switch cameraType {
+            case .sectionEnd: return "Zone End"
+            case .sectionStart: return "Avg Speed"
+            case .redLightSpeed: return "Red Light + Speed"
+            case .redLight: return "Red Light Cam"
+            case .aiEnforcement:
+                if enforcementTagCount == 1 && !enforcementLabel.isEmpty {
+                    return SHAppLocalizer.techViolation(enforcementLabel, lang: .english)
                 }
-                return techItemCount >= 2 ? "Multi Tech Cam" : "AI Enforcement"
-            case 1: return "Mobile Trap"
-            default: return speedLimitKmh > 0 ? "Speed Camera" : "AI Enforcement"
+                return enforcementTagCount >= 2 ? "Multi Tech Cam" : "AI Enforcement"
+            case .mobileSpeed: return "Mobile Trap"
+            case .fixedSpeed: return speedLimitKmh > 0 ? "Speed Camera" : "AI Enforcement"
             }
         case .japanese:
-            switch category {
-            case 2: return camType == 5 ? "区間終点" : "区間取締"
-            case 3: return "信号・速度"
-            case 7: return "信号監視"
-            case 6:
-                if techItemCount == 1 && !techItemsText.isEmpty {
-                    return SHAppLocalizer.techViolation(techItemsText, lang: .japanese)
+            switch cameraType {
+            case .sectionEnd: return "区間終点"
+            case .sectionStart: return "区間取締"
+            case .redLightSpeed: return "信号・速度"
+            case .redLight: return "信号監視"
+            case .aiEnforcement:
+                if enforcementTagCount == 1 && !enforcementLabel.isEmpty {
+                    return SHAppLocalizer.techViolation(enforcementLabel, lang: .japanese)
                 }
-                return techItemCount >= 2 ? "複合AI取締" : "AI取締り"
-            case 1: return "移動オービス"
-            default: return speedLimitKmh > 0 ? "固定オービス" : "AI取締り"
+                return enforcementTagCount >= 2 ? "複合AI取締" : "AI取締り"
+            case .mobileSpeed: return "移動オービス"
+            case .fixedSpeed: return speedLimitKmh > 0 ? "固定オービス" : "AI取締り"
             }
         }
     }
@@ -786,30 +788,32 @@ public extension SHEnforcementDetailItem {
         switch lang {
         case .traditionalChinese: return title
         case .english:
-            switch category {
-            case 2: return camType == 5 ? "Average Speed Zone End" : "Average Speed Zone"
-            case 3: return "Red Light & Speed Camera"
-            case 7: return "Red Light Camera"
-            case 6:
-                if techItemCount == 1 && !techItemsText.isEmpty {
-                    return "AI Enforcement: \(SHAppLocalizer.techViolation(techItemsText, lang: .english))"
+            switch cameraType {
+            case .sectionEnd: return "Average Speed Zone End"
+            case .sectionStart: return "Average Speed Zone"
+            case .redLightSpeed: return "Red Light & Speed Camera"
+            case .redLight: return "Red Light Camera"
+            case .aiEnforcement:
+                if enforcementTagCount == 1 && !enforcementLabel.isEmpty {
+                    return "AI Enforcement: \(SHAppLocalizer.techViolation(enforcementLabel, lang: .english))"
                 }
-                return techItemCount >= 2 ? "Multi-Violation AI Enforcement" : "AI Automated Enforcement"
-            case 1: return "Frequent Mobile Speed Trap"
-            default: return speedLimitKmh > 0 ? "Fixed Speed Camera" : "AI Automated Enforcement"
+                return enforcementTagCount >= 2 ? "Multi-Violation AI Enforcement" : "AI Automated Enforcement"
+            case .mobileSpeed: return "Frequent Mobile Speed Trap"
+            case .fixedSpeed: return speedLimitKmh > 0 ? "Fixed Speed Camera" : "AI Automated Enforcement"
             }
         case .japanese:
-            switch category {
-            case 2: return camType == 5 ? "区間速度取締り（終点）" : "区間速度取締り"
-            case 3: return "信号無視・速度取締機"
-            case 7: return "信号無視取締機"
-            case 6:
-                if techItemCount == 1 && !techItemsText.isEmpty {
-                    return "AI取締り：\(SHAppLocalizer.techViolation(techItemsText, lang: .japanese))"
+            switch cameraType {
+            case .sectionEnd: return "区間速度取締り（終点）"
+            case .sectionStart: return "区間速度取締り"
+            case .redLightSpeed: return "信号無視・速度取締機"
+            case .redLight: return "信号無視取締機"
+            case .aiEnforcement:
+                if enforcementTagCount == 1 && !enforcementLabel.isEmpty {
+                    return "AI取締り：\(SHAppLocalizer.techViolation(enforcementLabel, lang: .japanese))"
                 }
-                return techItemCount >= 2 ? "複合AI自動取締り" : "AI自動取締り"
-            case 1: return "移動式オービス多発地点"
-            default: return speedLimitKmh > 0 ? "固定式オービス" : "AI自動取締り"
+                return enforcementTagCount >= 2 ? "複合AI自動取締り" : "AI自動取締り"
+            case .mobileSpeed: return "移動式オービス多発地点"
+            case .fixedSpeed: return speedLimitKmh > 0 ? "固定式オービス" : "AI自動取締り"
             }
         }
     }
@@ -818,49 +822,49 @@ public extension SHEnforcementDetailItem {
         switch lang {
         case .traditionalChinese: return descriptionText
         case .english:
-            switch category {
-            case 2:
-                if zoneLengthMeters > 0 {
-                    return "Measures average speed across a \(zoneLengthMeters) m corridor. Keep average speed within the posted limit."
+            switch cameraType {
+            case .sectionStart, .sectionEnd:
+                if sectionLengthMeters > 0 {
+                    return "Measures average speed across a \(sectionLengthMeters) m corridor. Keep average speed within the posted limit."
                 }
                 return "Average speed enforcement corridor. Maintain steady speed within the posted limit."
-            case 3:
+            case .redLightSpeed:
                 return "Monitors both red-light running and overspeeding at this intersection."
-            case 7:
+            case .redLight:
                 return "Monitors red-light violations and stop-line crossings at this intersection."
-            case 6:
-                if !techItemsList.isEmpty {
-                    let translated = techItemsList.map { SHAppLocalizer.techViolation($0, lang: .english) }.joined(separator: ", ")
+            case .aiEnforcement:
+                if !enforcementItems.isEmpty {
+                    let translated = enforcementItems.map { SHAppLocalizer.techViolation($0, lang: .english) }.joined(separator: ", ")
                     return "AI camera actively enforces: \(translated)."
                 }
                 return "Automated AI enforcement camera monitoring traffic violations."
-            case 1:
+            case .mobileSpeed:
                 return "Frequent mobile police speed enforcement zone. Watch your speed."
-            default:
+            case .fixedSpeed:
                 return speedLimitKmh > 0
                     ? "Fixed speed enforcement camera with a posted speed limit of \(speedLimitKmh) km/h."
                     : "Automated traffic enforcement monitoring point."
             }
         case .japanese:
-            switch category {
-            case 2:
-                if zoneLengthMeters > 0 {
-                    return "全長 \(zoneLengthMeters) m の区間平均速度を計測します。制限速度内での走行を心がけてください。"
+            switch cameraType {
+            case .sectionStart, .sectionEnd:
+                if sectionLengthMeters > 0 {
+                    return "全長 \(sectionLengthMeters) m の区間平均速度を計測します。制限速度内での走行を心がけてください。"
                 }
                 return "区間平均速度の取締りエリアです。制限速度内で安全に走行してください。"
-            case 3:
+            case .redLightSpeed:
                 return "この交差点では信号無視と速度超過の両方を監視しています。"
-            case 7:
+            case .redLight:
                 return "この交差点では信号無視や停止線超過を監視しています。"
-            case 6:
-                if !techItemsList.isEmpty {
-                    let translated = techItemsList.map { SHAppLocalizer.techViolation($0, lang: .japanese) }.joined(separator: "・")
+            case .aiEnforcement:
+                if !enforcementItems.isEmpty {
+                    let translated = enforcementItems.map { SHAppLocalizer.techViolation($0, lang: .japanese) }.joined(separator: "・")
                     return "AIカメラによる自動取締り項目：\(translated)。"
                 }
                 return "AIカメラによる交通違反の自動取締り地点です。"
-            case 1:
+            case .mobileSpeed:
                 return "警察による移動式オービス・速度取締りが頻繁に行われる区間です。"
-            default:
+            case .fixedSpeed:
                 return speedLimitKmh > 0
                     ? "制限速度 \(speedLimitKmh) km/h の固定式速度取締機（オービス）です。"
                     : "交通違反の自動監視ポイントです。"

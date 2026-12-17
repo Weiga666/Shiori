@@ -6,7 +6,7 @@
 
 - **100% Offline 3-Vehicle Taiwan Navigation**
   - Dedicated road-right routing & restrictions for **Car (汽車)**, **Big Bike (大型重機 ≥250cc)**, and **Scooter (白牌機車)** including fast/slow lane separation, two-stage left turns (兩段式待轉), elevated/surface separation, and time-restricted turns.
-  - **ALT 8-Landmark Bidirectional A\*** over zero-copy `mmap` `routing.snet` (`SNET0001`).
+  - **ALT 8-Landmark Bidirectional A\*** over zero-copy `mmap` `routing.snet` (`SNET0002`).
 - **Dual Vector Source Metal Rendering (`shiori-base` + `shiori-live`)**
   - Pre-compiled **PMTiles v3** (`basemap.pmtiles`, `z5–z15`, GPU overzoomed smoothly to `z18`) with `< 0.5 ms` tile latency, 3D extruded buildings, hierarchical Taiwan road colors, and traffic signals.
   - Lightweight dynamic `shiori-live` overlay for 15-minute offline traffic ribbons, section speed corridors, and hot-updatable enforcement cameras.
@@ -31,7 +31,7 @@ Shiori/
 │   ├── ShareExtension/           # System Share Sheet -> shiori:// deep link
 │   └── Tests/                    # NavVoiceGuidanceEngine unit tests
 ├── Packages/
-│   └── ShioriMapCore/            # C++20 engine (SNET0001, PMTiles v3, SPACK001, SQLite FTS5/R-Tree)
+│   └── ShioriMapCore/            # C++20 engine (SNET0002, PMTiles v3, SPACK001, SQLite FTS5/R-Tree)
 │       ├── Sources/ShioriMapCore/
 │       ├── Sources/ShioriMapCoreSwift/
 │       ├── Sources/ShioriLiveActivityShared/

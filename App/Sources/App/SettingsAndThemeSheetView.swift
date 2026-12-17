@@ -563,7 +563,7 @@ private struct VoiceSettingsContainerView: View {
                     .buttonStyle(.plain)
                 }
 
-                // Bug #118: 1-tap import for any .svoice/.svoice dropped in App Documents folders (VoicePacks/, root, VoicevoxModels/)
+                // Bug #118: 1-tap import for any .svoice dropped in App Documents folders (VoicePacks/, root, VoicevoxModels/)
                 ForEach(audio.detectedLocalPackArchives, id: \.self) { archiveURL in
                     Button {
                         Task { await performVoicePackImport(from: archiveURL) }

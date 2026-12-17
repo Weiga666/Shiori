@@ -10,8 +10,46 @@ namespace shiori {
 // signposts, and restrictions with zero heap parsing and < 2ms cold start.
 // ============================================================================
 
-inline constexpr char kSnetMagic[8] = {'S', 'N', 'E', 'T', '0', '0', '0', '1'};
-inline constexpr uint32_t kSnetVersion = 1u;
+inline constexpr char kSnetMagic[8] = {'S', 'N', 'E', 'T', '0', '0', '0', '2'};
+inline constexpr uint32_t kSnetVersion = 2u;
+
+// Shiori road classes (ordinal = importance; smaller is more important).
+enum class SnetRoadClass : uint8_t {
+    Freeway = 0, Expressway = 1, Highway = 2, Arterial = 3, MajorRoad = 4, MinorRoad = 5,
+    Collector = 6, Local = 7, Alley = 8, Lane = 9, Track = 10
+};
+
+// Shiori physical road forms (compiled from ShioriMaster.gpkg `road_links.road_form`).
+enum class SnetRoadForm : uint8_t {
+    Normal = 0, Roundabout = 1, JunctionConnector = 2, FastLane = 3, SlowLane = 4, LaneConnector = 5,
+    FrontageRoad = 6, TurnBay = 7, DividedRoad = 8, UnderViaduct = 9, ArterialViaduct = 10,
+    FreewayViaduct = 11, ExpresswayViaduct = 12, Overpass = 13, Bridge = 14, SmallBridge = 15,
+    Tunnel = 16, Underpass = 17, UnderpassSurface = 18, FreewayRamp = 19, SystemInterchangeRamp = 20,
+    InterchangeRamp = 21, ServiceArea = 22, MountainRoad = 23, RuralTrack = 24, RestrictedLane = 25,
+    MixedRoad = 26, PortIndustrialRoad = 27
+};
+
+// Lane arrow bits stored in SnetLaneConn::arrows
+inline constexpr uint8_t kLaneArrowLeft = 0x01u;
+inline constexpr uint8_t kLaneArrowStraight = 0x02u;
+inline constexpr uint8_t kLaneArrowRight = 0x04u;
+inline constexpr uint8_t kLaneArrowUTurn = 0x08u;
+
+// Lane arrow masks exposed to the app (RouteStep::lane_arrow_masks)
+inline constexpr uint16_t kLaneMaskStraight = 0x02u;
+inline constexpr uint16_t kLaneMaskRight = 0x08u;
+inline constexpr uint16_t kLaneMaskLeft = 0x20u;
+inline constexpr uint16_t kLaneMaskUTurn = 0x80u;
+
+// Vehicle access bits stored in SnetLink::allow_mask / SnetMultiNoTurn::vehicle_mask
+inline constexpr uint16_t kAccessCar = 0x001u;
+inline constexpr uint16_t kAccessBigBike = 0x002u;
+inline constexpr uint16_t kAccessScooter = 0x004u;
+
+// Signpost board styles
+inline constexpr uint8_t kBoardFreewayGreen = 1u;
+inline constexpr uint8_t kBoardExpresswayBlue = 2u;
+inline constexpr uint8_t kBoardArterialBlue = 3u;
 
 enum SnetSectionId : uint32_t {
     SNET_SEC_NODES = 0,
@@ -105,35 +143,37 @@ struct SnetLink {
     uint32_t geom_pt_begin = 0;
     uint16_t geom_pt_count = 0;
     uint16_t length_m = 0;
-    uint16_t allow_mask = 0;      // bit0=Car, bit1=BigBike, bit2=Scooter
-    uint16_t rno_code = 0;
+    uint16_t allow_mask = 0;      // kAccessCar | kAccessBigBike | kAccessScooter
+    uint16_t reserved0 = 0;
     uint16_t height_limit_cm = 0; // Overhead clearance in cm (0 = unlimited)
     uint16_t weight_limit_dt = 0; // Weight limit in 0.1 tons (0 = unlimited)
     uint8_t speed_se = 0;
     uint8_t speed_es = 0;
     uint8_t frc = 0;
-    uint8_t flags = 0;            // b0=SE, b1=ES, b2=elevated, b3=tunnel, b4=ramp, b5=ipc_se, b6=tl_se, b7=tl_es
-    uint8_t width_dm = 0;
-    uint8_t facil_type = 0;       // bits0..4=facility code, bit6=ipc_es, bit7=touches_freeway
-    uint8_t link_group = 0;
-    uint8_t traffic_meta = 0;     // b0=SE monitored, b1=ES monitored, b2..3=congestion tier, b4..7=corridor hash
+    uint8_t flags = 0;            // b0=forward open, b1=backward open, b2=elevated, b3=tunnel, b4=ramp, b6=signal fwd, b7=signal bwd
+    uint8_t width_dm = 0;         // width level (gpkg `width_level`)
+    uint8_t road_form = 0;        // SnetRoadForm
+    uint8_t link_flags = 0;       // b0=freeway connected
+    uint8_t traffic_meta = 0;     // b0=fwd tracked, b1=bwd tracked, b2..3=region tier, b4..7=profile slot
 
     bool allowSE() const noexcept { return (flags & 0x01u) != 0; }
     bool allowES() const noexcept { return (flags & 0x02u) != 0; }
     bool isElevated() const noexcept { return (flags & 0x04u) != 0; }
     bool isTunnel() const noexcept { return (flags & 0x08u) != 0; }
     bool isRamp() const noexcept { return (flags & 0x10u) != 0; }
-    bool hasIpcSE() const noexcept { return (flags & 0x20u) != 0; }
-    bool hasIpcES() const noexcept { return (facil_type & 0x40u) != 0; }
     bool hasTrafficLightSE() const noexcept { return (flags & 0x40u) != 0; }
     bool hasTrafficLightES() const noexcept { return (flags & 0x80u) != 0; }
-    uint8_t rawFacilityCode() const noexcept { return facil_type & 0x1Fu; }
-    bool isFastLane() const noexcept { return rawFacilityCode() == 12; }
-    bool isSlowLane() const noexcept { return rawFacilityCode() == 13; }
-    bool isRoundabout() const noexcept { return rawFacilityCode() == 7; }
-    bool isUnderpass() const noexcept { return rawFacilityCode() == 3; }
-    bool isTrueTunnel() const noexcept { return rawFacilityCode() == 6; }
-    bool isFreewayOrFreewayRamp() const noexcept { return frc == 0 || (facil_type & 0x80u) != 0; }
+    SnetRoadForm form() const noexcept { return static_cast<SnetRoadForm>(road_form); }
+    bool isFastLane() const noexcept { return form() == SnetRoadForm::FastLane; }
+    bool isSlowLane() const noexcept { return form() == SnetRoadForm::SlowLane; }
+    bool isRoundabout() const noexcept { return form() == SnetRoadForm::Roundabout; }
+    bool isUnderpass() const noexcept { return form() == SnetRoadForm::Underpass; }
+    bool isTrueTunnel() const noexcept { return form() == SnetRoadForm::Tunnel; }
+    bool isJunctionConnector() const noexcept { return form() == SnetRoadForm::JunctionConnector; }
+    bool isRestrictedLane() const noexcept { return form() == SnetRoadForm::RestrictedLane; }
+    bool isUnderViaduct() const noexcept { return form() == SnetRoadForm::UnderViaduct; }
+    bool isFreewayConnected() const noexcept { return (link_flags & 0x01u) != 0; }
+    bool isFreewayOrFreewayRamp() const noexcept { return frc == 0 || isFreewayConnected(); }
 };
 static_assert(sizeof(SnetLink) == 40);
 
@@ -163,8 +203,8 @@ struct SnetMultiNoTurn {
     uint32_t states[8]{};
     uint16_t td_ids[4]{};
     uint8_t length = 0;
-    uint8_t days_mask = 0x7Fu;
-    uint16_t prohibit_mask = 0;
+    uint8_t days_mask = 0x7Fu;     // bit0=Sun ... bit6=Sat
+    uint16_t vehicle_mask = 0;     // kAccessCar | kAccessBigBike | kAccessScooter
 };
 static_assert(sizeof(SnetMultiNoTurn) == 44);
 
@@ -188,7 +228,7 @@ struct SnetLaneConn {
     uint8_t start_lane = 0;
     uint8_t lane_count = 0;
     uint8_t pad = 0;
-    uint8_t raw_arrows[8]{};
+    uint8_t arrows[8]{};           // kLaneArrow* bits per lane
 };
 static_assert(sizeof(SnetLaneConn) == 20);
 
@@ -204,18 +244,18 @@ struct SnetSignpost {
     uint32_t state_count = 0;
     uint32_t exit_str_off = 0;
     uint32_t dest_str_off = 0;
-    uint32_t sign_type = 0;
-    uint32_t pad = 0;
+    uint32_t board_style = 0;      // kBoard*
+    uint32_t is_secondary = 0;
 };
 static_assert(sizeof(SnetSignpost) == 24);
 
 struct SnetJunctionView {
     uint32_t link_begin = 0;
     uint32_t link_count = 0;
-    uint32_t day_str_off = 0;
+    uint32_t day_str_off = 0;      // image key
     uint32_t overlay_str_off = 0;
-    uint32_t night_str_off = 0;
-    uint8_t kind = 0; // 0 = entry multi-link sequence, 1 = real day/night pair
+    uint32_t night_str_off = 0;    // night image key
+    uint8_t kind = 0; // 0 = approach multi-link sequence, 1 = real-photo day/night pair
     uint8_t pad[3]{};
 };
 static_assert(sizeof(SnetJunctionView) == 24);

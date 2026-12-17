@@ -169,7 +169,7 @@ public struct WindshieldHudMirrorView: View {
                         Image(systemName: "camera.metering.spot")
                             .font(.title2.bold())
                             .foregroundStyle(.yellow)
-                        Text("\(cam.localizedCategoryLabel(theme.appLanguage))  \(max(10, Int((cam.distanceMeters / 10.0).rounded() * 10)))m")
+                        Text("\(cam.localizedTypeLabel(theme.appLanguage))  \(max(10, Int((cam.distanceMeters / 10.0).rounded() * 10)))m")
                             .font(.title2.weight(.heavy).monospacedDigit())
                             .foregroundStyle(.yellow)
                     }
@@ -518,9 +518,9 @@ public struct ParkedVehicleFinderSheetView: View {
             note: noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         )
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        // Req #76: Parked Spot Saved Easter Egg (slot 990007)
+        // Req #76: Parked Spot Saved Easter Egg (slot egg_parking_saved)
         if theme.enableVoiceGuidance {
-            nav.audioManager.enqueueEasterEggPrompt(slotID: 990007, cooldownSeconds: 10.0, allowQueueIfBusy: false)
+            nav.audioManager.enqueueEasterEggPrompt(slotID: "egg_parking_saved", cooldownSeconds: 10.0, allowQueueIfBusy: false)
         }
     }
 

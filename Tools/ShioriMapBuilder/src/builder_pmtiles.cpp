@@ -427,28 +427,27 @@ inline uint8_t minZoomForRank(uint8_t rank) noexcept {
     }
 }
 
-std::string normalizePolyClass(const std::string& raw, uint8_t& out_order, uint8_t& out_minz, uint8_t& out_maxz, int lod) {
-    if (lod == 3) {
+// land_class (normalized master schema v2) -> draw order / zoom range.
+// detail_level 'overview' polygons cover z5-z12, 'detail' polygons z11/13-z15.
+std::string normalizePolyClass(const std::string& cls, uint8_t& out_order, uint8_t& out_minz, uint8_t& out_maxz, bool overview) {
+    const bool is_water = (cls == "water_river" || cls == "water_lake");
+    if (overview) {
         out_minz = 5;
         out_maxz = 12;
-        if (raw == "BORDER") { out_order = 0; return "BORDER"; }
-        if (raw == "LAK") { out_order = 2; return "LAK"; }
-        if (raw == "RIV") { out_order = 2; return "RIV"; }
-        out_order = 1;
-        return raw;
+        if (cls == "admin_area") { out_order = 0; return cls; }
+        out_order = is_water ? 2 : 1;
+        return cls;
     }
     out_maxz = 15;
-    if (raw == "town") { out_order = 0; out_minz = 11; return "town"; }
-    if (raw == "RIV" || raw == "LAK") { out_order = 2; out_minz = 11; return raw; }
-    if (raw == "25GR" || raw == "25PA") { out_order = 1; out_minz = 11; return raw; }
-    if (raw == "ROAD_0") { out_order = 3; out_minz = 13; return "ROAD_0"; }
-    if (raw == "TUNNEL") { out_order = 3; out_minz = 13; return "TUNNEL"; }
-    if (raw.rfind("HROAD", 0) == 0 || raw.rfind("HRAOD", 0) == 0) {
-        out_order = 3; out_minz = 13; return "HROAD";
+    if (cls == "urban_area") { out_order = 0; out_minz = 11; return cls; }
+    if (is_water) { out_order = 2; out_minz = 11; return cls; }
+    if (cls == "park" || cls == "greenery") { out_order = 1; out_minz = 11; return cls; }
+    if (cls == "road_surface" || cls == "highway_surface" || cls == "tunnel_surface") {
+        out_order = 3; out_minz = 13; return cls;
     }
     out_order = 1;
     out_minz = 13;
-    return raw;
+    return cls;
 }
 
 // PMTiles v3 directory serializer
@@ -539,7 +538,7 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
     {
         sqlite3_stmt* st = nullptr;
         const char* sql =
-            "SELECT u_node, v_node, name, frc, is_ramp, has_tl_se, has_tl_es, geom FROM road_links";
+            "SELECT from_node, to_node, name, road_class, is_ramp, signal_fwd, signal_bwd, geom FROM road_links";
         if (sqlite3_prepare_v2(master_db, sql, -1, &st, nullptr) != SQLITE_OK) {
             std::fprintf(stderr, "[PMTiles] Failed preparing road_links query: %s\n", sqlite3_errmsg(master_db));
             return false;
@@ -548,7 +547,7 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
             const uint32_t u_node = static_cast<uint32_t>(sqlite3_column_int64(st, 0));
             const uint32_t v_node = static_cast<uint32_t>(sqlite3_column_int64(st, 1));
             const std::string name = colText(st, 2);
-            const int frc = sqlite3_column_int(st, 3);
+            const int frc = static_cast<int>(roadClassFromText(colText(st, 3)));
             const bool is_ramp = sqlite3_column_int(st, 4) != 0;
             const bool tl_se = sqlite3_column_int(st, 5) != 0;
             const bool tl_es = sqlite3_column_int(st, 6) != 0;
@@ -613,16 +612,17 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
     std::vector<std::vector<std::vector<shiori::Wgs84Coord>>> tmp_polys;
     {
         sqlite3_stmt* st = nullptr;
-        if (sqlite3_prepare_v2(master_db, "SELECT layer_class, lod_level, geom FROM basemap_polygons", -1, &st, nullptr) == SQLITE_OK) {
+        if (sqlite3_prepare_v2(master_db, "SELECT land_class, detail_level, geom FROM basemap_polygons", -1, &st, nullptr) == SQLITE_OK) {
             while (sqlite3_step(st) == SQLITE_ROW) {
                 const std::string raw_cls = colText(st, 0);
-                const int lod = sqlite3_column_int(st, 1);
+                const bool overview = colText(st, 1) == "overview";
+                const int lod = overview ? 3 : 0;
                 const auto* blob = static_cast<const uint8_t*>(sqlite3_column_blob(st, 2));
                 const int blen = sqlite3_column_bytes(st, 2);
                 if (!blob || blen < 24 || !decodeGpkgPolygons(blob, static_cast<size_t>(blen), tmp_polys)) continue;
 
                 uint8_t order = 1, minz = 13, maxz = 15;
-                const std::string norm_cls = normalizePolyClass(raw_cls, order, minz, maxz, lod);
+                const std::string norm_cls = normalizePolyClass(raw_cls, order, minz, maxz, overview);
                 const uint8_t cls_id = internPolyClass(norm_cls);
 
                 for (const auto& poly : tmp_polys) {

@@ -124,13 +124,13 @@ std::string SnetRoadGraph::networkEpoch() const {
 bool SnetRoadGraph::isVehicleAllowed(const SnetLink& lnk, VehicleType vt, bool unlock_bigbike_freeway) noexcept {
     switch (vt) {
         case VehicleType::Car:
-            return (lnk.allow_mask & 0x001u) != 0;
+            return (lnk.allow_mask & kAccessCar) != 0;
         case VehicleType::BigBike:
-            if ((lnk.allow_mask & 0x002u) != 0) return true;
-            if (unlock_bigbike_freeway && lnk.isFreewayOrFreewayRamp() && (lnk.allow_mask & 0x001u) != 0) return true;
+            if ((lnk.allow_mask & kAccessBigBike) != 0) return true;
+            if (unlock_bigbike_freeway && lnk.isFreewayOrFreewayRamp() && (lnk.allow_mask & kAccessCar) != 0) return true;
             return false;
         case VehicleType::Scooter:
-            return (lnk.allow_mask & 0x004u) != 0;
+            return (lnk.allow_mask & kAccessScooter) != 0;
     }
     return false;
 }
@@ -408,10 +408,10 @@ bool SnetRoadGraph::isTimeDomainActive(uint16_t td_id, uint16_t mmdd, uint16_t h
 bool SnetRoadGraph::isRuleActiveForVehicleAndTime(
     const SnetMultiNoTurn& rule, VehicleType vt,
     uint16_t mmdd, uint16_t hhmm, uint8_t weekday_bit) const noexcept {
-    uint16_t vbit = 0x001u;
-    if (vt == VehicleType::BigBike) vbit = 0x002u;
-    else if (vt == VehicleType::Scooter) vbit = 0x004u;
-    if ((rule.prohibit_mask & vbit) == 0) return false;
+    uint16_t vbit = kAccessCar;
+    if (vt == VehicleType::BigBike) vbit = kAccessBigBike;
+    else if (vt == VehicleType::Scooter) vbit = kAccessScooter;
+    if ((rule.vehicle_mask & vbit) == 0) return false;
     if (rule.days_mask != 0 && rule.days_mask != 0x7Fu && (rule.days_mask & weekday_bit) == 0) return false;
     bool has_any_td = false;
     for (int k = 0; k < 4; ++k) {
@@ -518,16 +518,17 @@ LaneGuidanceResult SnetRoadGraph::queryLaneGuidance(
         max_lanes = std::max<uint8_t>(max_lanes, static_cast<uint8_t>(it->start_lane + it->lane_count));
         for (uint8_t i = 0; i < it->lane_count; ++i) {
             const uint8_t lidx = static_cast<uint8_t>(it->start_lane + i);
-            const uint8_t mb = it->raw_arrows[i];
+            const uint8_t mb = it->arrows[i];
             uint16_t arrow = 0;
-            if (mb & 0x08u) arrow |= 0x20u; // Left
-            if (mb & 0x10u) arrow |= 0x02u; // Straight
-            if (mb & 0x20u) arrow |= 0x08u; // Right
-            if (mb & 0x40u) arrow |= 0x80u; // U-Turn
+            if (mb & kLaneArrowLeft) arrow |= kLaneMaskLeft;
+            if (mb & kLaneArrowStraight) arrow |= kLaneMaskStraight;
+            if (mb & kLaneArrowRight) arrow |= kLaneMaskRight;
+            if (mb & kLaneArrowUTurn) arrow |= kLaneMaskUTurn;
             lane_arrows[lidx] |= arrow;
             ++lane_entry_cnt[lidx];
-            if ((mb & 0x68u) != 0u) lane_has_non_straight[lidx] = true;
-            if (i >= 1u && (mb & 0x78u) == 0x10u) lane_shares_straight_with_left[lidx] = true;
+            const uint8_t turn_bits = static_cast<uint8_t>(kLaneArrowLeft | kLaneArrowRight | kLaneArrowUTurn);
+            if ((mb & turn_bits) != 0u) lane_has_non_straight[lidx] = true;
+            if (i >= 1u && (mb & static_cast<uint8_t>(turn_bits | kLaneArrowStraight)) == kLaneArrowStraight) lane_shares_straight_with_left[lidx] = true;
         }
 
         if (it->target_count > 0 && static_cast<size_t>(it->target_begin) + it->target_count <= lane_targets_.size()) {
@@ -564,14 +565,14 @@ std::vector<uint16_t> SnetRoadGraph::resolveLaneArrowMasks(
     uint8_t lane_count, uint8_t recommended_mask, uint8_t maneuver_raw) const {
     const uint8_t total = std::min<uint8_t>(lane_count, 6u);
     if (total < 2u || recommended_mask == 0u) return {};
-    uint16_t turn_bit = 0x02u;
+    uint16_t turn_bit = kLaneMaskStraight;
     switch (maneuver_raw) {
-        case 2: case 3: case 4: case 10: turn_bit = 0x08u; break;
-        case 5: case 6: case 7: case 13: turn_bit = 0x20u; break;
-        case 8: turn_bit = 0x80u; break;
-        default: turn_bit = 0x02u; break;
+        case 2: case 3: case 4: case 10: turn_bit = kLaneMaskRight; break;
+        case 5: case 6: case 7: case 13: turn_bit = kLaneMaskLeft; break;
+        case 8: turn_bit = kLaneMaskUTurn; break;
+        default: turn_bit = kLaneMaskStraight; break;
     }
-    std::vector<uint16_t> out(total, 0x02u);
+    std::vector<uint16_t> out(total, kLaneMaskStraight);
     for (uint8_t idx = 0; idx < total; ++idx) {
         if ((recommended_mask & static_cast<uint8_t>(1u << idx)) != 0) out[idx] = turn_bit;
     }
@@ -614,12 +615,12 @@ std::optional<SignpostMatch> SnetRoadGraph::findSignpostForRouteStep(
     } else {
         out.combined_text = !out.destination_text.empty() ? out.destination_text : out.exit_label;
     }
-    const uint8_t raw_t = static_cast<uint8_t>(best->sign_type & 0xFFu);
+    const uint32_t style = best->board_style;
     const auto& cl = links_[state_seq[step_idx] >> 1];
     const auto& prev_cl = links_[state_seq[step_idx - 1] >> 1];
-    if (cl.frc == 0 || prev_cl.frc == 0 || raw_t == 1u || raw_t == 3u) out.board_style = 1;
-    else if (cl.frc == 1 || prev_cl.frc == 1 || raw_t == 2u) out.board_style = 2;
-    else out.board_style = 3;
+    if (cl.frc == 0 || prev_cl.frc == 0 || style == kBoardFreewayGreen) out.board_style = kBoardFreewayGreen;
+    else if (cl.frc == 1 || prev_cl.frc == 1 || style == kBoardExpresswayBlue) out.board_style = kBoardExpresswayBlue;
+    else out.board_style = kBoardArterialBlue;
     return out;
 }
 

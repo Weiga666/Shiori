@@ -30,7 +30,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
         for k in (idx + 1)..<route.steps.count {
             let cand = route.steps[k]
             if cand.maneuver == .depart { continue }
-            if cand.maneuver != .arrive && cand.voiceSemanticCode == 900003 { continue }
+            if cand.maneuver != .arrive && cand.voiceKey == "go_straight" { continue }
             return (k, cand)
         }
         return nil
@@ -49,7 +49,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
             for k in start..<route.steps.count {
                 let cand = route.steps[k]
                 if cand.maneuver == .depart { continue }
-                if cand.maneuver != .arrive && cand.voiceSemanticCode == 900003 && cand.voiceSemanticCode != 900018 { continue }
+                if cand.maneuver != .arrive && cand.voiceKey == "go_straight" && cand.voiceKey != "waypoint_reached" { continue }
                 list.append(UpcomingStepEntry(index: k, step: cand))
             }
         }
@@ -326,7 +326,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
 }
 
 /// Audit #2 (v1.0.25) & Req #56 (v1.0.26): Tiny background-only observer that turns the banner red ONLY when:
-/// 1. Approaching an ordinary speed-enforced camera (`camType != 4`) above `limit + tolerance`, OR
+/// 1. Approaching an ordinary speed-enforced camera (not a section-start gate) above `limit + tolerance`, OR
 /// 2. Approaching the END gate of an active Section Speed zone (`remainingMeters <= max(350m, v * 12s)`) while
 ///    average speed still exceeds `limit + tolerance`.
 private struct TopBannerOverspeedTintBackground: View {
@@ -342,7 +342,7 @@ private struct TopBannerOverspeedTintBackground: View {
         let ordinaryCamOverspeed: Bool = {
             guard theme.enableOverspeedWarning,
                   let cam = activeCam,
-                  cam.camType != 4,
+                  cam.cameraType != .sectionStart,
                   cam.speedLimitKmh > 0 else { return false }
             return roundedSpeed > (cam.speedLimitKmh + tol)
         }()
@@ -778,10 +778,9 @@ private struct TopSpeedAndLimitClusterView: View {
         Button {
             onInspectEnforcement?(SHEnforcementDetailItem(
                 cameraID: zone.startCameraID,
-                category: 2,
-                camType: 4,
+                cameraType: .sectionStart,
                 speedLimitKmh: zone.speedLimitKmh,
-                zoneLengthMeters: zone.zoneLengthMeters,
+                sectionLengthMeters: zone.zoneLengthMeters,
                 roadName: zone.roadName,
                 distanceMeters: zone.remainingMeters,
                 coordinate: zone.coordinate
@@ -849,10 +848,10 @@ private struct TopCameraAlertRowView: View {
     let btnScale: CGFloat
     let onInspectEnforcement: ((SHEnforcementDetailItem) -> Void)?
 
-    private func cameraSymbol(for category: UInt8) -> String {
-        switch category {
-        case 2: return "gauge.with.dots.needle.67percent"
-        case 3, 6: return "exclamationmark.triangle.fill"
+    private func cameraSymbol(for type: SHCameraType) -> String {
+        switch type {
+        case .sectionStart, .sectionEnd: return "gauge.with.dots.needle.67percent"
+        case .redLightSpeed, .aiEnforcement: return "exclamationmark.triangle.fill"
         default: return "camera.metering.spot"
         }
     }
@@ -860,28 +859,27 @@ private struct TopCameraAlertRowView: View {
     var body: some View {
         let roundedSpeed = Int(nav.currentSpeedKmh.rounded())
         let isCamOverspeed = theme.enableOverspeedWarning &&
-            cam.camType != 4 &&
+            cam.cameraType != .sectionStart &&
             cam.speedLimitKmh > 0 &&
             roundedSpeed > (cam.speedLimitKmh + theme.overspeedToleranceKmh)
 
         Button {
             let item = SHEnforcementDetailItem(
                 cameraID: cam.id,
-                category: cam.category,
-                camType: cam.camType,
+                cameraType: cam.cameraType,
                 speedLimitKmh: cam.speedLimitKmh,
-                zoneLengthMeters: cam.extraZoneLengthMeters,
+                sectionLengthMeters: cam.sectionLengthMeters,
                 roadName: cam.roadName,
                 distanceMeters: cam.distanceMeters,
                 coordinate: cam.coordinate,
-                techFlags: cam.techFlags,
-                techItemCount: cam.techItemCount,
-                techItemsText: cam.techItemsText
+                enforcementTags: cam.enforcementTags,
+                enforcementTagCount: cam.enforcementTagCount,
+                enforcementLabel: cam.enforcementLabel
             )
             onInspectEnforcement?(item)
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: cameraSymbol(for: cam.category))
+                Image(systemName: cameraSymbol(for: cam.cameraType))
                     .font(.system(size: 14 * btnScale, weight: .semibold))
                     .foregroundStyle(isCamOverspeed ? Color.white : Color.yellow)
                     .frame(width: 24 * btnScale, height: 24 * btnScale)
@@ -891,7 +889,7 @@ private struct TopCameraAlertRowView: View {
                     )
 
                 HStack(spacing: 6) {
-                    Text(cam.localizedCategoryLabel(theme.appLanguage))
+                    Text(cam.localizedTypeLabel(theme.appLanguage))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
@@ -925,10 +923,9 @@ private struct TopSectionSpeedLeftTimerRow: View {
         Button {
             onInspectEnforcement?(SHEnforcementDetailItem(
                 cameraID: zone.startCameraID,
-                category: 2,
-                camType: 4,
+                cameraType: .sectionStart,
                 speedLimitKmh: zone.speedLimitKmh,
-                zoneLengthMeters: zone.zoneLengthMeters,
+                sectionLengthMeters: zone.zoneLengthMeters,
                 roadName: zone.roadName,
                 distanceMeters: zone.remainingMeters,
                 coordinate: zone.coordinate

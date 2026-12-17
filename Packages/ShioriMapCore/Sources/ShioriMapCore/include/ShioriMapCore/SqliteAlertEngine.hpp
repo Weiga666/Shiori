@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -11,25 +12,43 @@ namespace shiori {
 
 class SnetRoadGraph;
 
+// Shiori enforcement camera types (alerts.sqlite `camera_type`)
+enum class CameraType : uint8_t {
+    FixedSpeed = 1, MobileSpeed = 2, RedLight = 3, RedLightSpeed = 4,
+    SectionStart = 5, SectionEnd = 6, AiEnforcement = 7
+};
+
+// Shiori AI enforcement tag bits (alerts.sqlite `enforcement_tags`)
+enum EnforcementTag : uint32_t {
+    kTagRedLight = 1u << 0, kTagSignViolation = 1u << 1, kTagPedestrianYield = 1u << 2,
+    kTagDoubleWhiteLine = 1u << 3, kTagImproperTurn = 1u << 4, kTagScooterTwoStage = 1u << 5,
+    kTagScooterBox = 1u << 6, kTagBoxJunction = 1u << 7, kTagIllegalUturn = 1u << 8,
+    kTagNoise = 1u << 9, kTagDoubleYellowLine = 1u << 10, kTagChannelization = 1u << 11
+};
+
+CameraType parseCameraType(std::string_view key) noexcept;
+std::string_view cameraTypeKey(CameraType t) noexcept;
+uint32_t parseEnforcementTags(std::string_view csv) noexcept;
+
 struct SpeedCameraRecord {
     int32_t camera_id = 0;
     double x = 0.0;
     double y = 0.0;
     Wgs84Coord wgs84{};
-    uint16_t flags = 0;
     double heading_deg = 0.0;
     uint8_t speed_limit_kmh = 0;
-    uint16_t extra_length_m = 0;
-    uint8_t category = 5;           // 1=Mobile, 2=Section, 3=RedLight+Speed, 5=Fixed, 6=AI Tech, 7=RedLight
-    uint8_t cam_type = 0;           // 0=Fixed, 1=Mobile, 2=RedLight, 3=RedLight+Speed, 4=SectionStart, 5=SectionEnd, 6=AI Tech
+    uint16_t section_length_m = 0;
+    CameraType camera_type = CameraType::FixedSpeed;
     uint32_t global_link_id = 0;
     bool forward_se = true;
     uint16_t dist_along_link_m = 0;
-    int32_t end_camera_id = 0;
+    int32_t paired_camera_id = 0;
     std::string road_name;
-    uint64_t tech_flags = 0;
-    uint8_t tech_item_count = 0;
-    std::string tech_items_text;
+    uint32_t enforcement_tags = 0;
+    uint8_t enforcement_tag_count = 0;
+    std::string enforcement_label;
+
+    bool isSection() const noexcept { return camera_type == CameraType::SectionStart || camera_type == CameraType::SectionEnd; }
 };
 
 struct ApproachingCameraAlert {
@@ -49,8 +68,8 @@ struct VirtualGatePassEvent {
     uint8_t speed_limit_kmh = 0;
     double speed_delta_kmh = 0.0;
     double lateral_offset_m = 0.0;
-    uint8_t category = 5;
-    uint16_t extra_length_m = 0;
+    CameraType camera_type = CameraType::FixedSpeed;
+    uint16_t section_length_m = 0;
 };
 
 struct SectionSpeedCorridor {

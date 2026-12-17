@@ -367,7 +367,7 @@ public struct VoicevoxPackManagerView: View {
         isPreviewingVoice = true
         Task {
             audioManager.voiceLanguage = .japanese
-            await audioManager.previewVoicevoxSlot(990001)
+            await audioManager.previewVoicevoxSlot("egg_depart")
             isPreviewingVoice = false
         }
     }

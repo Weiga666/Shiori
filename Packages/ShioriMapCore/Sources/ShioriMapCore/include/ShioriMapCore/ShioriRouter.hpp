@@ -50,7 +50,7 @@ struct RouteStep {
     double duration_sec = 0.0;
     Wgs84Coord location{};
     uint32_t polyline_vertex_index = 0;
-    uint32_t voice_semantic_code = 0;
+    std::string voice_key;
     bool is_elevated = false;
     bool is_tunnel = false;
     uint32_t junction_end_vertex_index = 0;

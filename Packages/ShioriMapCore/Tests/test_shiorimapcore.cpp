@@ -1,4 +1,4 @@
-#include "ShioriMapCore/ShioriMapCore.h"
+﻿#include "ShioriMapCore/ShioriMapCore.h"
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -185,9 +185,9 @@ int main(int argc, char** argv) {
         const auto missing = ctx.copyJunctionAsset("definitely_missing_junction_key");
         ASSERT_TRUE(missing.empty(), "Missing junction key must return empty bytes for tactical fallback");
         if (!spack_path.empty()) {
-            const auto hit = ctx.copyJunctionAsset("2010002");
-            ASSERT_TRUE(hit.size() > 100, "Expected 2010002 WebP asset in test .spack");
-            std::printf("[PASS] SpackAssetReader lookup '2010002': %zu bytes\n", hit.size());
+            const auto hit = ctx.copyJunctionAsset("j_exw_0130");
+            ASSERT_TRUE(hit.size() > 100, "Expected j_exw_0130 WebP asset in test .spack");
+            std::printf("[PASS] SpackAssetReader lookup 'j_exw_0130': %zu bytes\n", hit.size());
         }
     }
 

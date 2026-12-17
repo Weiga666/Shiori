@@ -46,7 +46,7 @@ extension NavSessionController {
         // v1.0.21 Voice Fix: Clear any stale utterance cleanly before starting simulation voice
         audioManager.stopAllPlayback()
         if themeManager.enableVoiceGuidance {
-            audioManager.enqueuePrompt(slotID: 900070) // 「導航模擬開始」
+            audioManager.enqueuePrompt(slotID: "sim_start") // 「導航模擬開始」
         }
         simTask?.cancel()
         simTask = Task { @MainActor [weak self] in
@@ -86,7 +86,7 @@ extension NavSessionController {
                 audioManager.stopAllPlayback()
             }
             if playEndPrompt && themeManager.enableVoiceGuidance {
-                audioManager.enqueuePrompt(slotID: 900071) // 「導航模擬結束」
+                audioManager.enqueuePrompt(slotID: "sim_end") // 「導航模擬結束」
             }
             if restoreRealLocation {
                 if !isDeveloperDebugMode {

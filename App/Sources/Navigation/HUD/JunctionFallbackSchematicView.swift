@@ -362,10 +362,11 @@ public struct JunctionFallbackSchematicView: View {
     }
 
     private func laneSymbol(for mask: UInt16) -> String {
-        if (mask & 0x0010) != 0 { return "arrow.uturn.down" }
-        let straight = (mask & 0x0001) != 0
-        let left = (mask & 0x0002) != 0 || (mask & 0x0008) != 0
-        let right = (mask & 0x0004) != 0 || (mask & 0x0020) != 0
+        // Lane arrow mask bits (routing.snet): straight 0x02, right 0x08, left 0x20, U-turn 0x80
+        let straight = (mask & 0x02) != 0
+        let right = (mask & 0x08) != 0
+        let left = (mask & 0x20) != 0
+        if (mask & 0x80) != 0 && !straight && !right && !left { return "arrow.uturn.down" }
         if left && !straight && !right { return "arrow.turn.up.left" }
         if right && !straight && !left { return "arrow.turn.up.right" }
         if left && straight { return "arrow.up.left" }

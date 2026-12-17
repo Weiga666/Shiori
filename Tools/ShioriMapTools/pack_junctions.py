@@ -29,7 +29,9 @@ SUPPORTED_EXTS = {".webp": 1, ".png": 2, ".jpg": 3, ".jpeg": 3}
 
 
 def normalize_key(path: Path) -> str:
-    return path.stem.strip().lower()
+    # Junction key = filename stem; anything after a double underscore is a human-readable note
+    # (e.g. "j_tpe_0001__仁愛路_往_敦化南路.webp" -> "j_tpe_0001").
+    return path.stem.split("__", 1)[0].strip().lower()
 
 
 def fnv1a_64(text: str) -> int:

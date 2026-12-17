@@ -210,7 +210,7 @@ std::vector<uint8_t> LiveTileEncoder::encodeLiveTile(
     // 1. Section speed corridors (z >= 11)
     if (alerts && alerts->isOpen()) {
         const uint32_t k_spd = section_layer.internKey("speed_limit");
-        const uint32_t k_sid = section_layer.internKey("start_id");
+        const uint32_t k_sid = section_layer.internKey("start_camera_id");
         for (const auto& corr : alerts->sectionCorridors()) {
             if (corr.max_x < qbox.min_x || corr.min_x > qbox.max_x ||
                 corr.max_y < qbox.min_y || corr.min_y > qbox.max_y) continue;
@@ -284,12 +284,11 @@ std::vector<uint8_t> LiveTileEncoder::encodeLiveTile(
 
     // 3. Speed Cameras & AI Tech Enforcement symbols (z >= 15)
     if (z >= 15 && alerts && alerts->isOpen()) {
-        const uint32_t k_cat = cameras_layer.internKey("category");
+        const uint32_t k_type = cameras_layer.internKey("camera_type");
         const uint32_t k_spd = cameras_layer.internKey("speed_limit");
         const uint32_t k_lbl = cameras_layer.internKey("label");
         const uint32_t k_id = cameras_layer.internKey("camera_id");
-        const uint32_t k_type = cameras_layer.internKey("cam_type");
-        const uint32_t k_ext = cameras_layer.internKey("extra_len");
+        const uint32_t k_ext = cameras_layer.internKey("section_length");
         const uint32_t k_road = cameras_layer.internKey("road_name");
 
         const auto cams = alerts->collectCamerasInTwd97Box(bbox);
@@ -301,48 +300,59 @@ std::vector<uint8_t> LiveTileEncoder::encodeLiveTile(
 
             const int64_t skey = (static_cast<int64_t>(static_cast<int32_t>(cam.x) / 16) << 32) |
                                  static_cast<uint32_t>(static_cast<int32_t>(cam.y) / 16);
-            if (dedup.count(skey) > 0 && cam.cam_type != 4 && cam.cam_type != 5) continue;
-            dedup[skey] = cam.cam_type;
+            if (dedup.count(skey) > 0 && !cam.isSection()) continue;
+            dedup[skey] = static_cast<uint8_t>(cam.camera_type);
 
             std::string lbl;
-            if (cam.cam_type == 4) {
-                lbl = cam.speed_limit_kmh > 0 ? ("區間" + std::to_string(cam.speed_limit_kmh)) : "區間起點";
-            } else if (cam.cam_type == 5) {
-                lbl = "區間終";
-            } else if (cam.cam_type == 6) {
-                if (cam.tech_item_count == 1 && !cam.tech_items_text.empty()) {
-                    if (cam.tech_flags == 0x08ull) lbl = "未禮讓行人";
-                    else if (cam.tech_flags == 0x01ull) lbl = "闖紅燈";
-                    else if (cam.tech_flags == 0x10ull) lbl = "跨雙白線";
-                    else if (cam.tech_flags == 0x20ull) lbl = "違規轉彎";
-                    else if (cam.tech_flags == 0x40ull) lbl = "兩段左轉";
-                    else if (cam.tech_flags == 0x100ull) lbl = "佔停等區";
-                    else if (cam.tech_flags == 0x1000ull) lbl = "路口淨空";
-                    else if (cam.tech_flags == 0x8000ull) lbl = "違規迴轉";
-                    else if (cam.tech_flags == 0x20000ull) lbl = "噪音取締";
-                    else if (cam.tech_flags == 0x80000ull) lbl = "跨雙黃線";
-                    else if (cam.tech_flags == 0x1000000ull) lbl = "跨槽化線";
-                    else lbl = "科技執法";
-                } else {
-                    lbl = "科技執法";
-                }
-            } else if (cam.cam_type == 3) {
-                lbl = cam.speed_limit_kmh > 0 ? std::to_string(cam.speed_limit_kmh) : "闖紅燈";
-            } else if (cam.cam_type == 2) {
-                lbl = "闖紅燈";
-            } else if (cam.cam_type == 1) {
-                lbl = cam.speed_limit_kmh > 0 ? std::to_string(cam.speed_limit_kmh) : "流動測速";
-            } else {
-                lbl = cam.speed_limit_kmh > 0 ? std::to_string(cam.speed_limit_kmh) : "固定測速";
+            switch (cam.camera_type) {
+                case CameraType::SectionStart:
+                    lbl = cam.speed_limit_kmh > 0 ? ("區間" + std::to_string(cam.speed_limit_kmh)) : "區間起點";
+                    break;
+                case CameraType::SectionEnd:
+                    lbl = "區間終";
+                    break;
+                case CameraType::AiEnforcement:
+                    if (cam.enforcement_tag_count == 1) {
+                        switch (cam.enforcement_tags) {
+                            case kTagPedestrianYield: lbl = "未禮讓行人"; break;
+                            case kTagRedLight: lbl = "闖紅燈"; break;
+                            case kTagDoubleWhiteLine: lbl = "跨雙白線"; break;
+                            case kTagImproperTurn: lbl = "違規轉彎"; break;
+                            case kTagScooterTwoStage: lbl = "兩段左轉"; break;
+                            case kTagScooterBox: lbl = "佔停等區"; break;
+                            case kTagBoxJunction: lbl = "路口淨空"; break;
+                            case kTagIllegalUturn: lbl = "違規迴轉"; break;
+                            case kTagNoise: lbl = "噪音取締"; break;
+                            case kTagDoubleYellowLine: lbl = "跨雙黃線"; break;
+                            case kTagChannelization: lbl = "跨槽化線"; break;
+                            case kTagSignViolation: lbl = "違反標誌"; break;
+                            default: lbl = "科技執法"; break;
+                        }
+                    } else {
+                        lbl = "科技執法";
+                    }
+                    break;
+                case CameraType::RedLightSpeed:
+                    lbl = cam.speed_limit_kmh > 0 ? std::to_string(cam.speed_limit_kmh) : "闖紅燈";
+                    break;
+                case CameraType::RedLight:
+                    lbl = "闖紅燈";
+                    break;
+                case CameraType::MobileSpeed:
+                    lbl = cam.speed_limit_kmh > 0 ? std::to_string(cam.speed_limit_kmh) : "流動測速";
+                    break;
+                case CameraType::FixedSpeed:
+                default:
+                    lbl = cam.speed_limit_kmh > 0 ? std::to_string(cam.speed_limit_kmh) : "固定測速";
+                    break;
             }
 
             cameras_layer.addPoint(px, py, {
-                k_cat, cameras_layer.internInt(cam.category),
+                k_type, cameras_layer.internStr(std::string(cameraTypeKey(cam.camera_type))),
                 k_spd, cameras_layer.internInt(cam.speed_limit_kmh),
                 k_lbl, cameras_layer.internStr(lbl),
                 k_id, cameras_layer.internInt(cam.camera_id),
-                k_type, cameras_layer.internInt(cam.cam_type),
-                k_ext, cameras_layer.internInt(cam.extra_length_m),
+                k_ext, cameras_layer.internInt(cam.section_length_m),
                 k_road, cameras_layer.internStr(cam.road_name)
             });
         }

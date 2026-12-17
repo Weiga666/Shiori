@@ -880,9 +880,9 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         private func applyStaticCameraRippleRing(on mapView: MLNMapView) {
             guard let style = mapView.style else { return }
             let specs: [(String, Double, Double, Double)] = [
-                ("nk-cam-ripple-0", 21.0, 2.0, 0.55),
-                ("nk-cam-ripple-1", 30.0, 1.3, 0.25),
-                ("nk-cam-ripple-2", 14.0, 1.0, 0.0)
+                ("shiori-ov-cam-ripple-0", 21.0, 2.0, 0.55),
+                ("shiori-ov-cam-ripple-1", 30.0, 1.3, 0.25),
+                ("shiori-ov-cam-ripple-2", 14.0, 1.0, 0.0)
             ]
             for (id, r, w, op) in specs {
                 guard let layer = style.layer(withIdentifier: id) as? MLNCircleStyleLayer else { continue }
@@ -896,7 +896,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             guard let style = mapView.style else { return }
             // Calm 2.25s period with 3 staggered smooth water waves (zero backwards shrinking!)
             let basePhase = (now * 0.44).truncatingRemainder(dividingBy: 1.0)
-            let layerIDs = ["nk-cam-ripple-0", "nk-cam-ripple-1", "nk-cam-ripple-2"]
+            let layerIDs = ["shiori-ov-cam-ripple-0", "shiori-ov-cam-ripple-1", "shiori-ov-cam-ripple-2"]
 
             for (idx, layerID) in layerIDs.enumerated() {
                 guard let layer = style.layer(withIdentifier: layerID) as? MLNCircleStyleLayer else { continue }
@@ -1470,21 +1470,21 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                     }
                     : []
                 let altCollection = MLNShapeCollectionFeature(shapes: altShapes)
-                if let existingAlt = style.source(withIdentifier: "nk-alt-routes-src") as? MLNShapeSource {
+                if let existingAlt = style.source(withIdentifier: "shiori-ov-alt-routes-src") as? MLNShapeSource {
                     existingAlt.shape = altCollection
                     enforceOverlayZOrder(in: style)
                 } else if !altShapes.isEmpty {
-                    let altSrc = MLNShapeSource(identifier: "nk-alt-routes-src", shape: altCollection, options: nil)
+                    let altSrc = MLNShapeSource(identifier: "shiori-ov-alt-routes-src", shape: altCollection, options: nil)
                     style.addSource(altSrc)
 
-                    let altCasing = MLNLineStyleLayer(identifier: "nk-alt-routes-casing", source: altSrc)
+                    let altCasing = MLNLineStyleLayer(identifier: "shiori-ov-alt-routes-casing", source: altSrc)
                     altCasing.lineColor = NSExpression(forConstantValue: UIColor(Color(hex: "#334155")).withAlphaComponent(0.55))
                     altCasing.lineWidth = NSExpression(forConstantValue: 9.0)
                     altCasing.lineCap = NSExpression(forConstantValue: "round")
                     altCasing.lineJoin = NSExpression(forConstantValue: "round")
                     style.addLayer(altCasing)
 
-                    let altCore = MLNLineStyleLayer(identifier: "nk-alt-routes-core", source: altSrc)
+                    let altCore = MLNLineStyleLayer(identifier: "shiori-ov-alt-routes-core", source: altSrc)
                     altCore.lineColor = NSExpression(forConstantValue: UIColor(Color(hex: "#94A3B8")).withAlphaComponent(0.75))
                     altCore.lineWidth = NSExpression(forConstantValue: 5.5)
                     altCore.lineCap = NSExpression(forConstantValue: "round")
@@ -1646,21 +1646,21 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             }
 
             if shouldUpdateFarSource {
-                if let existingFarSrc = style.source(withIdentifier: "nk-route-far-src") as? MLNShapeSource {
+                if let existingFarSrc = style.source(withIdentifier: "shiori-ov-route-far-src") as? MLNShapeSource {
                     existingFarSrc.shape = farShapeToUpload
                 } else if let fShape = farShapeToUpload {
-                    let farSrc = MLNShapeSource(identifier: "nk-route-far-src", shape: fShape, options: nil)
+                    let farSrc = MLNShapeSource(identifier: "shiori-ov-route-far-src", shape: fShape, options: nil)
                     style.addSource(farSrc)
 
                     // Req #72 (v1.0.31): Replace distracting 15pt translucent outer glow halo with a crisp slim 1.25pt dark edge casing!
-                    let farGlow = MLNLineStyleLayer(identifier: "nk-route-far-glow", source: farSrc)
+                    let farGlow = MLNLineStyleLayer(identifier: "shiori-ov-route-far-glow", source: farSrc)
                     farGlow.lineColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.isDarkMap ? "#090F1A" : "#334155")).withAlphaComponent(0.78))
                     farGlow.lineWidth = NSExpression(forConstantValue: 9.0)
                     farGlow.lineCap = NSExpression(forConstantValue: "round")
                     farGlow.lineJoin = NSExpression(forConstantValue: "round")
                     style.addLayer(farGlow)
 
-                    let farCore = MLNLineStyleLayer(identifier: "nk-route-far-core", source: farSrc)
+                    let farCore = MLNLineStyleLayer(identifier: "shiori-ov-route-far-core", source: farSrc)
                     farCore.lineColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)))
                     farCore.lineWidth = NSExpression(forConstantValue: 6.5)
                     farCore.lineCap = NSExpression(forConstantValue: "round")
@@ -1670,24 +1670,24 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 }
             }
 
-            if let existingSrc = style.source(withIdentifier: "nk-route-src") as? MLNShapeSource {
+            if let existingSrc = style.source(withIdentifier: "shiori-ov-route-src") as? MLNShapeSource {
                 existingSrc.shape = nearShape
                 if routeChanged {
                     enforceOverlayZOrder(in: style)
                 }
             } else if let shape = nearShape {
-                let src = MLNShapeSource(identifier: "nk-route-src", shape: shape, options: nil)
+                let src = MLNShapeSource(identifier: "shiori-ov-route-src", shape: shape, options: nil)
                 style.addSource(src)
 
                 // Req #72 (v1.0.31): Crisp slim edge casing instead of blurry outer halo so surrounding lanes remain 100% legible!
-                let glow = MLNLineStyleLayer(identifier: "nk-route-glow", source: src)
+                let glow = MLNLineStyleLayer(identifier: "shiori-ov-route-glow", source: src)
                 glow.lineColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.isDarkMap ? "#090F1A" : "#334155")).withAlphaComponent(0.78))
                 glow.lineWidth = NSExpression(forConstantValue: 9.0)
                 glow.lineCap = NSExpression(forConstantValue: "round")
                 glow.lineJoin = NSExpression(forConstantValue: "round")
                 style.addLayer(glow)
 
-                let core = MLNLineStyleLayer(identifier: "nk-route-core", source: src)
+                let core = MLNLineStyleLayer(identifier: "shiori-ov-route-core", source: src)
                 core.lineColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)))
                 core.lineWidth = NSExpression(forConstantValue: 6.5)
                 core.lineCap = NSExpression(forConstantValue: "round")
@@ -1726,19 +1726,19 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             puckFeature.coordinate = coordinate
             puckFeature.attributes = ["heading": heading]
 
-            if let existingPuckSrc = style.source(withIdentifier: "nk-user-puck-src") as? MLNShapeSource {
+            if let existingPuckSrc = style.source(withIdentifier: "shiori-ov-user-puck-src") as? MLNShapeSource {
                 existingPuckSrc.shape = puckFeature
             } else {
-                let puckSrc = MLNShapeSource(identifier: "nk-user-puck-src", shape: puckFeature, options: nil)
+                let puckSrc = MLNShapeSource(identifier: "shiori-ov-user-puck-src", shape: puckFeature, options: nil)
                 style.addSource(puckSrc)
 
-                let halo = MLNCircleStyleLayer(identifier: "nk-user-puck-halo", source: puckSrc)
+                let halo = MLNCircleStyleLayer(identifier: "shiori-ov-user-puck-halo", source: puckSrc)
                 halo.circleRadius = NSExpression(forConstantValue: 11)
                 halo.circleColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)).withAlphaComponent(0.14))
                 style.addLayer(halo)
 
                 // New Req #14: Directional navigation arrowhead aligned strictly on geographic map plane
-                let arrowLayer = MLNSymbolStyleLayer(identifier: "nk-user-puck-arrow", source: puckSrc)
+                let arrowLayer = MLNSymbolStyleLayer(identifier: "shiori-ov-user-puck-arrow", source: puckSrc)
                 arrowLayer.iconImageName = NSExpression(forConstantValue: "shiori-icon-user-puck")
                 arrowLayer.iconRotation = NSExpression(forKeyPath: "heading")
                 arrowLayer.iconRotationAlignment = NSExpression(forConstantValue: "map")
@@ -1788,7 +1788,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             }
 
             /// Bug #107 (v1.0.40): Strictly orders an array of bottom-to-top sibling layers immediately BELOW `anchorID`.
-            /// Guarantees unselected gray alternative routes (`nk-alt-routes-*`) NEVER render above the selected route (`nk-route-*`)!
+            /// Guarantees unselected gray alternative routes (`shiori-ov-alt-routes-*`) NEVER render above the selected route (`shiori-ov-route-*`)!
             func placeLayerChain(_ layerIDs: [String], below anchorID: String) {
                 guard let anchor = style.layer(withIdentifier: anchorID) else { return }
                 let existing = layerIDs.compactMap { style.layer(withIdentifier: $0) }
@@ -1825,12 +1825,12 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 .first(where: { style.layer(withIdentifier: $0) != nil })
             if let anchor = sectionOrLabelAnchor {
                 placeLayerChain([
-                    "nk-alt-routes-casing",
-                    "nk-alt-routes-core",
-                    "nk-route-far-glow",
-                    "nk-route-far-core",
-                    "nk-route-glow",
-                    "nk-route-core"
+                    "shiori-ov-alt-routes-casing",
+                    "shiori-ov-alt-routes-core",
+                    "shiori-ov-route-far-glow",
+                    "shiori-ov-route-far-core",
+                    "shiori-ov-route-glow",
+                    "shiori-ov-route-core"
                 ], below: anchor)
             }
 
@@ -1838,17 +1838,17 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             let enforcementTopAnchor: String? = ["speed-cameras-symbol", "traffic-lights-symbol", "road-labels"]
                 .first(where: { style.layer(withIdentifier: $0) != nil })
             if let anchor = enforcementTopAnchor {
-                moveLayer("nk-cam-ripple-2", above: anchor)
-                moveLayer("nk-cam-ripple-1", above: "nk-cam-ripple-2")
-                moveLayer("nk-cam-ripple-0", above: "nk-cam-ripple-1")
-                moveLayer("nk-cam-active-icon", above: "nk-cam-ripple-0")
-                moveLayer("nk-waypoints-layer", above: "nk-cam-active-icon")
-                moveLayer("nk-dest-layer", above: "nk-waypoints-layer")
+                moveLayer("shiori-ov-cam-ripple-2", above: anchor)
+                moveLayer("shiori-ov-cam-ripple-1", above: "shiori-ov-cam-ripple-2")
+                moveLayer("shiori-ov-cam-ripple-0", above: "shiori-ov-cam-ripple-1")
+                moveLayer("shiori-ov-cam-active-icon", above: "shiori-ov-cam-ripple-0")
+                moveLayer("shiori-ov-waypoints-layer", above: "shiori-ov-cam-active-icon")
+                moveLayer("shiori-ov-dest-layer", above: "shiori-ov-waypoints-layer")
             }
 
             // Vehicle location puck ALWAYS renders topmost on the map!
-            bringToTop("nk-user-puck-halo")
-            bringToTop("nk-user-puck-arrow")
+            bringToTop("shiori-ov-user-puck-halo")
+            bringToTop("shiori-ov-user-puck-arrow")
         }
 
         // DEF-10b + Bug #18 + New Req #8 Fix: Sync route, destination pin, cameras, & smooth vehicle puck!
@@ -1884,13 +1884,13 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                     return f
                 }
 
-                if let existingDestSrc = style.source(withIdentifier: "nk-dest-src") as? MLNShapeSource {
+                if let existingDestSrc = style.source(withIdentifier: "shiori-ov-dest-src") as? MLNShapeSource {
                     existingDestSrc.shape = destShape
                 } else if let shape = destShape {
-                    let destSrc = MLNShapeSource(identifier: "nk-dest-src", shape: shape, options: nil)
+                    let destSrc = MLNShapeSource(identifier: "shiori-ov-dest-src", shape: shape, options: nil)
                     style.addSource(destSrc)
 
-                    let destLayer = MLNSymbolStyleLayer(identifier: "nk-dest-layer", source: destSrc)
+                    let destLayer = MLNSymbolStyleLayer(identifier: "shiori-ov-dest-layer", source: destSrc)
                     destLayer.iconImageName = NSExpression(forConstantValue: "shiori-icon-destination")
                     destLayer.iconAnchor = NSExpression(forConstantValue: "bottom")
                     destLayer.iconAllowsOverlap = NSExpression(forConstantValue: true)
@@ -1913,13 +1913,13 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                     return f
                 }
                 let wpCollection = MLNShapeCollectionFeature(shapes: wpFeatures)
-                if let existingWpSrc = style.source(withIdentifier: "nk-waypoints-src") as? MLNShapeSource {
+                if let existingWpSrc = style.source(withIdentifier: "shiori-ov-waypoints-src") as? MLNShapeSource {
                     existingWpSrc.shape = wpCollection
                 } else if !wpFeatures.isEmpty {
-                    let wpSrc = MLNShapeSource(identifier: "nk-waypoints-src", shape: wpCollection, options: nil)
+                    let wpSrc = MLNShapeSource(identifier: "shiori-ov-waypoints-src", shape: wpCollection, options: nil)
                     style.addSource(wpSrc)
 
-                    let wpLayer = MLNSymbolStyleLayer(identifier: "nk-waypoints-layer", source: wpSrc)
+                    let wpLayer = MLNSymbolStyleLayer(identifier: "shiori-ov-waypoints-layer", source: wpSrc)
                     wpLayer.iconImageName = NSExpression(forKeyPath: "icon_name")
                     wpLayer.iconAnchor = NSExpression(forConstantValue: "bottom")
                     wpLayer.iconAllowsOverlap = NSExpression(forConstantValue: true)
@@ -1937,18 +1937,17 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                     let f = MLNPointFeature()
                     f.coordinate = alert.coordinate
                     let iconImg: String = {
-                        switch alert.category {
-                        case 2: return "shiori-icon-camera-section"
-                        case 3, 6, 7: return "shiori-icon-camera-redlight"
+                        switch alert.cameraType {
+                        case .sectionStart, .sectionEnd: return "shiori-icon-camera-section"
+                        case .redLight, .redLightSpeed, .aiEnforcement: return "shiori-icon-camera-redlight"
                         default: return "shiori-icon-camera-fixed"
                         }
                     }()
                     f.attributes = [
                         "camera_id": NSNumber(value: alert.id),
-                        "category": NSNumber(value: alert.category),
-                        "cam_type": NSNumber(value: alert.camType),
+                        "camera_type": alert.cameraType.key,
                         "speed_limit": NSNumber(value: alert.speedLimitKmh),
-                        "extra_length": NSNumber(value: alert.extraZoneLengthMeters),
+                        "section_length": NSNumber(value: alert.sectionLengthMeters),
                         "road_name": alert.roadName,
                         "icon_name": iconImg
                     ]
@@ -1956,15 +1955,15 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 }
                 let rippleColor: UIColor = {
                     guard let first = parent.approachingCameras.first else { return .systemRed }
-                    switch first.category {
-                    case 2: return .systemPurple
-                    case 3, 6, 7: return .systemOrange
+                    switch first.cameraType {
+                    case .sectionStart, .sectionEnd: return .systemPurple
+                    case .redLight, .redLightSpeed, .aiEnforcement: return .systemOrange
                     default: return .systemRed
                     }
                 }()
                 let collection = MLNShapeCollectionFeature(shapes: features)
-                let rippleIDs = ["nk-cam-ripple-2", "nk-cam-ripple-1", "nk-cam-ripple-0"]
-                if let camSrc = style.source(withIdentifier: "nk-cam-src") as? MLNShapeSource {
+                let rippleIDs = ["shiori-ov-cam-ripple-2", "shiori-ov-cam-ripple-1", "shiori-ov-cam-ripple-0"]
+                if let camSrc = style.source(withIdentifier: "shiori-ov-cam-src") as? MLNShapeSource {
                     camSrc.shape = collection
                     for rid in rippleIDs {
                         if let layer = style.layer(withIdentifier: rid) as? MLNCircleStyleLayer {
@@ -1972,7 +1971,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                         }
                     }
                 } else {
-                    let camSrc = MLNShapeSource(identifier: "nk-cam-src", shape: collection, options: nil)
+                    let camSrc = MLNShapeSource(identifier: "shiori-ov-cam-src", shape: collection, options: nil)
                     style.addSource(camSrc)
 
                     let zeroTransition = MLNTransition(duration: 0, delay: 0)
@@ -1993,7 +1992,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
 
                     // Draw the approaching camera icon on the EXACT same source & coordinate above the 3 rings
                     // so the water ripples are mathematically guaranteed to be pixel-exact concentric circles!
-                    let activeIcon = MLNSymbolStyleLayer(identifier: "nk-cam-active-icon", source: camSrc)
+                    let activeIcon = MLNSymbolStyleLayer(identifier: "shiori-ov-cam-active-icon", source: camSrc)
                     activeIcon.iconImageName = NSExpression(forKeyPath: "icon_name")
                     activeIcon.iconAnchor = NSExpression(forConstantValue: "center")
                     activeIcon.iconPitchAlignment = NSExpression(forConstantValue: "viewport")
@@ -2030,15 +2029,14 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 let hitRect = CGRect(x: pt.x - 16, y: pt.y - 16, width: 32, height: 32)
                 let features = mapView.visibleFeatures(
                     in: hitRect,
-                    styleLayerIdentifiers: Set(["nk-cam-active-icon", "speed-cameras-symbol"])
+                    styleLayerIdentifiers: Set(["shiori-ov-cam-active-icon", "speed-cameras-symbol"])
                 )
                 if let feature = features.first {
                     let attrs = feature.attributes
                     let camID = (attrs["camera_id"] as? NSNumber)?.int32Value ?? 0
-                    let category = UInt8(clamping: (attrs["category"] as? NSNumber)?.intValue ?? 5)
-                    let camType = UInt8(clamping: (attrs["cam_type"] as? NSNumber)?.intValue ?? 0)
+                    let tappedType = SHCameraType(key: (attrs["camera_type"] as? String) ?? "")
                     let limit = (attrs["speed_limit"] as? NSNumber)?.intValue ?? 0
-                    let zoneLen = (attrs["extra_length"] as? NSNumber)?.intValue ?? 0
+                    let zoneLen = (attrs["section_length"] as? NSNumber)?.intValue ?? 0
                     let road = (attrs["road_name"] as? String) ?? ""
                     let coord = feature.coordinate
                     let matchedAlert = parent.approachingCameras.first { alert in
@@ -2046,16 +2044,15 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                     }
                     let item = SHEnforcementDetailItem(
                         cameraID: matchedAlert?.id ?? camID,
-                        category: matchedAlert?.category ?? category,
-                        camType: matchedAlert?.camType ?? camType,
+                        cameraType: matchedAlert?.cameraType ?? tappedType,
                         speedLimitKmh: matchedAlert?.speedLimitKmh ?? limit,
-                        zoneLengthMeters: matchedAlert?.extraZoneLengthMeters ?? zoneLen,
+                        sectionLengthMeters: matchedAlert?.sectionLengthMeters ?? zoneLen,
                         roadName: !(matchedAlert?.roadName.isEmpty ?? true) ? (matchedAlert?.roadName ?? road) : road,
                         distanceMeters: matchedAlert?.distanceMeters,
                         coordinate: matchedAlert?.coordinate ?? coord,
-                        techFlags: matchedAlert?.techFlags ?? 0,
-                        techItemCount: matchedAlert?.techItemCount ?? 0,
-                        techItemsText: matchedAlert?.techItemsText ?? ""
+                        enforcementTags: matchedAlert?.enforcementTags ?? 0,
+                        enforcementTagCount: matchedAlert?.enforcementTagCount ?? 0,
+                        enforcementLabel: matchedAlert?.enforcementLabel ?? ""
                     )
                     callback(item)
                     return
@@ -2067,16 +2064,15 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                     if hypot(screenPt.x - pt.x, screenPt.y - pt.y) <= 24.0 {
                         let item = SHEnforcementDetailItem(
                             cameraID: alert.id,
-                            category: alert.category,
-                            camType: alert.camType,
+                            cameraType: alert.cameraType,
                             speedLimitKmh: alert.speedLimitKmh,
-                            zoneLengthMeters: alert.extraZoneLengthMeters,
+                            sectionLengthMeters: alert.sectionLengthMeters,
                             roadName: alert.roadName,
                             distanceMeters: alert.distanceMeters,
                             coordinate: alert.coordinate,
-                            techFlags: alert.techFlags,
-                            techItemCount: alert.techItemCount,
-                            techItemsText: alert.techItemsText
+                            enforcementTags: alert.enforcementTags,
+                            enforcementTagCount: alert.enforcementTagCount,
+                            enforcementLabel: alert.enforcementLabel
                         )
                         callback(item)
                         return

@@ -70,7 +70,7 @@ public struct RoutePreviewOverlayView: View {
 
     private var actionableSteps: [SHRouteStep] {
         guard let r = selectedRoute else { return [] }
-        return r.steps.filter { $0.maneuver != .depart && ($0.maneuver == .arrive || $0.voiceSemanticCode != 900003) }
+        return r.steps.filter { $0.maneuver != .depart && ($0.maneuver == .arrive || $0.voiceKey != "go_straight") }
     }
 
     private var allFolderNames: [String] {
@@ -641,7 +641,7 @@ public struct RoutePreviewOverlayView: View {
 
     private func maneuverLabel(for step: SHRouteStep) -> String {
         let lang: SHVoiceLanguage = theme.appLanguage.matchingVoiceLanguage
-        let catalog = SHVoiceSlotCatalog.defaultText(for: step.voiceSemanticCode, language: lang)
+        let catalog = SHVoiceSlotCatalog.defaultText(for: step.voiceKey, language: lang)
         if !catalog.isEmpty {
             if theme.appLanguage == .english, let first = catalog.first {
                 return first.uppercased() + catalog.dropFirst()

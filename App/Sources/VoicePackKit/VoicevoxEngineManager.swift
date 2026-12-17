@@ -87,9 +87,9 @@ public struct SHVoicevoxCharacterScriptPack: Codable, Sendable, Equatable {
     public var characterKey: String
     public var useZundamonTone: Bool
     /// Per-slot user-edited Japanese script overrides for THIS VOICEVOX character only (`[slotID: customScript]`).
-    public var slotScripts: [UInt32: String] = [:]
+    public var slotScripts: [String: String] = [:]
 
-    public init(characterKey: String, useZundamonTone: Bool, slotScripts: [UInt32: String] = [:]) {
+    public init(characterKey: String, useZundamonTone: Bool, slotScripts: [String: String] = [:]) {
         self.characterKey = characterKey
         self.useZundamonTone = useZundamonTone
         self.slotScripts = slotScripts
@@ -135,7 +135,7 @@ public final class VoicevoxEngineManager {
         didSet { UserDefaults.standard.set(activeStyleName, forKey: "shiori.voicevox.activeStyleName") }
     }
     /// Req #89 (v1.0.45): Isolated per-character script packs (`[characterName: SHVoicevoxCharacterScriptPack]`),
-    /// persisted in UserDefaults (`"shiori.voicevox.characterScriptPacks.v1"`) AND mirrored to `Documents/VoicevoxScripts/`.
+    /// persisted in UserDefaults (`"shiori.voicevox.characterScriptPacks.v2"`) AND mirrored to `Documents/VoicevoxScripts/`.
     public private(set) var characterScriptPacks: [String: SHVoicevoxCharacterScriptPack] = [:]
 
     /// Automatically converts standard Japanese navigation phrases to 「〜なのだ！」 when speaking as ずんだもん!
@@ -246,7 +246,7 @@ public final class VoicevoxEngineManager {
         return dir
     }
 
-    private static let scriptPacksDefaultsKey = "shiori.voicevox.characterScriptPacks.v1"
+    private static let scriptPacksDefaultsKey = "shiori.voicevox.characterScriptPacks.v2"
 
     /// Canonical key identifying the currently active VOICEVOX character (e.g. `"ずんだもん"`).
     public var activeCharacterKey: String {
@@ -345,7 +345,7 @@ public final class VoicevoxEngineManager {
     }
 
     /// Returns the user-edited custom script for `(characterKey, slotID)`, or `nil` when using the character's built-in script.
-    public func customScript(for slotID: UInt32, characterKey: String? = nil) -> String? {
+    public func customScript(for slotID: String, characterKey: String? = nil) -> String? {
         let key = (characterKey ?? activeCharacterKey).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty,
               let text = characterScriptPacks[key]?.slotScripts[slotID]?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -356,7 +356,7 @@ public final class VoicevoxEngineManager {
     }
 
     /// Built-in default script for a specific VOICEVOX character (`ずんだもん` gets 「〜なのだ！」; others get clean neutral Japanese).
-    public func defaultScript(for slotID: UInt32, characterKey: String? = nil) -> String {
+    public func defaultScript(for slotID: String, characterKey: String? = nil) -> String {
         let key = (characterKey ?? activeCharacterKey).trimmingCharacters(in: .whitespacesAndNewlines)
         let useTone = key.isEmpty ? zundamonToneEnabled : useZundamonTone(for: key)
         return SHVoiceSlotCatalog.voicevoxDefaultText(
@@ -367,7 +367,7 @@ public final class VoicevoxEngineManager {
     }
 
     /// Effective script that VOICEVOX will synthesize for `(characterKey, slotID)` (`customScript > characterDefaultScript > fallback`).
-    public func effectiveScript(for slotID: UInt32, characterKey: String? = nil, fallback: String? = nil) -> String {
+    public func effectiveScript(for slotID: String, characterKey: String? = nil, fallback: String? = nil) -> String {
         if let custom = customScript(for: slotID, characterKey: characterKey) {
             return custom
         }
@@ -383,7 +383,7 @@ public final class VoicevoxEngineManager {
         return ""
     }
 
-    public func setCustomScript(_ text: String?, for slotID: UInt32, characterKey: String? = nil) {
+    public func setCustomScript(_ text: String?, for slotID: String, characterKey: String? = nil) {
         let key = (characterKey ?? activeCharacterKey).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return }
         let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -904,7 +904,7 @@ public final class VoicevoxEngineManager {
     /// Always reads from THIS VOICEVOX character's own `SHVoicevoxCharacterScriptPack` (never System TTS!).
     public func startPrecachingAllSlots(
         highBoost: Bool,
-        textResolver: ((UInt32) -> String)? = nil
+        textResolver: ((String) -> String)? = nil
     ) {
         guard isActive, !isPrecaching else { return }
         precacheTask?.cancel()

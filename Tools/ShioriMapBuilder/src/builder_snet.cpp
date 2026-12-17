@@ -87,7 +87,7 @@ void computeAltLandmarks(
         uint32_t best_n = 0;
         for (uint32_t gl = 0; gl < links.size(); ++gl) {
             const auto& cl = links[gl];
-            if (cl.frc > 3 || (cl.allow_mask & 0x001u) == 0 || !cl.allowSE()) continue;
+            if (cl.frc > 3 || (cl.allow_mask & shiori::kAccessCar) == 0 || !cl.allowSE()) continue;
             const auto& nd = nodes[cl.u_node];
             const double d = std::hypot(nd.x - kHubs[k].first, nd.y - kHubs[k].second);
             if (d < best_d) { best_d = d; best_n = cl.u_node; }
@@ -197,23 +197,23 @@ bool buildRoutingSnet(sqlite3* db, const std::filesystem::path& out_snet, BuildS
     hdr.version = shiori::kSnetVersion;
     hdr.build_timestamp_utc = static_cast<uint64_t>(std::time(nullptr));
 
-    // 1. Read meta_kv
+    // 1. Read meta
     {
         sqlite3_stmt* st = nullptr;
-        if (sqlite3_prepare_v2(db, "SELECT key, value FROM meta_kv;", -1, &st, nullptr) == SQLITE_OK) {
+        if (sqlite3_prepare_v2(db, "SELECT key, value FROM meta;", -1, &st, nullptr) == SQLITE_OK) {
             while (sqlite3_step(st) == SQLITE_ROW) {
                 const std::string k = colText(st, 0);
                 const std::string v = colText(st, 1);
                 if (k == "network_epoch") stats.network_epoch = v;
-                else if (k == "rpcost_turn_cost_sec") hdr.routing_params.turn_cost_sec = std::strtof(v.c_str(), nullptr);
-                else if (k == "rpcost_uturn_cost_sec") hdr.routing_params.uturn_cost_sec = std::strtof(v.c_str(), nullptr);
-                else if (k == "rpcost_reroute_uturn_cost_dist_m") hdr.routing_params.reroute_uturn_cost_dist_m = std::strtof(v.c_str(), nullptr);
-                else if (k == "rpcost_reroute_uturn_cost_add_sec") hdr.routing_params.reroute_uturn_cost_add_sec = std::strtof(v.c_str(), nullptr);
-                else if (k == "rpcost_add_cost_freeway_exit_sec") hdr.routing_params.add_cost_freeway_exit_sec = std::strtof(v.c_str(), nullptr);
-                else if (k == "rpcost_add_cost_enter_service_area_sec") hdr.routing_params.add_cost_enter_service_area_sec = std::strtof(v.c_str(), nullptr);
-                else if (k == "rpcost_heuristic_speed_kmh") hdr.routing_params.heuristic_speed_kmh = std::strtof(v.c_str(), nullptr);
-                else if (k == "rpcost_heuristic_speed_scooter_kmh") hdr.routing_params.heuristic_speed_scooter_kmh = std::strtof(v.c_str(), nullptr);
-                else if (k == "rpcost_no_highway_mode_speed_kmh") hdr.routing_params.no_highway_mode_speed_kmh = std::strtof(v.c_str(), nullptr);
+                else if (k == "routing_turn_cost_sec") hdr.routing_params.turn_cost_sec = std::strtof(v.c_str(), nullptr);
+                else if (k == "routing_uturn_cost_sec") hdr.routing_params.uturn_cost_sec = std::strtof(v.c_str(), nullptr);
+                else if (k == "routing_reroute_uturn_cost_dist_m") hdr.routing_params.reroute_uturn_cost_dist_m = std::strtof(v.c_str(), nullptr);
+                else if (k == "routing_reroute_uturn_cost_add_sec") hdr.routing_params.reroute_uturn_cost_add_sec = std::strtof(v.c_str(), nullptr);
+                else if (k == "routing_add_cost_freeway_exit_sec") hdr.routing_params.add_cost_freeway_exit_sec = std::strtof(v.c_str(), nullptr);
+                else if (k == "routing_add_cost_enter_service_area_sec") hdr.routing_params.add_cost_enter_service_area_sec = std::strtof(v.c_str(), nullptr);
+                else if (k == "routing_heuristic_speed_kmh") hdr.routing_params.heuristic_speed_kmh = std::strtof(v.c_str(), nullptr);
+                else if (k == "routing_heuristic_speed_scooter_kmh") hdr.routing_params.heuristic_speed_scooter_kmh = std::strtof(v.c_str(), nullptr);
+                else if (k == "routing_no_highway_mode_speed_kmh") hdr.routing_params.no_highway_mode_speed_kmh = std::strtof(v.c_str(), nullptr);
             }
             sqlite3_finalize(st);
         }
@@ -230,7 +230,7 @@ bool buildRoutingSnet(sqlite3* db, const std::filesystem::path& out_snet, BuildS
         sqlite3_finalize(st);
         nodes.resize(static_cast<size_t>(max_nid) + 1u);
 
-        sqlite3_prepare_v2(db, "SELECT node_id, twd97_x, twd97_y FROM road_nodes;", -1, &st, nullptr);
+        sqlite3_prepare_v2(db, "SELECT node_id, x_twd97, y_twd97 FROM road_nodes;", -1, &st, nullptr);
         while (sqlite3_step(st) == SQLITE_ROW) {
             const uint32_t nid = static_cast<uint32_t>(sqlite3_column_int64(st, 0));
             if (nid < nodes.size()) {
@@ -257,10 +257,10 @@ bool buildRoutingSnet(sqlite3* db, const std::filesystem::path& out_snet, BuildS
         shape_pts.reserve(links.size() * 3);
 
         sqlite3_prepare_v2(db,
-            "SELECT link_id, u_node, v_node, name, route_number, rno_code, frc, length_m, speed_se, speed_es,"
-            "allow_car, allow_bigbike, allow_scooter, allow_mask, allow_se, allow_es,"
-            "is_elevated, is_tunnel, is_ramp, has_tl_se, has_tl_es, facil_code, touches_freeway,"
-            "width_dm, height_limit_m, weight_limit_t, link_group, ipc_se, ipc_es, traffic_meta, geom "
+            "SELECT link_id, from_node, to_node, name, route_ref, road_class, road_form, oneway, length_m,"
+            "speed_fwd_kmh, speed_bwd_kmh, allow_car, allow_bigbike, allow_scooter, is_elevated, is_tunnel, is_ramp,"
+            "signal_fwd, signal_bwd, freeway_connected, width_level, height_limit_m, weight_limit_t,"
+            "traffic_tracked_fwd, traffic_tracked_bwd, traffic_region_tier, traffic_profile_slot, geom "
             "FROM road_links;", -1, &st, nullptr);
         std::vector<shiori::Wgs84Coord> wgs_pts;
         while (sqlite3_step(st) == SQLITE_ROW) {
@@ -275,42 +275,38 @@ bool buildRoutingSnet(sqlite3* db, const std::filesystem::path& out_snet, BuildS
             }
             cl.name_str_off = str_pool.intern(colText(st, 3));
             cl.rno_str_off = str_pool.intern(colText(st, 4));
-            cl.rno_code = static_cast<uint16_t>(sqlite3_column_int(st, 5));
-            cl.frc = static_cast<uint8_t>(sqlite3_column_int(st, 6));
-            cl.length_m = static_cast<uint16_t>(std::clamp(sqlite3_column_int(st, 7), 1, 65535));
-            cl.speed_se = static_cast<uint8_t>(sqlite3_column_int(st, 8));
-            cl.speed_es = static_cast<uint8_t>(sqlite3_column_int(st, 9));
-            uint16_t amask = static_cast<uint16_t>(sqlite3_column_int(st, 13));
-            // Sync human-editable QGIS allow_car/allow_bigbike/allow_scooter columns back into bitmask
-            amask = static_cast<uint16_t>((amask & ~0x007u)
-                | (sqlite3_column_int(st, 10) ? 0x001u : 0u)
-                | (sqlite3_column_int(st, 11) ? 0x002u : 0u)
-                | (sqlite3_column_int(st, 12) ? 0x004u : 0u));
-            cl.allow_mask = amask;
+            cl.frc = roadClassFromText(colText(st, 5));
+            cl.road_form = roadFormFromText(colText(st, 6));
+            const std::string oneway = colText(st, 7);
+            cl.length_m = static_cast<uint16_t>(std::clamp(sqlite3_column_int(st, 8), 1, 65535));
+            cl.speed_se = static_cast<uint8_t>(sqlite3_column_int(st, 9));
+            cl.speed_es = static_cast<uint8_t>(sqlite3_column_int(st, 10));
+            cl.allow_mask = static_cast<uint16_t>(
+                (sqlite3_column_int(st, 11) ? shiori::kAccessCar : 0u) |
+                (sqlite3_column_int(st, 12) ? shiori::kAccessBigBike : 0u) |
+                (sqlite3_column_int(st, 13) ? shiori::kAccessScooter : 0u));
             uint8_t fl = 0;
-            if (sqlite3_column_int(st, 14)) fl |= 0x01u;
-            if (sqlite3_column_int(st, 15)) fl |= 0x02u;
-            if (sqlite3_column_int(st, 16)) fl |= 0x04u;
-            if (sqlite3_column_int(st, 17)) fl |= 0x08u;
-            if (sqlite3_column_int(st, 18)) fl |= 0x10u;
-            if (sqlite3_column_int(st, 27)) fl |= 0x20u; // ipc_se
-            if (sqlite3_column_int(st, 19)) fl |= 0x40u;
-            if (sqlite3_column_int(st, 20)) fl |= 0x80u;
+            if (oneway == "both" || oneway == "forward") fl |= 0x01u;
+            if (oneway == "both" || oneway == "backward") fl |= 0x02u;
+            if (sqlite3_column_int(st, 14)) fl |= 0x04u;
+            if (sqlite3_column_int(st, 15)) fl |= 0x08u;
+            if (sqlite3_column_int(st, 16)) fl |= 0x10u;
+            if (sqlite3_column_int(st, 17)) fl |= 0x40u;
+            if (sqlite3_column_int(st, 18)) fl |= 0x80u;
             cl.flags = fl;
-
-            uint8_t ft = static_cast<uint8_t>(sqlite3_column_int(st, 21) & 0x1Fu);
-            if (sqlite3_column_int(st, 28)) ft |= 0x40u; // ipc_es
-            if (sqlite3_column_int(st, 22)) ft |= 0x80u; // touches_freeway
-            cl.facil_type = ft;
-            cl.width_dm = static_cast<uint8_t>(sqlite3_column_int(st, 23));
-            cl.height_limit_cm = static_cast<uint16_t>(std::clamp(std::llround(sqlite3_column_double(st, 24) * 100.0), 0LL, 65535LL));
-            cl.weight_limit_dt = static_cast<uint16_t>(std::clamp(std::llround(sqlite3_column_double(st, 25) * 10.0), 0LL, 65535LL));
-            cl.link_group = static_cast<uint8_t>(sqlite3_column_int(st, 26));
-            cl.traffic_meta = static_cast<uint8_t>(sqlite3_column_int(st, 29));
+            cl.link_flags = sqlite3_column_int(st, 19) ? 0x01u : 0x00u;
+            cl.width_dm = static_cast<uint8_t>(sqlite3_column_int(st, 20));
+            cl.height_limit_cm = static_cast<uint16_t>(std::clamp(std::llround(sqlite3_column_double(st, 21) * 100.0), 0LL, 65535LL));
+            cl.weight_limit_dt = static_cast<uint16_t>(std::clamp(std::llround(sqlite3_column_double(st, 22) * 10.0), 0LL, 65535LL));
+            cl.traffic_meta = static_cast<uint8_t>(
+                (sqlite3_column_int(st, 23) ? 0x01u : 0u) |
+                (sqlite3_column_int(st, 24) ? 0x02u : 0u) |
+                ((static_cast<unsigned>(sqlite3_column_int(st, 25)) & 0x03u) << 2) |
+                ((static_cast<unsigned>(sqlite3_column_int(st, 26)) & 0x0Fu) << 4));
             if ((cl.traffic_meta & 0x03u) != 0) traffic_monitored++;
 
-            const auto* gblob = static_cast<const uint8_t*>(sqlite3_column_blob(st, 30));
-            const int gbytes = sqlite3_column_bytes(st, 30);
+            const auto* gblob = static_cast<const uint8_t*>(sqlite3_column_blob(st, 27));
+            const int gbytes = sqlite3_column_bytes(st, 27);
             if (gblob && gbytes > 0 && decodeGpkgLineString(gblob, static_cast<size_t>(gbytes), wgs_pts) && wgs_pts.size() >= 2) {
                 cl.geom_pt_begin = static_cast<uint32_t>(shape_pts.size());
                 cl.geom_pt_count = static_cast<uint16_t>(std::min<size_t>(wgs_pts.size(), 65535u));
@@ -436,35 +432,42 @@ bool buildRoutingSnet(sqlite3* db, const std::filesystem::path& out_snet, BuildS
 
     sqlite3_stmt* st = nullptr;
     // time_domains
-    if (sqlite3_prepare_v2(db, "SELECT td_id, start_mmdd, end_mmdd, start_hhmm, end_hhmm FROM time_domains ORDER BY td_id;", -1, &st, nullptr) == SQLITE_OK) {
+    if (sqlite3_prepare_v2(db, "SELECT window_id, date_from, date_to, time_from, time_to FROM time_windows ORDER BY window_id;", -1, &st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st) == SQLITE_ROW) {
             const uint32_t id = static_cast<uint32_t>(sqlite3_column_int64(st, 0));
             if (id >= time_domains.size()) time_domains.resize(id + 1u);
             time_domains[id] = {
-                static_cast<uint16_t>(sqlite3_column_int(st, 1)),
-                static_cast<uint16_t>(sqlite3_column_int(st, 2)),
-                static_cast<uint16_t>(sqlite3_column_int(st, 3)),
-                static_cast<uint16_t>(sqlite3_column_int(st, 4))
+                mmddFromText(colText(st, 1)),
+                mmddFromText(colText(st, 2)),
+                hhmmFromText(colText(st, 3)),
+                hhmmFromText(colText(st, 4))
             };
         }
         sqlite3_finalize(st);
     }
 
     // turn_restrictions
-    if (sqlite3_prepare_v2(db, "SELECT rule_kind, states_csv, td_ids_csv, days_mask, prohibit_mask FROM turn_restrictions;", -1, &st, nullptr) == SQLITE_OK) {
+    if (sqlite3_prepare_v2(db, "SELECT rule_type, link_path, applies_car, applies_bigbike, applies_scooter, days, time_window_ids FROM turn_restrictions;", -1, &st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st) == SQLITE_ROW) {
             const std::string kind = colText(st, 0);
-            const auto vals = parseUintCsv(colText(st, 1));
-            if (kind == "static" && vals.size() == 2) {
-                static_prohibited.push_back((static_cast<uint64_t>(vals[0]) << 32) | vals[1]);
-            } else if (kind == "multi" && vals.size() >= 2 && vals.size() <= 8) {
+            const auto states = parseLinkPath(colText(st, 1));
+            const uint16_t vmask = static_cast<uint16_t>(
+                (sqlite3_column_int(st, 2) ? shiori::kAccessCar : 0u) |
+                (sqlite3_column_int(st, 3) ? shiori::kAccessBigBike : 0u) |
+                (sqlite3_column_int(st, 4) ? shiori::kAccessScooter : 0u));
+            const uint8_t days = daysMaskFromText(colText(st, 5));
+            const auto tds = parseUintCsv(colText(st, 6));
+            const bool all_vehicles = (vmask == (shiori::kAccessCar | shiori::kAccessBigBike | shiori::kAccessScooter));
+            const bool has_window = std::any_of(tds.begin(), tds.end(), [](uint32_t t) { return t != 0; });
+            if (kind == "no_turn" && states.size() == 2 && all_vehicles && !has_window && days == 0x7Fu) {
+                static_prohibited.push_back((static_cast<uint64_t>(states[0] >> 1) << 32) | (states[1] >> 1));
+            } else if (states.size() >= 2 && states.size() <= 8 && vmask != 0) {
                 shiori::SnetMultiNoTurn r{};
-                r.length = static_cast<uint8_t>(vals.size());
-                for (size_t k = 0; k < vals.size(); ++k) r.states[k] = vals[k];
-                const auto tds = parseUintCsv(colText(st, 2));
+                r.length = static_cast<uint8_t>(states.size());
+                for (size_t k = 0; k < states.size(); ++k) r.states[k] = states[k];
                 for (size_t k = 0; k < tds.size() && k < 4; ++k) r.td_ids[k] = static_cast<uint16_t>(tds[k]);
-                r.days_mask = static_cast<uint8_t>(sqlite3_column_int(st, 3));
-                r.prohibit_mask = static_cast<uint16_t>(sqlite3_column_int(st, 4));
+                r.days_mask = days;
+                r.vehicle_mask = vmask;
                 const uint32_t ridx = static_cast<uint32_t>(multi_noturn.size());
                 multi_noturn.push_back(r);
                 noturn_by_entry.push_back({r.states[0], ridx});
@@ -481,11 +484,11 @@ bool buildRoutingSnet(sqlite3* db, const std::filesystem::path& out_snet, BuildS
     std::sort(noturn_by_exit.begin(), noturn_by_exit.end(), cmpKey32);
     std::sort(noturn_by_entry.begin(), noturn_by_entry.end(), cmpKey32);
 
-    // hook_turns
-    if (sqlite3_prepare_v2(db, "SELECT link_id, forward_se FROM hook_turns;", -1, &st, nullptr) == SQLITE_OK) {
+    // scooter two-stage left turns
+    if (sqlite3_prepare_v2(db, "SELECT link_id, direction FROM scooter_two_stage_turns;", -1, &st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st) == SQLITE_ROW) {
             const uint32_t gl = static_cast<uint32_t>(sqlite3_column_int64(st, 0));
-            const bool se = sqlite3_column_int(st, 1) != 0;
+            const bool se = colText(st, 1) != "backward";
             hook_turns.push_back((gl << 1) | (se ? 0u : 1u));
         }
         sqlite3_finalize(st);
@@ -493,15 +496,15 @@ bool buildRoutingSnet(sqlite3* db, const std::filesystem::path& out_snet, BuildS
     std::sort(hook_turns.begin(), hook_turns.end());
     hook_turns.erase(std::unique(hook_turns.begin(), hook_turns.end()), hook_turns.end());
 
-    // lane_connections (sorted by in_link_id)
-    if (sqlite3_prepare_v2(db, "SELECT in_link_id, start_lane, lane_count, raw_arrows_csv, target_links_csv FROM lane_connections ORDER BY in_link_id;", -1, &st, nullptr) == SQLITE_OK) {
+    // lane_connections (sorted by from_link_id)
+    if (sqlite3_prepare_v2(db, "SELECT from_link_id, first_lane, lane_count, lane_arrows, to_link_ids FROM lane_connections ORDER BY from_link_id, first_lane;", -1, &st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st) == SQLITE_ROW) {
             shiori::SnetLaneConn lc{};
             lc.in_link_id = static_cast<uint32_t>(sqlite3_column_int64(st, 0));
-            lc.start_lane = static_cast<uint8_t>(sqlite3_column_int(st, 1));
+            lc.start_lane = static_cast<uint8_t>(std::max(0, sqlite3_column_int(st, 1) - 1));
             lc.lane_count = static_cast<uint8_t>(std::min(sqlite3_column_int(st, 2), 8));
-            const auto arrows = parseUintCsv(colText(st, 3));
-            for (size_t k = 0; k < arrows.size() && k < 8; ++k) lc.raw_arrows[k] = static_cast<uint8_t>(arrows[k]);
+            const auto arrows = laneArrowsFromText(colText(st, 3));
+            for (size_t k = 0; k < arrows.size() && k < 8; ++k) lc.arrows[k] = arrows[k];
             const auto tgts = parseUintCsv(colText(st, 4));
             lc.target_begin = static_cast<uint32_t>(lane_targets.size());
             lc.target_count = static_cast<uint8_t>(std::min<size_t>(tgts.size(), 255u));
@@ -511,22 +514,12 @@ bool buildRoutingSnet(sqlite3* db, const std::filesystem::path& out_snet, BuildS
         sqlite3_finalize(st);
     }
 
-    // lane_templates
-    if (sqlite3_prepare_v2(db, "SELECT template_id, lane_count, arrows_csv FROM lane_templates ORDER BY template_id;", -1, &st, nullptr) == SQLITE_OK) {
-        while (sqlite3_step(st) == SQLITE_ROW) {
-            shiori::SnetLaneTemplate lt{};
-            lt.lane_count = static_cast<uint8_t>(sqlite3_column_int(st, 1));
-            const auto arr = parseUintCsv(colText(st, 2));
-            for (size_t k = 0; k < arr.size() && k < 8; ++k) lt.arrows[k] = static_cast<uint16_t>(arr[k]);
-            lane_templates.push_back(lt);
-        }
-        sqlite3_finalize(st);
-    }
+    // (lane templates are not part of schema v2)
 
     // signposts
-    if (sqlite3_prepare_v2(db, "SELECT states_csv, exit_label, destination_text, sign_type FROM signposts;", -1, &st, nullptr) == SQLITE_OK) {
+    if (sqlite3_prepare_v2(db, "SELECT link_path, exit_label, destination_text, board_style, is_secondary FROM signposts;", -1, &st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st) == SQLITE_ROW) {
-            const auto seq = parseUintCsv(colText(st, 0));
+            const auto seq = parseLinkPath(colText(st, 0));
             if (seq.size() < 2) continue;
             shiori::SnetSignpost sp{};
             sp.state_begin = static_cast<uint32_t>(signpost_states.size());
@@ -534,7 +527,10 @@ bool buildRoutingSnet(sqlite3* db, const std::filesystem::path& out_snet, BuildS
             for (uint32_t s : seq) signpost_states.push_back(s);
             sp.exit_str_off = str_pool.intern(colText(st, 1));
             sp.dest_str_off = str_pool.intern(colText(st, 2));
-            sp.sign_type = static_cast<uint32_t>(sqlite3_column_int64(st, 3));
+            const std::string style = colText(st, 3);
+            sp.board_style = (style == "freeway_green") ? shiori::kBoardFreewayGreen
+                           : (style == "expressway_blue") ? shiori::kBoardExpresswayBlue : shiori::kBoardArterialBlue;
+            sp.is_secondary = static_cast<uint32_t>(sqlite3_column_int(st, 4));
             const uint32_t sp_idx = static_cast<uint32_t>(signposts.size());
             signposts.push_back(sp);
             signpost_by_first.push_back({seq.front(), sp_idx});
@@ -544,7 +540,7 @@ bool buildRoutingSnet(sqlite3* db, const std::filesystem::path& out_snet, BuildS
     std::sort(signpost_by_first.begin(), signpost_by_first.end(), cmpKey32);
 
     // junction_views
-    if (sqlite3_prepare_v2(db, "SELECT kind, links_csv, image_name, overlay_name, night_image_name FROM junction_views;", -1, &st, nullptr) == SQLITE_OK) {
+    if (sqlite3_prepare_v2(db, "SELECT view_kind, link_ids, image_key, '', night_image_key FROM junction_views;", -1, &st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st) == SQLITE_ROW) {
             const std::string kind = colText(st, 0);
             const auto seq = parseUintCsv(colText(st, 1));
@@ -556,7 +552,7 @@ bool buildRoutingSnet(sqlite3* db, const std::filesystem::path& out_snet, BuildS
             jv.day_str_off = str_pool.intern(colText(st, 2));
             jv.overlay_str_off = str_pool.intern(colText(st, 3));
             jv.night_str_off = str_pool.intern(colText(st, 4));
-            jv.kind = (kind == "real") ? 1u : 0u;
+            jv.kind = (kind == "real_photo") ? 1u : 0u;
             const uint32_t jv_idx = static_cast<uint32_t>(junction_views.size());
             junction_views.push_back(jv);
             if (jv.kind == 0) {
@@ -573,7 +569,7 @@ bool buildRoutingSnet(sqlite3* db, const std::filesystem::path& out_snet, BuildS
     });
 
     // road_mileages
-    if (sqlite3_prepare_v2(db, "SELECT link_id, offset_from_u_m, km_mark FROM road_mileages ORDER BY link_id, offset_from_u_m;", -1, &st, nullptr) == SQLITE_OK) {
+    if (sqlite3_prepare_v2(db, "SELECT link_id, offset_m, km_marker FROM road_mileage_markers ORDER BY link_id, offset_m;", -1, &st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st) == SQLITE_ROW) {
             mileages.push_back({
                 static_cast<uint32_t>(sqlite3_column_int64(st, 0)),
@@ -585,25 +581,25 @@ bool buildRoutingSnet(sqlite3* db, const std::filesystem::path& out_snet, BuildS
         sqlite3_finalize(st);
     }
 
-    // traffic_td_overrides
-    if (sqlite3_prepare_v2(db, "SELECT link_id, forward_se, speed_kmh, start_mmdd, end_mmdd, start_hhmm, end_hhmm, weekday_mask FROM traffic_td_overrides ORDER BY link_id;", -1, &st, nullptr) == SQLITE_OK) {
+    // traffic_time_overrides
+    if (sqlite3_prepare_v2(db, "SELECT link_id, direction, speed_kmh, date_from, date_to, time_from, time_to, days, extra_day_flags FROM traffic_time_overrides ORDER BY link_id;", -1, &st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st) == SQLITE_ROW) {
             traffic_td.push_back({
                 static_cast<uint32_t>(sqlite3_column_int64(st, 0)),
-                static_cast<uint8_t>(sqlite3_column_int(st, 1) ? 1 : 0),
+                static_cast<uint8_t>(colText(st, 1) != "backward" ? 1 : 0),
                 static_cast<uint8_t>(sqlite3_column_int(st, 2)),
-                static_cast<uint16_t>(sqlite3_column_int(st, 3)),
-                static_cast<uint16_t>(sqlite3_column_int(st, 4)),
-                static_cast<uint16_t>(sqlite3_column_int(st, 5)),
-                static_cast<uint16_t>(sqlite3_column_int(st, 6)),
-                static_cast<uint16_t>(sqlite3_column_int(st, 7))
+                mmddFromText(colText(st, 3)),
+                mmddFromText(colText(st, 4)),
+                hhmmFromText(colText(st, 5)),
+                hhmmFromText(colText(st, 6)),
+                static_cast<uint16_t>(daysMaskFromText(colText(st, 7)) | static_cast<uint16_t>(sqlite3_column_int(st, 8)))
             });
         }
         sqlite3_finalize(st);
     }
 
-    // open_shoulders (parse tiny schedule JSON array)
-    if (sqlite3_prepare_v2(db, "SELECT zone_id, speed_limit_kmh, length_m, states_csv, schedules_json FROM open_shoulders;", -1, &st, nullptr) == SQLITE_OK) {
+    // open_shoulders (schedules JSON written by the master normalizer)
+    if (sqlite3_prepare_v2(db, "SELECT zone_id, speed_limit_kmh, length_m, link_path, schedules FROM open_shoulders;", -1, &st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st) == SQLITE_ROW) {
             shiori::SnetOpenShoulderZone z{};
             z.id = static_cast<uint32_t>(sqlite3_column_int64(st, 0));
@@ -611,24 +607,34 @@ bool buildRoutingSnet(sqlite3* db, const std::filesystem::path& out_snet, BuildS
             z.length_m = static_cast<float>(sqlite3_column_double(st, 2));
             z.sched_begin = static_cast<uint32_t>(open_shoulder_scheds.size());
             const std::string sj = colText(st, 4);
+            auto field = [&](size_t from, const char* key) -> std::string {
+                const std::string pat = std::string("\"") + key + "\": \"";
+                size_t p = sj.find(pat, from);
+                if (p == std::string::npos) return {};
+                p += pat.size();
+                const size_t e = sj.find('"', p);
+                return (e == std::string::npos) ? std::string{} : sj.substr(p, e - p);
+            };
+            auto intField = [&](size_t from, const char* key) -> unsigned {
+                const std::string pat = std::string("\"") + key + "\": ";
+                size_t p = sj.find(pat, from);
+                return (p == std::string::npos) ? 0u : static_cast<unsigned>(std::strtoul(sj.c_str() + p + pat.size(), nullptr, 10));
+            };
             size_t pos = 0;
-            while ((pos = sj.find("{\"sm\":", pos)) != std::string::npos) {
+            while ((pos = sj.find('{', pos)) != std::string::npos) {
                 shiori::SnetOpenShoulderSched sc{};
-                unsigned sm = 101, em = 1231, sh = 0, eh = 2400, wf = 0;
-                if (std::sscanf(sj.c_str() + pos, "{\"sm\":%u,\"em\":%u,\"sh\":%u,\"eh\":%u,\"wf\":%u", &sm, &em, &sh, &eh, &wf) == 5) {
-                    sc.start_mmdd = static_cast<uint16_t>(sm);
-                    sc.end_mmdd = static_cast<uint16_t>(em);
-                    sc.start_hhmm = static_cast<uint16_t>(sh);
-                    sc.end_hhmm = static_cast<uint16_t>(eh);
-                    sc.weekday_flags = wf;
-                    open_shoulder_scheds.push_back(sc);
-                    z.sched_count++;
-                }
-                pos += 6;
+                sc.start_mmdd = mmddFromText(field(pos, "date_from"));
+                sc.end_mmdd = mmddFromText(field(pos, "date_to"));
+                sc.start_hhmm = hhmmFromText(field(pos, "time_from"));
+                sc.end_hhmm = hhmmFromText(field(pos, "time_to"));
+                sc.weekday_flags = daysMaskFromText(field(pos, "days")) | intField(pos, "extra_day_flags");
+                open_shoulder_scheds.push_back(sc);
+                z.sched_count++;
+                pos += 1;
             }
             const uint32_t zidx = static_cast<uint32_t>(open_shoulders.size());
             open_shoulders.push_back(z);
-            for (uint32_t s : parseUintCsv(colText(st, 3))) {
+            for (uint32_t s : parseLinkPath(colText(st, 3))) {
                 open_shoulder_states.push_back({s, zidx});
             }
         }
@@ -636,11 +642,11 @@ bool buildRoutingSnet(sqlite3* db, const std::filesystem::path& out_snet, BuildS
     }
     std::sort(open_shoulder_states.begin(), open_shoulder_states.end(), cmpKey32);
 
-    // roadkill_zones
-    if (sqlite3_prepare_v2(db, "SELECT zone_id, link_id, forward_se, offset_m, geom FROM roadkill_zones;", -1, &st, nullptr) == SQLITE_OK) {
+    // wildlife_zones
+    if (sqlite3_prepare_v2(db, "SELECT zone_id, link_id, direction, offset_m, geom FROM wildlife_zones;", -1, &st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st) == SQLITE_ROW) {
             const uint32_t gl = static_cast<uint32_t>(sqlite3_column_int64(st, 1));
-            const bool se = sqlite3_column_int(st, 2) != 0;
+            const bool se = colText(st, 2) != "backward";
             double lon = 0, lat = 0;
             const auto* gb = static_cast<const uint8_t*>(sqlite3_column_blob(st, 4));
             decodeGpkgPoint(gb, static_cast<size_t>(std::max(0, sqlite3_column_bytes(st, 4))), lon, lat);
@@ -657,10 +663,10 @@ bool buildRoutingSnet(sqlite3* db, const std::filesystem::path& out_snet, BuildS
     std::sort(roadkill.begin(), roadkill.end(), [](const auto& a, const auto& b) { return a.state < b.state; });
 
     // highway_facilities
-    if (sqlite3_prepare_v2(db, "SELECT link_id, forward_se, name, code, geom FROM highway_facilities;", -1, &st, nullptr) == SQLITE_OK) {
+    if (sqlite3_prepare_v2(db, "SELECT link_id, direction, name, facility_code, geom FROM highway_facilities;", -1, &st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st) == SQLITE_ROW) {
             const uint32_t gl = static_cast<uint32_t>(sqlite3_column_int64(st, 0));
-            const bool se = sqlite3_column_int(st, 1) != 0;
+            const bool se = colText(st, 1) != "backward";
             double lon = 0, lat = 0;
             const auto* gb = static_cast<const uint8_t*>(sqlite3_column_blob(st, 4));
             decodeGpkgPoint(gb, static_cast<size_t>(std::max(0, sqlite3_column_bytes(st, 4))), lon, lat);

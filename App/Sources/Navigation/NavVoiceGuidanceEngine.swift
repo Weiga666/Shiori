@@ -85,11 +85,11 @@ public struct SHVoiceGuidanceStep: Sendable, Equatable {
     public let roundaboutExitNumber: UInt8
     public let isRoundaboutExit: Bool
     public let roadFRC: UInt8
-    public let actionSlotID: UInt32
+    public let actionSlotID: String
     public let actionText: String
-    public let laneSlotID: UInt32?
+    public let laneSlotID: String?
     public let laneText: String?
-    public let laneEntrySlotID: UInt32?
+    public let laneEntrySlotID: String?
     public let laneEntryText: String?
     /// Bug #94 (v1.0.30): Straight-through intersection where an excluded lane is turn-only (left/right trap lane).
     public let isStraightLaneKeep: Bool
@@ -112,11 +112,11 @@ public struct SHVoiceGuidanceStep: Sendable, Equatable {
         roundaboutExitNumber: UInt8,
         isRoundaboutExit: Bool,
         roadFRC: UInt8,
-        actionSlotID: UInt32,
+        actionSlotID: String,
         actionText: String,
-        laneSlotID: UInt32?,
+        laneSlotID: String?,
         laneText: String?,
-        laneEntrySlotID: UInt32?,
+        laneEntrySlotID: String?,
         laneEntryText: String?,
         isStraightLaneKeep: Bool = false
     ) {
@@ -233,7 +233,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
     }
 
     /// Extracts effective actionable maneuver steps from `SHCalculatedRoute`, filtering out `.depart`
-    /// and silent name-change `Continue` (`900003`) steps while computing exact static inter-step distances.
+    /// and silent name-change `Continue` (`go_straight`) steps while computing exact static inter-step distances.
     public static func buildSteps(
         from route: SHCalculatedRoute,
         cumulativeRemainingMeters: [Double],
@@ -250,8 +250,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
             if st.maneuver == .depart { continue }
             let laneInfo = laneTokenInfo(laneCount: st.laneCount, mask: st.recommendedLaneMask)
             // Bug #94 (v1.0.30): Retain straight Continue steps carrying genuine turn-only trap lane guidance!
-            let isStraightLaneKeep = (st.maneuver == .straight && st.voiceSemanticCode == 900003 && laneInfo != nil)
-            if st.maneuver != .arrive && st.voiceSemanticCode == 900003 && !isStraightLaneKeep { continue }
+            let isStraightLaneKeep = (st.maneuver == .straight && st.voiceKey == "go_straight" && laneInfo != nil)
+            if st.maneuver != .arrive && st.voiceKey == "go_straight" && !isStraightLaneKeep { continue }
 
             let vtx = min(max(0, st.polylineVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
             let distFromStart: Double
@@ -265,18 +265,18 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
             let category: SHManeuverCategory = isStraightLaneKeep
                 ? .rampOrHighway
-                : classifyCategory(maneuver: st.maneuver, voiceCode: st.voiceSemanticCode)
+                : classifyCategory(maneuver: st.maneuver, voiceCode: st.voiceKey)
             let isDest = (category == .destination)
             // Item #7 (v1.0.20) Fix: Trust C++ `st.hasTrafficLight` directly (which checks ACTUAL incoming link `prev_cl`,
             // NOT `route.steps[idx - 1]` which could be a viaduct exit 500m ago!) so surface signals NEVER drop "在紅綠燈"!
             let atSignal = !isDest && !isStraightLaneKeep && st.hasTrafficLight && category != .facilityOrSpecial
 
             let (actionSlot, actionText) = isStraightLaneKeep
-                ? (UInt32(900003), "繼續行駛")
+                ? ("go_straight", "繼續行駛")
                 : actionTokenInfo(for: st)
-            let laneEntry: (UInt32, String)? = {
-                if st.entersFastLane { return (500504, "進入快車道") }
-                if st.entersSlowLane { return (500505, "進入慢車道") }
+            let laneEntry: (String, String)? = {
+                if st.entersFastLane { return ("enter_fast_lane", "進入快車道") }
+                if st.entersSlowLane { return ("enter_slow_lane", "進入慢車道") }
                 return nil
             }()
 
@@ -771,13 +771,13 @@ public struct NavVoiceGuidanceEngine: Sendable {
     private static func canChainNextStep(from step: SHVoiceGuidanceStep, to next: SHVoiceGuidanceStep?, dCloseMeters: Double) -> Bool {
         guard let next else { return false }
         if step.isStraightLaneKeep || next.isStraightLaneKeep { return false } // Bug #94: Never chain straight lane-keep advisories
-        if step.actionSlotID == 400300 { return false } // Never chain after U-turn (Bug #66)
-        if step.actionSlotID == 200009 || next.isRoundaboutExit { return false } // Roundabout speaks exit number directly (Bug #69)
+        if step.actionSlotID == "turn_u" { return false } // Never chain after U-turn (Bug #66)
+        if step.actionSlotID == "roundabout_enter" || next.isRoundaboutExit { return false } // Roundabout speaks exit number directly (Bug #69)
         guard next.polylineVertexIndex > step.polylineVertexIndex else { return false }
         return next.distanceFromPrevMeters >= 5.0 && next.distanceFromPrevMeters < dCloseMeters
     }
 
-    private static func localizedText(slotID: UInt32?, fallbackZh: String, language: SHVoiceLanguage) -> String {
+    private static func localizedText(slotID: String?, fallbackZh: String, language: SHVoiceLanguage) -> String {
         guard language != .traditionalChinese else { return fallbackZh }
         if let sid = slotID {
             let loc = SHVoiceSlotCatalog.defaultText(for: sid, language: language)
@@ -798,8 +798,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
     /// Bug #69 & Item #2 (v1.0.20) + Req #74/#75 (v1.0.32–v1.0.33): Appends roundabout exit number / fast-slow lane wording
     /// with natural zh-TW, en-US, or ja-JP grammar.
     private static func actionTokens(for step: SHVoiceGuidanceStep, language: SHVoiceLanguage = .traditionalChinese) -> [SHVoiceToken] {
-        if step.actionSlotID == 200009 && step.roundaboutExitNumber > 0 {
-            let enterTxt = localizedText(slotID: 200009, fallbackZh: "進入圓環", language: language)
+        if step.actionSlotID == "roundabout_enter" && step.roundaboutExitNumber > 0 {
+            let enterTxt = localizedText(slotID: "roundabout_enter", fallbackZh: "進入圓環", language: language)
             let exitSlotID = SHVoiceSlotCatalog.roundaboutExitSlotID(for: step.roundaboutExitNumber)
             let exitTxt: String
             switch language {
@@ -811,26 +811,26 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 exitTxt = "在第 \(step.roundaboutExitNumber) 個出口駛離"
             }
             var toks: [SHVoiceToken] = [
-                SHVoiceToken(slotID: 200009, text: enterTxt, pauseAfter: true),
+                SHVoiceToken(slotID: "roundabout_enter", text: enterTxt, pauseAfter: true),
                 SHVoiceToken(slotID: exitSlotID, text: exitTxt, pauseAfter: step.laneEntryText != nil)
             ]
             if let entryText = step.laneEntryText {
-                let thenTxt = localizedText(slotID: 800116, fallbackZh: "然後", language: language)
+                let thenTxt = localizedText(slotID: "connector_then", fallbackZh: "然後", language: language)
                 let locEntry = localizedText(slotID: step.laneEntrySlotID, fallbackZh: entryText, language: language)
-                toks.append(SHVoiceToken(slotID: 800116, text: thenTxt, pauseAfter: true))
+                toks.append(SHVoiceToken(slotID: "connector_then", text: thenTxt, pauseAfter: true))
                 toks.append(SHVoiceToken(slotID: step.laneEntrySlotID, text: locEntry, pauseAfter: false))
             }
             return toks
         }
         if step.isRoundaboutExit {
-            let exitRbTxt = localizedText(slotID: 200010, fallbackZh: "請離開圓環", language: language)
+            let exitRbTxt = localizedText(slotID: "roundabout_exit", fallbackZh: "請離開圓環", language: language)
             var toks: [SHVoiceToken] = [
-                SHVoiceToken(slotID: 200010, text: exitRbTxt, pauseAfter: step.laneEntryText != nil)
+                SHVoiceToken(slotID: "roundabout_exit", text: exitRbTxt, pauseAfter: step.laneEntryText != nil)
             ]
             if let entryText = step.laneEntryText {
-                let thenTxt = localizedText(slotID: 800116, fallbackZh: "然後", language: language)
+                let thenTxt = localizedText(slotID: "connector_then", fallbackZh: "然後", language: language)
                 let locEntry = localizedText(slotID: step.laneEntrySlotID, fallbackZh: entryText, language: language)
-                toks.append(SHVoiceToken(slotID: 800116, text: thenTxt, pauseAfter: true))
+                toks.append(SHVoiceToken(slotID: "connector_then", text: thenTxt, pauseAfter: true))
                 toks.append(SHVoiceToken(slotID: step.laneEntrySlotID, text: locEntry, pauseAfter: false))
             }
             return toks
@@ -853,7 +853,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
         if step.isDestination {
             tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: true, language: language))
-            tokens.append(SHVoiceToken(slotID: 800301, text: localizedText(slotID: 800301, fallbackZh: "抵達目的地", language: language), pauseAfter: false))
+            tokens.append(SHVoiceToken(slotID: "arrive_action", text: localizedText(slotID: "arrive_action", fallbackZh: "抵達目的地", language: language), pauseAfter: false))
             return tokens
         }
 
@@ -867,34 +867,34 @@ public struct NavVoiceGuidanceEngine: Sendable {
             if step.atSignal && nearPreviousSignal {
                 if let laneTok { tokens.append(laneTok) }
                 tokens.append(contentsOf: actionTokens(for: step, language: .english))
-                tokens.append(SHVoiceToken(slotID: 800112, text: SHVoiceSlotCatalog.defaultText(for: 800112, language: .english), pauseAfter: false))
+                tokens.append(SHVoiceToken(slotID: "prefix_second_signal", text: SHVoiceSlotCatalog.defaultText(for: "prefix_second_signal", language: .english), pauseAfter: false))
             } else if !step.atSignal && step.isFirstIntersectionAfterSignal && step.category == .intersectionTurn {
                 if let laneTok { tokens.append(laneTok) }
                 tokens.append(contentsOf: actionTokens(for: step, language: .english))
-                tokens.append(SHVoiceToken(slotID: 800113, text: SHVoiceSlotCatalog.defaultText(for: 800113, language: .english), pauseAfter: false))
+                tokens.append(SHVoiceToken(slotID: "prefix_after_signal_junction", text: SHVoiceSlotCatalog.defaultText(for: "prefix_after_signal_junction", language: .english), pauseAfter: false))
             } else {
                 tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: true, language: .english))
                 if let laneTok { tokens.append(laneTok) }
                 tokens.append(contentsOf: actionTokens(for: step, language: .english))
                 if step.atSignal {
-                    tokens.append(SHVoiceToken(slotID: 800111, text: SHVoiceSlotCatalog.defaultText(for: 800111, language: .english), pauseAfter: false))
+                    tokens.append(SHVoiceToken(slotID: "prefix_at_signal", text: SHVoiceSlotCatalog.defaultText(for: "prefix_at_signal", language: .english), pauseAfter: false))
                 }
             }
         case .japanese:
             // Natural Japanese SOV word order: "[Xメートル先、][車線案内、][信号/交差点]{action}"
             if step.atSignal && nearPreviousSignal {
                 if let laneTok { tokens.append(laneTok) }
-                tokens.append(SHVoiceToken(slotID: 800112, text: SHVoiceSlotCatalog.defaultText(for: 800112, language: .japanese), pauseAfter: false))
+                tokens.append(SHVoiceToken(slotID: "prefix_second_signal", text: SHVoiceSlotCatalog.defaultText(for: "prefix_second_signal", language: .japanese), pauseAfter: false))
                 tokens.append(contentsOf: actionTokens(for: step, language: .japanese))
             } else if !step.atSignal && step.isFirstIntersectionAfterSignal && step.category == .intersectionTurn {
                 if let laneTok { tokens.append(laneTok) }
-                tokens.append(SHVoiceToken(slotID: 800113, text: SHVoiceSlotCatalog.defaultText(for: 800113, language: .japanese), pauseAfter: false))
+                tokens.append(SHVoiceToken(slotID: "prefix_after_signal_junction", text: SHVoiceSlotCatalog.defaultText(for: "prefix_after_signal_junction", language: .japanese), pauseAfter: false))
                 tokens.append(contentsOf: actionTokens(for: step, language: .japanese))
             } else {
                 tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: true, language: .japanese))
                 if let laneTok { tokens.append(laneTok) }
                 if step.atSignal {
-                    tokens.append(SHVoiceToken(slotID: 800111, text: SHVoiceSlotCatalog.defaultText(for: 800111, language: .japanese), pauseAfter: false))
+                    tokens.append(SHVoiceToken(slotID: "prefix_at_signal", text: SHVoiceSlotCatalog.defaultText(for: "prefix_at_signal", language: .japanese), pauseAfter: false))
                 }
                 tokens.append(contentsOf: actionTokens(for: step, language: .japanese))
             }
@@ -902,17 +902,17 @@ public struct NavVoiceGuidanceEngine: Sendable {
             // Mutually exclusive 3-way zh-TW base body (with Bug #74 crisp clause pauses!)
             if step.atSignal && nearPreviousSignal {
                 if let laneTok { tokens.append(laneTok) }
-                tokens.append(SHVoiceToken(slotID: 800112, text: "過下個紅綠燈後，在第二個紅綠燈", pauseAfter: false))
+                tokens.append(SHVoiceToken(slotID: "prefix_second_signal", text: "過下個紅綠燈後，在第二個紅綠燈", pauseAfter: false))
                 tokens.append(contentsOf: actionTokens(for: step, language: .traditionalChinese))
             } else if !step.atSignal && step.isFirstIntersectionAfterSignal && step.category == .intersectionTurn {
                 if let laneTok { tokens.append(laneTok) }
-                tokens.append(SHVoiceToken(slotID: 800113, text: "過紅綠燈後的下個路口", pauseAfter: false))
+                tokens.append(SHVoiceToken(slotID: "prefix_after_signal_junction", text: "過紅綠燈後的下個路口", pauseAfter: false))
                 tokens.append(contentsOf: actionTokens(for: step, language: .traditionalChinese))
             } else {
                 tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: true, language: .traditionalChinese))
                 if let laneTok { tokens.append(laneTok) }
                 if step.atSignal {
-                    tokens.append(SHVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false))
+                    tokens.append(SHVoiceToken(slotID: "prefix_at_signal", text: "在紅綠燈", pauseAfter: false))
                 }
                 tokens.append(contentsOf: actionTokens(for: step, language: .traditionalChinese))
             }
@@ -920,12 +920,12 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
         // Consecutive maneuver chaining (strictly depth == 0)
         if depth == 0 {
-            let thenTxt = localizedText(slotID: 800116, fallbackZh: "然後", language: language)
+            let thenTxt = localizedText(slotID: "connector_then", fallbackZh: "然後", language: language)
             if let next = nextStep, canChainNextStep(from: step, to: next, dCloseMeters: dCloseMeters) {
                 if let last = tokens.popLast() {
                     tokens.append(SHVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
                 }
-                tokens.append(SHVoiceToken(slotID: 800116, text: thenTxt, pauseAfter: true))
+                tokens.append(SHVoiceToken(slotID: "connector_then", text: thenTxt, pauseAfter: true))
                 tokens.append(contentsOf: buildPreAnnouncement(
                     step: next,
                     nextStep: nil,
@@ -933,11 +933,11 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     depth: depth + 1,
                     language: language
                 ))
-            } else if !step.isRoundaboutExit && step.actionSlotID != 200009, let entryText = step.laneEntryText {
+            } else if !step.isRoundaboutExit && step.actionSlotID != "roundabout_enter", let entryText = step.laneEntryText {
                 if let last = tokens.popLast() {
                     tokens.append(SHVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
                 }
-                tokens.append(SHVoiceToken(slotID: 800116, text: thenTxt, pauseAfter: true))
+                tokens.append(SHVoiceToken(slotID: "connector_then", text: thenTxt, pauseAfter: true))
                 tokens.append(SHVoiceToken(
                     slotID: step.laneEntrySlotID,
                     text: localizedText(slotID: step.laneEntrySlotID, fallbackZh: entryText, language: language),
@@ -960,7 +960,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
         if step.isDestination {
             if depth >= 1 {
-                tokens.append(SHVoiceToken(slotID: 800301, text: localizedText(slotID: 800301, fallbackZh: "抵達目的地", language: language), pauseAfter: false))
+                tokens.append(SHVoiceToken(slotID: "arrive_action", text: localizedText(slotID: "arrive_action", fallbackZh: "抵達目的地", language: language), pauseAfter: false))
             } else {
                 tokens.append(contentsOf: buildDestinationApproachingAnnouncement(side: step.destinationSide, language: language))
             }
@@ -976,8 +976,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 ))
             }
             tokens.append(SHVoiceToken(
-                slotID: 900003,
-                text: localizedText(slotID: 900003, fallbackZh: "繼續行駛", language: language),
+                slotID: "go_straight",
+                text: localizedText(slotID: "go_straight", fallbackZh: "繼續行駛", language: language),
                 pauseAfter: false
             ))
             return tokens
@@ -997,26 +997,26 @@ public struct NavVoiceGuidanceEngine: Sendable {
             // Natural English: "[Use ... lane, ]{action} [at the traffic light / at the intersection ahead / ahead]"
             tokens.append(contentsOf: actionTokens(for: step, language: .english))
             if step.atSignal {
-                tokens.append(SHVoiceToken(slotID: 800111, text: SHVoiceSlotCatalog.defaultText(for: 800111, language: .english), pauseAfter: false))
+                tokens.append(SHVoiceToken(slotID: "prefix_at_signal", text: SHVoiceSlotCatalog.defaultText(for: "prefix_at_signal", language: .english), pauseAfter: false))
             } else {
                 switch step.category {
                 case .intersectionTurn:
-                    tokens.append(SHVoiceToken(slotID: 800114, text: SHVoiceSlotCatalog.defaultText(for: 800114, language: .english), pauseAfter: false))
+                    tokens.append(SHVoiceToken(slotID: "prefix_next_junction", text: SHVoiceSlotCatalog.defaultText(for: "prefix_next_junction", language: .english), pauseAfter: false))
                 case .rampOrHighway, .facilityOrSpecial:
-                    tokens.append(SHVoiceToken(slotID: 800115, text: SHVoiceSlotCatalog.defaultText(for: 800115, language: .english), pauseAfter: false))
+                    tokens.append(SHVoiceToken(slotID: "prefix_ahead", text: SHVoiceSlotCatalog.defaultText(for: "prefix_ahead", language: .english), pauseAfter: false))
                 case .destination:
                     break
                 }
             }
         } else if language == .japanese {
             if step.atSignal {
-                tokens.append(SHVoiceToken(slotID: 800111, text: SHVoiceSlotCatalog.defaultText(for: 800111, language: .japanese), pauseAfter: false))
+                tokens.append(SHVoiceToken(slotID: "prefix_at_signal", text: SHVoiceSlotCatalog.defaultText(for: "prefix_at_signal", language: .japanese), pauseAfter: false))
             } else {
                 switch step.category {
                 case .intersectionTurn:
-                    tokens.append(SHVoiceToken(slotID: 800114, text: SHVoiceSlotCatalog.defaultText(for: 800114, language: .japanese), pauseAfter: false))
+                    tokens.append(SHVoiceToken(slotID: "prefix_next_junction", text: SHVoiceSlotCatalog.defaultText(for: "prefix_next_junction", language: .japanese), pauseAfter: false))
                 case .rampOrHighway, .facilityOrSpecial:
-                    tokens.append(SHVoiceToken(slotID: 800115, text: SHVoiceSlotCatalog.defaultText(for: 800115, language: .japanese), pauseAfter: true))
+                    tokens.append(SHVoiceToken(slotID: "prefix_ahead", text: SHVoiceSlotCatalog.defaultText(for: "prefix_ahead", language: .japanese), pauseAfter: true))
                 case .destination:
                     break
                 }
@@ -1024,13 +1024,13 @@ public struct NavVoiceGuidanceEngine: Sendable {
             tokens.append(contentsOf: actionTokens(for: step, language: .japanese))
         } else {
             if step.atSignal {
-                tokens.append(SHVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false))
+                tokens.append(SHVoiceToken(slotID: "prefix_at_signal", text: "在紅綠燈", pauseAfter: false))
             } else {
                 switch step.category {
                 case .intersectionTurn:
-                    tokens.append(SHVoiceToken(slotID: 800114, text: "前方路口", pauseAfter: false))
+                    tokens.append(SHVoiceToken(slotID: "prefix_next_junction", text: "前方路口", pauseAfter: false))
                 case .rampOrHighway, .facilityOrSpecial:
-                    tokens.append(SHVoiceToken(slotID: 800115, text: "前方", pauseAfter: false))
+                    tokens.append(SHVoiceToken(slotID: "prefix_ahead", text: "前方", pauseAfter: false))
                 case .destination:
                     break
                 }
@@ -1039,12 +1039,12 @@ public struct NavVoiceGuidanceEngine: Sendable {
         }
 
         if depth == 0 {
-            let thenTxt = localizedText(slotID: 800116, fallbackZh: "然後", language: language)
+            let thenTxt = localizedText(slotID: "connector_then", fallbackZh: "然後", language: language)
             if let next = nextStep, canChainNextStep(from: step, to: next, dCloseMeters: dCloseMeters) {
                 if let last = tokens.popLast() {
                     tokens.append(SHVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
                 }
-                tokens.append(SHVoiceToken(slotID: 800116, text: thenTxt, pauseAfter: true))
+                tokens.append(SHVoiceToken(slotID: "connector_then", text: thenTxt, pauseAfter: true))
                 tokens.append(contentsOf: buildPreAnnouncement(
                     step: next,
                     nextStep: nil,
@@ -1052,11 +1052,11 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     depth: depth + 1,
                     language: language
                 ))
-            } else if !step.isRoundaboutExit && step.actionSlotID != 200009, let entryText = step.laneEntryText {
+            } else if !step.isRoundaboutExit && step.actionSlotID != "roundabout_enter", let entryText = step.laneEntryText {
                 if let last = tokens.popLast() {
                     tokens.append(SHVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
                 }
-                tokens.append(SHVoiceToken(slotID: 800116, text: thenTxt, pauseAfter: true))
+                tokens.append(SHVoiceToken(slotID: "connector_then", text: thenTxt, pauseAfter: true))
                 tokens.append(SHVoiceToken(
                     slotID: step.laneEntrySlotID,
                     text: localizedText(slotID: step.laneEntrySlotID, fallbackZh: entryText, language: language),
@@ -1068,7 +1068,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
     }
 
     /// Section 5.3 Branch 3: Unified P4 post-maneuver & departure announcement.
-    /// Req #90 (v1.0.48): Binds distance token directly to customizable distance slots (`300050`–`320000`, 50m–20km)
+    /// Req #90 (v1.0.48): Binds distance token directly to customizable distance slots (`dist_50m`–`dist_20km`, 50m–20km)
     /// so custom recorded `.svoice` voice packs speak BOTH P3 and P4 distances using recorded audio clips!
     public static func buildPostDistanceAnnouncement(
         step: SHVoiceGuidanceStep,
@@ -1077,14 +1077,14 @@ public struct NavVoiceGuidanceEngine: Sendable {
     ) -> [SHVoiceToken] {
         let distToken = distancePrefixToken(forMeters: remainingMeters, pauseAfter: true, language: language)
         var tokens: [SHVoiceToken] = [
-            SHVoiceToken(slotID: 800117, text: localizedText(slotID: 800117, fallbackZh: "繼續行駛", language: language), pauseAfter: false),
+            SHVoiceToken(slotID: "prefix_continue", text: localizedText(slotID: "prefix_continue", fallbackZh: "繼續行駛", language: language), pauseAfter: false),
             distToken
         ]
         if language == .english {
-            tokens.append(SHVoiceToken(slotID: 800116, text: "then", pauseAfter: false))
+            tokens.append(SHVoiceToken(slotID: "connector_then", text: "then", pauseAfter: false))
         }
         if step.isDestination {
-            tokens.append(SHVoiceToken(slotID: 800301, text: localizedText(slotID: 800301, fallbackZh: "抵達目的地", language: language), pauseAfter: false))
+            tokens.append(SHVoiceToken(slotID: "arrive_action", text: localizedText(slotID: "arrive_action", fallbackZh: "抵達目的地", language: language), pauseAfter: false))
         } else {
             tokens.append(contentsOf: actionTokens(for: step, language: language))
         }
@@ -1098,41 +1098,41 @@ public struct NavVoiceGuidanceEngine: Sendable {
     ) -> [SHVoiceToken] {
         switch side {
         case .left:
-            return [SHVoiceToken(slotID: 800302, text: localizedText(slotID: 800302, fallbackZh: "目的地就在您的左側", language: language), pauseAfter: false)]
+            return [SHVoiceToken(slotID: "dest_on_left", text: localizedText(slotID: "dest_on_left", fallbackZh: "目的地就在您的左側", language: language), pauseAfter: false)]
         case .right:
-            return [SHVoiceToken(slotID: 800303, text: localizedText(slotID: 800303, fallbackZh: "目的地就在您的右側", language: language), pauseAfter: false)]
+            return [SHVoiceToken(slotID: "dest_on_right", text: localizedText(slotID: "dest_on_right", fallbackZh: "目的地就在您的右側", language: language), pauseAfter: false)]
         case .ahead:
-            return [SHVoiceToken(slotID: 800304, text: localizedText(slotID: 800304, fallbackZh: "目的地就在前方", language: language), pauseAfter: false)]
+            return [SHVoiceToken(slotID: "dest_ahead", text: localizedText(slotID: "dest_ahead", fallbackZh: "目的地就在前方", language: language), pauseAfter: false)]
         }
     }
 
     /// Section 5.4: Final arrival announcement (P1).
-    /// Bug #122 (v1.0.50): Binds left/right side tokens directly to customizable slots `800302` / `800303`
+    /// Bug #122 (v1.0.50): Binds left/right side tokens directly to customizable slots `dest_on_left` / `dest_on_right`
     /// instead of `slotID: nil` so custom `.svoice` voice packs NEVER fall back to System TTS upon arrival!
     public static func buildArrivalAnnouncement(
         side: SHDestinationSide,
         language: SHVoiceLanguage = .traditionalChinese
     ) -> [SHVoiceToken] {
-        let arrivedTxt = localizedText(slotID: 900016, fallbackZh: "已抵達目的地", language: language)
+        let arrivedTxt = localizedText(slotID: "arrived", fallbackZh: "已抵達目的地", language: language)
         switch side {
         case .left:
             return [
-                SHVoiceToken(slotID: 900016, text: arrivedTxt, pauseAfter: true),
-                SHVoiceToken(slotID: 800302, text: localizedText(slotID: 800302, fallbackZh: "目的地就在您的左側", language: language), pauseAfter: false)
+                SHVoiceToken(slotID: "arrived", text: arrivedTxt, pauseAfter: true),
+                SHVoiceToken(slotID: "dest_on_left", text: localizedText(slotID: "dest_on_left", fallbackZh: "目的地就在您的左側", language: language), pauseAfter: false)
             ]
         case .right:
             return [
-                SHVoiceToken(slotID: 900016, text: arrivedTxt, pauseAfter: true),
-                SHVoiceToken(slotID: 800303, text: localizedText(slotID: 800303, fallbackZh: "目的地就在您的右側", language: language), pauseAfter: false)
+                SHVoiceToken(slotID: "arrived", text: arrivedTxt, pauseAfter: true),
+                SHVoiceToken(slotID: "dest_on_right", text: localizedText(slotID: "dest_on_right", fallbackZh: "目的地就在您的右側", language: language), pauseAfter: false)
             ]
         case .ahead:
-            return [SHVoiceToken(slotID: 900016, text: arrivedTxt, pauseAfter: false)]
+            return [SHVoiceToken(slotID: "arrived", text: arrivedTxt, pauseAfter: false)]
         }
     }
 
     // MARK: - Formatting & Classification Helpers
 
-    /// Req #90 (v1.0.48): Maps `[0m, 20.5km]` to full customizable distance slots (`300050`–`320000`: 50m–900m, 1–20km).
+    /// Req #90 (v1.0.48): Maps `[0m, 20.5km]` to full customizable distance slots (`dist_50m`–`dist_20km`: 50m–900m, 1–20km).
     public static func distancePrefixToken(
         forMeters meters: Double,
         pauseAfter: Bool,
@@ -1188,16 +1188,16 @@ public struct NavVoiceGuidanceEngine: Sendable {
         }
     }
 
-    public static func classifyCategory(maneuver: SHManeuverKind, voiceCode: UInt32) -> SHManeuverCategory {
-        if maneuver == .arrive || voiceCode == 900016 {
+    public static func classifyCategory(maneuver: SHManeuverKind, voiceCode: String) -> SHManeuverCategory {
+        if maneuver == .arrive || voiceCode == "arrived" {
             return .destination
         }
         switch voiceCode {
-        case 500201, 500300, 200009, 200010:
+        case "enter_underpass", "enter_tunnel", "roundabout_enter", "roundabout_exit":
             return .facilityOrSpecial
-        case 500101, 500500, 500501, 500502, 500503, 500504, 500505,
-             500511, 500518, 500519, 500522, 500525, 500526, 500529, 500530,
-             500533, 500534, 500540, 500541, 500542, 400101, 400201:
+        case "enter_viaduct", "exit_freeway", "enter_freeway", "ramp_exit_right", "enter_expressway", "enter_fast_lane", "enter_slow_lane",
+             "ramp_keep_right", "exit_freeway_left", "exit_freeway_right", "ramp_keep_left", "ramp_turn_left", "ramp_turn_right", "enter_expressway_left", "enter_expressway_right",
+             "enter_freeway_left", "enter_freeway_right", "exit_expressway", "exit_expressway_left", "exit_expressway_right", "keep_right", "keep_left":
             return .rampOrHighway
         default:
             break
@@ -1212,35 +1212,35 @@ public struct NavVoiceGuidanceEngine: Sendable {
         }
     }
 
-    public static func actionTokenInfo(for step: SHRouteStep) -> (UInt32, String) {
-        let code = step.voiceSemanticCode
+    public static func actionTokenInfo(for step: SHRouteStep) -> (String, String) {
+        let code = step.voiceKey
         // Req #100 (v1.0.54): Standalone same-road fast <-> slow lane shift speaks "進入快車道" / "進入慢車道"
         // as a first-class maneuver action through the full P4 -> P3 -> P2 pipeline!
-        if code == 500504 { return (500504, "進入快車道") }
-        if code == 500505 { return (500505, "進入慢車道") }
+        if code == "enter_fast_lane" { return ("enter_fast_lane", "進入快車道") }
+        if code == "enter_slow_lane" { return ("enter_slow_lane", "進入慢車道") }
         let fromCatalog = SHVoiceSlotCatalog.defaultText(for: code)
         if !fromCatalog.isEmpty {
             return (code, fromCatalog)
         }
         switch step.maneuver {
-        case .turnRight:        return (900001, "右轉")
-        case .turnLeft:         return (900002, "左轉")
-        case .slightRight:      return (900004, "微右轉")
-        case .slightLeft:       return (900007, "微左轉")
-        case .sharpRight:       return (900006, "急右轉")
-        case .sharpLeft:        return (900009, "急左轉")
-        case .uTurn:            return (400300, "迴轉")
-        case .twoStageLeftTurn: return (900050, "兩段式左轉")
-        case .enterRamp:        return (500511, "靠右上匝道")
-        case .enterRampLeft:    return (500522, "靠左上匝道")
-        case .enterRoundabout:  return (200009, "進入圓環")
-        case .enterTunnel:      return (500300, "進入隧道")
-        case .arrive:           return (800301, "抵達目的地")
-        default:                return (900003, "繼續行駛")
+        case .turnRight:        return ("turn_right", "右轉")
+        case .turnLeft:         return ("turn_left", "左轉")
+        case .slightRight:      return ("turn_slight_right", "微右轉")
+        case .slightLeft:       return ("turn_slight_left", "微左轉")
+        case .sharpRight:       return ("turn_sharp_right", "急右轉")
+        case .sharpLeft:        return ("turn_sharp_left", "急左轉")
+        case .uTurn:            return ("turn_u", "迴轉")
+        case .twoStageLeftTurn: return ("turn_two_stage_left", "兩段式左轉")
+        case .enterRamp:        return ("ramp_keep_right", "靠右上匝道")
+        case .enterRampLeft:    return ("ramp_keep_left", "靠左上匝道")
+        case .enterRoundabout:  return ("roundabout_enter", "進入圓環")
+        case .enterTunnel:      return ("enter_tunnel", "進入隧道")
+        case .arrive:           return ("arrive_action", "抵達目的地")
+        default:                return ("go_straight", "繼續行駛")
         }
     }
 
-    public static func laneTokenInfo(laneCount: UInt8, mask: UInt8) -> (UInt32, String)? {
+    public static func laneTokenInfo(laneCount: UInt8, mask: UInt8) -> (String, String)? {
         guard laneCount >= 2, mask != 0 else { return nil }
         let total = Int(min(laneCount, 8))
         var active: [Int] = []
@@ -1256,18 +1256,18 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
         if firstIdx == 0 {
             switch count {
-            case 1:  return total >= 3 ? (800201, "請行駛最左側車道") : (400200, "請行駛左側車道")
-            case 2:  return (800202, "請行駛左側兩車道")
-            default: return (400200, "請行駛左側車道")
+            case 1:  return total >= 3 ? ("lane_leftmost", "請行駛最左側車道") : ("lane_left", "請行駛左側車道")
+            case 2:  return ("lane_left_two", "請行駛左側兩車道")
+            default: return ("lane_left", "請行駛左側車道")
             }
         } else if lastIdx == total - 1 {
             switch count {
-            case 1:  return total >= 3 ? (800203, "請行駛最右側車道") : (400100, "請行駛右側車道")
-            case 2:  return (800204, "請行駛右側兩車道")
-            default: return (400100, "請行駛右側車道")
+            case 1:  return total >= 3 ? ("lane_rightmost", "請行駛最右側車道") : ("lane_right", "請行駛右側車道")
+            case 2:  return ("lane_right_two", "請行駛右側兩車道")
+            default: return ("lane_right", "請行駛右側車道")
             }
         } else {
-            return count >= 2 ? (800206, "請行駛中間兩車道") : (800205, "請行駛中間車道")
+            return count >= 2 ? ("lane_middle_two", "請行駛中間兩車道") : ("lane_middle", "請行駛中間車道")
         }
     }
 

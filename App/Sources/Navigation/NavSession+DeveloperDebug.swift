@@ -133,38 +133,38 @@ extension NavSessionController {
         switch kind {
         case .p3Preview:
             let tokens: [SHVoiceToken] = [
-                SHVoiceToken(slotID: 300500, text: "500 公尺後", pauseAfter: true),
-                SHVoiceToken(slotID: 800202, text: "請行駛左側兩車道", pauseAfter: true),
-                SHVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false),
-                SHVoiceToken(slotID: 900002, text: "左轉", pauseAfter: false)
+                SHVoiceToken(slotID: "dist_500m", text: "500 公尺後", pauseAfter: true),
+                SHVoiceToken(slotID: "lane_left_two", text: "請行駛左側兩車道", pauseAfter: true),
+                SHVoiceToken(slotID: "prefix_at_signal", text: "在紅綠燈", pauseAfter: false),
+                SHVoiceToken(slotID: "turn_left", text: "左轉", pauseAfter: false)
             ]
             lastVoiceDebugSummary = "[P3] 500 公尺後，請行駛左側兩車道，在紅綠燈左轉"
             audioManager.enqueueNavigationTokens(tokens, priority: .p3Preview)
         case .p2PreManeuver:
             let tokens: [SHVoiceToken] = [
-                SHVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false),
-                SHVoiceToken(slotID: 900001, text: "右轉", pauseAfter: true),
-                SHVoiceToken(slotID: 800116, text: "然後", pauseAfter: true),
-                SHVoiceToken(slotID: 800115, text: "前方", pauseAfter: false),
-                SHVoiceToken(slotID: 500503, text: "進入快速道路", pauseAfter: false)
+                SHVoiceToken(slotID: "prefix_at_signal", text: "在紅綠燈", pauseAfter: false),
+                SHVoiceToken(slotID: "turn_right", text: "右轉", pauseAfter: true),
+                SHVoiceToken(slotID: "connector_then", text: "然後", pauseAfter: true),
+                SHVoiceToken(slotID: "prefix_ahead", text: "前方", pauseAfter: false),
+                SHVoiceToken(slotID: "enter_expressway", text: "進入快速道路", pauseAfter: false)
             ]
             lastVoiceDebugSummary = "[P2] 在紅綠燈右轉，然後，前方進入快速道路"
             audioManager.enqueueNavigationTokens(tokens, priority: .p2PreManeuver)
         case .s10Preempt:
             let p3Tokens: [SHVoiceToken] = [
-                SHVoiceToken(slotID: 300400, text: "400 公尺後", pauseAfter: true),
-                SHVoiceToken(slotID: 400100, text: "請行駛右側車道", pauseAfter: true),
-                SHVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false),
-                SHVoiceToken(slotID: 900001, text: "右轉", pauseAfter: false)
+                SHVoiceToken(slotID: "dist_400m", text: "400 公尺後", pauseAfter: true),
+                SHVoiceToken(slotID: "lane_right", text: "請行駛右側車道", pauseAfter: true),
+                SHVoiceToken(slotID: "prefix_at_signal", text: "在紅綠燈", pauseAfter: false),
+                SHVoiceToken(slotID: "turn_right", text: "右轉", pauseAfter: false)
             ]
             audioManager.enqueueNavigationTokens(p3Tokens, priority: .p3Preview)
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(900))
                 guard let self else { return }
                 let p2Tokens: [SHVoiceToken] = [
-                    SHVoiceToken(slotID: 400100, text: "請行駛右側車道", pauseAfter: true),
-                    SHVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false),
-                    SHVoiceToken(slotID: 900001, text: "右轉", pauseAfter: false)
+                    SHVoiceToken(slotID: "lane_right", text: "請行駛右側車道", pauseAfter: true),
+                    SHVoiceToken(slotID: "prefix_at_signal", text: "在紅綠燈", pauseAfter: false),
+                    SHVoiceToken(slotID: "turn_right", text: "右轉", pauseAfter: false)
                 ]
                 self.lastVoiceDebugSummary = "[S10 P2 搶斷 P3] 請行駛右側車道，在紅綠燈右轉"
                 self.audioManager.enqueueNavigationTokens(p2Tokens, priority: .p2PreManeuver)
@@ -175,8 +175,8 @@ extension NavSessionController {
             audioManager.enqueueNavigationTokens(tokens, priority: .p1Arrival)
         case .sectionSpeed:
             let tokens: [SHVoiceToken] = [
-                SHVoiceToken(slotID: 800401, text: "進入區間測速", pauseAfter: true),
-                SHVoiceToken(slotID: 700060, text: "限速 60 公里", pauseAfter: false)
+                SHVoiceToken(slotID: "section_enter", text: "進入區間測速", pauseAfter: true),
+                SHVoiceToken(slotID: "limit_60", text: "限速 60 公里", pauseAfter: false)
             ]
             lastVoiceDebugSummary = "[安全 P2] 進入區間測速，限速 60 公里"
             audioManager.enqueueSafetyTokens(tokens, priority: .p2PreManeuver)

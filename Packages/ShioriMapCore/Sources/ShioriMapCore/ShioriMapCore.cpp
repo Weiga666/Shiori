@@ -273,7 +273,7 @@ RoadSnapResult ShioriMapContext::snapLocationWithToken(
         else if (lnk.isUnderpass()) res.lane_label = "地下道";
         else if (lnk.frc == 1) res.lane_label = "快速道路";
         else if (lnk.frc >= 2 && lnk.isElevated()) res.lane_label = "高架道路";
-        else if (lnk.rawFacilityCode() == 10) res.lane_label = "橋下平面";
+        else if (lnk.isUnderViaduct()) res.lane_label = "橋下平面";
 
         const double dist_u = res.fraction_along_link * static_cast<double>(lnk.length_m);
         std::string raw_dp = snap->search.findNearestDoorplateForLink(res.global_link_id, dist_u);

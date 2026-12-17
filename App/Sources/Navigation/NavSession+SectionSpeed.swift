@@ -20,15 +20,15 @@ extension NavSessionController {
             return
         }
 
-        // Bug #39 + #43/#44 Fix: Track ONLY verified alerts.sqlite Section Speed START gates (camType == 4 with paired endCameraID > 0)
+        // Bug #39 + #43/#44 Fix: Track ONLY verified alerts.sqlite Section Speed START gates (section_start with a paired end camera)
         if activeSectionSpeedZone == nil,
            let startCandidate = rawCams.first(where: {
-               $0.camType == 4 && $0.endCameraID > 0 && $0.extraZoneLengthMeters > 0 && $0.distanceMeters <= 120.0
+               $0.cameraType == .sectionStart && $0.pairedCameraID > 0 && $0.sectionLengthMeters > 0 && $0.distanceMeters <= 120.0
            }) {
             pendingSectionStartCam = startCandidate
         }
 
-        // Bug #43 & #44 Fix: Strictly stay active from Start Gate until paired End Gate (camType == 5) is crossed!
+        // Bug #43 & #44 Fix: Strictly stay active from Start Gate until paired section_end gate is crossed!
         if var zone = activeSectionSpeedZone {
             let endCam = rawCams.first(where: { $0.id == zone.endCameraID })
             if endCam != nil {
@@ -60,13 +60,13 @@ extension NavSessionController {
                         // Bug #54 Fix: Protected spoken end-gate announcement ONLY (cannot be eaten by next prompt!)
                         let vLang = audioManager.voiceLanguage
                         audioManager.enqueueSafetyTokens(
-                            [SHVoiceToken(slotID: 800403, text: SHVoiceSlotCatalog.defaultText(for: 800403, language: vLang), pauseAfter: false)],
+                            [SHVoiceToken(slotID: "section_ended", text: SHVoiceSlotCatalog.defaultText(for: "section_ended", language: vLang), pauseAfter: false)],
                             priority: .p2PreManeuver,
                             protected: true
                         )
-                        // Req #76: Playful Safe-Pass Easter Egg (990003) if cleared section zone within legal limit!
+                        // Req #76: Playful Safe-Pass Easter Egg (egg_camera_passed) if cleared section zone within legal limit!
                         if zone.speedLimitKmh > 0 && finalAvgKmh <= Double(zone.speedLimitKmh + themeManager.overspeedToleranceKmh) {
-                            audioManager.enqueueEasterEggPrompt(slotID: 990003, cooldownSeconds: 90.0, allowQueueIfBusy: true)
+                            audioManager.enqueueEasterEggPrompt(slotID: "egg_camera_passed", cooldownSeconds: 90.0, allowQueueIfBusy: true)
                         }
                     }
                 } else {
@@ -101,7 +101,7 @@ extension NavSessionController {
             // Req #53 (v1.0.24) + Req #68/#69 (v1.0.30) + Req #71 (v1.0.31): Section Speed Recommended Recovery Speed
             // - Upper cap is `speedLimitKmh + overspeedToleranceKmh` (e.g. 速限 + 10 km/h grace tolerance!).
             // - Exact integer recommended speed is ALWAYS computed for HUD `均速/建議`.
-            // - Overspeed voice TTS (`slotID: 800404`) continues to floor to multiples of 10 km/h ("可報低不可報高"),
+            // - Overspeed voice TTS (`slotID: section_overspeed_prefix`) continues to floor to multiples of 10 km/h ("可報低不可報高"),
             //   capped at `speedLimitKmh + overspeedToleranceKmh`.
             let tol = Double(themeManager.overspeedToleranceKmh)
             let graceLimitKmh = zone.speedLimitKmh + themeManager.overspeedToleranceKmh
@@ -152,7 +152,7 @@ extension NavSessionController {
                     }()
                     let targetSpeedSlotID = SHVoiceSlotCatalog.sectionRecommendedSpeedSlotID(forKmh: targetKmh)
                     let tokens: [SHVoiceToken] = [
-                        SHVoiceToken(slotID: 800404, text: SHVoiceSlotCatalog.defaultText(for: 800404, language: vLang), pauseAfter: false),
+                        SHVoiceToken(slotID: "section_overspeed_prefix", text: SHVoiceSlotCatalog.defaultText(for: "section_overspeed_prefix", language: vLang), pauseAfter: false),
                         SHVoiceToken(
                             slotID: targetSpeedSlotID,
                             text: targetSpeedPhrase,
@@ -173,11 +173,11 @@ extension NavSessionController {
             return
         }
 
-        // Bug #39 Fix: Require a verified pending camType == 4 Section Speed Start Gate before entering!
+        // Bug #39 Fix: Require a verified pending section_start Section Speed Start Gate before entering!
         guard let pending = pendingSectionStartCam,
-              pending.camType == 4,
-              pending.endCameraID > 0,
-              pending.extraZoneLengthMeters > 0 else {
+              pending.cameraType == .sectionStart,
+              pending.pairedCameraID > 0,
+              pending.sectionLengthMeters > 0 else {
             return
         }
 
@@ -190,9 +190,9 @@ extension NavSessionController {
         }) {
             startSectionSpeedZone(
                 startCameraID: pending.id,
-                endCameraID: pending.endCameraID,
+                endCameraID: pending.pairedCameraID,
                 speedLimitKmh: pending.speedLimitKmh > 0 ? pending.speedLimitKmh : (snap?.speedLimitKmh ?? 0),
-                zoneLengthMeters: pending.extraZoneLengthMeters,
+                zoneLengthMeters: pending.sectionLengthMeters,
                 roadName: pending.roadName.isEmpty ? currentRoadName : pending.roadName,
                 coordinate: pending.coordinate,
                 timestamp: timestamp
@@ -208,9 +208,9 @@ extension NavSessionController {
         if veryClose || justPassed {
             startSectionSpeedZone(
                 startCameraID: pending.id,
-                endCameraID: pending.endCameraID,
+                endCameraID: pending.pairedCameraID,
                 speedLimitKmh: pending.speedLimitKmh > 0 ? pending.speedLimitKmh : (snap?.speedLimitKmh ?? 0),
-                zoneLengthMeters: pending.extraZoneLengthMeters,
+                zoneLengthMeters: pending.sectionLengthMeters,
                 roadName: pending.roadName.isEmpty ? currentRoadName : pending.roadName,
                 coordinate: pending.coordinate,
                 timestamp: timestamp
@@ -253,7 +253,7 @@ extension NavSessionController {
         if themeManager.enableVoiceGuidance {
             let vLang = audioManager.voiceLanguage
             var tokens: [SHVoiceToken] = [
-                SHVoiceToken(slotID: 800401, text: SHVoiceSlotCatalog.defaultText(for: 800401, language: vLang), pauseAfter: speedLimitKmh > 0)
+                SHVoiceToken(slotID: "section_enter", text: SHVoiceSlotCatalog.defaultText(for: "section_enter", language: vLang), pauseAfter: speedLimitKmh > 0)
             ]
             if speedLimitKmh > 0 {
                 let limitSlot = Self.speedLimitVoiceSlot(forKmh: speedLimitKmh)
