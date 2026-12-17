@@ -1,0 +1,259 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import ShioriMapCoreSwift
+
+/// Dedicated Liquid Glass Map Version & Module Manager inside Settings.
+/// Supports manual local import from Files App (`.smap` full map packs, `alerts.sqlite` camera patches,
+/// `junctions.spack` custom junction illustration packs), instant RCU version switching & rollback, and cleanup.
+public struct MapVersionManagerView: View {
+    public let vault: ShioriMapVault
+    @Bindable public var theme: ThemeManager
+
+    @State private var showingMapImporter = false
+    @State private var showingAlertsImporter = false
+    @State private var showingJunctionsImporter = false
+    @State private var statusMessage: String?
+
+    public init(vault: ShioriMapVault, theme: ThemeManager) {
+        self.vault = vault
+        self.theme = theme
+    }
+
+    public var body: some View {
+        Form {
+            // 1. Active Map Summary
+            Section(theme.tr("目前使用中圖資", "Active Map Pack", "使用中の地図パック")) {
+                switch vault.state {
+                case .ready(let info):
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Label(info.mapVersion, systemImage: "checkmark.seal.fill")
+                                .font(.headline)
+                                .foregroundStyle(.green)
+                            Spacer()
+                            Text("RCU Live")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.green.opacity(0.16), in: Capsule())
+                                .foregroundStyle(Color.green)
+                        }
+                        Text(theme.tr(
+                            "路網 \(info.roadLinks.formatted()) 條 • 門牌 \(info.doorplates.formatted()) • POI \(info.pois.formatted())",
+                            "\(info.roadLinks.formatted()) links • \(info.doorplates.formatted()) addresses • \(info.pois.formatted()) POIs",
+                            "道路 \(info.roadLinks.formatted()) • 住所 \(info.doorplates.formatted()) • POI \(info.pois.formatted())"
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        Text(theme.tr(
+                            "執法測速 \(info.speedCameras.formatted()) 處 • 自繪路口圖 \(info.junctionAssets.formatted()) 張",
+                            "\(info.speedCameras.formatted()) cameras • \(info.junctionAssets.formatted()) custom junction images",
+                            "取締ポイント \(info.speedCameras.formatted()) 件 • 交差点図 \(info.junctionAssets.formatted()) 枚"
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
+
+                case .extracting(let progress, let entry):
+                    VStack(alignment: .leading, spacing: 8) {
+                        ProgressView(value: progress)
+                        Text("\(Int(progress * 100))% • \(entry)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+
+                case .mounting:
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text(theme.tr("正在無縫掛載圖資...", "Mounting map pack...", "地図をマウント中..."))
+                            .font(.subheadline)
+                    }
+
+                case .notInstalled:
+                    Text(theme.tr(
+                        "尚未匯入圖資。請從下方選擇 .smap 圖資包，或直接透過「檔案」App 將檔案分享至 Shiori。",
+                        "No offline map installed. Import a .smap bundle below or share it from the Files app.",
+                        "地図パックが未導入です。下のボタンから .smap を読み込んでください。"
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                case .failed(let msg):
+                    Text(msg)
+                        .font(.caption.bold())
+                        .foregroundStyle(.red)
+                }
+            }
+
+            // 2. Detected Local Files in Documents / ShioriMaps
+            if !vault.detectedImportFiles.isEmpty {
+                Section(theme.tr("偵測到本機待匯入檔案", "Detected Local Files", "検出されたローカルファイル")) {
+                    ForEach(vault.detectedImportFiles, id: \.self) { fileURL in
+                        Button {
+                            Task {
+                                await vault.importFile(from: fileURL)
+                                statusMessage = theme.tr("已匯入：\(fileURL.lastPathComponent)", "Imported: \(fileURL.lastPathComponent)")
+                            }
+                        } label: {
+                            HStack {
+                                Image(systemName: "tray.and.arrow.down.fill")
+                                    .foregroundStyle(.green)
+                                Text(fileURL.lastPathComponent)
+                                    .font(.subheadline.bold())
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(theme.tr("匯入", "Import", "読込"))
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.green)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Manual Import via Files App
+            Section {
+                Button {
+                    showingMapImporter = true
+                } label: {
+                    Label(
+                        theme.tr("匯入完整圖資包 (.smap / .zip)", "Import Full Map Pack (.smap / .zip)", "地図パックを読み込む (.smap)"),
+                        systemImage: "map.fill"
+                    )
+                    .font(.subheadline.bold())
+                }
+
+                Button {
+                    showingAlertsImporter = true
+                } label: {
+                    Label(
+                        theme.tr("單獨更新測速與執法 (alerts.sqlite)", "Import Speed Camera Patch (alerts.sqlite)", "オービスDB単体更新 (alerts.sqlite)"),
+                        systemImage: "camera.metering.spot"
+                    )
+                }
+
+                Button {
+                    showingJunctionsImporter = true
+                } label: {
+                    Label(
+                        theme.tr("單獨更新自繪路口圖 (junctions.spack)", "Import Custom Junction Pack (junctions.spack)", "交差点イラストパック読込 (.spack)"),
+                        systemImage: "photo.stack.fill"
+                    )
+                }
+
+                if let msg = statusMessage {
+                    Text(msg)
+                        .font(.caption.bold())
+                        .foregroundStyle(.green)
+                }
+            } header: {
+                Text(theme.tr("從「檔案」手動匯入更新", "Manual Import from Files", "ファイルから手動インポート"))
+            } footer: {
+                Text(theme.tr(
+                    "您也可直接在 iOS「檔案」App 點選 .smap、.spack 或 alerts.sqlite，透過「分享 → Shiori」一鍵匯入。",
+                    "You can also tap .smap, .spack, or alerts.sqlite directly in the iOS Files app and choose Open in Shiori.",
+                    "iOSの「ファイル」Appから .smap / .spack / alerts.sqlite を直接Shioriで開くこともできます。"
+                ))
+            }
+
+            // 4. Independent Module Overrides
+            if vault.activeAlertsOverrideFile != nil || vault.activeJunctionsOverrideFile != nil {
+                Section(theme.tr("跨版本覆寫模組", "Active Module Overrides", "モジュール上書き適用中")) {
+                    if let ov = vault.activeAlertsOverrideFile {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(theme.tr("測速執法覆寫", "Alerts Override", "オービス上書き"))
+                                    .font(.subheadline.bold())
+                                Text(ov)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(theme.tr("還原預設", "Reset", "戻す"), role: .destructive) {
+                                Task { await vault.clearAlertsOverride() }
+                            }
+                            .font(.caption.bold())
+                        }
+                    }
+                    if let ov = vault.activeJunctionsOverrideFile {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(theme.tr("路口圖包覆寫", "Junctions Override", "交差点図上書き"))
+                                    .font(.subheadline.bold())
+                                Text(ov)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(theme.tr("還原預設", "Reset", "戻す"), role: .destructive) {
+                                Task { await vault.clearJunctionsOverride() }
+                            }
+                            .font(.caption.bold())
+                        }
+                    }
+                }
+            }
+
+            // 5. Installed Releases & 1-Tap Rollback
+            if !vault.installedReleases.isEmpty {
+                Section(theme.tr("已安裝版本（支援一鍵切換／回退）", "Installed Versions (Instant Switch / Rollback)", "導入済みバージョン（切替・ロールバック）")) {
+                    ForEach(vault.installedReleases) { rel in
+                        let isActive = (rel.version == vault.activeReleaseVersion)
+                        HStack(spacing: 12) {
+                            Image(systemName: isActive ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(isActive ? Color.green : Color.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(rel.version)
+                                    .font(.subheadline.weight(isActive ? .bold : .regular))
+                                Text("\(ByteCountFormatter.string(fromByteCount: Int64(rel.totalSizeBytes), countStyle: .file))\(rel.builtAt.isEmpty ? "" : " • \(rel.builtAt.prefix(10))")")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if !isActive {
+                                Button(theme.tr("切換", "Use", "切替")) {
+                                    Task { await vault.switchActiveRelease(to: rel.version) }
+                                }
+                                .font(.caption.bold())
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
+                        }
+                        .swipeActions(edge: .trailing) {
+                            if !isActive {
+                                Button(role: .destructive) {
+                                    Task { await vault.deleteRelease(version: rel.version) }
+                                } label: {
+                                    Label(theme.tr("刪除", "Delete", "削除"), systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .containerBackground(Color.clear, for: .navigation)
+        .navigationTitle(theme.tr("圖資版本管理", "Map Versions", "地図バージョン管理"))
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            vault.refreshCatalog()
+        }
+        .sheet(isPresented: $showingMapImporter) {
+            SHDocumentPickerSheet(contentTypes: [.item, .data, .zip]) { url in
+                Task { await vault.importMapPack(from: url) }
+            }
+        }
+        .sheet(isPresented: $showingAlertsImporter) {
+            SHDocumentPickerSheet(contentTypes: [.item, .data]) { url in
+                Task { await vault.importAlertsPatch(from: url) }
+            }
+        }
+        .sheet(isPresented: $showingJunctionsImporter) {
+            SHDocumentPickerSheet(contentTypes: [.item, .data]) { url in
+                Task { await vault.importJunctionPack(from: url) }
+            }
+        }
+    }
+}

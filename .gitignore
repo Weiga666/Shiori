@@ -1,0 +1,31 @@
+# Build artifacts & Xcode
+build/
+.build/
+DerivedData/
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+.DS_Store
+Thumbs.db
+
+# Downloaded third-party binaries & dictionaries (fetched automatically in CI)
+ThirdParty/Voicevox/
+App/Resources/open_jtalk_dic_utf_8-1.11/
+
+# Large map databases & compiled map packs (managed locally outside Git)
+*.gpkg
+*.pmtiles
+*.snet
+*.spack
+*.smap
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.vvm
+*.svoice
+*.sbak
+
+# Python caches
+__pycache__/
+*.pyc
+.venv/

@@ -1,0 +1,2467 @@
+import Foundation
+import CoreLocation
+import UIKit
+import SwiftData
+import ShioriMapCoreSwift
+
+public enum ShioriigationDriveMode: String, Sendable, Equatable {
+    case idle = "瀏覽地圖"
+    case cruiseRadar = "純巡航測速"
+    case routePreview = "路線預覽"
+    case activeNavigation = "導航中"
+}
+
+/// Req #50 (v1.0.24): Intermediate stop along an active multi-leg navigation route.
+public struct SHRouteWaypoint: Identifiable, Sendable, Equatable, Codable {
+    public let id: UUID
+    public let name: String
+    public let address: String
+    public let latitude: Double
+    public let longitude: Double
+
+    public var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        address: String = "",
+        coordinate: CLLocationCoordinate2D
+    ) {
+        self.id = id
+        self.name = name
+        self.address = address
+        self.latitude = coordinate.latitude
+        self.longitude = coordinate.longitude
+    }
+}
+
+/// Central navigation & cruise-mode state machine coordinating `ShioriMapRoutingClient`, `SHTelemetryProviding`,
+/// `AudioPromptManager`, `TripRecorder`, `ThemeManager`, and `NavLiveActivityController`.
+///
+/// Stage 4 + Stage 5 Hardening:
+/// - DEF-04 Fix: Live along-track polyline projection dynamically updates `remainingDistanceMeters` & `remainingDurationSeconds`.
+/// - DEF-06 Fix: Exact Point-to-Segment perpendicular distance + 3-sample hysteresis + 6s cooldown + `isRerouting` lock.
+/// - DEF-08 Fix: 15-second cooldown on overspeed voice warning.
+/// - DEF-12a Fix: Manages `UIApplication.shared.isIdleTimerDisabled` so screen never auto-locks mid-ride.
+/// - ARCH-01 Fix: Constructor dependency injection + `ShioriMapRoutingClient` / `SHTelemetryProviding` seams (zero cold-start `nil` weak wiring!).
+/// - SWUI-01 Fix: Decodes 800x480 junction PNG (`activeJunctionImage: UIImage?`) ONCE per ramp instead of 10x/sec inside SwiftUI `body`!
+public struct SHVoiceEngineDebugSnapshot: Sendable {
+    public let stateLabel: String
+    public let activeStepIndex: Int
+    public let totalEffectiveSteps: Int
+    public let smoothedSpeedKmh: Double
+    public let dCloseMeters: Double
+    public let dPreMeters: Double
+    public let dPostP4MinMeters: Double
+    public let dPreviewMeters: Double
+    public let snappedLinkID: UInt32?
+    public let roadName: String
+    public let laneLabel: String
+    public let isElevated: Bool
+    public let speedLimitKmh: Int
+    public let lastVoiceSummary: String
+}
+
+public enum SHDeveloperVoiceTestKind: String, Sendable {
+    case p3Preview = "P3 預告"
+    case p2PreManeuver = "P2 動作前"
+    case s10Preempt = "S10 P2 搶斷 P3"
+    case p1Arrival = "P1 抵達右側"
+    case sectionSpeed = "區間測速起點"
+}
+
+@MainActor
+@Observable
+public final class NavSessionController {
+    // Default to always-on Cruise Radar protection on app launch!
+    public private(set) var driveMode: ShioriigationDriveMode = .cruiseRadar {
+        didSet { syncAudioNavigationState() }
+    }
+    public var preferences = SHRoutePreferences() {
+        didSet {
+            guard !isLoadingPreferences else { return }
+            persistPreferencesToUserDefaults()
+        }
+    }
+    private var isLoadingPreferences: Bool = false
+
+    // Live Telemetry & Map-Matched Road State
+    public internal(set) var currentCoordinate = CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468)
+    public internal(set) var currentHeading: Double = 0.0
+    public internal(set) var currentSpeedKmh: Double = 0.0
+    public internal(set) var currentRoadName: String = "信義路五段"
+    public internal(set) var currentLaneLabel: String = ""
+    public internal(set) var currentNearbyDoorplate: String = ""
+    public internal(set) var currentRouteNumber: String = ""
+    public internal(set) var currentRouteDirection: String = ""
+    public internal(set) var currentRouteMileageKm: Double? = nil
+    // v1.0.22 Integrated MAP datasets live telemetry
+    public internal(set) var currentAdminDistrict: String = ""
+    public internal(set) var currentHeightLimitMeters: Float = 0.0
+    public internal(set) var openShoulderActive: Bool = false
+    public internal(set) var openShoulderSpeedKmh: Int = 0
+    public internal(set) var openShoulderHours: String = ""
+    public internal(set) var roadkillHazardAhead: Bool = false
+    public internal(set) var roadkillDistanceMeters: Double = 0.0
+    public internal(set) var nextHighwayFacilityName: String = ""
+    public internal(set) var nextHighwayFacilityDistMeters: Double = 0.0
+    public internal(set) var currentSpeedLimitKmh: Int = 50
+    public internal(set) var isOnElevatedRoad: Bool = false
+    public internal(set) var isInTunnel: Bool = false
+    public internal(set) var showParallelLayerSwitchButton: Bool = false
+    public internal(set) var isDeadReckoningInTunnel: Bool = false
+    /// Item #5 Refinement: Available nearby parallel lanes/layers for the bottom road-strip switcher.
+    public internal(set) var availableParallelRoadOptions: [SHParallelRoadOption] = []
+
+    // Bug #17 Fix: Anti-jitter map-matching hysteresis & unconnected parallel-road debounce state
+    var lastSnappedLinkID: UInt32?
+    var lastCommittedSnap: SHRoadSnapInfo?
+    var pendingSwitchLinkID: UInt32?
+    var pendingSwitchCount: Int = 0
+    var lastReliableTravelHeadingDeg: Double?
+    var rawGPSCoordinate = CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468)
+    /// Bug #21 Fix: Independent last real hardware GPS sample (never overwritten by simulation!)
+    var lastRealHardwareSample: SHFusedTelemetrySample?
+    var lastParallelOptionsRefreshTimestamp: TimeInterval = 0
+    var lastParallelOptionsLinkID: UInt32?
+    // Req #15: Throttle nearby doorplate updates to at most once per 1.0 second
+    var lastDoorplateUpdateTimestamp: TimeInterval = 0
+    // Bug #30 & Req #16: Track foreground scene state for idle timer vs performance profile
+    var isAppForegroundActive: Bool = true
+
+    // Active Route & Turn-by-Turn Guidance
+    public internal(set) var destinationName: String = ""
+    public internal(set) var destinationCoordinate: CLLocationCoordinate2D?
+    /// Req #50 (v1.0.24): Active ordered intermediate stops (`中途點`) visited before final destination.
+    public internal(set) var waypoints: [SHRouteWaypoint] = []
+    public internal(set) var activeRoute: SHCalculatedRoute?
+    // Req #31 (v1.0.19): Google Maps-style Route Preview state
+    public internal(set) var previewRoutes: [SHCalculatedRoute] = []
+    public internal(set) var selectedPreviewRouteID: UUID?
+    public internal(set) var previewDestinationAddress: String = ""
+    public internal(set) var previewFocusCoordinate: CLLocationCoordinate2D?
+    public internal(set) var previewFitBoundsTrigger: Int = 0
+    public internal(set) var isRecalculatingPreview: Bool = false
+    public internal(set) var currentStepIndex: Int = 0
+    public internal(set) var activePolylineSegmentIndex: Int = 0
+    public internal(set) var activePolylineSegmentFraction: Double = 0.0
+    var activeRouteLinkIndex: Int = 0
+    public internal(set) var distanceToNextManeuverMeters: Double = 0.0
+    public internal(set) var remainingDistanceMeters: Double = 0.0
+    public internal(set) var remainingDurationSeconds: Double = 0.0
+    /// Pre-decoded once per ramp (avoids decoding junction images inside SwiftUI `body` at 10Hz).
+    public internal(set) var activeJunctionImage: UIImage?
+    /// Fallback schematic/top-down payload when a junction has no custom artwork in `junctions.spack` yet.
+    public internal(set) var activeJunctionFallback: SHJunctionFallbackPayload?
+    public internal(set) var activeJunctionFallbackDistanceMeters: Double = 0.0
+    public internal(set) var approachingCameras: [SHSpeedCameraAlert] = []
+    public internal(set) var activeSectionSpeedZone: SHSectionSpeedZoneState?
+    public internal(set) var destinationEtaWeather: SHDestinationWeatherSummary?
+    /// Spatially sampled hourly forecasts along the active route for instant per-step weather badges.
+    public internal(set) var routeWeatherSamples: [SHRouteWeatherSample] = []
+
+    var loadedJunctionImageName: String?
+    var dismissedJunctionImageName: String?
+    var activeRouteToken: UInt64 = 0
+    var cumulativeRemainingMeters: [Double] = []
+    // Req #18 + Bug #43/#44: Section speed zone tracking
+    var pendingSectionStartCam: SHSpeedCameraAlert?
+    var sectionStartTimestamp: TimeInterval = 0
+    var sectionTraveledMeters: Double = 0
+    var sectionLastCoord: CLLocationCoordinate2D?
+    var sawSectionEndGateAhead: Bool = false
+    var announcedSectionEndApproaching: Bool = false
+    // Req #53 (v1.0.24): Section speed overspeed recovery target speed cadence state
+    var lastSectionOverspeedVoiceTimestamp: TimeInterval = 0
+    var lastSectionTargetSpeedKmh: Int?
+
+    // Off-route debounce & reroute guard (DEF-06)
+    var consecutiveOffRouteSamples: Int = 0
+    var isRerouting: Bool = false
+    var lastRerouteTimestamp: TimeInterval = 0
+
+    // Simulation Mode (realistic 1x / 2x arc-length speed + Bug #93 custom km/h override)
+    public internal(set) var isSimulating: Bool = false {
+        didSet { syncAudioNavigationState() }
+    }
+    public var simulationSpeedMultiplier: Double = 1.0
+    public var simulationUseCustomSpeed: Bool = false
+    public var simulationCustomSpeedKmh: Double = 60.0
+    var simTask: Task<Void, Never>?
+    var simDistanceAlongRouteMeters: Double = 0.0
+    var simTotalPolylineLengthMeters: Double = 0.0
+    /// Bug #55 Fix: Deterministic simulated clock so section-speed average matches simulated cruise speed!
+    var simClockTimestamp: TimeInterval = 0.0
+
+    // Developer Debug Mode (Long-press Settings to toggle; virtual origin & mock driving)
+    public internal(set) var isDeveloperDebugMode: Bool = false
+    public var isPickingDebugOriginOnMap: Bool = false
+    public internal(set) var developerVirtualOriginCoordinate: CLLocationCoordinate2D?
+    public internal(set) var developerVirtualOriginLabel: String = ""
+    public var developerMockHeadingDeg: Double = 0.0
+    public var developerMockSpeedKmh: Double = 0.0
+    public internal(set) var isDeveloperAutoDriving: Bool = false
+    public internal(set) var lastVoiceDebugSummary: String = "尚未播報"
+    var developerDebugTask: Task<Void, Never>?
+    var developerClockTimestamp: TimeInterval = 0.0
+
+    // Dedup, Cooldown & Spec-Compliant Voice Guidance State Machine (`NavVoiceGuidanceEngine`)
+    static let savedVehicleDefaultsKey = "shiori.prefs.selectedVehicle"
+    static let savedAvoidTollsDefaultsKey = "shiori.prefs.avoidTolls"
+    static let savedFewerTrafficLightsDefaultsKey = "shiori.prefs.fewerTrafficLights"
+    static let savedAvoidNarrowAlleysDefaultsKey = "shiori.prefs.avoidNarrowAlleys"
+    static let savedUnlockBigBikeFreewayDefaultsKey = "shiori.prefs.unlockBigBikeFreeway"
+    static let savedUseOfflineTrafficDefaultsKey = "shiori.prefs.useOfflineTraffic"
+    var voiceGuidanceEngine = NavVoiceGuidanceEngine()
+    var lastSpokenRouteStepIndex: Int?
+    /// Item #5 Spec Compliance: Monotonic set of already-announced camera IDs (mapped to pole coordinate so
+    /// each enforcement camera is spoken STRICTLY ONCE; only pruned after traveling > 500m past it).
+    var announcedCameraCoords: [Int32: CLLocationCoordinate2D] = [:]
+    var activeAnnouncedCamera: SHSpeedCameraAlert?
+    var lastCameraPassedChimeTimestamp: TimeInterval = 0
+    var lastOverspeedVoiceTimestamp: TimeInterval = 0
+    var driveSessionStartTimestamp: TimeInterval = 0
+    var didPlayFatigueBreakEasterEgg: Bool = false
+    var previousSample: SHFusedTelemetrySample?
+
+    // Constructor-injected collaborators (`ARCH-01` Fix)
+    public let routingClient: any ShioriMapRoutingClient
+    let sensorFusion: any SHTelemetryProviding
+    let themeManager: ThemeManager
+    let audioManager: AudioPromptManager
+    let tripRecorder: TripRecorder
+    public let liveClient: ServerlessLiveClient
+
+    public init(
+        routingClient: any ShioriMapRoutingClient = ShioriMapEngine.shared,
+        sensorFusion: any SHTelemetryProviding,
+        themeManager: ThemeManager,
+        audioManager: AudioPromptManager,
+        tripRecorder: TripRecorder,
+        liveClient: ServerlessLiveClient = ServerlessLiveClient()
+    ) {
+        self.routingClient = routingClient
+        self.sensorFusion = sensorFusion
+        self.themeManager = themeManager
+        self.audioManager = audioManager
+        self.tripRecorder = tripRecorder
+        self.liveClient = liveClient
+
+        // Bug #37 & #137 (v1.0.65): Restore persisted vehicle mode & ALL route planning preferences across launches!
+        reloadPreferencesFromUserDefaults()
+
+        self.sensorFusion.onTelemetryUpdate = { [weak self] sample in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.lastRealHardwareSample = sample
+                // Bug #21 + Developer Debug Fix: Never let hardware GPS fight an active route simulation or virtual origin!
+                guard !self.isSimulating && !self.isDeveloperDebugMode else { return }
+                await self.processTelemetrySample(sample)
+            }
+        }
+        refreshIdleTimerAndPerformanceMode()
+        syncAudioNavigationState()
+    }
+
+    private func syncAudioNavigationState() {
+        audioManager.isNavigatingOrSimulating = (driveMode == .activeNavigation || isSimulating)
+    }
+
+    public func setSceneActive(_ active: Bool) {
+        isAppForegroundActive = active
+        refreshIdleTimerAndPerformanceMode()
+    }
+
+    /// Bug #30 & Req #60 (v1.0.27) Fix: Applies independent IMU sampling rate & screen idle-timer policy.
+    public func refreshIdleTimerAndPerformanceMode() {
+        sensorFusion.setPerformanceSettings(themeManager.performanceSettings)
+        let isActivelyMovingOrNavigating = (driveMode == .activeNavigation) ||
+            isSimulating || isDeveloperAutoDriving || currentSpeedKmh >= 5.0
+        let keepAwake = isAppForegroundActive &&
+            (isActivelyMovingOrNavigating || themeManager.keepScreenAwakeWhileIdle)
+        UIApplication.shared.isIdleTimerDisabled = keepAwake
+    }
+
+    public static func makePreviewController(modelContainer: ModelContainer) -> NavSessionController {
+        let theme = ThemeManager()
+        let audio = AudioPromptManager()
+        let recorder = TripRecorder(modelContainer: modelContainer)
+        return NavSessionController(
+            routingClient: SHPreviewMapRoutingClient(),
+            sensorFusion: SHPreviewTelemetryService(),
+            themeManager: theme,
+            audioManager: audio,
+            tripRecorder: recorder
+        )
+    }
+
+    /// Restores all routing preferences from UserDefaults (cold launch & `.sbak` restore).
+    public func reloadPreferencesFromUserDefaults() {
+        isLoadingPreferences = true
+        defer { isLoadingPreferences = false }
+        let d = UserDefaults.standard
+        var restored = SHRoutePreferences()
+        if let savedNum = d.object(forKey: Self.savedVehicleDefaultsKey) as? NSNumber,
+           let savedMode = SHVehicleMode(rawValue: savedNum.uint8Value) {
+            restored.vehicle = savedMode
+        }
+        if d.object(forKey: Self.savedAvoidTollsDefaultsKey) != nil {
+            restored.avoidTolls = d.bool(forKey: Self.savedAvoidTollsDefaultsKey)
+        }
+        if d.object(forKey: Self.savedFewerTrafficLightsDefaultsKey) != nil {
+            restored.fewerTrafficLights = d.bool(forKey: Self.savedFewerTrafficLightsDefaultsKey)
+        }
+        if d.object(forKey: Self.savedAvoidNarrowAlleysDefaultsKey) != nil {
+            restored.avoidNarrowAlleys = d.bool(forKey: Self.savedAvoidNarrowAlleysDefaultsKey)
+        } else if restored.vehicle == .scooter {
+            restored.avoidNarrowAlleys = false
+        }
+        if d.object(forKey: Self.savedUnlockBigBikeFreewayDefaultsKey) != nil {
+            restored.unlockBigBikeFreeway = d.bool(forKey: Self.savedUnlockBigBikeFreewayDefaultsKey)
+        }
+        if d.object(forKey: Self.savedUseOfflineTrafficDefaultsKey) != nil {
+            restored.useOfflineTraffic = d.bool(forKey: Self.savedUseOfflineTrafficDefaultsKey)
+        }
+        restored.startLayer = preferences.startLayer
+        preferences = restored
+    }
+
+    private func persistPreferencesToUserDefaults() {
+        let d = UserDefaults.standard
+        d.set(Int(preferences.vehicle.rawValue), forKey: Self.savedVehicleDefaultsKey)
+        d.set(preferences.avoidTolls, forKey: Self.savedAvoidTollsDefaultsKey)
+        d.set(preferences.fewerTrafficLights, forKey: Self.savedFewerTrafficLightsDefaultsKey)
+        d.set(preferences.avoidNarrowAlleys, forKey: Self.savedAvoidNarrowAlleysDefaultsKey)
+        d.set(preferences.unlockBigBikeFreeway, forKey: Self.savedUnlockBigBikeFreewayDefaultsKey)
+        d.set(preferences.useOfflineTraffic, forKey: Self.savedUseOfflineTrafficDefaultsKey)
+    }
+
+    public func setVehicleMode(_ mode: SHVehicleMode) {
+        var updated = preferences
+        updated.vehicle = mode
+        if mode == .scooter && UserDefaults.standard.object(forKey: Self.savedAvoidNarrowAlleysDefaultsKey) == nil {
+            updated.avoidNarrowAlleys = false
+        }
+        preferences = updated
+        themeManager.onVehicleModeChanged(mode)
+        if driveMode == .activeNavigation, let dest = destinationCoordinate {
+            Task { await startNavigation(to: dest, title: destinationName) }
+        } else if driveMode == .routePreview {
+            Task { await recalculatePreviewRoutes() }
+        }
+    }
+
+    // MARK: - Google Maps-Style Route Preview Mode (Req #31)
+
+    /// Alternative preview routes (all computed preview routes other than the currently selected one).
+    public var alternativePreviewRoutePolylines: [[CLLocationCoordinate2D]] {
+        guard driveMode == .routePreview else { return [] }
+        return previewRoutes
+            .filter { $0.id != selectedPreviewRouteID }
+            .map(\.coordinates)
+    }
+
+    public func enterRoutePreview(
+        destination: CLLocationCoordinate2D,
+        title: String,
+        address: String = "",
+        routes: [SHCalculatedRoute] = [],
+        selectedRouteID: UUID? = nil,
+        weather: SHDestinationWeatherSummary? = nil,
+        initialWaypoints: [SHRouteWaypoint] = []
+    ) {
+        stopSimulation(restoreRealLocation: false, playEndPrompt: false)
+        audioManager.stopAllPlayback()
+        driveMode = .routePreview
+        waypoints = initialWaypoints
+        destinationCoordinate = destination
+        destinationName = title
+        previewDestinationAddress = address
+        destinationEtaWeather = weather
+        previewFocusCoordinate = nil
+        previewRoutes = routes
+        if let chosen = routes.first(where: { $0.id == selectedRouteID }) ?? routes.first {
+            selectedPreviewRouteID = chosen.id
+            activeRoute = chosen
+            remainingDistanceMeters = chosen.totalDistanceMeters
+            remainingDurationSeconds = chosen.expectedTravelTimeSeconds
+        } else {
+            selectedPreviewRouteID = nil
+            activeRoute = nil
+        }
+        previewFitBoundsTrigger &+= 1
+        refreshIdleTimerAndPerformanceMode()
+
+        if routes.isEmpty {
+            Task { await recalculatePreviewRoutes() }
+        } else if weather == nil {
+            let etaSec = activeRoute?.expectedTravelTimeSeconds ?? 900
+            Task {
+                let etaDate = Date().addingTimeInterval(etaSec)
+                if let w = await liveClient.fetchEtaWeather(at: destination, arrivalTime: etaDate),
+                   driveMode == .routePreview {
+                    destinationEtaWeather = w
+                }
+            }
+        }
+    }
+
+    public func selectPreviewRoute(_ routeID: UUID) {
+        guard driveMode == .routePreview,
+              let chosen = previewRoutes.first(where: { $0.id == routeID }) else { return }
+        selectedPreviewRouteID = chosen.id
+        activeRoute = chosen
+        remainingDistanceMeters = chosen.totalDistanceMeters
+        remainingDurationSeconds = chosen.expectedTravelTimeSeconds
+        previewFocusCoordinate = nil
+    }
+
+    public func focusPreviewStep(_ coordinate: CLLocationCoordinate2D) {
+        guard driveMode == .routePreview else { return }
+        previewFocusCoordinate = coordinate
+    }
+
+    public func fitEntirePreviewRoute(allowDuringActiveNav: Bool = false) {
+        guard driveMode == .routePreview || (allowDuringActiveNav && driveMode == .activeNavigation) else { return }
+        previewFocusCoordinate = nil
+        previewFitBoundsTrigger &+= 1
+    }
+
+    public func recalculatePreviewRoutes() async {
+        guard driveMode == .routePreview, let dest = destinationCoordinate else { return }
+        isRecalculatingPreview = true
+        defer { isRecalculatingPreview = false }
+
+        // Req #83 (v1.0.40): Route Preview now fully honors all intermediate stops & route extensions!
+        let computed = await calculateMultiStopRouteAlternatives(waypoints: waypoints, to: dest)
+        guard driveMode == .routePreview else { return }
+        previewRoutes = computed
+        if let first = computed.first {
+            selectedPreviewRouteID = first.id
+            activeRoute = first
+            remainingDistanceMeters = first.totalDistanceMeters
+            remainingDurationSeconds = first.expectedTravelTimeSeconds
+        } else {
+            selectedPreviewRouteID = nil
+            activeRoute = nil
+        }
+        previewFocusCoordinate = nil
+        previewFitBoundsTrigger &+= 1
+    }
+
+    public func startNavigationFromPreview() async {
+        guard let dest = destinationCoordinate else { return }
+        let selected = previewRoutes.first(where: { $0.id == selectedPreviewRouteID }) ?? activeRoute
+        let title = destinationName
+        let preservedWaypoints = waypoints
+        previewRoutes = []
+        selectedPreviewRouteID = nil
+        previewFocusCoordinate = nil
+        await startNavigation(
+            to: dest,
+            title: title,
+            precomputedRoute: selected,
+            initialWaypoints: preservedWaypoints
+        )
+    }
+
+    public func startSimulationFromPreview() async {
+        await startNavigationFromPreview()
+        if driveMode == .activeNavigation {
+            startSimulation()
+        }
+    }
+
+    public func exitRoutePreview() {
+        previewRoutes = []
+        selectedPreviewRouteID = nil
+        previewDestinationAddress = ""
+        previewFocusCoordinate = nil
+        waypoints = []
+        activeRoute = nil
+        destinationCoordinate = nil
+        destinationName = ""
+        destinationEtaWeather = nil
+        driveMode = .cruiseRadar
+        refreshIdleTimerAndPerformanceMode()
+    }
+
+    // MARK: - Start / Stop Modes
+
+    /// Starts default always-on Cruise Radar location & enforcement protection silently on launch.
+    public func startBrowseLocationUpdates() {
+        if driveMode != .activeNavigation {
+            driveMode = .cruiseRadar
+        }
+        refreshIdleTimerAndPerformanceMode()
+        sensorFusion.start()
+        tripRecorder.beginTripIfNeeded(modeLabel: "純巡航測速", vehicle: preferences.vehicle, destinationTitle: nil)
+    }
+
+    public func dismissActiveJunctionImage() {
+        dismissedJunctionImageName = loadedJunctionImageName
+        activeJunctionImage = nil
+        activeJunctionFallback = nil
+    }
+
+    public func startCruiseRadarMode() {
+        stopSimulation()
+        driveMode = .cruiseRadar
+        refreshIdleTimerAndPerformanceMode()
+        sensorFusion.start()
+        tripRecorder.beginTripIfNeeded(modeLabel: "純巡航測速", vehicle: preferences.vehicle, destinationTitle: nil)
+    }
+
+    // Developer Debug Mode methods extracted to `NavSession+DeveloperDebug.swift` (Audit #9, v1.0.25)
+
+    public func startNavigation(
+        to destination: CLLocationCoordinate2D,
+        title: String,
+        precomputedRoute: SHCalculatedRoute? = nil,
+        initialWaypoints: [SHRouteWaypoint] = []
+    ) async {
+        stopSimulation()
+        waypoints = initialWaypoints
+        destinationName = title
+        destinationCoordinate = destination
+
+        // Req #85 (v1.0.42): Always supply driver's current forward road heading at navigation start so the router
+        // strongly prefers continuing forward along the current road instead of immediately asking to U-turn!
+        let effectiveStartHeading: Double? = (currentSpeedKmh >= 3.5)
+            ? currentHeading
+            : (lastReliableTravelHeadingDeg ?? lastCommittedSnap?.roadHeadingDegrees)
+        let route: SHCalculatedRoute?
+        if let pre = precomputedRoute {
+            route = pre
+        } else {
+            // Bug #68 Fix: Respect current snapped fast lane / elevated / expressway layer when starting navigation
+            // so driving on a fast lane NEVER routes down onto the parallel slow lane!
+            var startPrefs = preferences
+            if startPrefs.startLayer == .automatic, let snap = lastCommittedSnap {
+                if snap.isElevated {
+                    startPrefs.startLayer = .elevatedOnly
+                } else if snap.laneLabel == "快車道" {
+                    startPrefs.startLayer = .fastLaneOnly
+                }
+            }
+            if let lockedRoute = await routingClient.calculateRoute(
+                from: currentCoordinate,
+                to: destination,
+                originHeadingDegrees: effectiveStartHeading,
+                preferences: startPrefs,
+                strategyLabel: "推薦路線"
+            ) {
+                route = lockedRoute
+            } else if startPrefs.startLayer != preferences.startLayer {
+                route = await routingClient.calculateRoute(
+                    from: currentCoordinate,
+                    to: destination,
+                    originHeadingDegrees: effectiveStartHeading,
+                    preferences: preferences,
+                    strategyLabel: "推薦路線"
+                )
+            } else {
+                route = nil
+            }
+        }
+        guard let route else { return }
+
+        applyNewActiveRoute(route)
+        driveMode = .activeNavigation
+        driveSessionStartTimestamp = Date().timeIntervalSince1970
+        didPlayFatigueBreakEasterEgg = false
+        refreshIdleTimerAndPerformanceMode()
+
+        sensorFusion.start()
+        tripRecorder.beginTripIfNeeded(modeLabel: "導航行程", vehicle: preferences.vehicle, destinationTitle: title)
+        // Bug #71, Req #25 & Bug #141 (v1.0.65): Evaluate INIT_CHECK immediately and prepend "開始導航" (990001)
+        // BEFORE initial road guidance in one atomic sequence so start-navigation voice ALWAYS plays first!
+        voiceGuidanceEngine.language = audioManager.voiceLanguage
+        let initialEmission: SHVoiceGuidanceEmission? = themeManager.enableVoiceGuidance
+            ? voiceGuidanceEngine.evaluateWithCurrentSpeed(
+                remainingDistanceToStep: { vStep in
+                    let vIdx = min(max(0, vStep.polylineVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
+                    let rawRem: Double = (vIdx < cumulativeRemainingMeters.count)
+                        ? max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[vIdx])
+                        : vStep.distanceFromPrevMeters
+                    let vStopOffset: Double = (vStep.roadFRC <= 1 || vStep.isDestination) ? 0.0 : 14.0
+                    return max(0.0, rawRem - vStopOffset)
+                },
+                currentRouteStepIndex: currentStepIndex,
+                signalContextForStep: { vStep in
+                    self.computeSignalAheadContext(for: vStep, in: route, currentSegIndex: 0)
+                }
+            )
+            : nil
+
+        if let initialEmission {
+            let pTag: String
+            switch initialEmission.priority {
+            case .p1Arrival: pTag = "P1"
+            case .p2PreManeuver: pTag = "P2"
+            case .p3Preview: pTag = "P3"
+            case .p4PostManeuver: pTag = "P4"
+            }
+            lastVoiceDebugSummary = "[\(pTag) 啟程] \(initialEmission.renderedDefaultText)"
+            var combinedTokens: [SHVoiceToken] = []
+            if voiceGuidanceEngine.state != .arrived,
+               let departToken = audioManager.consumeEasterEggTokenIfEligible(slotID: 990001, cooldownSeconds: 30.0) {
+                combinedTokens.append(departToken)
+            }
+            combinedTokens.append(contentsOf: initialEmission.tokens)
+            audioManager.enqueueNavigationTokens(combinedTokens, priority: initialEmission.priority)
+            if voiceGuidanceEngine.state == .arrived {
+                audioManager.enqueueEasterEggPrompt(slotID: 990002, cooldownSeconds: 60.0, allowQueueIfBusy: true)
+                completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: false)
+                return
+            }
+        } else if voiceGuidanceEngine.state == .arrived {
+            completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: false)
+            return
+        } else if themeManager.enableVoiceGuidance {
+            // Req #76 (v1.0.33): Playful Depart Cheer Easter Egg (slot 990001 — solo fallback if no initial maneuver)
+            audioManager.enqueueEasterEggPrompt(slotID: 990001, cooldownSeconds: 30.0, allowQueueIfBusy: true)
+        }
+        let firstStep = route.steps[min(currentStepIndex, max(0, route.steps.count - 1))]
+        NavLiveActivityController.shared.startOrUpdate(
+            destination: title,
+            nextRoad: firstStep.roadName,
+            maneuverSymbol: firstStep.maneuver.sfSymbolName,
+            distanceMeters: Int(distanceToNextManeuverMeters),
+            etaMinutes: max(1, Int(route.expectedTravelTimeSeconds / 60))
+        )
+
+        let etaDate = Date().addingTimeInterval(route.expectedTravelTimeSeconds)
+        let samples = await liveClient.fetchRouteWeatherSamples(
+            coordinates: route.coordinates,
+            totalDistanceMeters: route.totalDistanceMeters
+        )
+        if driveMode == .activeNavigation {
+            routeWeatherSamples = samples
+        }
+        var resolvedWeather = samples.last?.summary(at: etaDate)
+        if resolvedWeather == nil {
+            resolvedWeather = await liveClient.fetchEtaWeather(at: destination, arrivalTime: etaDate)
+        }
+        if let weather = resolvedWeather {
+            if driveMode == .activeNavigation {
+                destinationEtaWeather = weather
+            }
+            // Req #76: Rainy destination reminder Easter Egg (slot 990008) when >= 60% rain chance
+            if themeManager.enableVoiceGuidance && weather.precipitationProbabilityPercent >= 60 {
+                audioManager.enqueueEasterEggPrompt(slotID: 990008, cooldownSeconds: 300.0, allowQueueIfBusy: true)
+            }
+        }
+    }
+
+    /// Req #116 (v1.0.63): Predicts compact weather icon + precipitation `%` for the exact estimated arrival time
+    /// after completing `stepIndex` along the currently active route!
+    public func predictedWeatherBadge(forStepAt stepIndex: Int, referenceDate: Date = Date()) -> SHStepWeatherBadge? {
+        guard let route = activeRoute, stepIndex >= 0, stepIndex < route.steps.count else { return nil }
+        var etaOffsetSec: Double = 0.0
+        if stepIndex <= currentStepIndex {
+            let curStep = route.steps[min(currentStepIndex, route.steps.count - 1)]
+            let ratio = curStep.distanceMeters > 1.0
+                ? min(1.0, max(0.0, distanceToNextManeuverMeters / curStep.distanceMeters))
+                : 0.0
+            etaOffsetSec = curStep.durationSeconds * ratio
+        } else {
+            let curStep = route.steps[min(currentStepIndex, route.steps.count - 1)]
+            let firstRatio = curStep.distanceMeters > 1.0
+                ? min(1.0, max(0.0, distanceToNextManeuverMeters / curStep.distanceMeters))
+                : 0.0
+            etaOffsetSec += curStep.durationSeconds * firstRatio
+            if currentStepIndex + 1 <= stepIndex {
+                for idx in (currentStepIndex + 1)...stepIndex {
+                    etaOffsetSec += max(0.0, route.steps[idx].durationSeconds)
+                }
+            }
+        }
+        let stepCoord = route.steps[stepIndex].coordinate
+        let targetDate = referenceDate.addingTimeInterval(max(0.0, etaOffsetSec))
+        return ServerlessLiveClient.weatherBadge(
+            for: stepCoord,
+            at: targetDate,
+            samples: routeWeatherSamples,
+            fallback: destinationEtaWeather
+        )
+    }
+
+    func applyNewActiveRoute(_ route: SHCalculatedRoute) {
+        let oldToken = activeRouteToken
+        activeRouteToken = 0
+        let newLinks = route.linkIDs
+        Task { [routingClient, weak self] in
+            if oldToken != 0 {
+                await routingClient.clearActiveRouteHandle(oldToken)
+            }
+            let registered = await routingClient.registerActiveRouteLinks(newLinks)
+            await MainActor.run {
+                if self?.activeRoute?.id == route.id {
+                    self?.activeRouteToken = registered
+                } else if registered != 0 {
+                    Task { await routingClient.clearActiveRouteHandle(registered) }
+                }
+            }
+        }
+        activeRoute = route
+        currentStepIndex = (route.steps.count > 1 && route.steps[0].maneuver == .depart) ? 1 : 0
+        activePolylineSegmentIndex = 0
+        activePolylineSegmentFraction = 0.0
+        activeRouteLinkIndex = 0
+        consecutiveOffRouteSamples = 0
+        activeAnnouncedCamera = nil
+        loadedJunctionImageName = nil
+        dismissedJunctionImageName = nil
+        activeJunctionImage = nil
+        activeJunctionFallback = nil
+        activeJunctionFallbackDistanceMeters = 0.0
+        cumulativeRemainingMeters = Self.buildCumulativeRemainingTable(for: route.coordinates)
+        let effectiveVoiceSteps = NavVoiceGuidanceEngine.buildSteps(
+            from: route,
+            cumulativeRemainingMeters: cumulativeRemainingMeters,
+            destinationCoordinate: destinationCoordinate
+        )
+        voiceGuidanceEngine.reset(steps: effectiveVoiceSteps, initialSpeedKmh: currentSpeedKmh)
+        lastSpokenRouteStepIndex = nil
+        remainingDistanceMeters = route.totalDistanceMeters
+        remainingDurationSeconds = route.expectedTravelTimeSeconds
+        if currentStepIndex < route.steps.count {
+            let step = route.steps[currentStepIndex]
+            let vtx = min(step.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+            let rawDist = max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[vtx])
+            let stopLineOffset: Double = (step.roadFRC <= 1) ? 0.0 : 14.0
+            distanceToNextManeuverMeters = max(0.0, rawDist - stopLineOffset)
+        } else {
+            distanceToNextManeuverMeters = route.steps.first?.distanceMeters ?? 0
+        }
+    }
+
+    // Waypoints management & multi-leg chaining extracted to `NavSession+Waypoints.swift` (Audit #9, v1.0.25)
+
+    /// Bug #130 (v1.0.58): Immediately ends active navigation upon arriving at the final destination
+    /// while preserving the queued P1 arrival speech (and optional celebration Easter egg) so it plays ONCE and never loops!
+    func completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: Bool = false) {
+        guard driveMode == .activeNavigation else { return }
+        let destSide: SHDestinationSide = voiceGuidanceEngine.steps.last(where: \.isDestination)?.destinationSide ?? .ahead
+        let wasSimulating = isSimulating
+        if emitFallbackVoiceIfNotSpoken && themeManager.enableVoiceGuidance {
+            let arrivalTokens = NavVoiceGuidanceEngine.buildArrivalAnnouncement(
+                side: destSide,
+                language: audioManager.voiceLanguage
+            )
+            audioManager.enqueueNavigationTokens(
+                arrivalTokens,
+                priority: .p1Arrival,
+                allowSoftYield: false
+            )
+            audioManager.enqueueEasterEggPrompt(slotID: 990002, cooldownSeconds: 60.0, allowQueueIfBusy: true)
+        }
+        // Stop simulation WITHOUT killing audio so "已抵達目的地" finishes cleanly!
+        stopSimulation(restoreRealLocation: wasSimulating, playEndPrompt: false, stopAudio: false)
+        sensorFusion.clearManualLayerLock()
+        tripRecorder.finishActiveTrip()
+        NavLiveActivityController.shared.end()
+        driveMode = .cruiseRadar
+        refreshIdleTimerAndPerformanceMode()
+        let oldToken = activeRouteToken
+        activeRouteToken = 0
+        if oldToken != 0 {
+            Task { [routingClient] in await routingClient.clearActiveRouteHandle(oldToken) }
+        }
+        activeRoute = nil
+        waypoints = []
+        destinationCoordinate = nil
+        destinationName = ""
+        activePolylineSegmentIndex = 0
+        activePolylineSegmentFraction = 0.0
+        cumulativeRemainingMeters = []
+        remainingDistanceMeters = 0
+        remainingDurationSeconds = 0
+        distanceToNextManeuverMeters = 0
+        consecutiveOffRouteSamples = 0
+        voiceGuidanceEngine.reset(steps: [])
+        lastSpokenRouteStepIndex = nil
+        loadedJunctionImageName = nil
+        dismissedJunctionImageName = nil
+        activeJunctionImage = nil
+        activeJunctionFallback = nil
+        activeJunctionFallbackDistanceMeters = 0.0
+        destinationEtaWeather = nil
+        routeWeatherSamples = []
+        showParallelLayerSwitchButton = false
+        preferences.startLayer = .automatic
+    }
+
+    public func stopSession() {
+        stopSimulation(restoreRealLocation: false, playEndPrompt: false)
+        audioManager.stopAllPlayback()
+        sensorFusion.clearManualLayerLock()
+        tripRecorder.finishActiveTrip()
+        NavLiveActivityController.shared.end()
+        // Always return seamlessly to default always-on Cruise Radar protection (never drop to unguarded idle!)
+        driveMode = .cruiseRadar
+        refreshIdleTimerAndPerformanceMode()
+        let oldStopToken = activeRouteToken
+        activeRouteToken = 0
+        if oldStopToken != 0 {
+            Task { [routingClient] in await routingClient.clearActiveRouteHandle(oldStopToken) }
+        }
+        activeRoute = nil
+        waypoints = []
+        destinationCoordinate = nil
+        destinationName = ""
+        activePolylineSegmentIndex = 0
+        activePolylineSegmentFraction = 0.0
+        cumulativeRemainingMeters = []
+        lastDoorplateUpdateTimestamp = 0
+        voiceGuidanceEngine.reset(steps: [])
+        lastSpokenRouteStepIndex = nil
+        announcedCameraCoords.removeAll()
+        loadedJunctionImageName = nil
+        dismissedJunctionImageName = nil
+        activeJunctionImage = nil
+        activeJunctionFallback = nil
+        activeJunctionFallbackDistanceMeters = 0.0
+        approachingCameras = []
+        activeSectionSpeedZone = nil
+        pendingSectionStartCam = nil
+        sectionStartTimestamp = 0
+        sectionTraveledMeters = 0
+        sectionLastCoord = nil
+        sawSectionEndGateAhead = false
+        announcedSectionEndApproaching = false
+        lastSectionOverspeedVoiceTimestamp = 0
+        lastSectionTargetSpeedKmh = nil
+        destinationEtaWeather = nil
+        routeWeatherSamples = []
+        showParallelLayerSwitchButton = false
+        preferences.startLayer = .automatic
+        themeManager.setTunnelEnvironment(false)
+        lastSnappedLinkID = nil
+        lastCommittedSnap = nil
+        pendingSwitchLinkID = nil
+        pendingSwitchCount = 0
+        lastReliableTravelHeadingDeg = nil
+        if isDeveloperDebugMode {
+            // Stay pinned at Developer virtual origin until user explicitly exits Debug Mode
+            Task { @MainActor [weak self] in
+                await self?.injectDeveloperTelemetryTick(dtSeconds: 0.0)
+            }
+        } else if let realSample = lastRealHardwareSample {
+            rawGPSCoordinate = realSample.coordinate
+            currentCoordinate = realSample.coordinate
+            currentSpeedKmh = realSample.speedKmh
+            Task { @MainActor [weak self] in
+                await self?.processTelemetrySample(realSample)
+            }
+        }
+        sensorFusion.start()
+    }
+
+    // MARK: - Item #5 Refinement: Bottom Road-Strip Parallel Lane / Layer Switcher
+
+    public func refreshParallelRoadOptions() async {
+        availableParallelRoadOptions = await routingClient.parallelRoadOptions(
+            at: rawGPSCoordinate,
+            headingDegrees: currentSpeedKmh > 4.0 ? currentHeading : nil,
+            vehicle: preferences.vehicle,
+            unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
+            currentLinkID: lastSnappedLinkID
+        )
+    }
+
+    public func selectRoadLayerLock(_ lock: SHRoadLayerLock) async {
+        sensorFusion.setManualLayerLock(lock)
+        preferences.startLayer = lock
+        // Reset Bug #17 hysteresis immediately so the user's explicit lane/layer choice takes effect at once
+        lastSnappedLinkID = nil
+        lastCommittedSnap = nil
+        pendingSwitchLinkID = nil
+        pendingSwitchCount = 0
+        lastDoorplateUpdateTimestamp = 0
+
+        if let freshSnap = await routingClient.snapLocation(
+            rawGPSCoordinate,
+            headingDegrees: currentSpeedKmh > 4.0 ? currentHeading : nil,
+            vehicle: preferences.vehicle,
+            layerLock: lock,
+            unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
+            previousLinkID: nil,
+            activeRouteToken: 0
+        ) {
+            applyCommittedSnap(freshSnap, isDeadReckoningInTunnel: isDeadReckoningInTunnel, speedKmh: currentSpeedKmh)
+        }
+
+        if driveMode == .activeNavigation, let dest = destinationCoordinate {
+            if themeManager.enableVoiceGuidance {
+                audioManager.enqueuePrompt(slotID: 900013)
+            }
+            if let rerouted = await routingClient.calculateRoute(
+                from: currentCoordinate,
+                to: dest,
+                originHeadingDegrees: currentSpeedKmh > 5.0 ? currentHeading : nil,
+                preferences: preferences,
+                strategyLabel: lock.displayBadge
+            ) {
+                applyNewActiveRoute(rerouted)
+            }
+        }
+    }
+
+    public func switchParallelRoadLayer() async {
+        let locked = sensorFusion.toggleElevatedSurfaceManualLock(currentlyElevated: isOnElevatedRoad)
+        await selectRoadLayerLock(locked)
+    }
+
+    private func applyCommittedSnap(
+        _ snap: SHRoadSnapInfo,
+        isDeadReckoningInTunnel: Bool,
+        speedKmh: Double,
+        travelHeadingFallback: Double? = nil,
+        sampleTimestamp: TimeInterval = Date().timeIntervalSince1970
+    ) {
+        lastSnappedLinkID = snap.globalLinkID
+        lastCommittedSnap = snap
+        currentCoordinate = snap.snappedCoordinate
+        if snap.isWrongWay {
+            if let fallback = travelHeadingFallback {
+                currentHeading = fallback
+            }
+        } else if isDeadReckoningInTunnel || speedKmh >= 4.5 {
+            currentHeading = snap.roadHeadingDegrees
+        }
+        if !snap.roadName.isEmpty && currentRoadName != snap.roadName { currentRoadName = snap.roadName }
+        if currentLaneLabel != snap.laneLabel { currentLaneLabel = snap.laneLabel }
+        if currentRouteNumber != snap.routeNumber { currentRouteNumber = snap.routeNumber }
+        if currentRouteDirection != snap.routeDirection { currentRouteDirection = snap.routeDirection }
+        if currentRouteMileageKm != snap.routeMileageKm { currentRouteMileageKm = snap.routeMileageKm }
+        // v1.0.22 Integrated MAP datasets (equality-guarded to avoid unnecessary SwiftUI invalidations)
+        if !snap.adminDistrict.isEmpty && currentAdminDistrict != snap.adminDistrict {
+            currentAdminDistrict = snap.adminDistrict
+        }
+        if currentHeightLimitMeters != snap.heightLimitMeters {
+            currentHeightLimitMeters = snap.heightLimitMeters
+        }
+        if openShoulderActive != snap.openShoulderActive {
+            openShoulderActive = snap.openShoulderActive
+        }
+        if openShoulderSpeedKmh != snap.openShoulderSpeedKmh {
+            openShoulderSpeedKmh = snap.openShoulderSpeedKmh
+        }
+        if openShoulderHours != snap.openShoulderHours {
+            openShoulderHours = snap.openShoulderHours
+        }
+        if roadkillHazardAhead != snap.roadkillHazardAhead {
+            roadkillHazardAhead = snap.roadkillHazardAhead
+        }
+        let roundedRk = (snap.roadkillDistanceMeters / 10.0).rounded() * 10.0
+        if roadkillDistanceMeters != roundedRk {
+            roadkillDistanceMeters = roundedRk
+        }
+        if nextHighwayFacilityName != snap.nextHighwayFacilityName {
+            nextHighwayFacilityName = snap.nextHighwayFacilityName
+        }
+        let roundedFac = (snap.nextHighwayFacilityDistMeters / 50.0).rounded() * 50.0
+        if nextHighwayFacilityDistMeters != roundedFac {
+            nextHighwayFacilityDistMeters = roundedFac
+        }
+        // Req #15 Fix: Update nearby doorplate at most once every 1.0 second to avoid rapid churn
+        if lastDoorplateUpdateTimestamp == 0 || (sampleTimestamp - lastDoorplateUpdateTimestamp) >= 1.0 {
+            if currentNearbyDoorplate != snap.nearbyDoorplate {
+                currentNearbyDoorplate = snap.nearbyDoorplate
+            }
+            lastDoorplateUpdateTimestamp = sampleTimestamp
+        }
+        if snap.speedLimitKmh > 0 && currentSpeedLimitKmh != snap.speedLimitKmh { currentSpeedLimitKmh = snap.speedLimitKmh }
+        if isOnElevatedRoad != snap.isElevated { isOnElevatedRoad = snap.isElevated }
+        if isInTunnel != snap.isTunnel { isInTunnel = snap.isTunnel }
+        if showParallelLayerSwitchButton != snap.hasParallelElevatedOrSurface {
+            showParallelLayerSwitchButton = snap.hasParallelElevatedOrSurface
+        }
+        sensorFusion.notifyParallelOverlapState(snap.hasParallelElevatedOrSurface)
+        // Bug #140 (v1.0.65): Once cleanly committed to a non-elevated, non-ramp surface road outside
+        // parallel viaduct overlap, clear any leftover elevated barometer latch.
+        if !snap.isElevated && !snap.isRamp && !snap.hasParallelElevatedOrSurface && preferences.startLayer == .automatic {
+            sensorFusion.clearElevatedBarometerLatch()
+        }
+        sensorFusion.currentRoadIsTunnel = snap.isTunnel
+        sensorFusion.tunnelReferenceHeadingDeg = snap.isTunnel ? snap.roadHeadingDegrees : nil
+        themeManager.setTunnelEnvironment(snap.isTunnel)
+    }
+
+    // Simulation Mode extracted to `NavSession+Simulation.swift` (Audit #9, v1.0.25)
+
+    // MARK: - Core 1Hz-10Hz Telemetry & Guidance Pipeline
+
+    func processTelemetrySample(_ sample: SHFusedTelemetrySample) async {
+        rawGPSCoordinate = sample.coordinate
+        currentSpeedKmh = sample.speedKmh
+        isDeadReckoningInTunnel = sample.isDeadReckoningInTunnel
+
+        if sample.hasReliableMovementHeading && sample.speedKmh >= 4.5 {
+            lastReliableTravelHeadingDeg = sample.headingDegrees
+        } else if isSimulating {
+            lastReliableTravelHeadingDeg = sample.headingDegrees
+        }
+        let effectiveHeadingHint: Double? = sample.hasReliableMovementHeading
+            ? sample.headingDegrees
+            : lastReliableTravelHeadingDeg
+
+        // 1. Curve, Heading, HMM-Hysteresis & Wrong-Way Guard (zero-copy activeRouteToken handle!)
+        let routeTokenForAffinity: UInt64 = (driveMode == .activeNavigation) ? activeRouteToken : 0
+        var rawMatchedSnap = await routingClient.snapLocation(
+            sample.coordinate,
+            headingDegrees: effectiveHeadingHint,
+            vehicle: preferences.vehicle,
+            layerLock: sample.inferredLayerLock,
+            unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
+            previousLinkID: lastSnappedLinkID,
+            activeRouteToken: routeTokenForAffinity
+        )
+        if sample.inferredLayerLock != .automatic && preferences.startLayer == .automatic {
+            let needsAutomaticProbe = (rawMatchedSnap == nil) ||
+                (rawMatchedSnap!.distanceMeters > 18.0) ||
+                rawMatchedSnap!.isWrongWay
+            if needsAutomaticProbe {
+                if let autoSnap = await routingClient.snapLocation(
+                    sample.coordinate,
+                    headingDegrees: effectiveHeadingHint,
+                    vehicle: preferences.vehicle,
+                    layerLock: .automatic,
+                    unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
+                    previousLinkID: lastSnappedLinkID,
+                    activeRouteToken: routeTokenForAffinity
+                ) {
+                    let curDist = rawMatchedSnap?.distanceMeters ?? .greatestFiniteMagnitude
+                    let autoIsClearlyBetter = (rawMatchedSnap == nil) ||
+                        (rawMatchedSnap!.isWrongWay && !autoSnap.isWrongWay) ||
+                        (!autoSnap.isWrongWay && autoSnap.distanceMeters <= 15.0 && (autoSnap.distanceMeters + 8.0) < curDist)
+                    if autoIsClearlyBetter {
+                        rawMatchedSnap = autoSnap
+                        if !autoSnap.isElevated {
+                            sensorFusion.clearElevatedBarometerLatch()
+                        }
+                    }
+                }
+            }
+        }
+        if let curSnap = rawMatchedSnap,
+           (curSnap.isWrongWay || (preferences.startLayer == .automatic && curSnap.distanceMeters > 20.0)),
+           (lastSnappedLinkID != nil || routeTokenForAffinity != 0) {
+            let probeLock: SHRoadLayerLock = (preferences.startLayer == .automatic) ? .automatic : sample.inferredLayerLock
+            if let freshLegalSnap = await routingClient.snapLocation(
+                sample.coordinate,
+                headingDegrees: effectiveHeadingHint,
+                vehicle: preferences.vehicle,
+                layerLock: probeLock,
+                unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
+                previousLinkID: nil,
+                activeRouteToken: 0
+            ), !freshLegalSnap.isWrongWay {
+                if curSnap.isWrongWay || (freshLegalSnap.distanceMeters <= 14.0 && (freshLegalSnap.distanceMeters + 10.0) < curSnap.distanceMeters) {
+                    rawMatchedSnap = freshLegalSnap
+                    if !freshLegalSnap.isElevated && preferences.startLayer == .automatic {
+                        sensorFusion.clearElevatedBarometerLatch()
+                    }
+                }
+            }
+        }
+
+        var effectiveSnap: SHRoadSnapInfo? = rawMatchedSnap
+        if let candidate = rawMatchedSnap, let prevSnap = lastCommittedSnap, let prevID = lastSnappedLinkID {
+            let prevConflictedWithHeading: Bool = {
+                if prevSnap.isWrongWay { return true }
+                guard let hdg = effectiveHeadingHint else { return false }
+                return Self.angleDifferenceDegrees(hdg, prevSnap.roadHeadingDegrees) > 100.0
+            }()
+
+            if !candidate.isWrongWay && prevConflictedWithHeading {
+                // Bug #25 Fix: Immediately escape wrong-way lane onto legal matching lane, bypassing lock & debounce!
+                pendingSwitchLinkID = nil
+                pendingSwitchCount = 0
+                effectiveSnap = candidate
+            } else if candidate.globalLinkID == prevID {
+                pendingSwitchLinkID = nil
+                pendingSwitchCount = 0
+                effectiveSnap = candidate
+            } else if sample.speedKmh < 2.5 && !isSimulating {
+                // Bug #17 + #128 Stationary Lock: When stopped (< 2.5 km/h), never jump onto a non-forward-connected parallel link!
+                let connected = await routingClient.areLinksForwardConnected(
+                    prevID,
+                    prevForwardSE: prevSnap.snappedForwardSE,
+                    to: candidate.globalLinkID,
+                    nextForwardSE: candidate.snappedForwardSE
+                )
+                if !connected && candidate.distanceMeters > 3.0 {
+                    effectiveSnap = prevSnap
+                } else {
+                    pendingSwitchLinkID = nil
+                    pendingSwitchCount = 0
+                    effectiveSnap = candidate
+                }
+            } else {
+                // Bug #17, #33, #112, #126 & #128 (v1.0.55):
+                // 1. Use DIRECTED forward connectivity (`areLinksForwardConnected`) so diverging fork siblings
+                //    (e.g. yellow surface road vs red on-ramp starting at the same fork node behind the car) are NOT treated as connected!
+                // 2. Treat ground-level ramps (`isRamp`) on par with elevated viaducts (`isElevated`) so a driver committed
+                //    to the surface road is NEVER pulled sideways back onto a planned on-ramp or overhead deck!
+                // 3. Also protect a driver already committed to an off-route surface branch from being pulled sideways back onto the planned route.
+                let connected = await routingClient.areLinksForwardConnected(
+                    prevID,
+                    prevForwardSE: prevSnap.snappedForwardSE,
+                    to: candidate.globalLinkID,
+                    nextForwardSE: candidate.snappedForwardSE
+                )
+                let prevGradeSeparated = prevSnap.isElevated || prevSnap.isRamp
+                let candGradeSeparated = candidate.isElevated || candidate.isRamp
+                let disconnectedLayerOrRampJump = !connected && (prevGradeSeparated != candGradeSeparated)
+                let barometerMatchesCandidateLayer: Bool = {
+                    if candidate.isElevated { return sample.inferredLayerLock == .elevatedOnly }
+                    return sample.inferredLayerLock == .surfaceOnly
+                }()
+                let pullingOffRouteBackToRoute: Bool = {
+                    guard !connected, driveMode == .activeNavigation, let r = activeRoute, !r.linkIDs.isEmpty else { return false }
+                    return !r.linkIDs.contains(prevID) && r.linkIDs.contains(candidate.globalLinkID)
+                }()
+                let clearlyOffActiveRouteCand: Bool = {
+                    guard !disconnectedLayerOrRampJump else { return false }
+                    guard driveMode == .activeNavigation, let r = activeRoute, !r.linkIDs.isEmpty else { return false }
+                    let candOff = !r.linkIDs.contains(candidate.globalLinkID)
+                    let headingDivergedFromPrev = effectiveHeadingHint.map {
+                        Self.angleDifferenceDegrees($0, prevSnap.roadHeadingDegrees) > 50.0
+                    } ?? false
+                    return candOff && candidate.distanceMeters <= 12.0 &&
+                        (headingDivergedFromPrev || candidate.distanceMeters + 6.0 < prevSnap.distanceMeters)
+                }()
+                let liveDistFromPrevSnap = Self.planarApproxDistanceMeters(sample.coordinate, prevSnap.snappedCoordinate)
+                let escapedDistantPrevSnap = !candidate.isWrongWay &&
+                    liveDistFromPrevSnap > 28.0 &&
+                    candidate.distanceMeters <= 14.0
+                if connected || clearlyOffActiveRouteCand || escapedDistantPrevSnap ||
+                   (!disconnectedLayerOrRampJump && !pullingOffRouteBackToRoute &&
+                    candidate.distanceMeters < 3.0 && prevSnap.distanceMeters > 14.0) {
+                    pendingSwitchLinkID = nil
+                    pendingSwitchCount = 0
+                    effectiveSnap = candidate
+                } else if (disconnectedLayerOrRampJump || pullingOffRouteBackToRoute) &&
+                          !barometerMatchesCandidateLayer &&
+                          liveDistFromPrevSnap <= 22.0 &&
+                          prevSnap.distanceMeters <= 15.0 &&
+                          candidate.distanceMeters + 5.0 >= prevSnap.distanceMeters {
+                    // Reject spurious sideways/vertical jump (surface <-> ramp/viaduct or off-route -> route pull-back)
+                    // while still tightly aligned with current committed branch!
+                    pendingSwitchLinkID = nil
+                    pendingSwitchCount = 0
+                    effectiveSnap = prevSnap
+                } else if driveMode != .activeNavigation &&
+                          candidate.distanceMeters > 32.0 &&
+                          prevSnap.distanceMeters < 18.0 {
+                    // Bug #33 Fix: Ignore noisy off-road parallel jumps in cruise/browse while safely on current link
+                    effectiveSnap = prevSnap
+                } else {
+                    let samePendingCorridor: Bool
+                    if let pendingID = pendingSwitchLinkID {
+                        if pendingID == candidate.globalLinkID {
+                            samePendingCorridor = true
+                        } else {
+                            samePendingCorridor = await routingClient.areLinksConnected(pendingID, candidate.globalLinkID)
+                        }
+                    } else {
+                        samePendingCorridor = false
+                    }
+                    if samePendingCorridor {
+                        if !sample.isPredictedSubTick {
+                            pendingSwitchCount += 1
+                        }
+                    } else if !sample.isPredictedSubTick {
+                        pendingSwitchLinkID = candidate.globalLinkID
+                        pendingSwitchCount = 1
+                    }
+                    let switchThreshold: Int = disconnectedLayerOrRampJump
+                        ? (barometerMatchesCandidateLayer ? 2 : 5)
+                        : (pullingOffRouteBackToRoute ? 4 : ((driveMode == .activeNavigation) ? 2 : 3))
+                    if !sample.isPredictedSubTick && pendingSwitchCount >= switchThreshold {
+                        pendingSwitchLinkID = nil
+                        pendingSwitchCount = 0
+                        effectiveSnap = candidate
+                    } else {
+                        effectiveSnap = prevSnap
+                    }
+                }
+            }
+        }
+
+        if let snap = effectiveSnap {
+            applyCommittedSnap(
+                snap,
+                isDeadReckoningInTunnel: sample.isDeadReckoningInTunnel,
+                speedKmh: sample.speedKmh,
+                travelHeadingFallback: effectiveHeadingHint,
+                sampleTimestamp: sample.timestamp
+            )
+            // Item #5 Refinement: Keep parallel-lane availability lightly refreshed on real GPS fixes (not 4 Hz sub-ticks)
+            if !sample.isPredictedSubTick &&
+               (lastParallelOptionsLinkID != snap.globalLinkID || (sample.timestamp - lastParallelOptionsRefreshTimestamp) >= 2.5) {
+                lastParallelOptionsLinkID = snap.globalLinkID
+                lastParallelOptionsRefreshTimestamp = sample.timestamp
+                availableParallelRoadOptions = await routingClient.parallelRoadOptions(
+                    at: sample.coordinate,
+                    headingDegrees: effectiveHeadingHint,
+                    vehicle: preferences.vehicle,
+                    unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
+                    currentLinkID: snap.globalLinkID
+                )
+            }
+        } else if let prevSnap = lastCommittedSnap,
+                  !sample.isDeadReckoningInTunnel,
+                  Self.planarApproxDistanceMeters(prevSnap.snappedCoordinate, sample.coordinate) <= 65.0 {
+            // Bug #33 Fix: Hold last road-matched position instead of flickering off-road during brief snap dropouts!
+            currentCoordinate = prevSnap.snappedCoordinate
+            if let fallback = effectiveHeadingHint {
+                currentHeading = fallback
+            }
+        } else {
+            lastSnappedLinkID = nil
+            lastCommittedSnap = nil
+            currentCoordinate = sample.coordinate
+            if let fallback = effectiveHeadingHint {
+                currentHeading = fallback
+            }
+        }
+
+        // 2. Bug #16 + Req #33 + v1.0.21 Earlier Speed-Formula Camera Alerts + Req #51 Predictive Scheduler!
+        // Formula: D_cam(v) = clamp(v_mps * 28, 350m, 900m); Section Speed Start Gate = min(1000m, max(500m, D_cam(v) + 100m)).
+        let camSpeedMps = max(0.0, currentSpeedKmh / 3.6)
+        let dynamicCamDist = min(900.0, max(350.0, camSpeedMps * 28.0))
+        let sectionStartCamDist = min(1000.0, max(500.0, dynamicCamDist + 100.0))
+        // Req #51 Predictive Lookahead: Estimate Time-To-Trigger for the next P2 turn so camera alerts NEVER
+        // collide with or get cut off mid-sentence by an imminent P2 navigation prompt!
+        let predictedSecondsToNextP2: Double? = {
+            guard driveMode == .activeNavigation, activeRoute != nil, camSpeedMps >= 2.5 else { return nil }
+            let dPreNow = NavVoiceGuidanceEngine.dPre(speedMps: max(camSpeedMps, voiceGuidanceEngine.smoothedSpeedMps))
+            let distUntilP2 = distanceToNextManeuverMeters - dPreNow
+            return distUntilP2 / camSpeedMps
+        }()
+        // Early Lead-In: If a P2 turn will trigger in 3.5..8.0s, pull camera announcement up to +120m earlier
+        // so the camera finishes speaking cleanly BEFORE P2 arrives!
+        let earlyCameraLeadInBoost: Double = {
+            guard let ttt = predictedSecondsToNextP2, ttt >= 3.5, ttt <= 8.0 else { return 0.0 }
+            return 120.0
+        }()
+        // Collision Deferral: If a P2 turn is imminent within 0.0..3.5s, defer starting a new P3 camera prompt
+        // until P2 finishes instead of starting a doomed sentence that will be preempted 1.5s later!
+        let deferCameraForImminentP2: Bool = {
+            guard let ttt = predictedSecondsToNextP2 else { return false }
+            return ttt > 0.0 && ttt <= 3.5
+        }()
+        let queryLookaheadDist = sectionStartCamDist + earlyCameraLeadInBoost
+        let rawCams: [SHSpeedCameraAlert]
+        if let snap = effectiveSnap {
+            if driveMode == .activeNavigation, let route = activeRoute, !route.linkIDs.isEmpty {
+                var matchedIdx: Int?
+                let searchEnd = min(route.linkIDs.count, activeRouteLinkIndex + 16)
+                if activeRouteLinkIndex < searchEnd {
+                    for idx in activeRouteLinkIndex..<searchEnd where route.linkIDs[idx] == snap.globalLinkID {
+                        matchedIdx = idx
+                        break
+                    }
+                }
+                if matchedIdx == nil {
+                    matchedIdx = route.linkIDs.firstIndex(of: snap.globalLinkID)
+                }
+                if let idx = matchedIdx {
+                    activeRouteLinkIndex = idx
+                    if activeRouteToken != 0 {
+                        rawCams = await routingClient.approachingCamerasAlongRoute(
+                            snappedLinkID: snap.globalLinkID,
+                            snappedForwardSE: snap.snappedForwardSE,
+                            fractionAlongLink: snap.fractionAlongLink,
+                            activeRouteToken: activeRouteToken,
+                            startRouteIndex: idx,
+                            speedKmh: currentSpeedKmh,
+                            lookaheadMeters: queryLookaheadDist
+                        )
+                    } else {
+                        rawCams = await routingClient.approachingCamerasOnRoad(
+                            snappedLinkID: snap.globalLinkID,
+                            snappedForwardSE: snap.snappedForwardSE,
+                            fractionAlongLink: snap.fractionAlongLink,
+                            speedKmh: currentSpeedKmh,
+                            lookaheadMeters: queryLookaheadDist
+                        )
+                    }
+                } else {
+                    rawCams = await routingClient.approachingCamerasOnRoad(
+                        snappedLinkID: snap.globalLinkID,
+                        snappedForwardSE: snap.snappedForwardSE,
+                        fractionAlongLink: snap.fractionAlongLink,
+                        speedKmh: currentSpeedKmh,
+                        lookaheadMeters: queryLookaheadDist
+                    )
+                }
+            } else {
+                rawCams = await routingClient.approachingCamerasOnRoad(
+                    snappedLinkID: snap.globalLinkID,
+                    snappedForwardSE: snap.snappedForwardSE,
+                    fractionAlongLink: snap.fractionAlongLink,
+                    speedKmh: currentSpeedKmh,
+                    lookaheadMeters: queryLookaheadDist
+                )
+            }
+        } else {
+            rawCams = []
+        }
+
+        let cams = rawCams.filter { cam in
+            // Bug #43/#44: camType == 5 (Section Speed END gate) is tracked internally by updateSectionSpeedZoneMonitor
+            let camDistCap = ((cam.camType == 4) ? sectionStartCamDist : dynamicCamDist) + earlyCameraLeadInBoost
+            guard cam.camType != 5, cam.distanceMeters <= camDistCap else { return false }
+            switch cam.category {
+            case 2:
+                return themeManager.enableSectionSpeedAlerts
+            case 3, 6, 7:
+                return themeManager.enableTechEnforcementAlerts
+            default:
+                return themeManager.enableFixedCameraAlerts
+            }
+        }
+        approachingCameras = cams
+
+        // Bug #41 + #53 + Item #5 Fix: Wait until passing an announced enforcement camera before announcing the next one,
+        // play passing chime for normal cameras, and NEVER clear announced ID on brief GPS jitter (prune only > 500m away!).
+        if let announced = activeAnnouncedCamera {
+            let stillAhead = cams.contains(where: { $0.id == announced.id })
+            let distToAnnounced = Self.planarApproxDistanceMeters(currentCoordinate, announced.coordinate)
+            if !stillAhead {
+                // Only play passing chime if we physically passed nearby (not a route reset, mode switch, or Section Speed Start Gate)
+                if driveMode != .idle && announced.camType != 4 && distToAnnounced <= 180.0 &&
+                   themeManager.enableVoiceGuidance &&
+                   (sample.timestamp - lastCameraPassedChimeTimestamp) >= 2.0 {
+                    lastCameraPassedChimeTimestamp = sample.timestamp
+                    audioManager.playCameraPassedChime()
+                    // Req #76: Safe Speed Camera Pass Easter Egg (slot 990003) when clearing within legal grace limit!
+                    if announced.speedLimitKmh > 0 && currentSpeedKmh <= Double(announced.speedLimitKmh + themeManager.overspeedToleranceKmh) {
+                        audioManager.enqueueEasterEggPrompt(slotID: 990003, cooldownSeconds: 90.0, allowQueueIfBusy: false)
+                    }
+                }
+                activeAnnouncedCamera = nil
+            }
+        }
+        // Prune announcedCameraCoords ONLY after driving > 500m away from a camera that is no longer ahead
+        if !announcedCameraCoords.isEmpty {
+            let aheadIDs = Set(cams.map(\.id))
+            announcedCameraCoords = announcedCameraCoords.filter { camID, coord in
+                aheadIDs.contains(camID) || Self.planarApproxDistanceMeters(currentCoordinate, coord) <= 500.0
+            }
+        }
+
+        // Bug #63 + Req #30 + Req #33 Strict Enforcement Spec:
+        // 1. Distance threshold is 100% formula-driven: D_cam(v) = clamp(v * 20, 200m, 650m); Section Speed Start = max(350m, D_cam(v)).
+        // 2. STRICT POST-MANEUVER BARRIER: If ANY camera (fixed, mobile, red-light, tech enforcement, or section speed)
+        //    is located PAST the next actionable maneuver (turn / ramp entry / ramp exit / U-turn / roundabout),
+        //    it MUST NOT be announced until that maneuver is completed!
+        // 3. STRICT ONCE-PER-CAMERA-ID: Every camera ID may only be spoken ONCE (`announcedCameraCoords[cam.id] == nil`).
+        // 4. After completing a maneuver, wait until post-maneuver navigation speech finishes before announcing post-turn cameras.
+        let upcomingActionRawDistanceLimit: Double? = {
+            guard driveMode == .activeNavigation,
+                  let route = activeRoute,
+                  currentStepIndex < route.steps.count else { return nil }
+            for sIdx in currentStepIndex..<route.steps.count {
+                let st = route.steps[sIdx]
+                if Self.isTurningManeuver(st.maneuver) {
+                    let vIdx = min(max(0, st.polylineVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
+                    let rawDist: Double
+                    if vIdx < cumulativeRemainingMeters.count {
+                        rawDist = max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[vIdx])
+                    } else {
+                        rawDist = distanceToNextManeuverMeters + 14.0
+                    }
+                    // Allow cameras AT the intersection/approach itself (<= rawDist + 12m), strictly block anything AFTER the turn!
+                    return rawDist + 12.0
+                }
+            }
+            return nil
+        }()
+
+        if driveMode != .idle && driveMode != .routePreview, !audioManager.isSpeakingNavigationPostManeuver {
+            let targetCam: SHSpeedCameraAlert?
+            if let lockedCam = activeAnnouncedCamera {
+                targetCam = cams.first(where: { $0.id == lockedCam.id })
+            } else {
+                targetCam = cams.first(where: { cam in
+                    // Bug #43: While inside a section speed zone, do not announce redundant section-start alerts
+                    if activeSectionSpeedZone != nil && cam.camType == 4 {
+                        return false
+                    }
+                    let camLimitDist = (cam.camType == 4) ? sectionStartCamDist : dynamicCamDist
+                    guard cam.distanceMeters <= camLimitDist else { return false }
+                    // Item #5 Strict Post-Turn Barrier: NEVER announce ANY enforcement camera located past the next turn/ramp!
+                    if let turnLim = upcomingActionRawDistanceLimit, cam.distanceMeters > turnLim {
+                        return false
+                    }
+                    return Self.shouldSpeakEnforcementAlert(for: cam, snap: effectiveSnap)
+                })
+            }
+
+            if let nearestCam = targetCam,
+               nearestCam.distanceMeters <= (((nearestCam.camType == 4) ? sectionStartCamDist : dynamicCamDist) + earlyCameraLeadInBoost),
+               Self.shouldSpeakEnforcementAlert(for: nearestCam, snap: effectiveSnap) {
+                let tol = Double(themeManager.overspeedToleranceKmh)
+                let exceedsWithTol = nearestCam.speedLimitKmh > 0 &&
+                    currentSpeedKmh > (Double(nearestCam.speedLimitKmh) + tol)
+
+                // Item #5 Strict Rule + v1.0.31 (Bug #95): Each enforcement camera ID is announced STRICTLY ONCE,
+                // and `announcedCameraCoords[id]` is ALWAYS recorded at the exact announcement moment (even if
+                // voice is toggled off or later interrupted by a turn prompt) so the P0 overspeed beep strictly
+                // waits until AFTER the camera's announcement timing!
+                let alreadyAnnounced = (announcedCameraCoords[nearestCam.id] != nil)
+                if !alreadyAnnounced && (!deferCameraForImminentP2 || nearestCam.camType == 4) {
+                    announcedCameraCoords[nearestCam.id] = nearestCam.coordinate
+                    activeAnnouncedCamera = nearestCam
+                    if themeManager.enableVoiceGuidance {
+                        let vLang = audioManager.voiceLanguage
+                        let limitText: (Int) -> String = { spd in
+                            switch vLang {
+                            case .english: return "speed limit \(spd)"
+                            case .japanese: return "制限速度は\(spd)キロです"
+                            case .traditionalChinese: return "限速 \(spd) 公里"
+                            }
+                        }
+                        if nearestCam.camType == 4 {
+                            // Bug #53 Fix: Section Speed Start Gate approaching uses P2 protected so overspeed NEVER suppresses it!
+                            let distTok = NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true, language: vLang)
+                            let sectionStartText: String = {
+                                switch vLang {
+                                case .english: return "average speed zone start ahead"
+                                case .japanese: return "区間速度取締りの開始地点です"
+                                case .traditionalChinese: return "有區間測速起點"
+                                }
+                            }()
+                            var tokens: [SHVoiceToken] = [
+                                distTok,
+                                SHVoiceToken(
+                                    slotID: 700804,
+                                    text: sectionStartText,
+                                    pauseAfter: nearestCam.speedLimitKmh > 0
+                                )
+                            ]
+                            if nearestCam.speedLimitKmh > 0 {
+                                let limitSlot = Self.speedLimitVoiceSlot(forKmh: nearestCam.speedLimitKmh)
+                                tokens.append(SHVoiceToken(slotID: limitSlot, text: limitText(nearestCam.speedLimitKmh), pauseAfter: false))
+                            }
+                            audioManager.enqueueSafetyTokens(
+                                tokens,
+                                priority: .p2PreManeuver,
+                                protected: true,
+                                deferBehindActiveNavigation: true
+                            )
+                        } else if nearestCam.category == 6 || nearestCam.camType == 6 {
+                            // Bug #61 Fix: Speak exact official AI tech-enforcement violation item decoded from alerts.sqlite!
+                            var tokens: [SHVoiceToken] = []
+                            if nearestCam.distanceMeters >= 70.0 {
+                                tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true, language: vLang))
+                            }
+                            if nearestCam.techItemCount == 1 && !nearestCam.techItemsText.isEmpty {
+                                let aiPrefix: String = {
+                                    switch vLang {
+                                    case .english: return "automated enforcement ahead"
+                                    case .japanese: return "AI自動取締りがあります"
+                                    case .traditionalChinese: return "有科技執法取締"
+                                    }
+                                }()
+                                tokens.append(SHVoiceToken(
+                                    slotID: 700806,
+                                    text: aiPrefix,
+                                    pauseAfter: true
+                                ))
+                                let itemSlotID = SHVoiceSlotCatalog.techEnforcementSlotID(forZhItem: nearestCam.techItemsText)
+                                let itemSpoken = SHVoiceSlotCatalog.translateTechEnforcementItem(nearestCam.techItemsText, to: vLang)
+                                tokens.append(SHVoiceToken(slotID: itemSlotID, text: itemSpoken, pauseAfter: false))
+                            } else if nearestCam.techItemCount >= 2 {
+                                let multiAiText = SHVoiceSlotCatalog.defaultText(for: 700900, language: vLang)
+                                tokens.append(SHVoiceToken(
+                                    slotID: 700900,
+                                    text: multiAiText,
+                                    pauseAfter: false
+                                ))
+                            } else {
+                                tokens.append(SHVoiceToken(slotID: 700806, text: SHVoiceSlotCatalog.defaultText(for: 700806, language: vLang), pauseAfter: false))
+                            }
+                            audioManager.enqueueSafetyTokens(tokens, priority: .p3Preview)
+                        } else {
+                            // Bug #60 Fix: Speak exact enforcement type name matching alerts.sqlite b12!
+                            let camSlot: UInt32
+                            if nearestCam.category == 2 {
+                                camSlot = 700804 // 有區間測速
+                            } else if nearestCam.category == 1 {
+                                camSlot = 700801 // 常有員警取締超速
+                            } else if nearestCam.category == 7 || nearestCam.camType == 2 {
+                                camSlot = 700805 // 有闖紅燈照相
+                            } else if nearestCam.category == 3 || nearestCam.camType == 3 {
+                                camSlot = 700803 // 有闖紅燈兼測速照相
+                            } else if nearestCam.speedLimitKmh == 0 {
+                                camSlot = 700806 // 有科技執法
+                            } else {
+                                camSlot = 700800 // 有固定測速照相
+                            }
+
+                            var tokens: [SHVoiceToken] = []
+                            if nearestCam.distanceMeters >= 70.0 {
+                                tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true, language: vLang))
+                            }
+                            tokens.append(SHVoiceToken(
+                                slotID: camSlot,
+                                text: SHVoiceSlotCatalog.defaultText(for: camSlot, language: vLang),
+                                pauseAfter: nearestCam.speedLimitKmh > 0
+                            ))
+                            if nearestCam.speedLimitKmh > 0 {
+                                let limitSlot = Self.speedLimitVoiceSlot(forKmh: nearestCam.speedLimitKmh)
+                                tokens.append(SHVoiceToken(slotID: limitSlot, text: limitText(nearestCam.speedLimitKmh), pauseAfter: false))
+                            }
+                            audioManager.enqueueSafetyTokens(tokens, priority: .p3Preview)
+                        }
+                    }
+                } else if themeManager.enableVoiceGuidance && themeManager.enableOverspeedWarning && exceedsWithTol && nearestCam.camType != 4 {
+                    if sample.timestamp - lastOverspeedVoiceTimestamp >= 15.0 {
+                        lastOverspeedVoiceTimestamp = sample.timestamp
+                        // Req #88 (v1.0.45): Only play Easter Egg overspeed scold (990004) when active .svoice has 990004 audio OR VOICEVOX is active!
+                        // Default System TTS ALWAYS speaks standard 700006 warning instead.
+                        let useEasterEggScold = audioManager.canPlayEasterEggVoice(for: 990004)
+                        let overSlot: UInt32 = useEasterEggScold ? 990004 : 700006
+                        audioManager.enqueueSafetyTokens(
+                            [SHVoiceToken(slotID: overSlot, text: SHVoiceSlotCatalog.defaultText(for: overSlot, language: audioManager.voiceLanguage), pauseAfter: false)],
+                            priority: .p2PreManeuver
+                        )
+                    }
+                }
+            }
+        }
+
+        var gateEvents: [SHVirtualGateEvent] = []
+        if !sample.isPredictedSubTick, let prev = previousSample, driveMode != .idle {
+            gateEvents = await routingClient.evaluateVirtualGate(
+                from: prev.coordinate,
+                prevTime: prev.timestamp,
+                prevSpeedKmh: prev.speedKmh,
+                to: currentCoordinate,
+                currTime: sample.timestamp,
+                currSpeedKmh: currentSpeedKmh
+            )
+            tripRecorder.recordSample(
+                sample: sample,
+                roadLayer: isOnElevatedRoad ? 1 : 0,
+                virtualGateEvents: gateEvents
+            )
+        }
+        updateSectionSpeedZoneMonitor(
+            rawCams: rawCams,
+            gateEvents: gateEvents,
+            snap: effectiveSnap,
+            timestamp: sample.timestamp
+        )
+
+        // Req #52, #53 (v1.0.24) + Bug #95 (v1.0.31): Highest-Priority `P0` Continuous Overspeed Beep
+        // Sounds continuously whenever:
+        //  (A) An approaching speed-enforced camera (`camType != 4`, `speedLimitKmh > 0`) HAS ALREADY REACHED its
+        //      announcement timing (`announcedCameraCoords[cam.id] != nil` — including if that camera announcement
+        //      was subsequently interrupted by a turn prompt!) AND its intro speech is no longer actively playing,
+        //      while speed exceeds `limit + tolerance`, OR
+        //  (B) Approaching the end of an active Section Speed zone (`remainingMeters <= max(350m, v * 12s)`) while
+        //      average speed still exceeds `limit + tolerance`!
+        let overspeedTol = Double(themeManager.overspeedToleranceKmh)
+        let fixedCamOverspeedBeep: Bool = driveMode != .idle && driveMode != .routePreview &&
+            themeManager.enableOverspeedWarning &&
+            !audioManager.isSpeakingSafetyAlert &&
+            (approachingCameras.first.map { cam in
+                cam.speedLimitKmh > 0 && cam.camType != 4 &&
+                announcedCameraCoords[cam.id] != nil &&
+                cam.distanceMeters <= (dynamicCamDist + earlyCameraLeadInBoost) &&
+                currentSpeedKmh > (Double(cam.speedLimitKmh) + overspeedTol)
+            } ?? false)
+        let sectionEndOverspeedBeep: Bool = {
+            guard driveMode != .idle && driveMode != .routePreview,
+                  themeManager.enableOverspeedWarning,
+                  let zone = activeSectionSpeedZone,
+                  zone.speedLimitKmh > 0,
+                  zone.traveledMeters >= 120.0,
+                  zone.averageSpeedKmh > (Double(zone.speedLimitKmh) + overspeedTol) else {
+                return false
+            }
+            let endWarnDist = max(350.0, camSpeedMps * 12.0)
+            return zone.remainingMeters <= endWarnDist
+        }()
+        audioManager.setContinuousOverspeedAlarm(active: fixedCamOverspeedBeep || sectionEndOverspeedBeep)
+
+        if !sample.isPredictedSubTick {
+            previousSample = sample
+        }
+
+        // Update Dynamic Island & Lock Screen Live Activity in Cruise Radar mode only when moving or alerting!
+        if driveMode == .cruiseRadar &&
+           (!approachingCameras.isEmpty || activeSectionSpeedZone != nil || currentSpeedKmh >= 8.0) {
+            let camText: String? = approachingCameras.first.map { cam in
+                "\(cam.categoryLabel) \(Int(cam.distanceMeters))m"
+            }
+            NavLiveActivityController.shared.startOrUpdate(
+                destination: "測速守護",
+                modeLabel: "巡航測速",
+                nextRoad: currentRoadName,
+                maneuverSymbol: "shield.checkered",
+                distanceMeters: Int(approachingCameras.first?.distanceMeters ?? 0),
+                etaMinutes: 0,
+                speedKmh: Int(currentSpeedKmh.rounded()),
+                speedLimitKmh: approachingCameras.first?.speedLimitKmh ?? currentSpeedLimitKmh,
+                cameraAlertText: camText
+            )
+        }
+
+        // 3. Exact Point-to-Segment Projection, Live ETA Countdown & Debounced Reroute (DEF-04 & DEF-06)
+        guard driveMode == .activeNavigation, let route = activeRoute, route.coordinates.count >= 2 else { return }
+
+        let proj = Self.projectAlongPolyline(
+            point: currentCoordinate,
+            polyline: route.coordinates,
+            hintIndex: activePolylineSegmentIndex,
+            headingDegrees: effectiveHeadingHint ?? currentHeading
+        )
+        activePolylineSegmentIndex = proj.segmentIndex
+        activePolylineSegmentFraction = proj.segmentFraction
+
+        // Bug #47 + Bug #112 (v1.0.42): Responsive multi-tier off-route detection (no more 5–6s sticky delay!)
+        // Computes active route segment bearing divergence and inspects both committed & fresh raw snaps!
+        let routeSegHeadingDivergence: Double = {
+            guard proj.segmentIndex + 1 < route.coordinates.count else { return 0.0 }
+            let a = route.coordinates[proj.segmentIndex]
+            let b = route.coordinates[proj.segmentIndex + 1]
+            let segBrg = Self.bearingDegrees(from: a, to: b)
+            let hdg = effectiveHeadingHint ?? currentHeading
+            return Self.angleDifferenceDegrees(hdg, segBrg)
+        }()
+        let snappedOffRouteLink: Bool = {
+            guard !route.linkIDs.isEmpty else { return false }
+            let checkSnap = effectiveSnap ?? rawMatchedSnap
+            guard let snap = checkSnap, snap.distanceMeters <= 18.0 else { return false }
+            guard !route.linkIDs.contains(snap.globalLinkID) else { return false }
+            // Bug #128 (v1.0.55): Detect both standard off-route turns (> 14m) AND tight parallel surface vs on-ramp
+            // forks (e.g. 建國北路一段 8–13m parallel to 建國高架入口匝道) once firmly committed to the non-route link!
+            return proj.perpendicularDistanceMeters > 14.0 ||
+                (snap.distanceMeters <= 8.0 && proj.perpendicularDistanceMeters > 6.5)
+        }()
+        let isImmediateOffRoute =
+            (proj.perpendicularDistanceMeters > 32.0) ||
+            (snappedOffRouteLink && (routeSegHeadingDivergence >= 45.0 || proj.perpendicularDistanceMeters > 22.0)) ||
+            (proj.perpendicularDistanceMeters > 18.0 && routeSegHeadingDivergence >= 70.0)
+        let isClearlyOffRoute = isImmediateOffRoute || (proj.perpendicularDistanceMeters > 24.0) || snappedOffRouteLink
+        let requiredOffRouteSamples: Int = isImmediateOffRoute
+            ? 1
+            : ((proj.perpendicularDistanceMeters <= 14.0 && snappedOffRouteLink) ? 3 : 2)
+
+        // Bug #130 & #138 (v1.0.65): Center arrival detection on the road-snapped destination endpoint
+        // (`route.coordinates.last`, projected onto the road) rather than an off-road building pin, and
+        // tighten the arrival zone so navigation never terminates prematurely 35–40m before the destination!
+        let roadSnappedDestCoord = route.coordinates.last ?? destinationCoordinate
+        let distToRoadSnappedDest: Double = roadSnappedDestCoord.map {
+            Self.planarApproxDistanceMeters(currentCoordinate, $0)
+        } ?? .greatestFiniteMagnitude
+        let nearFinalDestination = waypoints.isEmpty && (
+            (distToRoadSnappedDest <= 26.0 && remainingDistanceMeters <= 42.0) ||
+            remainingDistanceMeters <= NavVoiceGuidanceEngine.arrivalTriggerRadiusMeters + 6.0
+        )
+
+        if !sample.isPredictedSubTick && !isSimulating && !isInTunnel && !nearFinalDestination && sample.speedKmh > 3.5 && isClearlyOffRoute {
+            consecutiveOffRouteSamples += 1
+            if consecutiveOffRouteSamples >= requiredOffRouteSamples &&
+               !isRerouting &&
+               (sample.timestamp - lastRerouteTimestamp) >= 2.5,
+               let dest = destinationCoordinate {
+                isRerouting = true
+                lastRerouteTimestamp = sample.timestamp
+                consecutiveOffRouteSamples = 0
+                // Req #26 Fix: Reroute prompt ("偏離行程，重新規劃路線") is OFF by default; only speak if user enabled it!
+                if themeManager.enableVoiceGuidance && themeManager.enableRerouteVoicePrompt {
+                    audioManager.enqueuePrompt(slotID: 900013)
+                }
+                // Bug #23, #47 & #128 Fix: Preserve committed surface/elevated layer on reroute (never let a rejected raw snap override!)
+                var reroutePrefs = preferences
+                let rerouteSnap = effectiveSnap ?? rawMatchedSnap
+                if reroutePrefs.startLayer == .automatic, let snap = rerouteSnap {
+                    if snap.isElevated {
+                        reroutePrefs.startLayer = .elevatedOnly
+                    } else if snap.laneLabel == "快車道" {
+                        reroutePrefs.startLayer = .fastLaneOnly
+                    } else if snap.laneLabel == "慢車道" {
+                        reroutePrefs.startLayer = .slowLaneOnly
+                    } else {
+                        reroutePrefs.startLayer = .surfaceOnly
+                    }
+                }
+                // Req #85 + Bug #134 (v1.0.60): Generous forward continuation runway (110m urban / 5.5s travel distance)
+                // paired with multi-hop A* & meet-boundary runway enforcement so reroute NEVER demands immediate U-turns!
+                let rerouteBufferM = max(110.0, (currentSpeedKmh / 3.6) * 5.5)
+                let rerouteHeading = effectiveHeadingHint ?? currentHeading
+                if let rerouted = await computeMultiLegRoute(
+                    from: currentCoordinate,
+                    waypoints: waypoints,
+                    to: dest,
+                    originHeadingDegrees: rerouteHeading,
+                    preferences: reroutePrefs,
+                    strategyLabel: "偏航重算",
+                    isReroute: true,
+                    rerouteBufferMeters: rerouteBufferM
+                ) {
+                    applyNewActiveRoute(rerouted)
+                    // Req #76: Playful Reroute Cheer Easter Egg (slot 990006)
+                    if themeManager.enableVoiceGuidance {
+                        audioManager.enqueueEasterEggPrompt(slotID: 990006, cooldownSeconds: 60.0, allowQueueIfBusy: true)
+                    }
+                }
+                isRerouting = false
+                return
+            }
+        } else if !sample.isPredictedSubTick {
+            consecutiveOffRouteSamples = 0
+        }
+
+        if proj.segmentIndex + 1 < cumulativeRemainingMeters.count {
+            let remFromNextVtx = cumulativeRemainingMeters[proj.segmentIndex + 1]
+            let remOnCurSeg = (1.0 - proj.segmentFraction) * proj.segmentLengthMeters
+            let updatedRemDist = max(0.0, remFromNextVtx + remOnCurSeg)
+            remainingDistanceMeters = updatedRemDist
+
+            let totalDist = max(1.0, route.totalDistanceMeters)
+            let progressRatio = updatedRemDist / totalDist
+            remainingDurationSeconds = max(0.0, route.expectedTravelTimeSeconds * progressRatio)
+        }
+
+        // Req #50 (v1.0.24): Auto-advance completed intermediate waypoint when arriving within 45m
+        if let nextWP = waypoints.first,
+           Self.planarApproxDistanceMeters(currentCoordinate, nextWP.coordinate) <= 45.0 {
+            waypoints.removeFirst()
+            if themeManager.enableVoiceGuidance {
+                audioManager.enqueueNavigationTokens(
+                    [SHVoiceToken(slotID: 900018, text: SHVoiceSlotCatalog.defaultText(for: 900018, language: audioManager.voiceLanguage), pauseAfter: false)],
+                    priority: .p1Arrival,
+                    allowSoftYield: false
+                )
+            }
+        }
+
+        guard !route.steps.isEmpty else { return }
+        while currentStepIndex + 1 < route.steps.count {
+            let step = route.steps[currentStepIndex]
+            let radialDist = Self.planarApproxDistanceMeters(currentCoordinate, step.coordinate)
+            let isTurn = Self.isTurningManeuver(step.maneuver)
+            let passedStep: Bool
+            if isTurn {
+                // Bug #42 Fix: Never advance a turning step while waiting/stopped at an intersection or before
+                // the vehicle actually completes the turn onto the outgoing leg!
+                let outgoingBrg = Self.outgoingStepBearing(polyline: route.coordinates, vertexIndex: step.polylineVertexIndex)
+                let headingAligned = outgoingBrg.map { Self.angleDifferenceDegrees(currentHeading, $0) <= 52.0 } ?? false
+                let clearlyPastIntersection = (proj.segmentIndex >= step.polylineVertexIndex + 2) ||
+                                              (proj.segmentIndex > step.polylineVertexIndex && proj.segmentFraction >= 0.45)
+                let isMoving = (currentSpeedKmh >= 5.0 || isSimulating)
+                let completedTurnAlongPolyline = clearlyPastIntersection ||
+                    (isMoving && proj.segmentIndex > step.polylineVertexIndex && headingAligned)
+                let allowTurnRadialShortcut = (step.maneuver != .uTurn &&
+                                               step.maneuver != .sharpLeft &&
+                                               step.maneuver != .sharpRight &&
+                                               isMoving &&
+                                               headingAligned &&
+                                               proj.segmentIndex >= step.polylineVertexIndex &&
+                                               radialDist < 12.0)
+                passedStep = completedTurnAlongPolyline || allowTurnRadialShortcut
+            } else {
+                let passedAlongPolyline = (proj.segmentIndex > step.polylineVertexIndex) ||
+                                          (proj.segmentIndex == step.polylineVertexIndex && proj.segmentFraction > 0.65)
+                let allowRadialShortcut = (proj.segmentIndex + 2 >= step.polylineVertexIndex && radialDist < 16.0)
+                passedStep = passedAlongPolyline || allowRadialShortcut
+            }
+            if passedStep {
+                let completedIdx = currentStepIndex
+                currentStepIndex += 1
+                loadedJunctionImageName = nil
+                dismissedJunctionImageName = nil
+                activeJunctionImage = nil
+                // Bug #86 Defense-in-Depth: If a delayed P2/P3 prompt for the just-completed turn is still speaking
+                // (e.g. "左轉") after the HUD already flipped to the next maneuver (e.g. "右轉"), cancel it immediately!
+                if let spokenIdx = lastSpokenRouteStepIndex, spokenIdx <= completedIdx {
+                    audioManager.cancelStaleNavigationPrompt()
+                    lastSpokenRouteStepIndex = nil
+                }
+            } else {
+                break
+            }
+        }
+
+        let step = route.steps[min(currentStepIndex, route.steps.count - 1)]
+        let stepVtx = min(step.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+        let rawDistToTurn: Double
+        if stepVtx < cumulativeRemainingMeters.count {
+            rawDistToTurn = max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[stepVtx])
+        } else {
+            rawDistToTurn = Self.planarApproxDistanceMeters(currentCoordinate, step.coordinate)
+        }
+        // Bug #19 + Bug #131 (v1.0.60): Separate razor-accurate HUD stop-line distance (0.55s residual GNSS filter lag,
+        // since telemetry is already fix-age + 4 Hz compensated) from voice trigger lead time (adding BT anti-clipping
+        // wake silence + audio pipeline prep so important turn prompts finish speaking BEFORE the intersection!).
+        let speedMps = max(0.0, currentSpeedKmh / 3.6)
+        let isHighwayStep = (step.roadFRC <= 1)
+        let stopLineOffset: Double = (isHighwayStep || step.maneuver == .arrive) ? 0.0 : 14.0
+        let hudLagPredictM: Double = (currentSpeedKmh >= 10.0 && !isSimulating) ? (speedMps * 0.55) : 0.0
+        let voiceLeadSec: Double = min(1.85, max(1.10, 1.15 + Double(audioManager.bluetoothLeadInSilenceMs) / 1000.0))
+        let voiceLagPredictM: Double = (currentSpeedKmh >= 10.0 && !isSimulating) ? (speedMps * voiceLeadSec) : 0.0
+        let distToStopLine = max(0.0, rawDistToTurn - stopLineOffset - hudLagPredictM)
+        distanceToNextManeuverMeters = distToStopLine
+
+        // Spec-Compliant Navigation Voice State Machine (`INIT_CHECK -> PREVIEW -> PRE_MANEUVER -> WAIT_COMPLETE -> POST_MANEUVER -> ARRIVED`)
+        voiceGuidanceEngine.language = audioManager.voiceLanguage
+        if let voiceEmission = voiceGuidanceEngine.evaluateTick(
+            remainingDistanceToStep: { vStep in
+                let vIdx = min(max(0, vStep.polylineVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
+                let rawRem: Double
+                if vIdx < cumulativeRemainingMeters.count {
+                    rawRem = max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[vIdx])
+                } else {
+                    rawRem = Self.planarApproxDistanceMeters(currentCoordinate, route.steps[min(vStep.routeStepIndex, route.steps.count - 1)].coordinate)
+                }
+                let vStopOffset: Double = (vStep.roadFRC <= 1 || vStep.isDestination) ? 0.0 : 14.0
+                // Bug #138 (v1.0.65): Never subtract forward-prediction lag for final destination arrival
+                // so the 15m arrival circle triggers right alongside the road-snapped endpoint (not ~25m early!).
+                let lagComp: Double = vStep.isDestination ? 0.0 : voiceLagPredictM
+                return max(0.0, rawRem - vStopOffset - lagComp)
+            },
+            currentRouteStepIndex: currentStepIndex,
+            signalContextForStep: { vStep in
+                self.computeSignalAheadContext(for: vStep, in: route, currentSegIndex: proj.segmentIndex)
+            },
+            speedKmh: currentSpeedKmh,
+            timestamp: sample.timestamp
+        ) {
+            if themeManager.enableVoiceGuidance {
+                let pTag: String
+                switch voiceEmission.priority {
+                case .p1Arrival: pTag = "P1"
+                case .p2PreManeuver: pTag = "P2"
+                case .p3Preview: pTag = "P3"
+                case .p4PostManeuver: pTag = "P4"
+                }
+                lastVoiceDebugSummary = "[\(pTag)] \(voiceEmission.renderedDefaultText)"
+                if voiceGuidanceEngine.activeIndex < voiceGuidanceEngine.steps.count {
+                    lastSpokenRouteStepIndex = voiceGuidanceEngine.steps[voiceGuidanceEngine.activeIndex].routeStepIndex
+                }
+                // Req #51: Allow soft clause-boundary yielding unless arrival or critically close (< 40m) to turn!
+                let allowSoftYield = (voiceEmission.priority != .p1Arrival) && (distToStopLine > 40.0)
+                audioManager.enqueueNavigationTokens(
+                    voiceEmission.tokens,
+                    priority: voiceEmission.priority,
+                    allowSoftYield: allowSoftYield
+                )
+                // Req #76: Arrival Celebration Easter Egg (slot 990002) right after reaching destination
+                if voiceEmission.priority == .p1Arrival && voiceGuidanceEngine.state == .arrived {
+                    audioManager.enqueueEasterEggPrompt(slotID: 990002, cooldownSeconds: 60.0, allowQueueIfBusy: true)
+                }
+            }
+        }
+
+        // Bug #130 & #138 (v1.0.65): Immediately terminate active navigation only when within the tight 15m
+        // circle centered on the road-snapped destination endpoint, preserving the queued arrival speech!
+        let reachedDirectDestination = waypoints.isEmpty &&
+            distToRoadSnappedDest <= NavVoiceGuidanceEngine.arrivalTriggerRadiusMeters &&
+            remainingDistanceMeters <= 24.0 &&
+            currentStepIndex >= max(0, route.steps.count - 1)
+        if voiceGuidanceEngine.state == .arrived {
+            completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: false)
+            return
+        } else if reachedDirectDestination {
+            completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: true)
+            return
+        }
+
+        // Req #76: 1-Hour Continuous Drive Fatigue Break Reminder Easter Egg (slot 990005)
+        if driveMode != .idle && currentSpeedKmh >= 10.0 {
+            if driveSessionStartTimestamp == 0 {
+                driveSessionStartTimestamp = sample.timestamp
+            } else if !didPlayFatigueBreakEasterEgg && (sample.timestamp - driveSessionStartTimestamp) >= 3600.0 {
+                didPlayFatigueBreakEasterEgg = true
+                if themeManager.enableVoiceGuidance {
+                    audioManager.enqueueEasterEggPrompt(slotID: 990005, cooldownSeconds: 3600.0, allowQueueIfBusy: true)
+                }
+            }
+        }
+
+        // Complex Junction Real-View & Automatic Top-Down Tactical Fallback View:
+        // Displays custom WebP/PNG from `junctions.spack` if present; otherwise seamlessly renders
+        // a heading-up real-geometry tactical intersection overview (unless mode == .customImagesOnly).
+        if !themeManager.enableJunctionRealViewPopup {
+            if activeJunctionImage != nil || activeJunctionFallback != nil {
+                loadedJunctionImageName = nil
+                activeJunctionImage = nil
+                activeJunctionFallback = nil
+                activeJunctionFallbackDistanceMeters = 0.0
+            }
+        } else {
+            var candidateJunction: (key: String, step: SHRouteStep, distToFork: Double)?
+            let prefersNightImg = themeManager.selectedPreset.prefersDarkMap || themeManager.isTunnelDarkActive
+            let peekStart = max(0, currentStepIndex - 1)
+            let peekEnd = min(route.steps.count - 1, currentStepIndex + 2)
+            if peekStart <= peekEnd {
+                for sIdx in peekStart...peekEnd {
+                    let s = route.steps[sIdx]
+                    let explicitAssetKey: String? = {
+                        if let img = s.junctionImageName, !img.isEmpty { return img }
+                        let ri = prefersNightImg ? (s.realImageNight ?? s.realImageDay) : (s.realImageDay ?? s.realImageNight)
+                        if let ri, !ri.isEmpty { return ri }
+                        return nil
+                    }()
+                    let isComplexFallbackCandidate =
+                        s.maneuver == .enterRamp || s.maneuver == .enterRampLeft ||
+                        s.maneuver == .enterRoundabout ||
+                        (s.roadFRC <= 1 && s.maneuver != .straight && s.maneuver != .depart && s.maneuver != .arrive)
+                    guard explicitAssetKey != nil || isComplexFallbackCandidate else { continue }
+
+                    let startVtx = min(s.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+                    let endVtx = min(max(s.polylineVertexIndex, s.junctionEndVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
+                    let distToFirstFork = (startVtx < cumulativeRemainingMeters.count)
+                        ? (remainingDistanceMeters - cumulativeRemainingMeters[startVtx])
+                        : Self.planarApproxDistanceMeters(currentCoordinate, s.coordinate)
+                    let distToFinalFork = (endVtx < cumulativeRemainingMeters.count)
+                        ? (remainingDistanceMeters - cumulativeRemainingMeters[endVtx])
+                        : distToFirstFork
+                    let maxPopupDist: Double = (s.roadFRC <= 1) ? 260.0 : 160.0
+                    if distToFirstFork <= maxPopupDist && distToFinalFork >= 12.0 {
+                        let key = explicitAssetKey ?? "tactical_\(s.polylineVertexIndex)_\(s.maneuver.rawValue)"
+                        candidateJunction = (key, s, max(0.0, distToFirstFork))
+                        break
+                    }
+                }
+            }
+            if let picked = candidateJunction, picked.key != dismissedJunctionImageName {
+                activeJunctionFallbackDistanceMeters = picked.distToFork
+                if loadedJunctionImageName != picked.key {
+                    loadedJunctionImageName = picked.key
+                    let imgData = picked.key.hasPrefix("tactical_")
+                        ? nil
+                        : await routingClient.junctionAssetData(named: picked.key)
+                    if let imgData, let decoded = UIImage(data: imgData) {
+                        activeJunctionImage = decoded
+                        activeJunctionFallback = nil
+                    } else {
+                        activeJunctionImage = nil
+                        if themeManager.junctionFallbackMode != .customImagesOnly {
+                            let approachHdg: Double = {
+                                let vIdx = picked.step.polylineVertexIndex
+                                if vIdx >= 1 && vIdx < route.coordinates.count {
+                                    let p0 = route.coordinates[max(0, vIdx - 2)]
+                                    let p1 = route.coordinates[vIdx]
+                                    let dx = (p1.longitude - p0.longitude) * cos(p1.latitude * .pi / 180.0)
+                                    let dy = p1.latitude - p0.latitude
+                                    if Swift.abs(dx) + Swift.abs(dy) > 1e-7 {
+                                        var brg = atan2(dx, dy) * 180.0 / .pi
+                                        if brg < 0 { brg += 360.0 }
+                                        return brg
+                                    }
+                                }
+                                return currentHeading
+                            }()
+                            let geom: SHJunctionLocalGeometry? = (themeManager.junctionFallbackMode == .topDownTactical)
+                                ? await routingClient.junctionLocalGeometry(
+                                    center: picked.step.coordinate,
+                                    approachHeadingDegrees: approachHdg,
+                                    radiusMeters: picked.step.roadFRC <= 1 ? 200.0 : 155.0,
+                                    activeRouteToken: activeRouteToken,
+                                    centerRouteIndex: activeRouteLinkIndex
+                                )
+                                : nil
+                            activeJunctionFallback = SHJunctionFallbackPayload(
+                                junctionKey: picked.key,
+                                maneuver: picked.step.maneuver,
+                                roadName: picked.step.roadName,
+                                signpostText: picked.step.signpostText,
+                                signpostBoardStyle: picked.step.signpostBoardStyle,
+                                laneCount: picked.step.laneCount,
+                                recommendedLaneMask: picked.step.recommendedLaneMask,
+                                laneArrowMasks: picked.step.laneArrowMasks,
+                                geometry: geom
+                            )
+                        } else {
+                            activeJunctionFallback = nil
+                        }
+                    }
+                }
+            } else if activeJunctionImage != nil || activeJunctionFallback != nil {
+                loadedJunctionImageName = nil
+                activeJunctionImage = nil
+                activeJunctionFallback = nil
+                activeJunctionFallbackDistanceMeters = 0.0
+            }
+        }
+
+        let camBadge: String? = approachingCameras.first.flatMap { cam in
+            cam.distanceMeters <= dynamicCamDist ? "\(cam.categoryLabel) \(Int(cam.distanceMeters))m" : nil
+        }
+        NavLiveActivityController.shared.startOrUpdate(
+            destination: destinationName,
+            modeLabel: "導航中",
+            nextRoad: step.roadName,
+            maneuverSymbol: step.maneuver.sfSymbolName,
+            distanceMeters: Int(distToStopLine),
+            etaMinutes: max(1, Int(remainingDurationSeconds / 60)),
+            speedKmh: Int(currentSpeedKmh.rounded()),
+            speedLimitKmh: currentSpeedLimitKmh,
+            cameraAlertText: camBadge
+        )
+    }
+
+    private static func distanceVoiceSlot(forMeters meters: Double) -> UInt32? {
+        if meters >= 1750.0 { return 302000 } // 兩公里後
+        if meters >= 1250.0 { return 301500 } // 一點五公里後
+        if meters >= 950.0  { return 301000 } // 一公里後
+        if meters >= 850.0  { return 300900 } // 九百公尺後
+        if meters >= 750.0  { return 300800 } // 八百公尺後
+        if meters >= 650.0  { return 300700 } // 七百公尺後
+        if meters >= 550.0  { return 300600 } // 六百公尺後
+        if meters >= 450.0  { return 300500 } // 五百公尺後
+        if meters >= 350.0  { return 300400 } // 四百公尺後
+        if meters >= 250.0  { return 300300 } // 三百公尺後
+        if meters >= 175.0  { return 300220 } // 兩百公尺後
+        if meters >= 125.0  { return 300215 } // 一百五十公尺後
+        if meters >= 70.0   { return 300210 } // 一百公尺後
+        return nil
+    }
+
+    private static func midTurnDistanceVoiceSlot(forMeters meters: Double) -> UInt32? {
+        // Bug #19 Fix: Conservative floor thresholds so spoken meters never overestimate true turn distance
+        if meters >= 185.0 { return 300220 }       // 兩百公尺後
+        if meters >= 135.0 { return 300215 }       // 一百五十公尺後
+        if meters >= 85.0  { return 300210 }       // 一百公尺後
+        return nil
+    }
+
+    // Section Speed Zone monitor extracted to `NavSession+SectionSpeed.swift` (Audit #5, #8, #9, v1.0.25)
+
+    /// Req #22 + Req #99 (v1.0.54 — Option A): Computes traffic-light geometry AND intervening same-side unsignalized
+    /// turnable cross-streets ahead of the active turning step.
+    private func computeSignalAheadContext(
+        for vStep: SHVoiceGuidanceStep,
+        in route: SHCalculatedRoute,
+        currentSegIndex: Int
+    ) -> SHSignalAheadContext {
+        let maxIdx = max(0, cumulativeRemainingMeters.count - 1)
+        let targetVtx = min(vStep.polylineVertexIndex, maxIdx)
+        let targetCumRem = (targetVtx < cumulativeRemainingMeters.count) ? cumulativeRemainingMeters[targetVtx] : 0.0
+
+        // Req #99 (Option A): For an unsignalized intersection turn, count turnable same-side unsignalized
+        // cross-streets strictly between the vehicle and at least 12m before the target turn intersection!
+        var interveningUnsigCount = 0
+        if !vStep.atSignal && vStep.category == .intersectionTurn {
+            let isLeftTurn = [UInt32(900002), 900007, 900009, 400300, 900050].contains(vStep.actionSlotID)
+            let isRightTurn = [UInt32(900001), 900004, 900006].contains(vStep.actionSlotID)
+            let candidates: [Int] = isLeftTurn
+                ? route.unsignalizedLeftTurnVertexIndices
+                : (isRightTurn ? route.unsignalizedRightTurnVertexIndices : [])
+            for uVtx in candidates where uVtx > currentSegIndex && uVtx < vStep.polylineVertexIndex {
+                let clamped = min(uVtx, maxIdx)
+                let distBeforeTarget = (clamped < cumulativeRemainingMeters.count)
+                    ? max(0.0, cumulativeRemainingMeters[clamped] - targetCumRem)
+                    : 0.0
+                if distBeforeTarget >= 12.0 {
+                    interveningUnsigCount += 1
+                }
+            }
+        }
+
+        // Bug #133 (v1.0.60): Only accept `polylineVertexIndex + 1` if it sits within <=15m of the turn vertex
+        // AND deduplicate/cluster any consecutive TLs within <38m into ONE physical divided intersection!
+        let rawLights = route.trafficLightVertexIndices.filter { vIdx in
+            guard vIdx > currentSegIndex else { return false }
+            if vIdx <= vStep.polylineVertexIndex { return true }
+            if vIdx == vStep.polylineVertexIndex + 1,
+               vIdx < cumulativeRemainingMeters.count,
+               targetVtx < cumulativeRemainingMeters.count {
+                let pastTurnM = max(0.0, targetCumRem - cumulativeRemainingMeters[vIdx])
+                return pastTurnM <= 15.0
+            }
+            return false
+        }
+        var lights: [Int] = []
+        lights.reserveCapacity(rawLights.count)
+        for vIdx in rawLights {
+            let clamped = min(vIdx, maxIdx)
+            if let prev = lights.last {
+                let prevClamped = min(prev, maxIdx)
+                let gapM = (prevClamped < cumulativeRemainingMeters.count && clamped < cumulativeRemainingMeters.count)
+                    ? Swift.abs(cumulativeRemainingMeters[prevClamped] - cumulativeRemainingMeters[clamped])
+                    : 9999.0
+                if gapM < 38.0 {
+                    // Same physical wide/divided intersection — keep the stop-line (earlier) marker
+                    continue
+                }
+            }
+            lights.append(vIdx)
+        }
+        guard !lights.isEmpty else {
+            return SHSignalAheadContext(
+                countAhead: 0,
+                interveningSameSideUnsigIntersectionCount: interveningUnsigCount
+            )
+        }
+        let firstVtx = min(lights.first!, maxIdx)
+        let distToFirst: Double = (firstVtx < cumulativeRemainingMeters.count)
+            ? max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[firstVtx])
+            : 9999.0
+        var spacingLastTwo: Double = 9999.0
+        if lights.count >= 2 {
+            let secondLastVtx = min(lights[lights.count - 2], maxIdx)
+            let lastVtx = min(lights[lights.count - 1], maxIdx)
+            if secondLastVtx < cumulativeRemainingMeters.count && lastVtx < cumulativeRemainingMeters.count {
+                spacingLastTwo = max(0.0, cumulativeRemainingMeters[secondLastVtx] - cumulativeRemainingMeters[lastVtx])
+            }
+        }
+        return SHSignalAheadContext(
+            countAhead: lights.count,
+            distToFirstLightMeters: distToFirst,
+            spacingBetweenLastTwoLightsMeters: spacingLastTwo,
+            interveningSameSideUnsigIntersectionCount: interveningUnsigCount
+        )
+    }
+
+    /// Bug #38 (2) + #53 Fix: Show enforcement visually early on HUD, but defer spoken warning until entering that
+    /// enforced corridor — while ALWAYS allowing verified Section Speed Start Gates (`camType == 4`) and intersection cameras!
+    private static func shouldSpeakEnforcementAlert(for cam: SHSpeedCameraAlert, snap: SHRoadSnapInfo?) -> Bool {
+        if cam.camType == 4 || cam.category == 3 || cam.category == 6 || cam.category == 7 ||
+           cam.camType == 2 || cam.camType == 3 || cam.camType == 6 {
+            return true
+        }
+        guard let snap else { return false }
+        if cam.globalLinkID != 0 && cam.globalLinkID == snap.globalLinkID {
+            return true
+        }
+        let camBase = normalizeRoadBaseName(cam.roadName)
+        let snapBase = normalizeRoadBaseName(snap.roadName)
+        if !camBase.isEmpty && !snapBase.isEmpty {
+            return camBase == snapBase || camBase.contains(snapBase) || snapBase.contains(camBase)
+        }
+        // Fallback when legacy camera record lacks road_name
+        return cam.distanceMeters <= 250.0
+    }
+
+    private static func normalizeRoadBaseName(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for suffix in ["快車道", "慢車道", "高架道", "高架", "平面", "(高架)", "一段", "二段", "三段", "四段", "五段", "六段", "七段", "八段", "九段", "十段"] {
+            if s.hasSuffix(suffix) && s.count > suffix.count {
+                s.removeLast(suffix.count)
+            }
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func laneEntrySuffix(for step: SHRouteStep) -> String? {
+        if step.entersFastLane { return "進入快車道" }
+        if step.entersSlowLane { return "進入慢車道" }
+        return nil
+    }
+
+    private static func advanceDistanceSpeechText(forMeters meters: Double, isHighway: Bool) -> String? {
+        if isHighway {
+            if meters >= 720.0 { return "800公尺後" }
+            if meters >= 620.0 { return "700公尺後" }
+            if meters >= 520.0 { return "600公尺後" }
+            if meters >= 420.0 { return "500公尺後" }
+            if meters >= 320.0 { return "400公尺後" }
+            if meters >= 220.0 { return "300公尺後" }
+            return "200公尺後"
+        }
+        if meters >= 250.0 { return "300公尺後" }
+        if meters >= 175.0 { return "200公尺後" }
+        if meters >= 125.0 { return "150公尺後" }
+        return "100公尺後"
+    }
+
+    private static func postTurnDistanceSpeechText(forMeters meters: Double) -> String {
+        if meters >= 1950.0 {
+            let km = (meters / 100.0).rounded() / 10.0
+            return String(format: "%.1f公里後", km)
+        }
+        if meters >= 1000.0 {
+            let km = (meters / 100.0).rounded() / 10.0
+            if Swift.abs(km - 1.0) < 0.05 { return "1公里後" }
+            return String(format: "%.1f公里後", km)
+        }
+        let rounded100 = max(100, Int((meters / 100.0).rounded() * 100))
+        return "\(rounded100)公尺後"
+    }
+
+    private static func buildNextStepPostTurnPhrase(
+        step: SHRouteStep,
+        distanceMeters: Double,
+        isHighway: Bool
+    ) -> String {
+        let distText = postTurnDistanceSpeechText(forMeters: distanceMeters)
+        let action = turnActionSpeechText(for: step)
+        let laneEntry = laneEntrySuffix(for: step).map { "，然後，\($0)" } ?? ""
+        if distanceMeters <= (isHighway ? 700.0 : 300.0),
+           let laneText = laneGuidanceText(laneCount: step.laneCount, mask: step.recommendedLaneMask) {
+            return "\(distText)，\(laneText)，\(action)\(laneEntry)"
+        }
+        return "\(distText)，\(action)\(laneEntry)"
+    }
+
+    private static func midTurnDistanceSpeechText(forMeters meters: Double) -> String? {
+        if meters >= 185.0 { return "200公尺後" }
+        if meters >= 135.0 { return "150公尺後" }
+        if meters >= 85.0  { return "100公尺後" }
+        return nil
+    }
+
+    /// Generates natural Taiwan lane-guidance phrases for upcoming multi-lane maneuvers.
+    public static func laneGuidanceText(laneCount: UInt8, mask: UInt8) -> String? {
+        guard laneCount >= 2, mask != 0 else { return nil }
+        let total = Int(min(laneCount, 8))
+        var activeIndices: [Int] = []
+        for idx in 0..<total {
+            if (mask & UInt8(1 << idx)) != 0 {
+                activeIndices.append(idx)
+            }
+        }
+        guard !activeIndices.isEmpty, activeIndices.count < total else { return nil }
+        let firstIdx = activeIndices.first!
+        let lastIdx = activeIndices.last!
+        let count = activeIndices.count
+
+        if firstIdx == 0 {
+            switch count {
+            case 1: return total >= 3 ? "行駛最左側車道" : "行駛左側車道"
+            case 2: return "行駛左側兩個車道"
+            case 3: return "行駛左側三個車道"
+            default: return "行駛左側車道"
+            }
+        } else if lastIdx == total - 1 {
+            switch count {
+            case 1: return total >= 3 ? "行駛最右側車道" : "行駛右側車道"
+            case 2: return "行駛右側兩個車道"
+            case 3: return "行駛右側三個車道"
+            default: return "行駛右側車道"
+            }
+        } else {
+            return count >= 2 ? "行駛中間兩個車道" : "行駛中間車道"
+        }
+    }
+
+    private static func turnActionSpeechText(for step: SHRouteStep) -> String {
+        switch step.voiceSemanticCode {
+        case 900001: return "請右轉"
+        case 900002: return "請左轉"
+        case 900004: return "請往右前方行駛"
+        case 900006: return "請轉右後方行駛"
+        case 900007: return "請往左前方行駛"
+        case 900009: return "請轉左後方行駛"
+        case 400300: return "請迴轉"
+        case 900050: return "請兩段式左轉"
+        case 200009: return "請進入圓環"
+        case 500504: return "請進入快車道"
+        case 500505: return "請進入慢車道"
+        case 500500: return "請離開高速公路"
+        case 500501: return "請進入高速公路"
+        case 500502: return "請出匝道"
+        case 500503: return "請進入快速道路"
+        case 500511: return "請靠右進匝道"
+        case 500518: return "請靠左離開高速公路"
+        case 500519: return "請靠右離開高速公路"
+        case 500522: return "請靠左進匝道"
+        case 500525: return "請左轉進匝道"
+        case 500526: return "請右轉進匝道"
+        case 500529: return "請靠左進入快速道路"
+        case 500530: return "請靠右進入快速道路"
+        case 500533: return "請靠左進入高速公路"
+        case 500534: return "請靠右進入高速公路"
+        default:
+            switch step.maneuver {
+            case .turnRight: return "請右轉"
+            case .turnLeft: return "請左轉"
+            case .slightRight: return "請往右前方行駛"
+            case .slightLeft: return "請往左前方行駛"
+            case .sharpRight: return "請轉右後方行駛"
+            case .sharpLeft: return "請轉左後方行駛"
+            case .uTurn: return "請迴轉"
+            case .twoStageLeftTurn: return "請兩段式左轉"
+            case .enterRamp: return "請靠右進入匝道"
+            case .enterRampLeft: return "請靠左進入匝道"
+            case .enterRoundabout: return "請進入圓環"
+            default: return "請繼續行駛"
+            }
+        }
+    }
+
+    static func speedLimitVoiceSlot(forKmh kmh: Int) -> UInt32? {
+        switch kmh {
+        case 15: return 700010
+        case 20: return 700020
+        case 30: return 700030
+        case 40: return 700040
+        case 50: return 700050
+        case 60: return 700060
+        case 70: return 700070
+        case 80: return 700080
+        case 90: return 700090
+        case 100: return 700100
+        case 110: return 700110
+        default: return nil
+        }
+    }
+
+    // MARK: - Exact Polyline Projection & Cumulative Distance Helpers (DEF-04 & DEF-06)
+
+    private struct PolylineProjection {
+        let segmentIndex: Int
+        let segmentFraction: Double
+        let segmentLengthMeters: Double
+        let perpendicularDistanceMeters: Double
+    }
+
+    static func buildCumulativeRemainingTable(for coords: [CLLocationCoordinate2D]) -> [Double] {
+        guard coords.count >= 2 else { return [0.0] }
+        var rem = Array(repeating: 0.0, count: coords.count)
+        for i in stride(from: coords.count - 2, through: 0, by: -1) {
+            rem[i] = rem[i + 1] + planarApproxDistanceMeters(coords[i], coords[i + 1])
+        }
+        return rem
+    }
+
+    private static func projectAlongPolyline(
+        point: CLLocationCoordinate2D,
+        polyline: [CLLocationCoordinate2D],
+        hintIndex: Int,
+        headingDegrees: Double? = nil
+    ) -> PolylineProjection {
+        let segCount = polyline.count - 1
+        // Bug #27 Fix: Keep forward search monotonic from `hintIndex` so parallel opposite legs at a U-turn
+        // never pull the active segment index backward and flicker!
+        let winStart = min(max(0, hintIndex), segCount - 1)
+        let winEnd = min(segCount - 1, winStart + 40)
+
+        let localBest = scanSegments(
+            point: point,
+            polyline: polyline,
+            range: winStart...winEnd,
+            headingDegrees: headingDegrees
+        )
+        if localBest.perpendicularDistanceMeters <= 78.0 || segCount <= 45 {
+            return localBest
+        }
+        return scanSegments(
+            point: point,
+            polyline: polyline,
+            range: 0...(segCount - 1),
+            headingDegrees: headingDegrees
+        )
+    }
+
+    private static func scanSegments(
+        point: CLLocationCoordinate2D,
+        polyline: [CLLocationCoordinate2D],
+        range: ClosedRange<Int>,
+        headingDegrees: Double? = nil
+    ) -> PolylineProjection {
+        let cosLat = cos(point.latitude * .pi / 180.0)
+        let mPerLat = 111_132.0
+        let mPerLon = 111_320.0 * cosLat
+
+        var bestIdx = range.lowerBound
+        var bestT = 0.0
+        var bestSegLen = 0.0
+        var bestPerpDist = Double.greatestFiniteMagnitude
+        var bestScore = Double.greatestFiniteMagnitude
+
+        for i in range {
+            let a = polyline[i]
+            let b = polyline[i + 1]
+            let ax = (a.longitude - point.longitude) * mPerLon
+            let ay = (a.latitude - point.latitude) * mPerLat
+            let bx = (b.longitude - point.longitude) * mPerLon
+            let by = (b.latitude - point.latitude) * mPerLat
+
+            let vx = bx - ax, vy = by - ay
+            let len2 = vx * vx + vy * vy
+            let t = (len2 > 1e-6) ? max(0.0, min(1.0, -(ax * vx + ay * vy) / len2)) : 0.0
+            let px = ax + t * vx, py = ay + t * vy
+            let perpDist = hypot(px, py)
+            let segLen = sqrt(len2)
+
+            var headingPenalty = 0.0
+            if let hdg = headingDegrees, len2 > 0.25 {
+                let segBrg = bearingDegrees(from: a, to: b)
+                let diff = angleDifferenceDegrees(hdg, segBrg)
+                if diff > 95.0 {
+                    // Strongly reject opposite-direction return legs right across a U-turn median
+                    headingPenalty = 45.0 + (diff - 95.0) * 0.8
+                } else if diff > 50.0 {
+                    headingPenalty = (diff - 50.0) * 0.45
+                }
+            }
+
+            let score = perpDist + headingPenalty
+            if score < bestScore {
+                bestScore = score
+                bestPerpDist = perpDist
+                bestIdx = i
+                bestT = t
+                bestSegLen = segLen
+            }
+        }
+        return PolylineProjection(
+            segmentIndex: bestIdx,
+            segmentFraction: bestT,
+            segmentLengthMeters: bestSegLen,
+            perpendicularDistanceMeters: bestPerpDist
+        )
+    }
+
+    static func planarApproxDistanceMeters(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
+        let mPerLat = 111_132.0
+        let mPerLon = 111_320.0 * cos(a.latitude * .pi / 180.0)
+        let dx = (b.longitude - a.longitude) * mPerLon
+        let dy = (b.latitude - a.latitude) * mPerLat
+        return hypot(dx, dy)
+    }
+
+    static func bearingDegrees(from a: CLLocationCoordinate2D, to b: CLLocationCoordinate2D) -> Double {
+        let lat1 = a.latitude * .pi / 180, lat2 = b.latitude * .pi / 180
+        let dLon = (b.longitude - a.longitude) * .pi / 180
+        let y = sin(dLon) * cos(lat2)
+        let x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(dLon)
+        return fmod(atan2(y, x) * 180 / .pi + 360, 360)
+    }
+
+    private static func isTurningManeuver(_ m: SHManeuverKind) -> Bool {
+        switch m {
+        case .slightRight, .turnRight, .sharpRight,
+             .slightLeft, .turnLeft, .sharpLeft,
+             .uTurn, .twoStageLeftTurn,
+             .enterRamp, .enterRampLeft, .enterRoundabout:
+            return true
+        case .depart, .straight, .enterTunnel, .arrive:
+            return false
+        }
+    }
+
+    private static func outgoingStepBearing(polyline: [CLLocationCoordinate2D], vertexIndex: Int) -> Double? {
+        guard polyline.count >= 2, vertexIndex >= 0, vertexIndex + 1 < polyline.count else { return nil }
+        let start = polyline[vertexIndex]
+        var end = polyline[vertexIndex + 1]
+        var idx = vertexIndex + 1
+        while idx + 1 < polyline.count && planarApproxDistanceMeters(start, end) < 18.0 {
+            idx += 1
+            end = polyline[idx]
+        }
+        guard planarApproxDistanceMeters(start, end) >= 2.0 else { return nil }
+        return bearingDegrees(from: start, to: end)
+    }
+
+    private static func angleDifferenceDegrees(_ a: Double, _ b: Double) -> Double {
+        let d = fmod(a - b + 540.0, 360.0) - 180.0
+        return Swift.abs(d)
+    }
+}

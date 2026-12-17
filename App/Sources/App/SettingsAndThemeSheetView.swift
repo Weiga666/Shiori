@@ -1,0 +1,1214 @@
+import SwiftUI
+import SwiftData
+import UniformTypeIdentifiers
+import ShioriMapCoreSwift
+
+/// New Req #3: Shiori-style Categorized Settings Hub separating Navigation/Alerts,
+/// Voice Studio, Trip History (BlackBox), Liquid Glass Appearance, and Offline Map/Backup into distinct sub-pages.
+public struct SettingsAndThemeSheetView: View {
+    @Bindable public var theme: ThemeManager
+    public let mapManager: ShioriMapVault
+    public let backup: BackupManager
+    public let audio: AudioPromptManager
+    public let recorder: TripRecorder
+    @Bindable public var nav: NavSessionController
+    public var onOpenEasterEggGuide: (() -> Void)?
+    public var onRequestDismiss: (() -> Void)?
+    @Environment(\.dismiss) private var dismiss
+    @State private var versionTapCount: Int = 0
+
+    public init(
+        theme: ThemeManager,
+        mapManager: ShioriMapVault,
+        backup: BackupManager,
+        audio: AudioPromptManager,
+        recorder: TripRecorder,
+        nav: NavSessionController,
+        onOpenEasterEggGuide: (() -> Void)? = nil,
+        onRequestDismiss: (() -> Void)? = nil
+    ) {
+        self.theme = theme
+        self.mapManager = mapManager
+        self.backup = backup
+        self.audio = audio
+        self.recorder = recorder
+        self.nav = nav
+        self.onOpenEasterEggGuide = onOpenEasterEggGuide
+        self.onRequestDismiss = onRequestDismiss
+    }
+
+    private func closeSheet() {
+        if let onRequestDismiss {
+            onRequestDismiss()
+        } else {
+            dismiss()
+        }
+    }
+
+    public var body: some View {
+        let lang = theme.appLanguage
+        return NavigationStack {
+            List {
+                Section(theme.tr("導航與行車警示", "Navigation & Safety Alerts")) {
+                    NavigationLink {
+                        NavAlertSettingsSubView(theme: theme, nav: nav)
+                    } label: {
+                        settingsCategoryRow(
+                            icon: "bell.badge.fill",
+                            tint: .red,
+                            title: theme.tr("測速與導航提示", "Cameras & Navigation"),
+                            subtitle: theme.tr("測速照相、科技執法、路線偏好", "Cameras, alerts & routing")
+                        )
+                    }
+
+                    NavigationLink {
+                        VoiceSettingsContainerView(theme: theme, audio: audio)
+                    } label: {
+                        let activeDevName = resolvedAudioDeviceTitle(
+                            displayName: audio.currentAudioDeviceDisplayName,
+                            category: audio.currentAudioDeviceCategory,
+                            theme: theme
+                        )
+                        let activeVoiceName: String = {
+                            if !theme.enableVoiceGuidance {
+                                return theme.tr("已靜音", "Muted")
+                            }
+                            if audio.voiceLanguage == .japanese && audio.voicevox.isActive {
+                                return "VOICEVOX：\(audio.voicevox.activeCharacterName)"
+                            }
+                            return audio.activePackID.flatMap { id in audio.installedPacks.first(where: { $0.id == id })?.packName }
+                                ?? audio.voiceLanguage.nativeLabel
+                        }()
+                        settingsCategoryRow(
+                            icon: "waveform.badge.mic",
+                            tint: .indigo,
+                            title: theme.tr("語音設定與語音包", "Voice & Voice Packs"),
+                            subtitle: "\(activeDevName) • \(activeVoiceName)"
+                        )
+                    }
+                }
+
+                Section(theme.tr("行程與外觀", "Trips & Appearance")) {
+                    NavigationLink {
+                        TripHistoryView(recorder: recorder, theme: theme, embeddedInNavigationStack: true)
+                            .scrollContentBackground(.hidden)
+                            .containerBackground(Color.clear, for: .navigation)
+                    } label: {
+                        settingsCategoryRow(
+                            icon: "gauge.with.dots.needle.67percent",
+                            tint: .teal,
+                            title: theme.tr("路線紀錄", "Trip History"),
+                            subtitle: theme.tr("軌跡與測速紀錄", "Trips & camera logs")
+                        )
+                    }
+
+                    NavigationLink {
+                        ThemeAppearanceSubView(theme: theme)
+                    } label: {
+                        settingsCategoryRow(
+                            icon: "paintbrush.fill",
+                            tint: .purple,
+                            title: theme.tr("地圖外觀與主題", "Map & Theme"),
+                            subtitle: theme.selectedPreset.localizedName(lang)
+                        )
+                    }
+
+                    NavigationLink {
+                        PerformanceSettingsSubView(theme: theme, nav: nav)
+                    } label: {
+                        settingsCategoryRow(
+                            icon: "bolt.batteryblock.fill",
+                            tint: .orange,
+                            title: theme.tr("效能與省電", "Performance & Power"),
+                            subtitle: theme.performanceSummaryText
+                        )
+                    }
+
+                    // Req #79 (v1.0.36): Dedicated Language Settings Sub-Page for UI & Voice Languages
+                    NavigationLink {
+                        LanguageSettingsSubView(theme: theme, audio: audio)
+                    } label: {
+                        settingsCategoryRow(
+                            icon: "globe",
+                            tint: .cyan,
+                            title: theme.tr("語言設定", "Language", "言語設定"),
+                            subtitle: "\(theme.appLanguage.nativeLabel) • \(audio.voiceLanguage.nativeLabel)"
+                        )
+                    }
+                }
+
+                Section(theme.tr("圖資與備份", "Map & Backup")) {
+                    NavigationLink {
+                        MapAndBackupSubView(
+                            mapManager: mapManager,
+                            backup: backup,
+                            theme: theme,
+                            audio: audio,
+                            nav: nav
+                        )
+                    } label: {
+                        settingsCategoryRow(
+                            icon: "map.fill",
+                            tint: .blue,
+                            title: theme.tr("離線圖資與備份", "Offline Map & Backup"),
+                            subtitle: mapStatusSubtitle
+                        )
+                    }
+                }
+
+                Section(theme.tr("其他", "Other")) {
+                    if let onOpenEasterEggGuide {
+                        Button {
+                            closeSheet()
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(220))
+                                onOpenEasterEggGuide()
+                            }
+                        } label: {
+                            settingsCategoryRow(
+                                icon: "sparkles",
+                                tint: .pink,
+                                title: theme.tr("實用快捷功能", "Utilities & Shortcuts"),
+                                subtitle: theme.tr("抬頭投影、找車雷達、救援字卡", "HUD mirror, parked radar & SOS")
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        versionTapCount += 1
+                        if versionTapCount >= 5 {
+                            versionTapCount = 0
+                            closeSheet()
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(220))
+                                onOpenEasterEggGuide?()
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Text(theme.tr("Shiori 離線導航", "Shiori Offline Navigation"))
+                                .font(.caption.bold())
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.65"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "67"
+                            Text(versionTapCount > 0
+                                 ? theme.tr(
+                                     "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
+                                     "v\(ver) (\(bld)) • \(5 - versionTapCount) more taps",
+                                     "v\(ver) (\(bld)) • あと \(5 - versionTapCount) 回タップ"
+                                 )
+                                 : "v\(ver) (Build \(bld))")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .containerBackground(Color.clear, for: .navigation)
+            .navigationTitle(theme.tr("設定中心", "Settings"))
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .background(Color.clear)
+    }
+
+    private var mapStatusSubtitle: String {
+        switch mapManager.state {
+        case .ready(let info):
+            return theme.tr(
+                "圖資 \(info.mapVersion) 已就緒 • .sbak 本機備份",
+                "Map \(info.mapVersion) ready • .sbak local backup",
+                "地図 \(info.mapVersion) 準備完了 • .sbak バックアップ"
+            )
+        case .extracting(let p, _):
+            return theme.tr(
+                "圖資匯入中 (\(Int(p * 100))%)",
+                "Importing map (\(Int(p * 100))%)",
+                "地図を読み込み中 (\(Int(p * 100))%)"
+            )
+        case .mounting:
+            return theme.tr("正在掛載本機圖資...", "Mounting offline map...")
+        case .notInstalled:
+            return theme.tr("尚未安裝圖資 • 點此匯入 .smap", "No map installed • Tap to import .smap")
+        case .failed:
+            return theme.tr("圖資載入異常 • 點此重新匯入", "Map load error • Tap to re-import")
+        }
+    }
+
+    private func settingsCategoryRow(icon: String, tint: Color, title: String, subtitle: String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(tint.gradient, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.body.weight(.semibold))
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.vertical, 3)
+    }
+}
+
+// MARK: - Sub-Page 0: Dedicated Language Settings (Req #79, v1.0.36)
+
+private struct LanguageSettingsSubView: View {
+    @Bindable var theme: ThemeManager
+    @Bindable var audio: AudioPromptManager
+
+    var body: some View {
+        Form {
+            Section(theme.tr("介面語言", "App Language", "表示言語")) {
+                ForEach(SHAppLanguage.allCases) { item in
+                    Button {
+                        theme.appLanguage = item
+                    } label: {
+                        HStack {
+                            Text(item.nativeLabel)
+                                .font(.body.weight(theme.appLanguage == item ? .semibold : .regular))
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if theme.appLanguage == item {
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(theme.routeGlowColor)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Section(theme.tr("播報語音語言", "Voice Language", "音声言語")) {
+                ForEach(SHVoiceLanguage.allCases) { item in
+                    Button {
+                        audio.voiceLanguage = item
+                    } label: {
+                        HStack {
+                            Text(item.nativeLabel)
+                                .font(.body.weight(audio.voiceLanguage == item ? .semibold : .regular))
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if audio.voiceLanguage == item {
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(theme.routeGlowColor)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Section {
+                NavigationLink {
+                    VoiceSettingsContainerView(theme: theme, audio: audio)
+                } label: {
+                    Label(
+                        theme.tr("語音設定與語音包", "Voice & Voice Packs", "音声設定・パック"),
+                        systemImage: "waveform.badge.mic"
+                    )
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .containerBackground(Color.clear, for: .navigation)
+        .navigationTitle(theme.tr("語言設定", "Language", "言語設定"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - Sub-Page 1: Navigation & Camera Alert Settings
+
+private struct NavAlertSettingsSubView: View {
+    @Bindable var theme: ThemeManager
+    @Bindable var nav: NavSessionController
+
+    var body: some View {
+        Form {
+            Section(theme.tr("執法與測速照相提醒", "Enforcement & Speed Camera Alerts")) {
+                Toggle(isOn: $theme.enableFixedCameraAlerts) {
+                    Label(theme.tr("固定／移動測速照相提醒", "Fixed & Mobile Speed Cameras"), systemImage: "camera.metering.spot")
+                }
+                Toggle(isOn: $theme.enableTechEnforcementAlerts) {
+                    Label(theme.tr("科技執法與闖紅燈提醒", "AI Enforcement & Red Light Cameras"), systemImage: "exclamationmark.triangle.fill")
+                }
+                Toggle(isOn: $theme.enableSectionSpeedAlerts) {
+                    Label(theme.tr("區間測速提醒", "Average Speed Zones"), systemImage: "gauge.with.dots.needle.67percent")
+                }
+            }
+
+            Section(theme.tr("超速與路口實景", "Overspeed & Junction View")) {
+                Toggle(isOn: $theme.enableJunctionRealViewPopup) {
+                    Label(theme.tr("複雜路口實景圖", "Junction Real-View Popups"), systemImage: "photo.on.rectangle.angled")
+                }
+                if theme.enableJunctionRealViewPopup {
+                    Picker(
+                        theme.tr("未繪製路口備用顯示", "Fallback for Undrawn Junctions", "未作成交差点の代替表示"),
+                        selection: $theme.junctionFallbackMode
+                    ) {
+                        ForEach(SHJunctionFallbackMode.allCases) { mode in
+                            Text(mode.localizedTitle(theme.appLanguage)).tag(mode)
+                        }
+                    }
+                }
+                Toggle(isOn: $theme.enableOverspeedWarning) {
+                    Label(theme.tr("超速警示", "Overspeed Warning"), systemImage: "speedometer")
+                }
+                if theme.enableOverspeedWarning {
+                    Picker(theme.tr("超速寬限值", "Overspeed Tolerance"), selection: $theme.overspeedToleranceKmh) {
+                        Text("0 km/h").tag(0)
+                        Text("+5 km/h").tag(5)
+                        Text("+10 km/h").tag(10)
+                    }
+                }
+            }
+
+            Section(theme.tr("路徑規劃偏好", "Routing Preferences")) {
+                Toggle(theme.tr("結合離線歷史路況", "Use Offline Traffic"), isOn: $nav.preferences.useOfflineTraffic)
+                Toggle(theme.tr("少紅綠燈優先", "Prefer Fewer Traffic Lights"), isOn: $nav.preferences.fewerTrafficLights)
+                Toggle(theme.tr("避開小巷", "Avoid Narrow Alleys"), isOn: $nav.preferences.avoidNarrowAlleys)
+                Toggle(theme.tr("避開收費國道", "Avoid Toll Freeways"), isOn: $nav.preferences.avoidTolls)
+                Toggle(theme.tr("大型重機國道實驗解鎖", "Big Bike Freeway Unlock"), isOn: $nav.preferences.unlockBigBikeFreeway)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .containerBackground(Color.clear, for: .navigation)
+        .navigationTitle(theme.tr("測速與導航提示", "Cameras & Route Preferences"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - Sub-Page 2: Redesigned Clean Voice Settings Form (Req #78, v1.0.35)
+
+private struct VoiceSettingsContainerView: View {
+    @Bindable var theme: ThemeManager
+    @Bindable var audio: AudioPromptManager
+
+    @State private var showingVoicevoxSheet: Bool = false
+    @State private var showingVoicePackImporter: Bool = false
+    @State private var importNotice: String?
+    @State private var importIsError: Bool = false
+
+    var body: some View {
+        let isJapanese = (audio.voiceLanguage == .japanese)
+        let hasAudioPack = (audio.activePackID != nil)
+        let activeTarget = audio.activeScriptTarget
+        let customTextCnt = audio.customizedScriptCount(for: activeTarget)
+        let customAudioCnt = audio.customizedAudioCount()
+        let showVoicevoxControls = isJapanese && (!hasAudioPack || audio.japanesePackFallbackMode == .voicevox)
+
+        Form {
+            // 0. Req #111 (v1.0.62): Active Audio Output Device Profile Auto-Memory Banner
+            Section(theme.tr("音訊裝置自動記憶", "Audio Device Profile", "オーディオ機器別設定")) {
+                let deviceTitle = resolvedAudioDeviceTitle(
+                    displayName: audio.currentAudioDeviceDisplayName,
+                    category: audio.currentAudioDeviceCategory,
+                    theme: theme
+                )
+                HStack(spacing: 12) {
+                    Image(systemName: audio.currentAudioDeviceCategory.sfSymbolName)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(Color.blue.gradient, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(deviceTitle)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            Text(theme.tr("已自動記憶", "Auto-Saved", "自動保存"))
+                                .font(.system(size: 10, weight: .bold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.green.opacity(0.16), in: Capsule())
+                                .foregroundStyle(Color.green)
+                        }
+                        Text(theme.tr(
+                            "切換耳機或手機喇叭時自動還原此裝置語音設定",
+                            "Auto-restores voice settings when switching audio devices",
+                            "イヤホン／スピーカー切替時に設定を自動復元"
+                        ))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 2)
+
+                if audio.savedAudioDeviceProfiles.count > 1 {
+                    NavigationLink {
+                        SavedAudioDeviceProfilesSubView(theme: theme, audio: audio)
+                    } label: {
+                        HStack {
+                            Label(
+                                theme.tr("已記憶的音訊裝置", "Remembered Audio Devices", "記憶済みの機器"),
+                                systemImage: "list.bullet.rectangle"
+                            )
+                            .font(.subheadline)
+                            Spacer()
+                            Text("\(audio.savedAudioDeviceProfiles.count)")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
+            // 1. Master Toggle & Language
+            Section(theme.tr("語音開關與語言", "Voice & Language", "音声スイッチ・言語")) {
+                Toggle(isOn: $theme.enableVoiceGuidance) {
+                    Label(
+                        theme.tr("啟用導航與測速語音播報", "Enable Voice Guidance & Alerts"),
+                        systemImage: theme.enableVoiceGuidance ? "speaker.wave.2.fill" : "speaker.slash.fill"
+                    )
+                    .font(.subheadline.bold())
+                }
+
+                HStack {
+                    Label(theme.tr("播報語音語言", "Voice Language"), systemImage: "waveform")
+                        .font(.subheadline)
+                    Spacer()
+                    Picker(theme.tr("播報語音語言", "Voice Language"), selection: $audio.voiceLanguage) {
+                        ForEach(SHVoiceLanguage.allCases) { item in
+                            Text(item.nativeLabel).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 245)
+                }
+            }
+
+            // 2. Clean, Unified Voice Source & Packs (VOICEVOX strictly hidden when language != Japanese)
+            Section {
+                Picker(theme.tr("自訂錄音包", "Custom Audio Pack", "録音パック"), selection: $audio.activePackID) {
+                    Text(theme.tr("不使用", "None", "未使用")).tag(UUID?.none)
+                    ForEach(audio.installedPacks) { pack in
+                        Text("\(pack.packName)（\(pack.slotFiles.count) 句）").tag(UUID?.some(pack.id))
+                    }
+                }
+
+                // Req #91 (v1.0.48): Japanese-only missing-slot fallback selector when an audio pack is active
+                if isJapanese && hasAudioPack {
+                    HStack {
+                        Label(
+                            theme.tr("缺漏語音補齊", "Missing Slot Voice", "未収録音声の補完"),
+                            systemImage: "arrow.triangle.branch"
+                        )
+                        .font(.subheadline)
+                        Spacer()
+                        Picker(theme.tr("缺漏語音補齊", "Missing Slot Voice", "未収録音声の補完"), selection: $audio.japanesePackFallbackMode) {
+                            Text(theme.tr("系統 TTS", "System TTS", "標準TTS")).tag(SHJapaneseMissingSlotFallback.systemTTS)
+                            Text("VOICEVOX").tag(SHJapaneseMissingSlotFallback.voicevox)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 190)
+                    }
+                }
+
+                // Req #92 (v1.0.48): VOICEVOX options shown ONLY when Japanese voice is selected
+                if showVoicevoxControls {
+                    if !audio.voicevox.selectableStyleChoices.isEmpty {
+                        Picker(
+                            theme.tr("VOICEVOX 角色", "VOICEVOX Character", "VOICEVOXキャラ"),
+                            selection: Binding(
+                                get: { audio.voicevox.activeSelectionKey },
+                                set: { newKey in
+                                    audio.voicevox.selectStyleByKey(newKey)
+                                }
+                            )
+                        ) {
+                            Text(theme.tr("停用（改用系統 TTS）", "Off (System TTS)", "オフ（標準TTS）")).tag("")
+                            ForEach(audio.voicevox.selectableStyleChoices) { choice in
+                                Text(choice.displayName).tag(choice.id)
+                            }
+                        }
+                    }
+
+                    Button {
+                        showingVoicevoxSheet = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: audio.voicevox.isActive ? "waveform.circle.fill" : "sparkles.rectangle.stack")
+                                .font(.body.bold())
+                                .foregroundStyle(audio.voicevox.isActive ? Color.green : Color.orange)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(theme.tr("管理 VOICEVOX 模型", "VOICEVOX Models", "VOICEVOXモデル管理"))
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(.primary)
+                                if audio.voicevox.isActive {
+                                    Text("\(audio.voicevox.activeCharacterName)（\(audio.voicevox.activeStyleName)）")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.bold())
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // Bug #118: 1-tap import for any .svoice/.svoice dropped in App Documents folders (VoicePacks/, root, VoicevoxModels/)
+                ForEach(audio.detectedLocalPackArchives, id: \.self) { archiveURL in
+                    Button {
+                        Task { await performVoicePackImport(from: archiveURL) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "tray.and.arrow.down.fill")
+                                .foregroundStyle(.green)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(theme.tr("匯入偵測到的語音包", "Import Detected Pack", "検出したパックを読み込む"))
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.green)
+                                Text(archiveURL.lastPathComponent)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Text(theme.tr("匯入", "Import", "読込"))
+                                .font(.caption.bold())
+                                .foregroundStyle(.green)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    showingVoicePackImporter = true
+                } label: {
+                    Label(theme.tr("從「檔案」匯入錄音包 (.svoice / .zip)", "Import Voice Pack (.svoice / .zip)", "ファイルから録音パックを読込"), systemImage: "square.and.arrow.down")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(theme.routeGlowColor)
+                }
+
+                NavigationLink {
+                    VoicePackStudioView(
+                        audioManager: audio,
+                        theme: theme,
+                        embeddedInNavigationStack: true
+                    )
+                    .scrollContentBackground(.hidden)
+                    .containerBackground(Color.clear, for: .navigation)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "slider.horizontal.below.square.and.square.filled")
+                            .font(.body.bold())
+                            .foregroundStyle(.indigo)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(theme.tr("台詞與錄音工坊", "Voice Script Studio", "台本・音声スタジオ"))
+                                .font(.subheadline.bold())
+                            Text(theme.tr(
+                                "已改台詞 \(customTextCnt) 句 • 錄音檔 \(customAudioCnt) 句（目錄 \(SHVoiceSlotCatalog.allSlots.count) 句）",
+                                "\(customTextCnt) edited • \(customAudioCnt) clips (\(SHVoiceSlotCatalog.allSlots.count) slots)",
+                                "台本 \(customTextCnt)件 • 音声 \(customAudioCnt)件（全\(SHVoiceSlotCatalog.allSlots.count)件）"
+                            ))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                if let note = importNotice {
+                    Text(note)
+                        .font(.caption.bold())
+                        .foregroundStyle(importIsError ? Color.red : Color.green)
+                }
+            } header: {
+                Text(theme.tr("語音來源與語音包", "Voice Source & Packs", "音声ソース・パック"))
+            }
+
+            // 3. Volume, Bluetooth & Audio Mixing
+            Section(theme.tr("音量與藍牙", "Volume & Bluetooth", "音量・Bluetooth")) {
+                HStack(spacing: 10) {
+                    Label(theme.tr("導航語音音量", "Voice Volume", "案内音量"), systemImage: "speaker.wave.3.fill")
+                        .font(.subheadline)
+                    Slider(value: $audio.voiceVolume, in: 0.0...1.0, step: 0.05)
+                    Text("\(Int((audio.voiceVolume * 100).rounded()))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 40, alignment: .trailing)
+                }
+
+                Toggle(isOn: Binding(
+                    get: { audio.isContinuousVolumeTestPlaying },
+                    set: { on in
+                        if on {
+                            audio.startContinuousVolumeTest()
+                        } else {
+                            audio.stopContinuousVolumeTest()
+                        }
+                    }
+                )) {
+                    Label(
+                        theme.tr("持續播放語音以調整音量", "Loop Voice to Adjust Volume", "音声を連続再生して音量調整"),
+                        systemImage: audio.isContinuousVolumeTestPlaying ? "stop.circle.fill" : "repeat.circle.fill"
+                    )
+                    .font(.subheadline)
+                    .foregroundStyle(audio.isContinuousVolumeTestPlaying ? Color.orange : Color.primary)
+                }
+
+                HStack {
+                    Label(theme.tr("語音響度增強", "Loudness Boost", "音量ブースト"), systemImage: "waveform.path.ecg")
+                        .font(.subheadline)
+                    Spacer()
+                    Picker(theme.tr("語音響度增強", "Loudness Boost", "音量ブースト"), selection: $audio.voiceBoostLevel) {
+                        Text(theme.tr("原音", "Off", "オフ")).tag(SHVoiceBoostLevel.off)
+                        Text(theme.tr("標準", "Med", "標準")).tag(SHVoiceBoostLevel.standard)
+                        Text(theme.tr("超強", "Max", "最大")).tag(SHVoiceBoostLevel.ultra)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 185)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Label(theme.tr("藍牙防吞字前導靜音", "BT Lead-in Silence", "Bluetooth頭切れ防止無音"), systemImage: "headphones")
+                            .font(.subheadline)
+                        Spacer()
+                        Text("\(audio.bluetoothLeadInSilenceMs) ms")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(audio.bluetoothLeadInSilenceMs) },
+                            set: { audio.bluetoothLeadInSilenceMs = Int($0.rounded()) }
+                        ),
+                        in: 0...500,
+                        step: 20
+                    )
+                }
+
+                Toggle(isOn: $audio.playVoiceDuringPhoneCall) {
+                    Label(
+                        theme.tr("通話中播報導航語音", "Voice Prompts During Calls", "通話中も案内音声を再生"),
+                        systemImage: "phone.fill"
+                    )
+                    .font(.subheadline)
+                }
+
+                Toggle(isOn: $audio.duckOtherAppsDuringSpeech) {
+                    Label(
+                        theme.tr("播報語音時降低其他 App 音量", "Duck Other Apps", "案内時に他アプリの音量を下げる"),
+                        systemImage: "speaker.wave.2.fill"
+                    )
+                    .font(.subheadline)
+                }
+
+                if audio.isContinuousVolumeTestPlaying && !audio.lastAudioDiagnosticsSummary.isEmpty {
+                    Text(audio.lastAudioDiagnosticsSummary)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+
+                Toggle(isOn: $audio.enableEasterEggVoices) {
+                    Label(
+                        theme.tr("彩蛋語音", "Easter Egg Voices", "おまけ音声"),
+                        systemImage: "sparkles"
+                    )
+                    .font(.subheadline)
+                }
+                Toggle(isOn: $theme.enableRerouteVoicePrompt) {
+                    Label(theme.tr("偏離時播報重新規劃語音", "Announce Recalculating"), systemImage: "arrow.triangle.branch")
+                        .font(.subheadline)
+                }
+            }
+
+            // 4. Advanced Audio & Bluetooth Routing (ShioriTM Standard)
+            Section(theme.tr("藍牙與進階音訊", "Bluetooth & Advanced Audio", "Bluetooth・詳細音声")) {
+                Toggle(isOn: $audio.interruptSpokenAudioDuringSpeech) {
+                    Label(
+                        theme.tr("導航播報暫停語音音訊", "Pause Spoken Audio (Podcasts)", "案内時にポッドキャストを一時停止"),
+                        systemImage: "pause.circle.fill"
+                    )
+                    .font(.subheadline)
+                }
+
+                Toggle(isOn: $audio.promptPlayAsPhoneCallOnBluetooth) {
+                    Label(
+                        theme.tr("藍牙裝置以通話方式播報", "Bluetooth Phone-Call Channel (HFP)", "Bluetooth通話チャンネルで案内"),
+                        systemImage: "phone.connection.fill"
+                    )
+                    .font(.subheadline)
+                }
+
+                Toggle(isOn: $audio.useMediaSessionForPrompts) {
+                    Label(
+                        theme.tr("使用媒體音量播報導航語音", "Use Media Volume for Prompts", "メディア音量で案内音声を再生"),
+                        systemImage: "music.note"
+                    )
+                    .font(.subheadline)
+                }
+
+                if audio.useMediaSessionForPrompts {
+                    Toggle(isOn: $audio.useMediaSessionOnlyOnFreeDrive) {
+                        Label(
+                            theme.tr("僅於巡航模式使用媒體音量", "Media Volume in Cruise Only", "巡航モード時のみメディア音量"),
+                            systemImage: "car.fill"
+                        )
+                        .font(.subheadline)
+                    }
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .containerBackground(Color.clear, for: .navigation)
+        .navigationTitle(theme.tr("語音設定", "Voice Settings", "音声設定"))
+        .navigationBarTitleDisplayMode(.inline)
+        .onDisappear {
+            audio.stopContinuousVolumeTest()
+        }
+        .task {
+            audio.syncActiveAudioOutputDeviceProfile(forceApplyIfSaved: false)
+            audio.reloadInstalledPacks()
+            audio.scanLocalVoicePackArchives()
+            await audio.voicevox.reloadInstalledPacks(allowAutoSelect: audio.voiceLanguage == .japanese)
+        }
+        .sheet(isPresented: $showingVoicevoxSheet) {
+            VoicevoxPackManagerView(audioManager: audio, theme: theme)
+        }
+        .sheet(isPresented: $showingVoicePackImporter) {
+            #if canImport(UIKit)
+            SHDocumentPickerSheet(contentTypes: [.item]) { url in
+                showingVoicePackImporter = false
+                Task { await performVoicePackImport(from: url) }
+            } onCancel: {
+                showingVoicePackImporter = false
+            }
+            #endif
+        }
+    }
+
+    private func performVoicePackImport(from url: URL) async {
+        do {
+            let imported = try await audio.importVoicePack(from: url)
+            audio.scanLocalVoicePackArchives()
+            importIsError = false
+            importNotice = theme.tr(
+                "已成功匯入「\(imported.packName)」（\(imported.slotFiles.count) 句音檔）！",
+                "Imported \"\(imported.packName)\" (\(imported.slotFiles.count) clips)!",
+                "「\(imported.packName)」を読み込みました（\(imported.slotFiles.count)件）！"
+            )
+        } catch {
+            importIsError = true
+            importNotice = theme.tr(
+                "匯入失敗：\(error.localizedDescription)",
+                "Import failed: \(error.localizedDescription)",
+                "読み込み失敗：\(error.localizedDescription)"
+            )
+        }
+    }
+}
+
+@MainActor
+private func resolvedAudioDeviceTitle(
+    displayName: String,
+    category: SHAudioOutputDeviceCategory,
+    theme: ThemeManager
+) -> String {
+    let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+    if category != .builtInSpeaker && !trimmed.isEmpty {
+        return trimmed
+    }
+    switch theme.appLanguage {
+    case .traditionalChinese: return category.defaultZhTitle
+    case .english: return category.defaultEnTitle
+    case .japanese: return category.defaultJaTitle
+    }
+}
+
+/// Req #111 (v1.0.62): Clean management list of all remembered per-audio-device voice profiles.
+private struct SavedAudioDeviceProfilesSubView: View {
+    let theme: ThemeManager
+    @Bindable var audio: AudioPromptManager
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(audio.sortedSavedAudioDeviceProfiles) { profile in
+                    let isCurrent = (profile.profileKey == audio.currentAudioDeviceProfileKey)
+                    let title = resolvedAudioDeviceTitle(
+                        displayName: profile.displayName,
+                        category: profile.category,
+                        theme: theme
+                    )
+                    let boostLabel: String = {
+                        switch profile.voiceBoostLevel {
+                        case .off: return theme.tr("原音", "Off", "オフ")
+                        case .standard: return theme.tr("標準", "Med", "標準")
+                        case .ultra: return theme.tr("超強", "Max", "最大")
+                        }
+                    }()
+                    HStack(spacing: 12) {
+                        Image(systemName: profile.category.sfSymbolName)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 32, height: 32)
+                            .background((isCurrent ? Color.blue : Color.gray).gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                if isCurrent {
+                                    Text(theme.tr("使用中", "Active", "使用中"))
+                                        .font(.system(size: 10, weight: .bold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.green.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(Color.green)
+                                }
+                            }
+                            Text("\(profile.voiceLanguage.nativeLabel) • \(Int((profile.voiceVolume * 100).rounded()))% • \(boostLabel) • \(profile.bluetoothLeadInSilenceMs)ms")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        if !isCurrent {
+                            Button(role: .destructive) {
+                                audio.deleteSavedAudioDeviceProfile(forKey: profile.profileKey)
+                            } label: {
+                                Label(theme.tr("刪除", "Delete", "削除"), systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .containerBackground(Color.clear, for: .navigation)
+        .navigationTitle(theme.tr("已記憶的音訊裝置", "Audio Devices", "記憶済みの機器"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - Sub-Page 3: Theme & Liquid Glass Appearance
+
+private struct ThemeAppearanceSubView: View {
+    @Bindable var theme: ThemeManager
+
+    var body: some View {
+        Form {
+            Section(theme.tr("主題與配色", "Theme & Colors")) {
+                Picker(theme.tr("主題預設", "Theme Preset"), selection: $theme.selectedPreset) {
+                    ForEach(SHThemePreset.allCases) { p in
+                        Text(p.localizedName(theme.appLanguage)).tag(p)
+                    }
+                }
+
+                ColorPicker(theme.tr("玻璃色調", "Glass Tint"), selection: Binding(
+                    get: { theme.glassTintColor },
+                    set: { theme.selectedPreset = .custom; theme.glassTintColor = $0 }
+                ), supportsOpacity: false)
+
+                ColorPicker(theme.tr("導航路線主色", "Route Color"), selection: Binding(
+                    get: { theme.routeGlowColor },
+                    set: { theme.selectedPreset = .custom; theme.routeGlowColor = $0 }
+                ), supportsOpacity: false)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(theme.tr(
+                        "玻璃不透明度：\(Int((theme.glassOpacity * 100).rounded()))%",
+                        "Glass Opacity: \(Int((theme.glassOpacity * 100).rounded()))%",
+                        "ガラス不透明度：\(Int((theme.glassOpacity * 100).rounded()))%"
+                    ))
+                        .font(.caption)
+                    Slider(value: $theme.glassOpacity, in: 0.25...0.92)
+
+                    // Bug #135 (v1.0.63): Live visual preview over a simulated map grid so opacity changes are visible immediately!
+                    ZStack {
+                        LinearGradient(
+                            colors: theme.effectiveDarkMapMode
+                                ? [Color(hex: "#0D1B2A"), Color(hex: "#1B3A5C"), Color(hex: "#153B2C")]
+                                : [Color(hex: "#D6E8F8"), Color(hex: "#B7D6EE"), Color(hex: "#C5E8C8")],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        Path { p in
+                            p.move(to: CGPoint(x: 16, y: 58))
+                            p.addLine(to: CGPoint(x: 140, y: 22))
+                            p.addLine(to: CGPoint(x: 290, y: 44))
+                        }
+                        .stroke(theme.routeGlowColor, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+
+                        HStack(spacing: 10) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.turn.up.right")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.white)
+                                Text("620 m")
+                                    .font(.caption.bold().monospacedDigit())
+                                    .foregroundStyle(.white)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .shAppleMapsTopBannerGlass(theme, cornerRadius: 14)
+
+                            HStack(spacing: 6) {
+                                Text("24")
+                                    .font(.caption.bold().monospacedDigit())
+                                Text(theme.tr("分", "min", "分"))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .shAppleMapsSheetGlass(theme, cornerRadius: 14)
+                        }
+                    }
+                    .frame(height: 64)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
+                }
+            }
+
+            Section(theme.tr("顯示與操作", "Display & Controls")) {
+                Toggle(theme.tr("顯示離線歷史路況", "Show Offline Traffic"), isOn: $theme.showOfflineTrafficOverlay)
+                Toggle(theme.tr("無觸控自動隱藏按鈕", "Auto-Hide HUD Buttons"), isOn: $theme.autoHideHudControls)
+                Toggle(theme.tr("依車種自動變換配色", "Auto-Switch Theme by Vehicle"), isOn: $theme.autoSwitchByVehicle)
+                Toggle(theme.tr("手套大按鈕模式", "Glove Large Button Mode"), isOn: $theme.isGloveLargeButtonMode)
+                Toggle(theme.tr("強光高對比模式", "Sunlight High-Contrast Mode"), isOn: $theme.isSunlightHighContrast)
+                Toggle(theme.tr("拖曳地圖後自動回正", "Auto-Recenter After Pan"), isOn: $theme.autoRecenterMapAfterPan)
+                Toggle(theme.tr("自動偵測剪貼簿地圖連結", "Detect Clipboard Map Links"), isOn: $theme.autoDetectClipboardLinks)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .containerBackground(Color.clear, for: .navigation)
+        .navigationTitle(theme.tr("地圖外觀與主題", "Map Style & Theme"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - Sub-Page 4: Granular Performance & Power Settings (Req #60)
+
+private struct PerformanceSettingsSubView: View {
+    @Bindable var theme: ThemeManager
+    @Bindable var nav: NavSessionController
+
+    var body: some View {
+        Form {
+            Section(theme.tr("畫面與渲染", "Rendering")) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(theme.tr("導航幀率上限", "Navigation Frame-Rate Cap"))
+                        .font(.subheadline)
+                    Picker(theme.tr("導航幀率上限", "Navigation Frame-Rate Cap"), selection: $theme.mapFrameRateCap) {
+                        ForEach(ShioriMapFrameRateCap.allCases) { cap in
+                            Text(cap.displayLabel).tag(cap)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .padding(.vertical, 2)
+
+                Toggle(theme.tr("靜止時自動降為 30 FPS", "Drop to 30 FPS When Stationary"), isOn: $theme.enableStationaryFrameRateDrop)
+                Toggle(theme.tr("高溫自動降幀保護", "Thermal Auto-Throttle"), isOn: $theme.enableThermalFrameRateThrottle)
+                Toggle(theme.tr("顯示 3D 建築物", "Show 3D Buildings"), isOn: $theme.enable3DBuildings)
+            }
+
+            Section(theme.tr("感測與螢幕", "Sensors & Screen")) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(theme.tr("感測取樣頻率", "Sensor Sampling Rate"))
+                        .font(.subheadline)
+                    Picker(theme.tr("感測取樣頻率", "Sensor Rate"), selection: $theme.imuSamplingRate) {
+                        ForEach(SHImuSamplingRate.allCases) { rate in
+                            Text(rate.displayLabel).tag(rate)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .padding(.vertical, 2)
+
+                Toggle(theme.tr("待機時維持螢幕常亮", "Keep Screen Awake While Idle"), isOn: $theme.keepScreenAwakeWhileIdle)
+            }
+
+            Section(theme.tr("快速預設", "Presets")) {
+                HStack(spacing: 8) {
+                    ForEach(SHPerformanceMode.allCases) { preset in
+                        Button {
+                            theme.applyPerformancePreset(preset)
+                        } label: {
+                            Text(preset.localizedName(theme.appLanguage))
+                                .font(.caption.bold())
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(theme.performanceSettings == preset.presetSettings ? theme.routeGlowColor : Color.secondary)
+                    }
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .containerBackground(Color.clear, for: .navigation)
+        .navigationTitle(theme.tr("效能與省電設定", "Performance & Power"))
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: theme.performanceSettings) { _, _ in
+            nav.refreshIdleTimerAndPerformanceMode()
+        }
+    }
+}
+
+// MARK: - Sub-Page 5: Offline Map & Local Backup Center
+
+private struct MapAndBackupSubView: View {
+    let mapManager: ShioriMapVault
+    let backup: BackupManager
+    let theme: ThemeManager
+    let audio: AudioPromptManager
+    let nav: NavSessionController
+
+    @State private var showingMapZipImporter: Bool = false
+    @State private var showingBackupRestoreImporter: Bool = false
+    @State private var exportedBackupURL: URL?
+
+    var body: some View {
+        Form {
+            Section(theme.tr("離線圖資", "Offline Map")) {
+                switch mapManager.state {
+                case .ready(let info):
+                    LabeledContent(theme.tr("圖資版本", "Map Version"), value: info.mapVersion)
+                    LabeledContent(theme.tr("路網", "Road Links"), value: "\(info.roadLinks.formatted())")
+                    LabeledContent(theme.tr("門牌", "Doorplates"), value: "\(info.doorplates.formatted())")
+                    LabeledContent(theme.tr("地標", "POIs"), value: "\(info.pois.formatted())")
+                    LabeledContent(theme.tr("測速執法", "Speed Cameras"), value: "\(info.speedCameras.formatted())")
+                case .extracting(let prog, let entry):
+                    ProgressView(value: prog) {
+                        Text(theme.tr(
+                            "匯入中 (\(Int(prog * 100))%)：\(entry)",
+                            "Importing (\(Int(prog * 100))%): \(entry)",
+                            "読込中 (\(Int(prog * 100))%)：\(entry)"
+                        ))
+                            .font(.caption)
+                    }
+                case .mounting:
+                    ProgressView(theme.tr("載入圖資中...", "Loading map..."))
+                case .notInstalled:
+                    Text(theme.tr("尚未安裝圖資", "No map installed"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                case .failed(let err):
+                    Text(err).font(.caption).foregroundStyle(.red)
+                }
+
+                NavigationLink {
+                    MapVersionManagerView(vault: mapManager, theme: theme)
+                } label: {
+                    Label(
+                        theme.tr("圖資版本管理與模組更新", "Map Versions & Module Updates", "地図バージョン・更新管理"),
+                        systemImage: "square.stack.3d.up.fill"
+                    )
+                    .font(.subheadline.bold())
+                }
+
+                Button {
+                    showingMapZipImporter = true
+                } label: {
+                    Label(theme.tr("匯入圖資包 / 測速 / 路口圖 (.smap / .sqlite / .spack)", "Import .smap / alerts.sqlite / .spack", ".smap / .sqlite / .spack を読み込む"), systemImage: "doc.zipper")
+                }
+
+                Button {
+                    Task { await mapManager.checkAndMountExistingMap() }
+                } label: {
+                    Label(theme.tr("重新掃描圖資資料夾", "Rescan Map Folder"), systemImage: "folder.badge.gearshape")
+                }
+            }
+
+            Section(theme.tr("本機備份", "Local Backup")) {
+                if backup.isProcessingBackup {
+                    ProgressView(theme.tr("處理備份中...", "Processing backup..."))
+                } else {
+                    Button {
+                        Task {
+                            exportedBackupURL = try? await backup.exportBackupArchive()
+                        }
+                    } label: {
+                        Label(theme.tr("匯出備份檔 (.sbak)", "Export Backup (.sbak)"), systemImage: "externaldrive.badge.timemachine")
+                    }
+
+                    Button {
+                        showingBackupRestoreImporter = true
+                    } label: {
+                        Label(theme.tr("還原備份檔 (.sbak)", "Restore Backup (.sbak)"), systemImage: "arrow.clockwise.icloud")
+                    }
+                }
+
+                if let url = exportedBackupURL {
+                    ShareLink(item: url) {
+                        Label(theme.tr(
+                            "分享／儲存 \(url.lastPathComponent)",
+                            "Share / Save \(url.lastPathComponent)",
+                            "\(url.lastPathComponent) を共有・保存"
+                        ), systemImage: "square.and.arrow.up")
+                    }
+                }
+
+                if let msg = backup.lastBackupMessage {
+                    Text(msg).font(.caption).foregroundStyle(.green)
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .containerBackground(Color.clear, for: .navigation)
+        .navigationTitle(theme.tr("離線圖資與備份", "Offline Map & Backup"))
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showingMapZipImporter) {
+            #if canImport(UIKit)
+            SHDocumentPickerSheet(contentTypes: [.item, .data, .zip]) { url in
+                showingMapZipImporter = false
+                Task { await mapManager.importFile(from: url) }
+            } onCancel: {
+                showingMapZipImporter = false
+            }
+            #endif
+        }
+        .sheet(isPresented: $showingBackupRestoreImporter) {
+            #if canImport(UIKit)
+            SHDocumentPickerSheet(contentTypes: [.item]) { url in
+                showingBackupRestoreImporter = false
+                Task {
+                    if (try? await backup.restoreBackupArchive(from: url)) != nil {
+                        // Audit #12 & Bug #137 (v1.0.65): Hot-reload restored theme, voice packs & route preferences immediately!
+                        theme.reloadFromUserDefaults()
+                        audio.reloadFromUserDefaults()
+                        nav.reloadPreferencesFromUserDefaults()
+                        nav.refreshIdleTimerAndPerformanceMode()
+                    }
+                }
+            } onCancel: {
+                showingBackupRestoreImporter = false
+            }
+            #endif
+        }
+    }
+}
+
+#Preview("Categorized Settings Hub") {
+    let deps = SHAppDependencies(inMemoryPreview: true)
+    SettingsAndThemeSheetView(
+        theme: deps.themeManager,
+        mapManager: deps.mapManager,
+        backup: deps.backupManager,
+        audio: deps.audioManager,
+        recorder: deps.tripRecorder,
+        nav: deps.navSession
+    )
+    .modelContainer(deps.modelContainer)
+}

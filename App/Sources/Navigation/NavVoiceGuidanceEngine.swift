@@ -1,0 +1,1308 @@
+import Foundation
+import CoreLocation
+import ShioriMapCoreSwift
+
+/// Broad maneuver classification (Spec Section 1 & 2) so non-intersection events (ramps, expressways,
+/// tunnels, roundabouts) NEVER erroneously speak 「路口」.
+public enum SHManeuverCategory: Sendable, Equatable {
+    case intersectionTurn
+    case rampOrHighway
+    case facilityOrSpecial
+    case destination
+}
+
+/// Destination lateral side relative to final approach vector (Spec Section 5.4 / S12 / S13).
+public enum SHDestinationSide: Sendable, Equatable {
+    case left
+    case right
+    case ahead
+}
+
+/// Strict monotonic voice guidance state machine (Spec Section 3).
+public enum SHVoiceGuidanceState: Sendable, Equatable {
+    case initCheck
+    case preview
+    case preManeuver
+    case waitComplete
+    case postManeuver
+    case arrived
+}
+
+/// Output command emitted by `NavVoiceGuidanceEngine` for `AudioPromptManager` (P1–P4 priority arbitration).
+public struct SHVoiceGuidanceEmission: Sendable, Equatable {
+    public let priority: SHVoicePriority
+    public let tokens: [SHVoiceToken]
+
+    public var renderedDefaultText: String {
+        var out = ""
+        for (idx, part) in tokens.enumerated() {
+            let clean = part.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { continue }
+            out.append(clean)
+            if part.pauseAfter && idx < tokens.count - 1 && !clean.hasSuffix("，") {
+                out.append("，")
+            }
+        }
+        return out.replacingOccurrences(of: "，，", with: "，")
+    }
+}
+
+/// Req #22 + Req #99: Traffic-light & unsignalized cross-street geometry ahead of the active turning step.
+public struct SHSignalAheadContext: Sendable, Equatable {
+    public let countAhead: Int
+    /// Distance (meters) from vehicle to the FIRST upcoming traffic light before the turn.
+    public let distToFirstLightMeters: Double
+    /// Spacing (meters) between the second-to-last and final (turn) traffic light.
+    public let spacingBetweenLastTwoLightsMeters: Double
+    /// Req #99 (v1.0.54 — Option A): Count of legally turnable same-side unsignalized cross-streets strictly
+    /// between the vehicle and an unsignalized target turn intersection.
+    public let interveningSameSideUnsigIntersectionCount: Int
+
+    public init(
+        countAhead: Int,
+        distToFirstLightMeters: Double = 9999.0,
+        spacingBetweenLastTwoLightsMeters: Double = 9999.0,
+        interveningSameSideUnsigIntersectionCount: Int = 0
+    ) {
+        self.countAhead = countAhead
+        self.distToFirstLightMeters = distToFirstLightMeters
+        self.spacingBetweenLastTwoLightsMeters = spacingBetweenLastTwoLightsMeters
+        self.interveningSameSideUnsigIntersectionCount = interveningSameSideUnsigIntersectionCount
+    }
+}
+
+/// Effective actionable maneuver step with static segment length & irreversible announcement flags (Spec Section 2).
+public struct SHVoiceGuidanceStep: Sendable, Equatable {
+    public let routeStepIndex: Int
+    public let polylineVertexIndex: Int
+    /// Static distance (meters) from previous effective maneuver (or origin) to THIS maneuver point.
+    public let distanceFromPrevMeters: Double
+    public let category: SHManeuverCategory
+    public let isDestination: Bool
+    public let destinationSide: SHDestinationSide
+    public let atSignal: Bool
+    public let isFirstIntersectionAfterSignal: Bool
+    public let roundaboutExitNumber: UInt8
+    public let isRoundaboutExit: Bool
+    public let roadFRC: UInt8
+    public let actionSlotID: UInt32
+    public let actionText: String
+    public let laneSlotID: UInt32?
+    public let laneText: String?
+    public let laneEntrySlotID: UInt32?
+    public let laneEntryText: String?
+    /// Bug #94 (v1.0.30): Straight-through intersection where an excluded lane is turn-only (left/right trap lane).
+    public let isStraightLaneKeep: Bool
+
+    // Irreversible monotonic flags (only reset upon route creation / reroute)
+    public var previewAnnounced: Bool = false
+    public var dualSignalPreAnnounced: Bool = false
+    public var preAnnounced: Bool = false
+    public var postAnnounced: Bool = false
+
+    public init(
+        routeStepIndex: Int,
+        polylineVertexIndex: Int,
+        distanceFromPrevMeters: Double,
+        category: SHManeuverCategory,
+        isDestination: Bool,
+        destinationSide: SHDestinationSide,
+        atSignal: Bool,
+        isFirstIntersectionAfterSignal: Bool,
+        roundaboutExitNumber: UInt8,
+        isRoundaboutExit: Bool,
+        roadFRC: UInt8,
+        actionSlotID: UInt32,
+        actionText: String,
+        laneSlotID: UInt32?,
+        laneText: String?,
+        laneEntrySlotID: UInt32?,
+        laneEntryText: String?,
+        isStraightLaneKeep: Bool = false
+    ) {
+        self.routeStepIndex = routeStepIndex
+        self.polylineVertexIndex = polylineVertexIndex
+        self.distanceFromPrevMeters = distanceFromPrevMeters
+        self.category = category
+        self.isDestination = isDestination
+        self.destinationSide = destinationSide
+        self.atSignal = atSignal
+        self.isFirstIntersectionAfterSignal = isFirstIntersectionAfterSignal
+        self.roundaboutExitNumber = roundaboutExitNumber
+        self.isRoundaboutExit = isRoundaboutExit
+        self.roadFRC = roadFRC
+        self.actionSlotID = actionSlotID
+        self.actionText = actionText
+        self.laneSlotID = laneSlotID
+        self.laneText = laneText
+        self.laneEntrySlotID = laneEntrySlotID
+        self.laneEntryText = laneEntryText
+        self.isStraightLaneKeep = isStraightLaneKeep
+    }
+}
+
+/// Spec-faithful Navigation Voice Guidance State Machine:
+/// - Dynamic speed-based thresholds (`D_close`, `D_pre`, `D_preview`, `D_buffer`) using 3-second EMA smoothed speed
+/// - Strict monotonic guards preventing step re-entry or duplicate announcements
+/// - Tokenized slot output (default native zh-TW TTS with per-slot custom voice pack override)
+/// - Bounded consecutive maneuver chaining (`depth <= 1`)
+/// - P1 > P2 > P3 > P4 priority outputs
+public struct NavVoiceGuidanceEngine: Sendable {
+    public static let defaultBufferMeters: Double = 150.0
+    /// Bug #138 (v1.0.65): Tightened arrival radius centered on the road-snapped route endpoint (15m vs 30m)
+    /// so active navigation never ends prematurely 35–40m before reaching the destination.
+    public static let arrivalTriggerRadiusMeters: Double = 15.0
+
+    public private(set) var steps: [SHVoiceGuidanceStep] = []
+    public private(set) var activeIndex: Int = 0
+    public private(set) var state: SHVoiceGuidanceState = .initCheck
+    /// Req #74 (v1.0.32): Independent spoken voice guidance language (`zh-TW` / `en-US`), dynamically hot-switchable!
+    public var language: SHVoiceLanguage = .traditionalChinese
+
+    // 3-second EMA smoothed speed (m/s)
+    public private(set) var smoothedSpeedMps: Double = 0.0
+    private var lastSpeedTimestamp: TimeInterval?
+
+    public init() {}
+
+    // MARK: - Dynamic Speed Thresholds (Spec Section 4, v1.0.28)
+
+    public static func dClose(speedMps v: Double) -> Double {
+        min(180.0, max(50.0, v * 5.0))
+    }
+
+    public static func dPre(speedMps v: Double) -> Double {
+        min(250.0, max(60.0, v * 7.0))
+    }
+
+    /// Req #86 (v1.0.43): Threshold below which a newly entered segment immediately speaks P2 (instead of early P3),
+    /// ensuring at least 35m separation between early P3 and P2 so consecutive prompts never crowd each other.
+    public static func dPostClose(speedMps v: Double) -> Double {
+        max(85.0, dPre(speedMps: v) + 35.0)
+    }
+
+    /// Req #62 & #86 (v1.0.43): Minimum remaining distance required after a turn/start to emit P4 ("繼續行駛 X 後…").
+    /// Segments in `[D_postClose(v), D_postP4Min(v))` immediately emit an early P3 preview (with distance, lane & turn)
+    /// so drivers ALWAYS get instant guidance right after turning without waiting in silence!
+    public static func dPostP4Min(speedMps v: Double) -> Double {
+        min(500.0, max(250.0, v * 18.0))
+    }
+
+    public static func dPreview(speedMps v: Double) -> Double {
+        min(800.0, max(300.0, v * 22.0))
+    }
+
+    public mutating func updateSmoothedSpeed(speedKmh: Double, timestamp: TimeInterval) {
+        let rawMps = max(0.0, speedKmh / 3.6)
+        guard let prevT = lastSpeedTimestamp else {
+            smoothedSpeedMps = rawMps
+            lastSpeedTimestamp = timestamp
+            return
+        }
+        let dt = max(0.0, min(5.0, timestamp - prevT))
+        lastSpeedTimestamp = timestamp
+        if dt <= 0.001 {
+            return
+        }
+        // Bug #131 (v1.0.60): Asymmetric EMA — fast ramp-up (tau = 1.2s) when accelerating out of stops/turns
+        // so D_pre(v) raises promptly, while calm decay (tau = 3.0s) when decelerating prevents late P2 triggers!
+        let tau = (rawMps > smoothedSpeedMps) ? 1.2 : 3.0
+        let alpha = 1.0 - exp(-dt / tau)
+        smoothedSpeedMps = smoothedSpeedMps + alpha * (rawMps - smoothedSpeedMps)
+    }
+
+    /// Bug #133 (v1.0.60): Genuine dual-signal intersections must be two DISTINCT traffic lights (`>= 40m` apart,
+    /// excluding wide divided single intersections) within practical two-light lookahead (`<= 240m`).
+    private static func isValidDualSignalSpacing(_ ctx: SHSignalAheadContext) -> Bool {
+        ctx.spacingBetweenLastTwoLightsMeters >= 40.0 && ctx.spacingBetweenLastTwoLightsMeters <= 240.0
+    }
+
+    /// Directly sets smoothed speed (useful for deterministic unit tests & instant simulation start).
+    public mutating func setSmoothedSpeedKmh(_ kmh: Double) {
+        smoothedSpeedMps = max(0.0, kmh / 3.6)
+    }
+
+    // MARK: - Route Reset & Effective Step Extraction
+
+    public mutating func reset(steps newSteps: [SHVoiceGuidanceStep], initialSpeedKmh: Double = 0.0) {
+        self.steps = newSteps
+        self.activeIndex = 0
+        self.state = newSteps.isEmpty ? .arrived : .initCheck
+        self.smoothedSpeedMps = max(0.0, initialSpeedKmh / 3.6)
+        self.lastSpeedTimestamp = nil
+    }
+
+    /// Extracts effective actionable maneuver steps from `SHCalculatedRoute`, filtering out `.depart`
+    /// and silent name-change `Continue` (`900003`) steps while computing exact static inter-step distances.
+    public static func buildSteps(
+        from route: SHCalculatedRoute,
+        cumulativeRemainingMeters: [Double],
+        destinationCoordinate: CLLocationCoordinate2D?
+    ) -> [SHVoiceGuidanceStep] {
+        guard !route.steps.isEmpty else { return [] }
+        let totalLen = cumulativeRemainingMeters.first ?? route.totalDistanceMeters
+        let destSide = computeDestinationSide(polyline: route.coordinates, destination: destinationCoordinate)
+
+        var result: [SHVoiceGuidanceStep] = []
+        var prevCumDistFromStart: Double = 0.0
+
+        for (idx, st) in route.steps.enumerated() {
+            if st.maneuver == .depart { continue }
+            let laneInfo = laneTokenInfo(laneCount: st.laneCount, mask: st.recommendedLaneMask)
+            // Bug #94 (v1.0.30): Retain straight Continue steps carrying genuine turn-only trap lane guidance!
+            let isStraightLaneKeep = (st.maneuver == .straight && st.voiceSemanticCode == 900003 && laneInfo != nil)
+            if st.maneuver != .arrive && st.voiceSemanticCode == 900003 && !isStraightLaneKeep { continue }
+
+            let vtx = min(max(0, st.polylineVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
+            let distFromStart: Double
+            if vtx < cumulativeRemainingMeters.count {
+                distFromStart = max(0.0, totalLen - cumulativeRemainingMeters[vtx])
+            } else {
+                distFromStart = prevCumDistFromStart + max(0.0, st.distanceMeters)
+            }
+            let segFromPrev = max(0.0, distFromStart - prevCumDistFromStart)
+            prevCumDistFromStart = distFromStart
+
+            let category: SHManeuverCategory = isStraightLaneKeep
+                ? .rampOrHighway
+                : classifyCategory(maneuver: st.maneuver, voiceCode: st.voiceSemanticCode)
+            let isDest = (category == .destination)
+            // Item #7 (v1.0.20) Fix: Trust C++ `st.hasTrafficLight` directly (which checks ACTUAL incoming link `prev_cl`,
+            // NOT `route.steps[idx - 1]` which could be a viaduct exit 500m ago!) so surface signals NEVER drop "在紅綠燈"!
+            let atSignal = !isDest && !isStraightLaneKeep && st.hasTrafficLight && category != .facilityOrSpecial
+
+            let (actionSlot, actionText) = isStraightLaneKeep
+                ? (UInt32(900003), "繼續行駛")
+                : actionTokenInfo(for: st)
+            let laneEntry: (UInt32, String)? = {
+                if st.entersFastLane { return (500504, "進入快車道") }
+                if st.entersSlowLane { return (500505, "進入慢車道") }
+                return nil
+            }()
+
+            result.append(SHVoiceGuidanceStep(
+                routeStepIndex: idx,
+                polylineVertexIndex: st.polylineVertexIndex,
+                distanceFromPrevMeters: segFromPrev,
+                category: category,
+                isDestination: isDest,
+                destinationSide: isDest ? destSide : .ahead,
+                atSignal: atSignal,
+                isFirstIntersectionAfterSignal: !atSignal && !isStraightLaneKeep && st.isFirstIntersectionAfterSignal && category == .intersectionTurn,
+                roundaboutExitNumber: st.roundaboutExitNumber,
+                isRoundaboutExit: st.isRoundaboutExit,
+                roadFRC: st.roadFRC,
+                actionSlotID: actionSlot,
+                actionText: actionText,
+                laneSlotID: laneInfo?.0,
+                laneText: laneInfo?.1,
+                laneEntrySlotID: laneEntry?.0,
+                laneEntryText: laneEntry?.1,
+                isStraightLaneKeep: isStraightLaneKeep
+            ))
+        }
+        return result
+    }
+
+    // MARK: - State Machine Tick (Spec Section 3)
+
+    /// Evaluates one telemetry tick and returns zero or one prioritized voice emission (P1–P4).
+    /// - Parameters:
+    ///   - remainingDistanceToStep: Closure returning live remaining distance (meters) from vehicle to `steps[k]`.
+    ///   - currentRouteStepIndex: Current active step index in `route.steps` (already advanced past completed turns via Bug #42).
+    ///   - trafficLightsAheadCount: Number of traffic lights between vehicle and current effective step (for S2 two-signal check).
+    ///   - speedKmh: Current vehicle speed (km/h).
+    ///   - timestamp: Current sample timestamp (seconds).
+    public mutating func evaluateTick(
+        remainingDistanceToStep: (SHVoiceGuidanceStep) -> Double,
+        currentRouteStepIndex: Int,
+        signalContextForStep: (SHVoiceGuidanceStep) -> SHSignalAheadContext,
+        speedKmh: Double,
+        timestamp: TimeInterval
+    ) -> SHVoiceGuidanceEmission? {
+        updateSmoothedSpeed(speedKmh: speedKmh, timestamp: timestamp)
+        return evaluateWithCurrentSpeed(
+            remainingDistanceToStep: remainingDistanceToStep,
+            currentRouteStepIndex: currentRouteStepIndex,
+            signalContextForStep: signalContextForStep
+        )
+    }
+
+    /// Backwards-compatible overload for simple unit tests passing only traffic-light count.
+    public mutating func evaluateWithCurrentSpeed(
+        remainingDistanceToStep: (SHVoiceGuidanceStep) -> Double,
+        currentRouteStepIndex: Int,
+        trafficLightsAheadCount: (SHVoiceGuidanceStep) -> Int
+    ) -> SHVoiceGuidanceEmission? {
+        evaluateWithCurrentSpeed(
+            remainingDistanceToStep: remainingDistanceToStep,
+            currentRouteStepIndex: currentRouteStepIndex,
+            signalContextForStep: { st in
+                let c = trafficLightsAheadCount(st)
+                return SHSignalAheadContext(
+                    countAhead: c,
+                    distToFirstLightMeters: (c == 2) ? 90.0 : 9999.0,
+                    spacingBetweenLastTwoLightsMeters: (c == 2) ? 140.0 : 9999.0
+                )
+            }
+        )
+    }
+
+    /// Core deterministic state-machine step using current `smoothedSpeedMps`.
+    public mutating func evaluateWithCurrentSpeed(
+        remainingDistanceToStep: (SHVoiceGuidanceStep) -> Double,
+        currentRouteStepIndex: Int,
+        signalContextForStep: (SHVoiceGuidanceStep) -> SHSignalAheadContext
+    ) -> SHVoiceGuidanceEmission? {
+        guard !steps.isEmpty, activeIndex < steps.count, state != .arrived else { return nil }
+
+        let v = smoothedSpeedMps
+        let dCloseVal = Self.dClose(speedMps: v)
+        let dPreVal = Self.dPre(speedMps: v)
+        let dPostP4MinVal = Self.dPostP4Min(speedMps: v)
+        let dPreviewVal = Self.dPreview(speedMps: v)
+        // Item #2 Fix: Keep consecutive-maneuver chaining threshold generous (>= 110m in city, up to 180m on highway)
+        // so consecutive urban turns (typically 50m–105m apart) ALWAYS chain with 「然後...」 even when slowing down!
+        let dChainCloseVal = max(110.0, min(180.0, dCloseVal))
+        let dPostCloseVal = Self.dPostClose(speedMps: v)
+
+        // 1. Check if the vehicle has physically completed the active maneuver step (index advancement)
+        if state != .postManeuver && state != .arrived {
+            let activeStep = steps[activeIndex]
+            let passedActive = !activeStep.isDestination && (currentRouteStepIndex > activeStep.routeStepIndex)
+            if passedActive {
+                steps[activeIndex].previewAnnounced = true
+                steps[activeIndex].preAnnounced = true
+                var nextIdx = activeIndex + 1
+                while nextIdx + 1 < steps.count &&
+                      !steps[nextIdx].isDestination &&
+                      currentRouteStepIndex > steps[nextIdx].routeStepIndex {
+                    steps[nextIdx].previewAnnounced = true
+                    steps[nextIdx].preAnnounced = true
+                    steps[nextIdx].postAnnounced = true
+                    nextIdx += 1
+                }
+                if nextIdx < steps.count {
+                    activeIndex = nextIdx
+                    state = .postManeuver
+                } else {
+                    state = .arrived
+                    return nil
+                }
+            }
+        }
+
+        // 2. Run bounded state transitions within this tick (max 4 transitions to prevent loops)
+        for _ in 0..<4 {
+            guard activeIndex < steps.count else {
+                state = .arrived
+                return nil
+            }
+            let step = steps[activeIndex]
+            let nextStep: SHVoiceGuidanceStep? = (activeIndex + 1 < steps.count) ? steps[activeIndex + 1] : nil
+            let rem = max(0.0, remainingDistanceToStep(step))
+
+            switch state {
+            case .initCheck:
+                // Bug #94 (v1.0.30): Straight lane-keep steps NEVER speak P4/P3; wait cleanly for a single crisp lane advisory!
+                if step.isStraightLaneKeep {
+                    steps[activeIndex].previewAnnounced = true
+                    state = .preManeuver
+                    continue
+                }
+                // Req #86 (v1.0.43): Unified zero-silence 4-band segment-entry guidance (shared with POST_MANEUVER):
+                // - `< D_postClose(v)` (or dest `< D_close(v)`): immediate P2 (or P1) -> WAIT_COMPLETE
+                // - `[D_postClose(v), D_postP4Min(v))`: immediate early P3 (distance + lane + turn) -> PRE_MANEUVER -> P2
+                // - `[D_postP4Min(v), D_preview(v) + D_buffer)`: immediate P4 (skip P3) -> PRE_MANEUVER -> P2
+                // - `>= D_preview(v) + D_buffer`: immediate P4 -> PREVIEW -> P3 -> P2
+                steps[activeIndex].postAnnounced = true
+                return emitImmediateSegmentEntryGuidance(
+                    step: step,
+                    nextStep: nextStep,
+                    rem: rem,
+                    dCloseVal: dCloseVal,
+                    dPostCloseVal: dPostCloseVal,
+                    dPostP4MinVal: dPostP4MinVal,
+                    dPreviewVal: dPreviewVal,
+                    dChainCloseVal: dChainCloseVal,
+                    signalContextForStep: signalContextForStep
+                )
+
+            case .preview:
+                if step.previewAnnounced || step.preAnnounced {
+                    state = .preManeuver
+                    continue
+                }
+                // Condition A (Staleness Skip): already inside D_pre(v) -> drop P3 and transition to PRE_MANEUVER
+                if rem <= dPreVal {
+                    steps[activeIndex].previewAnnounced = true
+                    state = .preManeuver
+                    continue
+                }
+                // Condition B (Normal Trigger): D_pre(v) < rem <= D_preview(v)
+                if rem <= dPreviewVal {
+                    steps[activeIndex].previewAnnounced = true
+                    state = .preManeuver
+                    let sigCtx = signalContextForStep(step)
+                    // Req #22 + Bug #133 (v1.0.60): Require genuine two-intersection spacing (`40m..240m`) before
+                    // using dual-signal wording OR switching to direct signal wording when close to 1st light!
+                    let validDualSpacing = Self.isValidDualSignalSpacing(sigCtx)
+                    let nearPrevSignal = step.atSignal &&
+                        sigCtx.countAhead == 2 &&
+                        validDualSpacing &&
+                        sigCtx.distToFirstLightMeters >= 35.0
+                    if nearPrevSignal {
+                        steps[activeIndex].dualSignalPreAnnounced = true
+                    }
+                    let directSignalBecauseTooCloseToFirst = step.atSignal &&
+                        sigCtx.countAhead == 2 &&
+                        validDualSpacing &&
+                        sigCtx.distToFirstLightMeters < 35.0
+                    let tokens: [SHVoiceToken]
+                    if directSignalBecauseTooCloseToFirst {
+                        tokens = Self.buildPreAnnouncement(
+                            step: step,
+                            nextStep: nextStep,
+                            dCloseMeters: dChainCloseVal,
+                            depth: 0,
+                            language: language
+                        )
+                    } else {
+                        tokens = Self.buildPreviewAnnouncement(
+                            step: step,
+                            nextStep: nextStep,
+                            remainingMeters: rem,
+                            nearPreviousSignal: nearPrevSignal,
+                            dCloseMeters: dChainCloseVal,
+                            depth: 0,
+                            language: language
+                        )
+                    }
+                    return SHVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens)
+                }
+                return nil
+
+            case .preManeuver:
+                if step.preAnnounced {
+                    state = .waitComplete
+                    continue
+                }
+                // Bug #94 (v1.0.30): Give drivers an earlier single lane-change window (`130m ~ 260m`)
+                // on straight roads to avoid entering left/right turn-only trap lanes before solid lane lines!
+                let effectivePreTrigger = step.isStraightLaneKeep
+                    ? min(260.0, max(130.0, dPreVal * 1.6))
+                    : dPreVal
+                if rem <= effectivePreTrigger {
+                    if step.isDestination {
+                        steps[activeIndex].previewAnnounced = true
+                        steps[activeIndex].preAnnounced = true
+                        state = .waitComplete
+                        if rem <= Self.arrivalTriggerRadiusMeters {
+                            steps[activeIndex].postAnnounced = true
+                            state = .arrived
+                            return SHVoiceGuidanceEmission(
+                                priority: .p1Arrival,
+                                tokens: Self.buildArrivalAnnouncement(side: step.destinationSide, language: language)
+                            )
+                        }
+                        let tokens = Self.buildDestinationApproachingAnnouncement(side: step.destinationSide, language: language)
+                        let prio: SHVoicePriority = (rem < dCloseVal) ? .p1Arrival : .p2PreManeuver
+                        return SHVoiceGuidanceEmission(priority: prio, tokens: tokens)
+                    } else if step.isStraightLaneKeep {
+                        // Req #99 (v1.0.54 — Option A): Dense unsignalized intersection anti-early-turn guard!
+                        // When an unsignalized turn lies behind another close turnable unsignalized cross-street on the
+                        // same side, hold P2 ("前方路口左轉／右轉") until clearing the intervening cross-street (with 22m safety floor)!
+                        if !step.atSignal && step.category == .intersectionTurn && rem > 22.0 {
+                            let sigCtx = signalContextForStep(step)
+                            if sigCtx.interveningSameSideUnsigIntersectionCount > 0 {
+                                return nil
+                            }
+                        }
+
+                        steps[activeIndex].previewAnnounced = true
+                        steps[activeIndex].preAnnounced = true
+                        state = .waitComplete
+                        let tokens = Self.buildPreAnnouncement(
+                            step: step,
+                            nextStep: nil,
+                            dCloseMeters: dChainCloseVal,
+                            depth: 0,
+                            language: language
+                        )
+                        return SHVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens)
+                    } else {
+                        // Bug #121 / Req #95 / Bug #133 (v1.0.60): Dense traffic-light anti-early-turn guard!
+                        // When consecutive DISTINCT signals (`spacing >= 40m`) are closer than D_pre(v), never prematurely
+                        // say "在紅綠燈左轉" BEFORE clearing the intervening traffic light — while a single wide divided
+                        // intersection (`spacing < 40m`) or distant prior light (`spacing > 240m`) NEVER emits false dual-signal!
+                        if step.atSignal && rem > 22.0 {
+                            let sigCtx = signalContextForStep(step)
+                            if sigCtx.countAhead >= 2 &&
+                               !(sigCtx.countAhead == 2 && sigCtx.spacingBetweenLastTwoLightsMeters < 40.0) {
+                                if sigCtx.countAhead == 2 &&
+                                   !steps[activeIndex].dualSignalPreAnnounced &&
+                                   Self.isValidDualSignalSpacing(sigCtx) &&
+                                   sigCtx.distToFirstLightMeters >= 20.0 {
+                                    // P3 didn't use dual-signal wording (e.g. 3 lights were ahead at 300m) ->
+                                    // emit clear "過下個紅綠燈後，在第二個紅綠燈..." at P2 and finish!
+                                    steps[activeIndex].previewAnnounced = true
+                                    steps[activeIndex].dualSignalPreAnnounced = true
+                                    steps[activeIndex].preAnnounced = true
+                                    state = .waitComplete
+                                    let tokens = Self.buildPreviewAnnouncement(
+                                        step: step,
+                                        nextStep: nextStep,
+                                        remainingMeters: rem,
+                                        nearPreviousSignal: true,
+                                        dCloseMeters: dChainCloseVal,
+                                        depth: 0,
+                                        language: language
+                                    )
+                                    return SHVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: tokens)
+                                }
+                                // Otherwise (P3 already announced dual-signal, or < 20m to intervening light, or >= 3 lights):
+                                // hold P2 until the vehicle passes the intervening light (`countAhead <= 1`)!
+                                return nil
+                            }
+                        }
+
+                        // Req #99 (v1.0.54 — Option A): Dense unsignalized intersection anti-early-turn guard!
+                        // When an unsignalized turn lies behind another close turnable unsignalized cross-street on the
+                        // same side, hold P2 ("前方路口左轉／右轉") until clearing the intervening cross-street (with 22m safety floor)!
+                        if !step.atSignal && step.category == .intersectionTurn && rem > 22.0 {
+                            let sigCtx = signalContextForStep(step)
+                            if sigCtx.interveningSameSideUnsigIntersectionCount > 0 {
+                                return nil
+                            }
+                        }
+
+                        steps[activeIndex].previewAnnounced = true
+                        steps[activeIndex].preAnnounced = true
+                        state = .waitComplete
+                        let tokens = Self.buildPreAnnouncement(
+                            step: step,
+                            nextStep: nextStep,
+                            dCloseMeters: dChainCloseVal,
+                            depth: 0,
+                            language: language
+                        )
+                        return SHVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: tokens)
+                    }
+                }
+                return nil
+
+            case .waitComplete:
+                if step.isDestination && rem <= Self.arrivalTriggerRadiusMeters {
+                    steps[activeIndex].postAnnounced = true
+                    state = .arrived
+                    return SHVoiceGuidanceEmission(
+                        priority: .p1Arrival,
+                        tokens: Self.buildArrivalAnnouncement(side: step.destinationSide, language: language)
+                    )
+                }
+                return nil
+
+            case .postManeuver:
+                if step.postAnnounced {
+                    if rem >= dPreviewVal + Self.defaultBufferMeters {
+                        state = .preview
+                    } else {
+                        // Req #99 (v1.0.54 — Option A): Dense unsignalized intersection anti-early-turn guard!
+                        // When an unsignalized turn lies behind another close turnable unsignalized cross-street on the
+                        // same side, hold P2 ("前方路口左轉／右轉") until clearing the intervening cross-street (with 22m safety floor)!
+                        if !step.atSignal && step.category == .intersectionTurn && rem > 22.0 {
+                            let sigCtx = signalContextForStep(step)
+                            if sigCtx.interveningSameSideUnsigIntersectionCount > 0 {
+                                return nil
+                            }
+                        }
+
+                        steps[activeIndex].previewAnnounced = true
+                        state = .preManeuver
+                    }
+                    continue
+                }
+                steps[activeIndex].postAnnounced = true
+
+                // Bug #94 (v1.0.30): Straight lane-keep steps skip P4 & P3 and wait silently in PRE_MANEUVER
+                // for ONE crisp lane-keep prompt (never saying "繼續行駛 500 公尺後，繼續行駛")!
+                if step.isStraightLaneKeep {
+                    steps[activeIndex].previewAnnounced = true
+                    state = .preManeuver
+                    continue
+                }
+
+                // Req #86 (v1.0.43): Every turn completion ALWAYS delivers immediate next-step guidance
+                // via the unified 4-band ladder (P1/P2 for very close, early P3 for short-medium, P4 for medium/long)!
+                return emitImmediateSegmentEntryGuidance(
+                    step: step,
+                    nextStep: nextStep,
+                    rem: rem,
+                    dCloseVal: dCloseVal,
+                    dPostCloseVal: dPostCloseVal,
+                    dPostP4MinVal: dPostP4MinVal,
+                    dPreviewVal: dPreviewVal,
+                    dChainCloseVal: dChainCloseVal,
+                    signalContextForStep: signalContextForStep
+                )
+
+            case .arrived:
+                return nil
+            }
+        }
+        return nil
+    }
+
+    /// Req #86 (v1.0.43): Unified zero-silence 4-band guidance emitted immediately on entering a new segment
+    /// (both right after completing a turn in `POST_MANEUVER` and at route start / reroute in `INIT_CHECK`):
+    /// 1. Destination close (`rem < D_close(v)`) -> immediate P1 arrival/approaching -> `WAIT_COMPLETE`/`ARRIVED`
+    /// 2. Turn very close (`rem < D_postClose(v)`, `max(85, D_pre + 35)`) -> immediate P2 -> `WAIT_COMPLETE` (1 prompt total)
+    /// 3. Short-medium (`D_postClose(v) <= rem < D_postP4Min(v)`) -> immediate **early P3** (distance + lane + turn!)
+    ///    with `previewAnnounced = true` -> `PRE_MANEUVER` -> P2 at `D_pre(v)` (2 prompts total, `>= 35m` apart)
+    /// 4. Medium/Long (`rem >= D_postP4Min(v)`) -> immediate P4:
+    ///    - `rem < D_preview(v) + D_buffer` -> skip P3 -> `PRE_MANEUVER` -> P2 (2 prompts total)
+    ///    - `rem >= D_preview(v) + D_buffer` -> `PREVIEW` -> P3 -> P2 (3 prompts total)
+    private mutating func emitImmediateSegmentEntryGuidance(
+        step: SHVoiceGuidanceStep,
+        nextStep: SHVoiceGuidanceStep?,
+        rem: Double,
+        dCloseVal: Double,
+        dPostCloseVal: Double,
+        dPostP4MinVal: Double,
+        dPreviewVal: Double,
+        dChainCloseVal: Double,
+        signalContextForStep: (SHVoiceGuidanceStep) -> SHSignalAheadContext
+    ) -> SHVoiceGuidanceEmission {
+        // Band 1a: Destination close (P1)
+        if step.isDestination && rem < dCloseVal {
+            steps[activeIndex].previewAnnounced = true
+            steps[activeIndex].preAnnounced = true
+            if rem <= Self.arrivalTriggerRadiusMeters {
+                state = .arrived
+                return SHVoiceGuidanceEmission(
+                    priority: .p1Arrival,
+                    tokens: Self.buildArrivalAnnouncement(side: step.destinationSide, language: language)
+                )
+            } else {
+                state = .waitComplete
+                return SHVoiceGuidanceEmission(
+                    priority: .p1Arrival,
+                    tokens: Self.buildDestinationApproachingAnnouncement(side: step.destinationSide, language: language)
+                )
+            }
+        }
+
+        // Band 1b: Next maneuver very close (`rem < D_postClose(v)`) -> immediate P2, no redundant preview!
+        // Bug #121 (v1.0.49): If 2 signals are still ahead on a short block (e.g. 50m + 50m), use dual-signal wording!
+        if !step.isDestination && rem < dPostCloseVal {
+            steps[activeIndex].previewAnnounced = true
+            steps[activeIndex].preAnnounced = true
+            state = .waitComplete
+            let sigCtx = signalContextForStep(step)
+            if step.atSignal &&
+               sigCtx.countAhead == 2 &&
+               Self.isValidDualSignalSpacing(sigCtx) &&
+               sigCtx.distToFirstLightMeters >= 20.0 {
+                steps[activeIndex].dualSignalPreAnnounced = true
+                let tokens = Self.buildPreviewAnnouncement(
+                    step: step,
+                    nextStep: nextStep,
+                    remainingMeters: rem,
+                    nearPreviousSignal: true,
+                    dCloseMeters: dChainCloseVal,
+                    depth: 0,
+                    language: language
+                )
+                return SHVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: tokens)
+            }
+            let tokens = Self.buildPreAnnouncement(
+                step: step,
+                nextStep: nextStep,
+                dCloseMeters: dChainCloseVal,
+                depth: 0,
+                language: language
+            )
+            return SHVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: tokens)
+        }
+
+        // Band 2: Short-medium segment (`D_postClose(v) <= rem < D_postP4Min(v)`) -> immediate EARLY P3!
+        // Gives the driver instant distance + lane guidance + signal/turn awareness right after turning,
+        // then awaits final P2 at `D_pre(v)` (guaranteed >= 35m later, zero double-talk!).
+        if rem < dPostP4MinVal {
+            steps[activeIndex].previewAnnounced = true
+            state = .preManeuver
+            let sigCtx = signalContextForStep(step)
+            let nearPrevSignal = step.atSignal &&
+                sigCtx.countAhead == 2 &&
+                Self.isValidDualSignalSpacing(sigCtx) &&
+                sigCtx.distToFirstLightMeters >= 35.0
+            if nearPrevSignal {
+                steps[activeIndex].dualSignalPreAnnounced = true
+            }
+            let tokens = Self.buildPreviewAnnouncement(
+                step: step,
+                nextStep: nextStep,
+                remainingMeters: rem,
+                nearPreviousSignal: nearPrevSignal,
+                dCloseMeters: dChainCloseVal,
+                depth: 0,
+                language: language
+            )
+            return SHVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens)
+        }
+
+        // Band 3 & 4 (`rem >= D_postP4Min(v)`): Emit P4 ("繼續行駛 {距離} 後，{下一動作}") then route:
+        // - `rem >= D_preview(v) + D_buffer` -> PREVIEW (P4 -> P3 -> P2)
+        // - `rem <  D_preview(v) + D_buffer` -> skip P3 (`previewAnnounced = true`) -> PRE_MANEUVER (P4 -> P2)
+        if rem >= dPreviewVal + Self.defaultBufferMeters {
+            state = .preview
+        } else {
+            steps[activeIndex].previewAnnounced = true
+            state = .preManeuver
+        }
+        let tokens = Self.buildPostDistanceAnnouncement(step: step, remainingMeters: rem, language: language)
+        return SHVoiceGuidanceEmission(priority: .p4PostManeuver, tokens: tokens)
+    }
+
+    // MARK: - Section 5 Phrase Builders (Tokenized for TTS-First + Custom Voice Pack Override)
+
+    /// Bug #73 & Item #2 Fix: Guard against chaining bogus turns onto U-turns, roundabouts, or zero-length overlaps,
+    /// while reliably chaining consecutive turns from 5m up to `dCloseMeters` (>= 110m in city driving)!
+    private static func canChainNextStep(from step: SHVoiceGuidanceStep, to next: SHVoiceGuidanceStep?, dCloseMeters: Double) -> Bool {
+        guard let next else { return false }
+        if step.isStraightLaneKeep || next.isStraightLaneKeep { return false } // Bug #94: Never chain straight lane-keep advisories
+        if step.actionSlotID == 400300 { return false } // Never chain after U-turn (Bug #66)
+        if step.actionSlotID == 200009 || next.isRoundaboutExit { return false } // Roundabout speaks exit number directly (Bug #69)
+        guard next.polylineVertexIndex > step.polylineVertexIndex else { return false }
+        return next.distanceFromPrevMeters >= 5.0 && next.distanceFromPrevMeters < dCloseMeters
+    }
+
+    private static func localizedText(slotID: UInt32?, fallbackZh: String, language: SHVoiceLanguage) -> String {
+        guard language != .traditionalChinese else { return fallbackZh }
+        if let sid = slotID {
+            let loc = SHVoiceSlotCatalog.defaultText(for: sid, language: language)
+            if !loc.isEmpty { return loc }
+        }
+        return fallbackZh
+    }
+
+    private static func englishOrdinal(_ n: UInt8) -> String {
+        switch n {
+        case 1: return "1st"
+        case 2: return "2nd"
+        case 3: return "3rd"
+        default: return "\(n)th"
+        }
+    }
+
+    /// Bug #69 & Item #2 (v1.0.20) + Req #74/#75 (v1.0.32–v1.0.33): Appends roundabout exit number / fast-slow lane wording
+    /// with natural zh-TW, en-US, or ja-JP grammar.
+    private static func actionTokens(for step: SHVoiceGuidanceStep, language: SHVoiceLanguage = .traditionalChinese) -> [SHVoiceToken] {
+        if step.actionSlotID == 200009 && step.roundaboutExitNumber > 0 {
+            let enterTxt = localizedText(slotID: 200009, fallbackZh: "進入圓環", language: language)
+            let exitSlotID = SHVoiceSlotCatalog.roundaboutExitSlotID(for: step.roundaboutExitNumber)
+            let exitTxt: String
+            switch language {
+            case .english:
+                exitTxt = "take the \(englishOrdinal(step.roundaboutExitNumber)) exit"
+            case .japanese:
+                exitTxt = "\(step.roundaboutExitNumber)つ目の出口を出ます"
+            case .traditionalChinese:
+                exitTxt = "在第 \(step.roundaboutExitNumber) 個出口駛離"
+            }
+            var toks: [SHVoiceToken] = [
+                SHVoiceToken(slotID: 200009, text: enterTxt, pauseAfter: true),
+                SHVoiceToken(slotID: exitSlotID, text: exitTxt, pauseAfter: step.laneEntryText != nil)
+            ]
+            if let entryText = step.laneEntryText {
+                let thenTxt = localizedText(slotID: 800116, fallbackZh: "然後", language: language)
+                let locEntry = localizedText(slotID: step.laneEntrySlotID, fallbackZh: entryText, language: language)
+                toks.append(SHVoiceToken(slotID: 800116, text: thenTxt, pauseAfter: true))
+                toks.append(SHVoiceToken(slotID: step.laneEntrySlotID, text: locEntry, pauseAfter: false))
+            }
+            return toks
+        }
+        if step.isRoundaboutExit {
+            let exitRbTxt = localizedText(slotID: 200010, fallbackZh: "請離開圓環", language: language)
+            var toks: [SHVoiceToken] = [
+                SHVoiceToken(slotID: 200010, text: exitRbTxt, pauseAfter: step.laneEntryText != nil)
+            ]
+            if let entryText = step.laneEntryText {
+                let thenTxt = localizedText(slotID: 800116, fallbackZh: "然後", language: language)
+                let locEntry = localizedText(slotID: step.laneEntrySlotID, fallbackZh: entryText, language: language)
+                toks.append(SHVoiceToken(slotID: 800116, text: thenTxt, pauseAfter: true))
+                toks.append(SHVoiceToken(slotID: step.laneEntrySlotID, text: locEntry, pauseAfter: false))
+            }
+            return toks
+        }
+        let actTxt = localizedText(slotID: step.actionSlotID, fallbackZh: step.actionText, language: language)
+        return [SHVoiceToken(slotID: step.actionSlotID, text: actTxt, pauseAfter: false)]
+    }
+
+    /// Section 5.1: `buildPreviewAnnouncement(step, nextStep, depth = 0)` (P3)
+    public static func buildPreviewAnnouncement(
+        step: SHVoiceGuidanceStep,
+        nextStep: SHVoiceGuidanceStep?,
+        remainingMeters: Double,
+        nearPreviousSignal: Bool,
+        dCloseMeters: Double,
+        depth: Int = 0,
+        language: SHVoiceLanguage = .traditionalChinese
+    ) -> [SHVoiceToken] {
+        var tokens: [SHVoiceToken] = []
+
+        if step.isDestination {
+            tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: true, language: language))
+            tokens.append(SHVoiceToken(slotID: 800301, text: localizedText(slotID: 800301, fallbackZh: "抵達目的地", language: language), pauseAfter: false))
+            return tokens
+        }
+
+        let laneTok: SHVoiceToken? = step.laneText.map {
+            SHVoiceToken(slotID: step.laneSlotID, text: localizedText(slotID: step.laneSlotID, fallbackZh: $0, language: language), pauseAfter: true)
+        }
+
+        switch language {
+        case .english:
+            // Natural English word order: "[In X meters, ][Use ... lane, ]{action} [at the traffic light / after the next light]"
+            if step.atSignal && nearPreviousSignal {
+                if let laneTok { tokens.append(laneTok) }
+                tokens.append(contentsOf: actionTokens(for: step, language: .english))
+                tokens.append(SHVoiceToken(slotID: 800112, text: SHVoiceSlotCatalog.defaultText(for: 800112, language: .english), pauseAfter: false))
+            } else if !step.atSignal && step.isFirstIntersectionAfterSignal && step.category == .intersectionTurn {
+                if let laneTok { tokens.append(laneTok) }
+                tokens.append(contentsOf: actionTokens(for: step, language: .english))
+                tokens.append(SHVoiceToken(slotID: 800113, text: SHVoiceSlotCatalog.defaultText(for: 800113, language: .english), pauseAfter: false))
+            } else {
+                tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: true, language: .english))
+                if let laneTok { tokens.append(laneTok) }
+                tokens.append(contentsOf: actionTokens(for: step, language: .english))
+                if step.atSignal {
+                    tokens.append(SHVoiceToken(slotID: 800111, text: SHVoiceSlotCatalog.defaultText(for: 800111, language: .english), pauseAfter: false))
+                }
+            }
+        case .japanese:
+            // Natural Japanese SOV word order: "[Xメートル先、][車線案内、][信号/交差点]{action}"
+            if step.atSignal && nearPreviousSignal {
+                if let laneTok { tokens.append(laneTok) }
+                tokens.append(SHVoiceToken(slotID: 800112, text: SHVoiceSlotCatalog.defaultText(for: 800112, language: .japanese), pauseAfter: false))
+                tokens.append(contentsOf: actionTokens(for: step, language: .japanese))
+            } else if !step.atSignal && step.isFirstIntersectionAfterSignal && step.category == .intersectionTurn {
+                if let laneTok { tokens.append(laneTok) }
+                tokens.append(SHVoiceToken(slotID: 800113, text: SHVoiceSlotCatalog.defaultText(for: 800113, language: .japanese), pauseAfter: false))
+                tokens.append(contentsOf: actionTokens(for: step, language: .japanese))
+            } else {
+                tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: true, language: .japanese))
+                if let laneTok { tokens.append(laneTok) }
+                if step.atSignal {
+                    tokens.append(SHVoiceToken(slotID: 800111, text: SHVoiceSlotCatalog.defaultText(for: 800111, language: .japanese), pauseAfter: false))
+                }
+                tokens.append(contentsOf: actionTokens(for: step, language: .japanese))
+            }
+        case .traditionalChinese:
+            // Mutually exclusive 3-way zh-TW base body (with Bug #74 crisp clause pauses!)
+            if step.atSignal && nearPreviousSignal {
+                if let laneTok { tokens.append(laneTok) }
+                tokens.append(SHVoiceToken(slotID: 800112, text: "過下個紅綠燈後，在第二個紅綠燈", pauseAfter: false))
+                tokens.append(contentsOf: actionTokens(for: step, language: .traditionalChinese))
+            } else if !step.atSignal && step.isFirstIntersectionAfterSignal && step.category == .intersectionTurn {
+                if let laneTok { tokens.append(laneTok) }
+                tokens.append(SHVoiceToken(slotID: 800113, text: "過紅綠燈後的下個路口", pauseAfter: false))
+                tokens.append(contentsOf: actionTokens(for: step, language: .traditionalChinese))
+            } else {
+                tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: true, language: .traditionalChinese))
+                if let laneTok { tokens.append(laneTok) }
+                if step.atSignal {
+                    tokens.append(SHVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false))
+                }
+                tokens.append(contentsOf: actionTokens(for: step, language: .traditionalChinese))
+            }
+        }
+
+        // Consecutive maneuver chaining (strictly depth == 0)
+        if depth == 0 {
+            let thenTxt = localizedText(slotID: 800116, fallbackZh: "然後", language: language)
+            if let next = nextStep, canChainNextStep(from: step, to: next, dCloseMeters: dCloseMeters) {
+                if let last = tokens.popLast() {
+                    tokens.append(SHVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
+                }
+                tokens.append(SHVoiceToken(slotID: 800116, text: thenTxt, pauseAfter: true))
+                tokens.append(contentsOf: buildPreAnnouncement(
+                    step: next,
+                    nextStep: nil,
+                    dCloseMeters: dCloseMeters,
+                    depth: depth + 1,
+                    language: language
+                ))
+            } else if !step.isRoundaboutExit && step.actionSlotID != 200009, let entryText = step.laneEntryText {
+                if let last = tokens.popLast() {
+                    tokens.append(SHVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
+                }
+                tokens.append(SHVoiceToken(slotID: 800116, text: thenTxt, pauseAfter: true))
+                tokens.append(SHVoiceToken(
+                    slotID: step.laneEntrySlotID,
+                    text: localizedText(slotID: step.laneEntrySlotID, fallbackZh: entryText, language: language),
+                    pauseAfter: false
+                ))
+            }
+        }
+        return tokens
+    }
+
+    /// Section 5.2: `buildPreAnnouncement(step, nextStep, depth = 0)` (P2)
+    public static func buildPreAnnouncement(
+        step: SHVoiceGuidanceStep,
+        nextStep: SHVoiceGuidanceStep?,
+        dCloseMeters: Double,
+        depth: Int = 0,
+        language: SHVoiceLanguage = .traditionalChinese
+    ) -> [SHVoiceToken] {
+        var tokens: [SHVoiceToken] = []
+
+        if step.isDestination {
+            if depth >= 1 {
+                tokens.append(SHVoiceToken(slotID: 800301, text: localizedText(slotID: 800301, fallbackZh: "抵達目的地", language: language), pauseAfter: false))
+            } else {
+                tokens.append(contentsOf: buildDestinationApproachingAnnouncement(side: step.destinationSide, language: language))
+            }
+            return tokens
+        }
+
+        if step.isStraightLaneKeep {
+            if let laneText = step.laneText {
+                tokens.append(SHVoiceToken(
+                    slotID: step.laneSlotID,
+                    text: localizedText(slotID: step.laneSlotID, fallbackZh: laneText, language: language),
+                    pauseAfter: true
+                ))
+            }
+            tokens.append(SHVoiceToken(
+                slotID: 900003,
+                text: localizedText(slotID: 900003, fallbackZh: "繼續行駛", language: language),
+                pauseAfter: false
+            ))
+            return tokens
+        }
+
+        if let laneText = step.laneText {
+            tokens.append(SHVoiceToken(
+                slotID: step.laneSlotID,
+                text: localizedText(slotID: step.laneSlotID, fallbackZh: laneText, language: language),
+                pauseAfter: true
+            ))
+        }
+
+        if step.isRoundaboutExit {
+            tokens.append(contentsOf: actionTokens(for: step, language: language))
+        } else if language == .english {
+            // Natural English: "[Use ... lane, ]{action} [at the traffic light / at the intersection ahead / ahead]"
+            tokens.append(contentsOf: actionTokens(for: step, language: .english))
+            if step.atSignal {
+                tokens.append(SHVoiceToken(slotID: 800111, text: SHVoiceSlotCatalog.defaultText(for: 800111, language: .english), pauseAfter: false))
+            } else {
+                switch step.category {
+                case .intersectionTurn:
+                    tokens.append(SHVoiceToken(slotID: 800114, text: SHVoiceSlotCatalog.defaultText(for: 800114, language: .english), pauseAfter: false))
+                case .rampOrHighway, .facilityOrSpecial:
+                    tokens.append(SHVoiceToken(slotID: 800115, text: SHVoiceSlotCatalog.defaultText(for: 800115, language: .english), pauseAfter: false))
+                case .destination:
+                    break
+                }
+            }
+        } else if language == .japanese {
+            if step.atSignal {
+                tokens.append(SHVoiceToken(slotID: 800111, text: SHVoiceSlotCatalog.defaultText(for: 800111, language: .japanese), pauseAfter: false))
+            } else {
+                switch step.category {
+                case .intersectionTurn:
+                    tokens.append(SHVoiceToken(slotID: 800114, text: SHVoiceSlotCatalog.defaultText(for: 800114, language: .japanese), pauseAfter: false))
+                case .rampOrHighway, .facilityOrSpecial:
+                    tokens.append(SHVoiceToken(slotID: 800115, text: SHVoiceSlotCatalog.defaultText(for: 800115, language: .japanese), pauseAfter: true))
+                case .destination:
+                    break
+                }
+            }
+            tokens.append(contentsOf: actionTokens(for: step, language: .japanese))
+        } else {
+            if step.atSignal {
+                tokens.append(SHVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false))
+            } else {
+                switch step.category {
+                case .intersectionTurn:
+                    tokens.append(SHVoiceToken(slotID: 800114, text: "前方路口", pauseAfter: false))
+                case .rampOrHighway, .facilityOrSpecial:
+                    tokens.append(SHVoiceToken(slotID: 800115, text: "前方", pauseAfter: false))
+                case .destination:
+                    break
+                }
+            }
+            tokens.append(contentsOf: actionTokens(for: step, language: .traditionalChinese))
+        }
+
+        if depth == 0 {
+            let thenTxt = localizedText(slotID: 800116, fallbackZh: "然後", language: language)
+            if let next = nextStep, canChainNextStep(from: step, to: next, dCloseMeters: dCloseMeters) {
+                if let last = tokens.popLast() {
+                    tokens.append(SHVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
+                }
+                tokens.append(SHVoiceToken(slotID: 800116, text: thenTxt, pauseAfter: true))
+                tokens.append(contentsOf: buildPreAnnouncement(
+                    step: next,
+                    nextStep: nil,
+                    dCloseMeters: dCloseMeters,
+                    depth: depth + 1,
+                    language: language
+                ))
+            } else if !step.isRoundaboutExit && step.actionSlotID != 200009, let entryText = step.laneEntryText {
+                if let last = tokens.popLast() {
+                    tokens.append(SHVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
+                }
+                tokens.append(SHVoiceToken(slotID: 800116, text: thenTxt, pauseAfter: true))
+                tokens.append(SHVoiceToken(
+                    slotID: step.laneEntrySlotID,
+                    text: localizedText(slotID: step.laneEntrySlotID, fallbackZh: entryText, language: language),
+                    pauseAfter: false
+                ))
+            }
+        }
+        return tokens
+    }
+
+    /// Section 5.3 Branch 3: Unified P4 post-maneuver & departure announcement.
+    /// Req #90 (v1.0.48): Binds distance token directly to customizable distance slots (`300050`–`320000`, 50m–20km)
+    /// so custom recorded `.svoice` voice packs speak BOTH P3 and P4 distances using recorded audio clips!
+    public static func buildPostDistanceAnnouncement(
+        step: SHVoiceGuidanceStep,
+        remainingMeters: Double,
+        language: SHVoiceLanguage = .traditionalChinese
+    ) -> [SHVoiceToken] {
+        let distToken = distancePrefixToken(forMeters: remainingMeters, pauseAfter: true, language: language)
+        var tokens: [SHVoiceToken] = [
+            SHVoiceToken(slotID: 800117, text: localizedText(slotID: 800117, fallbackZh: "繼續行駛", language: language), pauseAfter: false),
+            distToken
+        ]
+        if language == .english {
+            tokens.append(SHVoiceToken(slotID: 800116, text: "then", pauseAfter: false))
+        }
+        if step.isDestination {
+            tokens.append(SHVoiceToken(slotID: 800301, text: localizedText(slotID: 800301, fallbackZh: "抵達目的地", language: language), pauseAfter: false))
+        } else {
+            tokens.append(contentsOf: actionTokens(for: step, language: language))
+        }
+        return tokens
+    }
+
+    /// Section 5.3 / 5.4: Approaching destination prompt
+    public static func buildDestinationApproachingAnnouncement(
+        side: SHDestinationSide,
+        language: SHVoiceLanguage = .traditionalChinese
+    ) -> [SHVoiceToken] {
+        switch side {
+        case .left:
+            return [SHVoiceToken(slotID: 800302, text: localizedText(slotID: 800302, fallbackZh: "目的地就在您的左側", language: language), pauseAfter: false)]
+        case .right:
+            return [SHVoiceToken(slotID: 800303, text: localizedText(slotID: 800303, fallbackZh: "目的地就在您的右側", language: language), pauseAfter: false)]
+        case .ahead:
+            return [SHVoiceToken(slotID: 800304, text: localizedText(slotID: 800304, fallbackZh: "目的地就在前方", language: language), pauseAfter: false)]
+        }
+    }
+
+    /// Section 5.4: Final arrival announcement (P1).
+    /// Bug #122 (v1.0.50): Binds left/right side tokens directly to customizable slots `800302` / `800303`
+    /// instead of `slotID: nil` so custom `.svoice` voice packs NEVER fall back to System TTS upon arrival!
+    public static func buildArrivalAnnouncement(
+        side: SHDestinationSide,
+        language: SHVoiceLanguage = .traditionalChinese
+    ) -> [SHVoiceToken] {
+        let arrivedTxt = localizedText(slotID: 900016, fallbackZh: "已抵達目的地", language: language)
+        switch side {
+        case .left:
+            return [
+                SHVoiceToken(slotID: 900016, text: arrivedTxt, pauseAfter: true),
+                SHVoiceToken(slotID: 800302, text: localizedText(slotID: 800302, fallbackZh: "目的地就在您的左側", language: language), pauseAfter: false)
+            ]
+        case .right:
+            return [
+                SHVoiceToken(slotID: 900016, text: arrivedTxt, pauseAfter: true),
+                SHVoiceToken(slotID: 800303, text: localizedText(slotID: 800303, fallbackZh: "目的地就在您的右側", language: language), pauseAfter: false)
+            ]
+        case .ahead:
+            return [SHVoiceToken(slotID: 900016, text: arrivedTxt, pauseAfter: false)]
+        }
+    }
+
+    // MARK: - Formatting & Classification Helpers
+
+    /// Req #90 (v1.0.48): Maps `[0m, 20.5km]` to full customizable distance slots (`300050`–`320000`: 50m–900m, 1–20km).
+    public static func distancePrefixToken(
+        forMeters meters: Double,
+        pauseAfter: Bool,
+        language: SHVoiceLanguage = .traditionalChinese
+    ) -> SHVoiceToken {
+        if let slotID = SHVoiceSlotCatalog.distanceSlotID(forMeters: meters) {
+            let text = SHVoiceSlotCatalog.defaultText(for: slotID, language: language)
+            return SHVoiceToken(slotID: slotID, text: text, pauseAfter: pauseAfter)
+        }
+        // Ultra-long highway segment (> 20.5 km): dynamic integer kilometers
+        let roundedKm = max(21, Int((meters / 1000.0).rounded()))
+        let text: String = {
+            switch language {
+            case .english: return "In \(roundedKm) kilometers"
+            case .japanese: return "\(roundedKm)キロ先"
+            case .traditionalChinese: return "\(roundedKm) 公里後"
+            }
+        }()
+        return SHVoiceToken(slotID: nil, text: text, pauseAfter: pauseAfter)
+    }
+
+    public static func formatPostDistanceAfterText(
+        forMeters meters: Double,
+        language: SHVoiceLanguage = .traditionalChinese
+    ) -> String {
+        if meters >= 950.0 {
+            let km = (meters / 100.0).rounded() / 10.0
+            if Swift.abs(km - 1.0) < 0.05 {
+                switch language {
+                case .english: return "1 kilometer"
+                case .japanese: return "1キロ直進し"
+                case .traditionalChinese: return " 1 公里後"
+                }
+            }
+            if km.truncatingRemainder(dividingBy: 1.0) == 0 {
+                switch language {
+                case .english: return "\(Int(km)) kilometers"
+                case .japanese: return "\(Int(km))キロ直進し"
+                case .traditionalChinese: return " \(Int(km)) 公里後"
+                }
+            }
+            switch language {
+            case .english: return String(format: "%.1f kilometers", km)
+            case .japanese: return String(format: "%.1fキロ直進し", km)
+            case .traditionalChinese: return String(format: " %.1f 公里後", km)
+            }
+        }
+        let rounded100 = max(100, Int((meters / 100.0).rounded()) * 100)
+        switch language {
+        case .english: return "\(rounded100) meters"
+        case .japanese: return "\(rounded100)メートル直進し"
+        case .traditionalChinese: return " \(rounded100) 公尺後"
+        }
+    }
+
+    public static func classifyCategory(maneuver: SHManeuverKind, voiceCode: UInt32) -> SHManeuverCategory {
+        if maneuver == .arrive || voiceCode == 900016 {
+            return .destination
+        }
+        switch voiceCode {
+        case 500201, 500300, 200009, 200010:
+            return .facilityOrSpecial
+        case 500101, 500500, 500501, 500502, 500503, 500504, 500505,
+             500511, 500518, 500519, 500522, 500525, 500526, 500529, 500530,
+             500533, 500534, 500540, 500541, 500542, 400101, 400201:
+            return .rampOrHighway
+        default:
+            break
+        }
+        switch maneuver {
+        case .enterTunnel, .enterRoundabout:
+            return .facilityOrSpecial
+        case .enterRamp, .enterRampLeft:
+            return .rampOrHighway
+        default:
+            return .intersectionTurn
+        }
+    }
+
+    public static func actionTokenInfo(for step: SHRouteStep) -> (UInt32, String) {
+        let code = step.voiceSemanticCode
+        // Req #100 (v1.0.54): Standalone same-road fast <-> slow lane shift speaks "進入快車道" / "進入慢車道"
+        // as a first-class maneuver action through the full P4 -> P3 -> P2 pipeline!
+        if code == 500504 { return (500504, "進入快車道") }
+        if code == 500505 { return (500505, "進入慢車道") }
+        let fromCatalog = SHVoiceSlotCatalog.defaultText(for: code)
+        if !fromCatalog.isEmpty {
+            return (code, fromCatalog)
+        }
+        switch step.maneuver {
+        case .turnRight:        return (900001, "右轉")
+        case .turnLeft:         return (900002, "左轉")
+        case .slightRight:      return (900004, "微右轉")
+        case .slightLeft:       return (900007, "微左轉")
+        case .sharpRight:       return (900006, "急右轉")
+        case .sharpLeft:        return (900009, "急左轉")
+        case .uTurn:            return (400300, "迴轉")
+        case .twoStageLeftTurn: return (900050, "兩段式左轉")
+        case .enterRamp:        return (500511, "靠右上匝道")
+        case .enterRampLeft:    return (500522, "靠左上匝道")
+        case .enterRoundabout:  return (200009, "進入圓環")
+        case .enterTunnel:      return (500300, "進入隧道")
+        case .arrive:           return (800301, "抵達目的地")
+        default:                return (900003, "繼續行駛")
+        }
+    }
+
+    public static func laneTokenInfo(laneCount: UInt8, mask: UInt8) -> (UInt32, String)? {
+        guard laneCount >= 2, mask != 0 else { return nil }
+        let total = Int(min(laneCount, 8))
+        var active: [Int] = []
+        for idx in 0..<total {
+            if (mask & UInt8(1 << idx)) != 0 {
+                active.append(idx)
+            }
+        }
+        guard !active.isEmpty, active.count < total else { return nil }
+        let firstIdx = active.first!
+        let lastIdx = active.last!
+        let count = active.count
+
+        if firstIdx == 0 {
+            switch count {
+            case 1:  return total >= 3 ? (800201, "請行駛最左側車道") : (400200, "請行駛左側車道")
+            case 2:  return (800202, "請行駛左側兩車道")
+            default: return (400200, "請行駛左側車道")
+            }
+        } else if lastIdx == total - 1 {
+            switch count {
+            case 1:  return total >= 3 ? (800203, "請行駛最右側車道") : (400100, "請行駛右側車道")
+            case 2:  return (800204, "請行駛右側兩車道")
+            default: return (400100, "請行駛右側車道")
+            }
+        } else {
+            return count >= 2 ? (800206, "請行駛中間兩車道") : (800205, "請行駛中間車道")
+        }
+    }
+
+    public static func computeDestinationSide(
+        polyline: [CLLocationCoordinate2D],
+        destination: CLLocationCoordinate2D?
+    ) -> SHDestinationSide {
+        guard let dest = destination, CLLocationCoordinate2DIsValid(dest), polyline.count >= 2 else {
+            return .ahead
+        }
+        let end = polyline[polyline.count - 1]
+        var prevIdx = polyline.count - 2
+        let cosLat = cos(end.latitude * .pi / 180.0)
+        while prevIdx > 0 {
+            let p = polyline[prevIdx]
+            let dx = (end.longitude - p.longitude) * 111_320.0 * cosLat
+            let dy = (end.latitude - p.latitude) * 111_132.0
+            if hypot(dx, dy) >= 8.0 { break }
+            prevIdx -= 1
+        }
+        let start = polyline[prevIdx]
+        let vx = (end.longitude - start.longitude) * 111_320.0 * cosLat
+        let vy = (end.latitude - start.latitude) * 111_132.0
+        let vLen = hypot(vx, vy)
+        guard vLen > 1.0 else { return .ahead }
+
+        let dx = (dest.longitude - end.longitude) * 111_320.0 * cosLat
+        let dy = (dest.latitude - end.latitude) * 111_132.0
+        // 2D cross product (v x d) / |v|: positive = left of travel vector, negative = right of travel vector
+        let signedLateralMeters = (vx * dy - vy * dx) / vLen
+        if signedLateralMeters >= 3.0 {
+            return .left
+        } else if signedLateralMeters <= -3.0 {
+            return .right
+        }
+        return .ahead
+    }
+}

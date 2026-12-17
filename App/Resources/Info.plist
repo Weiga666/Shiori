@@ -1,0 +1,261 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDisplayName</key>
+    <string>Shiori</string>
+    <key>CFBundleExecutable</key>
+    <string>$(EXECUTABLE_NAME)</string>
+    <key>CFBundleIdentifier</key>
+    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>$(PRODUCT_NAME)</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>$(MARKETING_VERSION)</string>
+    <key>CFBundleVersion</key>
+    <string>$(CURRENT_PROJECT_VERSION)</string>
+    <key>LSRequiresIPhoneOS</key>
+    <true/>
+    <key>NSSupportsLiveActivities</key>
+    <true/>
+
+    <!-- Enable Finder USB File Sharing & iOS Files App direct access to Documents/ShioriMaps -->
+    <key>UIFileSharingEnabled</key>
+    <true/>
+    <key>LSSupportsOpeningDocumentsInPlace</key>
+    <true/>
+
+    <!-- Standard background modes allowed on Free Personal Apple IDs -->
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>location</string>
+        <string>audio</string>
+    </array>
+
+    <!-- Privacy Usage Descriptions -->
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>用於三車種精準離線導航、巡航測速照相預警與行車軌跡紀錄。</string>
+    <key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+    <string>讓導航語音播報、靈動島指引與測速紀錄在螢幕鎖定或背景切換時持續運作。</string>
+    <key>NSMotionUsageDescription</key>
+    <string>讀取氣壓計高度變化與陀螺儀姿態，用於高架／平面道路精準判別及長隧道慣性推算。</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>用於語音工坊錄製個人專屬導航提示音。</string>
+
+    <!-- Custom URL Scheme: shiori://route?lat=...&lon=...&name=... or shiori://share?text=... -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>CFBundleURLName</key>
+            <string>com.personal.shiori.url</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>shiori</string>
+            </array>
+        </dict>
+    </array>
+
+    <!-- Custom Document Types (.smap map packs, .spack junction packs, .sqlite alert patches, .svoice voice packs, .vvm models, .sbak backups) -->
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Shiori 離線圖資包 (.smap)</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Owner</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.personal.shiori.mappack</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Shiori 路口圖包 (.spack)</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Owner</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.personal.shiori.junctionpack</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Shiori 自訂語音包 (.svoice)</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Owner</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.personal.shiori.voicepack</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>VOICEVOX 角色模型 (.vvm)</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.personal.shiori.vvm</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Shiori 完整本機備份檔 (.sbak)</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Owner</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.personal.shiori.backup</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Shiori 圖資、測速與語音檔案</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.zip-archive</string>
+                <string>public.database</string>
+                <string>public.data</string>
+                <string>public.item</string>
+            </array>
+        </dict>
+    </array>
+
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.zip-archive</string>
+                <string>public.data</string>
+                <string>public.content</string>
+                <string>public.item</string>
+            </array>
+            <key>UTTypeDescription</key>
+            <string>Shiori Map Pack</string>
+            <key>UTTypeIdentifier</key>
+            <string>com.personal.shiori.mappack</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>smap</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+                <string>public.content</string>
+                <string>public.item</string>
+            </array>
+            <key>UTTypeDescription</key>
+            <string>Shiori Junction Asset Pack</string>
+            <key>UTTypeIdentifier</key>
+            <string>com.personal.shiori.junctionpack</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>spack</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.zip-archive</string>
+                <string>public.data</string>
+                <string>public.content</string>
+                <string>public.item</string>
+            </array>
+            <key>UTTypeDescription</key>
+            <string>Shiori Voice Pack</string>
+            <key>UTTypeIdentifier</key>
+            <string>com.personal.shiori.voicepack</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>svoice</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.zip-archive</string>
+                <string>public.data</string>
+                <string>public.content</string>
+                <string>public.item</string>
+            </array>
+            <key>UTTypeDescription</key>
+            <string>VOICEVOX Voice Model</string>
+            <key>UTTypeIdentifier</key>
+            <string>com.personal.shiori.vvm</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>vvm</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.zip-archive</string>
+                <string>public.data</string>
+                <string>public.content</string>
+                <string>public.item</string>
+            </array>
+            <key>UTTypeDescription</key>
+            <string>Shiori Full Backup</string>
+            <key>UTTypeIdentifier</key>
+            <string>com.personal.shiori.backup</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>sbak</string>
+                </array>
+            </dict>
+        </dict>
+    </array>
+
+    <key>UILaunchScreen</key>
+    <dict/>
+    <key>MLNIdeographicFontFamilyName</key>
+    <array>
+        <string>PingFang TC</string>
+        <string>Heiti TC</string>
+    </array>
+    <key>UISupportedInterfaceOrientations</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+        <string>UIInterfaceOrientationLandscapeLeft</string>
+        <string>UIInterfaceOrientationLandscapeRight</string>
+    </array>
+</dict>
+</plist>

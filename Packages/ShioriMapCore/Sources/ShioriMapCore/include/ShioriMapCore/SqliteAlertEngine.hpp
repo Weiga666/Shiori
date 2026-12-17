@@ -1,0 +1,138 @@
+#pragma once
+#include "ShioriMapCore/GeoProjection.hpp"
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace shiori {
+
+class SnetRoadGraph;
+
+struct SpeedCameraRecord {
+    int32_t camera_id = 0;
+    double x = 0.0;
+    double y = 0.0;
+    Wgs84Coord wgs84{};
+    uint16_t flags = 0;
+    double heading_deg = 0.0;
+    uint8_t speed_limit_kmh = 0;
+    uint16_t extra_length_m = 0;
+    uint8_t category = 5;           // 1=Mobile, 2=Section, 3=RedLight+Speed, 5=Fixed, 6=AI Tech, 7=RedLight
+    uint8_t cam_type = 0;           // 0=Fixed, 1=Mobile, 2=RedLight, 3=RedLight+Speed, 4=SectionStart, 5=SectionEnd, 6=AI Tech
+    uint32_t global_link_id = 0;
+    bool forward_se = true;
+    uint16_t dist_along_link_m = 0;
+    int32_t end_camera_id = 0;
+    std::string road_name;
+    uint64_t tech_flags = 0;
+    uint8_t tech_item_count = 0;
+    std::string tech_items_text;
+};
+
+struct ApproachingCameraAlert {
+    SpeedCameraRecord camera;
+    double distance_m = 0.0;
+    double bearing_to_camera_deg = 0.0;
+    bool is_overspeed = false;
+    double overspeed_kmh = 0.0;
+};
+
+struct VirtualGatePassEvent {
+    int32_t camera_id = 0;
+    Wgs84Coord camera_location{};
+    Wgs84Coord crossing_point{};
+    double timestamp_sec = 0.0;
+    double pass_speed_kmh = 0.0;
+    uint8_t speed_limit_kmh = 0;
+    double speed_delta_kmh = 0.0;
+    double lateral_offset_m = 0.0;
+    uint8_t category = 5;
+    uint16_t extra_length_m = 0;
+};
+
+struct SectionSpeedCorridor {
+    int32_t start_camera_id = 0;
+    uint8_t speed_limit_kmh = 0;
+    uint16_t length_m = 0;
+    int32_t min_x = 0, min_y = 0, max_x = 0, max_y = 0;
+    std::vector<Twd97Coord> polyline;
+};
+
+struct CctvStation {
+    std::string name;
+    Wgs84Coord wgs84{};
+    Twd97Coord twd97{};
+    std::string stream_id;
+    int32_t mileage_m = 0;
+    bool is_exit = false;
+};
+
+// Standalone hot-updatable alert & enforcement engine backed by alerts.sqlite (< 2 MB).
+// Supports independent updates from routing.snet: if network_epoch differs, automatically
+// re-binds camera coordinates + headings onto the active road graph on mount!
+class SqliteAlertEngine {
+public:
+    bool open(const std::filesystem::path& alerts_sqlite_path, const SnetRoadGraph* road_graph = nullptr);
+    void close() noexcept;
+
+    bool isOpen() const noexcept { return loaded_; }
+    size_t cameraCount() const noexcept { return cameras_.size(); }
+    size_t sectionCorridorCount() const noexcept { return section_corridors_.size(); }
+    size_t cctvCount() const noexcept { return cctv_stations_.size(); }
+    const std::string& alertsEpoch() const noexcept { return alerts_epoch_; }
+
+    const std::vector<SpeedCameraRecord>& allCameras() const noexcept { return cameras_; }
+    const std::vector<SectionSpeedCorridor>& sectionCorridors() const noexcept { return section_corridors_; }
+
+    std::optional<SpeedCameraRecord> findCameraById(int32_t camera_id) const noexcept;
+    std::vector<SpeedCameraRecord> collectCamerasInTwd97Box(const Twd97Box& box) const;
+
+    // Free-drive directional cone fallback
+    std::vector<ApproachingCameraAlert> findApproaching(Wgs84Coord pos,
+                                                        double heading_deg,
+                                                        double current_speed_kmh,
+                                                        double lookahead_m = 850.0) const;
+
+    // Strictly road-link & direction-bound approaching cameras along an active route
+    std::vector<ApproachingCameraAlert> findCamerasAlongRoute(
+        const SnetRoadGraph& graph,
+        uint32_t current_link_id,
+        bool current_forward_se,
+        double fraction_along_link,
+        const std::vector<uint32_t>& route_links,
+        size_t start_route_idx,
+        double speed_kmh,
+        double lookahead_m = 850.0) const;
+
+    // Strictly road-link, lane-class & direction-bound cameras along the current corridor in Cruise mode
+    std::vector<ApproachingCameraAlert> findCamerasAlongRoadCorridor(
+        const SnetRoadGraph& graph,
+        uint32_t start_link_id,
+        bool start_forward_se,
+        double fraction_along_link,
+        double speed_kmh,
+        double lookahead_m = 850.0) const;
+
+    // Exact TripBlackBox Virtual Gate crossing detection
+    std::vector<VirtualGatePassEvent> detectVirtualGateCrossings(
+        Wgs84Coord prev_pos, double prev_time_sec, double prev_speed_kmh,
+        Wgs84Coord curr_pos, double curr_time_sec, double curr_speed_kmh,
+        double gate_half_width_m = 35.0) const;
+
+    std::vector<CctvStation> findNearbyCctv(Wgs84Coord center, double radius_m = 2000.0) const;
+
+private:
+    std::vector<SpeedCameraRecord> cameras_;
+    std::unordered_map<int32_t, size_t> id_to_idx_;
+    std::unordered_map<uint32_t, std::vector<uint32_t>> cameras_by_state_;
+    std::unordered_map<int64_t, std::vector<uint32_t>> camera_grid_;
+    std::vector<SectionSpeedCorridor> section_corridors_;
+    std::vector<CctvStation> cctv_stations_;
+    std::string alerts_epoch_;
+    bool loaded_ = false;
+};
+
+} // namespace shiori

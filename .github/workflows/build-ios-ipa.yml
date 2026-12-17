@@ -1,0 +1,109 @@
+name: Build Shiori Unsigned IPA (SideStore / AltStore / Sideloadly)
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner label (default macos-15 arm64; optional macos-15-intel x86_64)"
+        required: false
+        default: "macos-15"
+        type: choice
+        options:
+          - macos-15
+          - macos-15-intel
+  push:
+    branches: [ main ]
+
+jobs:
+  build-ipa:
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Download Native VOICEVOX Core 0.17.1 + ONNX Runtime 1.17.3 XCFrameworks & OpenJTalk Dict
+        run: |
+          set -euo pipefail
+          mkdir -p ThirdParty/Voicevox App/Resources
+          curl -fL --retry 3 -o /tmp/voicevox_core.zip \
+            "https://github.com/VOICEVOX/voicevox_core/releases/download/0.17.1/voicevox_core-xcframework-0.17.1.zip"
+          unzip -q -o /tmp/voicevox_core.zip -d ThirdParty/Voicevox
+
+          curl -fL --retry 3 -o /tmp/voicevox_ort.zip \
+            "https://github.com/VOICEVOX/onnxruntime-builder/releases/download/voicevox_onnxruntime-1.17.3/voicevox_onnxruntime-ios-xcframework-1.17.3.zip"
+          unzip -q -o /tmp/voicevox_ort.zip -d ThirdParty/Voicevox
+
+          curl -fL --retry 3 -o /tmp/open_jtalk_dic.tar.gz \
+            "https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/open_jtalk_dic_utf_8-1.11.tar.gz"
+          tar -xzf /tmp/open_jtalk_dic.tar.gz -C App/Resources
+
+          test -d ThirdParty/Voicevox/voicevox_core.xcframework
+          test -d ThirdParty/Voicevox/voicevox_onnxruntime.xcframework
+          test -f App/Resources/open_jtalk_dic_utf_8-1.11/sys.dic
+
+      - name: Generate Xcode Project
+        run: xcodegen generate --spec project.yml
+
+      - name: Resolve Swift Package Dependencies (MapLibre Metal + ZIPFoundation + ShioriMapCore)
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project Shiori.xcodeproj \
+            -scheme Shiori
+
+      - name: Build Unsigned Release App (Free Apple ID & SideStore Friendly)
+        run: |
+          xcodebuild build \
+            -project Shiori.xcodeproj \
+            -scheme Shiori \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Verify App Bundle (Info.plist + LC_RPATH + Embedded Frameworks)
+        run: |
+          APP="build/DerivedData/Build/Products/Release-iphoneos/Shiori.app"
+          if [ ! -d "$APP/Frameworks/MapLibre.framework" ]; then
+            mkdir -p "$APP/Frameworks"
+            MAPLIBRE_FW=$(find build/DerivedData -type d -path "*ios-arm64*/MapLibre.framework" | head -n 1)
+            if [ -n "$MAPLIBRE_FW" ]; then
+              cp -R "$MAPLIBRE_FW" "$APP/Frameworks/"
+            fi
+          fi
+          if [ ! -d "$APP/Frameworks/voicevox_core.framework" ]; then
+            cp -R ThirdParty/Voicevox/voicevox_core.xcframework/ios-arm64/voicevox_core.framework "$APP/Frameworks/"
+          fi
+          if [ ! -d "$APP/Frameworks/voicevox_onnxruntime.framework" ]; then
+            cp -R ThirdParty/Voicevox/voicevox_onnxruntime.xcframework/ios-arm64/voicevox_onnxruntime.framework "$APP/Frameworks/"
+          fi
+          if [ ! -f "$APP/open_jtalk_dic_utf_8-1.11/sys.dic" ]; then
+            rm -rf "$APP/open_jtalk_dic_utf_8-1.11"
+            cp -R App/Resources/open_jtalk_dic_utf_8-1.11 "$APP/"
+          fi
+          ls -la "$APP/Frameworks"
+          test -d "$APP/Frameworks/MapLibre.framework"
+          test -d "$APP/Frameworks/voicevox_core.framework"
+          test -d "$APP/Frameworks/voicevox_onnxruntime.framework"
+          test -f "$APP/open_jtalk_dic_utf_8-1.11/sys.dic"
+          test -d "$APP/PlugIns/ShioriLiveActivityExtension.appex"
+          test -f "$APP/Assets.car"
+          plutil -p "$APP/Info.plist" | grep -E "CFBundleDisplayName|CFBundleIcon|UIBackgroundModes|NSLocationWhenInUseUsageDescription|UIFileSharingEnabled|UILaunchScreen"
+          otool -l "$APP/Shiori" | grep -A 2 "LC_RPATH"
+
+      - name: Package Shiori-SideStore.ipa
+        run: |
+          mkdir -p build/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/Shiori.app build/Payload/
+          cd build && zip -qry Shiori-SideStore.ipa Payload
+
+      - name: Upload SideStore IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Shiori-SideStore-IPA
+          path: build/Shiori-SideStore.ipa

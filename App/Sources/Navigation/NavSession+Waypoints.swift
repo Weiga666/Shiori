@@ -1,0 +1,395 @@
+import Foundation
+import CoreLocation
+import ShioriMapCoreSwift
+
+// MARK: - Req #50 & #82–#84 (v1.0.40): Google Maps-Style Multi-Stop Waypoints (`中途點`) & Route Extension (`延長導航路線`)
+
+extension NavSessionController {
+    private var canEditRouteStops: Bool {
+        (driveMode == .activeNavigation || driveMode == .routePreview) && destinationCoordinate != nil
+    }
+
+    /// Req #112 (v1.0.62): Unified ordered stop chain (`waypoints + [finalDestination]`) so intermediate stops
+    /// and the final destination live in ONE freely-draggable list (last element is always the final destination).
+    public var orderedStops: [SHRouteWaypoint] {
+        guard let dest = destinationCoordinate else { return waypoints }
+        let destTitle = destinationName.isEmpty
+            ? String(format: "%.4f, %.4f", dest.latitude, dest.longitude)
+            : destinationName
+        let finalStop = SHRouteWaypoint(
+            name: destTitle,
+            address: previewDestinationAddress,
+            coordinate: dest
+        )
+        return waypoints + [finalStop]
+    }
+
+    /// Req #112 (v1.0.62): Applies a freely reordered/edited stop list (`stops.dropLast()` = intermediate stops,
+    /// `stops.last` = final destination), live-recalculates the multi-leg route, and fits the live map overview!
+    public func applyOrderedStops(_ stops: [SHRouteWaypoint]) async {
+        guard canEditRouteStops, let newFinal = stops.last else { return }
+        waypoints = Array(stops.dropLast())
+        destinationName = newFinal.name
+        destinationCoordinate = newFinal.coordinate
+        previewDestinationAddress = newFinal.address
+        await recalculateCurrentModeRouteWithWaypoints()
+        previewFocusCoordinate = nil
+        previewFitBoundsTrigger &+= 1
+        await refreshDestinationEtaWeather(for: newFinal.coordinate)
+    }
+
+    public func addWaypoint(title: String, address: String = "", coordinate: CLLocationCoordinate2D) async {
+        guard canEditRouteStops else { return }
+        waypoints.append(SHRouteWaypoint(name: title, address: address, coordinate: coordinate))
+        await recalculateCurrentModeRouteWithWaypoints()
+    }
+
+    /// Req #82 (v1.0.40): Google Maps-style Route Extension (`延長導航路線`):
+    /// Demotes the current final destination into the last intermediate stop and sets the new point as the new final destination!
+    public func extendRoute(to title: String, address: String = "", coordinate: CLLocationCoordinate2D) async {
+        guard canEditRouteStops, let oldDest = destinationCoordinate else { return }
+        let oldTitle = destinationName.isEmpty
+            ? String(format: "%.4f, %.4f", oldDest.latitude, oldDest.longitude)
+            : destinationName
+        waypoints.append(SHRouteWaypoint(name: oldTitle, address: previewDestinationAddress, coordinate: oldDest))
+        destinationName = title
+        destinationCoordinate = coordinate
+        previewDestinationAddress = address
+        await recalculateCurrentModeRouteWithWaypoints()
+        await refreshDestinationEtaWeather(for: coordinate)
+    }
+
+    /// Req #84 (v1.0.40): Replaces the final destination in-place while staying in Active Navigation or Route Preview!
+    public func replaceDestination(
+        title: String,
+        address: String = "",
+        coordinate: CLLocationCoordinate2D,
+        clearWaypoints: Bool = false
+    ) async {
+        guard canEditRouteStops else { return }
+        if clearWaypoints {
+            waypoints = []
+        }
+        destinationName = title
+        destinationCoordinate = coordinate
+        previewDestinationAddress = address
+        await recalculateCurrentModeRouteWithWaypoints()
+        await refreshDestinationEtaWeather(for: coordinate)
+    }
+
+    /// Swaps the last intermediate stop with the final destination (1-tap Google Maps-style itinerary swap).
+    public func swapLastWaypointAndDestination() async {
+        guard canEditRouteStops, let oldDest = destinationCoordinate, let lastWP = waypoints.popLast() else { return }
+        let oldTitle = destinationName.isEmpty
+            ? String(format: "%.4f, %.4f", oldDest.latitude, oldDest.longitude)
+            : destinationName
+        waypoints.append(SHRouteWaypoint(name: oldTitle, address: previewDestinationAddress, coordinate: oldDest))
+        destinationName = lastWP.name
+        destinationCoordinate = lastWP.coordinate
+        previewDestinationAddress = lastWP.address
+        await recalculateCurrentModeRouteWithWaypoints()
+        await refreshDestinationEtaWeather(for: lastWP.coordinate)
+    }
+
+    /// Removes the final destination and promotes the last intermediate stop to become the new final destination.
+    public func removeDestinationAndPromoteLastWaypoint() async {
+        guard canEditRouteStops, let promoted = waypoints.popLast() else { return }
+        destinationName = promoted.name
+        destinationCoordinate = promoted.coordinate
+        previewDestinationAddress = promoted.address
+        await recalculateCurrentModeRouteWithWaypoints()
+        await refreshDestinationEtaWeather(for: promoted.coordinate)
+    }
+
+    public func removeWaypoint(id: UUID) async {
+        guard let idx = waypoints.firstIndex(where: { $0.id == id }) else { return }
+        waypoints.remove(at: idx)
+        await recalculateCurrentModeRouteWithWaypoints()
+    }
+
+    public func moveWaypoint(from source: IndexSet, to destination: Int) async {
+        guard !waypoints.isEmpty else { return }
+        var reordered = waypoints
+        let moving = source.sorted().map { reordered[$0] }
+        for idx in source.sorted(by: >) {
+            reordered.remove(at: idx)
+        }
+        let target = min(reordered.count, max(0, destination - source.filter { $0 < destination }.count))
+        reordered.insert(contentsOf: moving, at: target)
+        waypoints = reordered
+        await recalculateCurrentModeRouteWithWaypoints()
+    }
+
+    public func clearWaypoints() async {
+        guard !waypoints.isEmpty else { return }
+        waypoints = []
+        await recalculateCurrentModeRouteWithWaypoints()
+    }
+
+    private func recalculateCurrentModeRouteWithWaypoints() async {
+        if driveMode == .routePreview {
+            await recalculatePreviewRoutes()
+        } else if driveMode == .activeNavigation {
+            await recalculateActiveRouteWithWaypoints()
+        }
+    }
+
+    private func refreshDestinationEtaWeather(for dest: CLLocationCoordinate2D) async {
+        let etaSec = activeRoute?.expectedTravelTimeSeconds ?? 900
+        let etaDate = Date().addingTimeInterval(etaSec)
+        if let route = activeRoute, driveMode == .activeNavigation {
+            let samples = await liveClient.fetchRouteWeatherSamples(
+                coordinates: route.coordinates,
+                totalDistanceMeters: route.totalDistanceMeters
+            )
+            if driveMode == .activeNavigation {
+                routeWeatherSamples = samples
+                if let w = samples.last?.summary(at: etaDate) {
+                    destinationEtaWeather = w
+                    return
+                }
+            }
+        }
+        if let w = await liveClient.fetchEtaWeather(at: dest, arrivalTime: etaDate),
+           (driveMode == .activeNavigation || driveMode == .routePreview) {
+            destinationEtaWeather = w
+        }
+    }
+
+    /// Req #83 (v1.0.40): Computes multi-leg strategy route alternatives supporting arbitrary intermediate stops
+    /// for BOTH Map Route Preview (`RoutePreviewOverlayView`) and Search Preview (`DualSearchSheetView`).
+    public func calculateMultiStopRouteAlternatives(
+        waypoints wps: [SHRouteWaypoint],
+        to destination: CLLocationCoordinate2D
+    ) async -> [SHCalculatedRoute] {
+        let hdgHint: Double? = (currentSpeedKmh >= 4.0 || isDeveloperDebugMode) ? currentHeading : nil
+        var startPrefs = preferences
+        if startPrefs.startLayer == .automatic, let snap = lastCommittedSnap {
+            if snap.isElevated {
+                startPrefs.startLayer = .elevatedOnly
+            } else if snap.laneLabel == "快車道" {
+                startPrefs.startLayer = .fastLaneOnly
+            }
+        }
+
+        var variants: [(String, SHRoutePreferences)] = [
+            (wps.isEmpty ? "推薦路線" : "推薦多點路線", startPrefs)
+        ]
+        var fewerLights = startPrefs
+        fewerLights.fewerTrafficLights = !startPrefs.fewerTrafficLights
+        variants.append((fewerLights.fewerTrafficLights ? "少紅綠燈優先" : "標準幹道", fewerLights))
+        if startPrefs.vehicle == .car && !startPrefs.avoidTolls {
+            var noTolls = startPrefs
+            noTolls.avoidTolls = true
+            variants.append(("避開收費國道", noTolls))
+        }
+
+        var computed: [SHCalculatedRoute] = []
+        for (label, pref) in variants {
+            if let r = await computeMultiLegRoute(
+                from: currentCoordinate,
+                waypoints: wps,
+                to: destination,
+                originHeadingDegrees: hdgHint,
+                preferences: pref,
+                strategyLabel: label,
+                isReroute: false,
+                rerouteBufferMeters: 0.0
+            ) {
+                let isDup = computed.contains { existing in
+                    Swift.abs(existing.totalDistanceMeters - r.totalDistanceMeters) < 40.0 &&
+                    existing.trafficLightCount == r.trafficLightCount
+                }
+                if !isDup {
+                    computed.append(r)
+                }
+            }
+        }
+        return computed
+    }
+
+    func recalculateActiveRouteWithWaypoints() async {
+        guard driveMode == .activeNavigation, let dest = destinationCoordinate else { return }
+        let wasSimulating = isSimulating
+        let simMul = simulationSpeedMultiplier
+        if wasSimulating {
+            stopSimulation(restoreRealLocation: false, playEndPrompt: false)
+        }
+        let hdgHint: Double? = (currentSpeedKmh >= 4.5 || isDeveloperDebugMode) ? currentHeading : lastReliableTravelHeadingDeg
+        var legPrefs = preferences
+        if legPrefs.startLayer == .automatic, let snap = lastCommittedSnap {
+            if snap.isElevated { legPrefs.startLayer = .elevatedOnly }
+            else if snap.laneLabel == "快車道" { legPrefs.startLayer = .fastLaneOnly }
+        }
+        if let merged = await computeMultiLegRoute(
+            from: currentCoordinate,
+            waypoints: waypoints,
+            to: dest,
+            originHeadingDegrees: hdgHint,
+            preferences: legPrefs,
+            strategyLabel: waypoints.isEmpty ? "推薦路線" : "含中途點路線",
+            isReroute: false,
+            rerouteBufferMeters: 0.0
+        ) {
+            applyNewActiveRoute(merged)
+            if wasSimulating {
+                startSimulation(multiplier: simMul)
+            }
+        }
+    }
+
+    func computeMultiLegRoute(
+        from origin: CLLocationCoordinate2D,
+        waypoints wps: [SHRouteWaypoint],
+        to destination: CLLocationCoordinate2D,
+        originHeadingDegrees: Double?,
+        preferences legPrefs: SHRoutePreferences,
+        strategyLabel: String,
+        isReroute: Bool,
+        rerouteBufferMeters: Double
+    ) async -> SHCalculatedRoute? {
+        guard !wps.isEmpty else {
+            return await routingClient.calculateRoute(
+                from: origin,
+                to: destination,
+                originHeadingDegrees: originHeadingDegrees,
+                preferences: legPrefs,
+                strategyLabel: strategyLabel,
+                isReroute: isReroute,
+                rerouteBufferMeters: rerouteBufferMeters
+            )
+        }
+
+        let stopCoords: [CLLocationCoordinate2D] = wps.map(\.coordinate) + [destination]
+        var legOrigin = origin
+        var legHeading = originHeadingDegrees
+        var totalDist = 0.0
+        var totalDur = 0.0
+        var totalLights: UInt32 = 0
+        var totalHooks: UInt32 = 0
+        var totalMs = 0.0
+        var mergedLinks: [UInt32] = []
+        var mergedCoords: [CLLocationCoordinate2D] = []
+        var mergedSteps: [SHRouteStep] = []
+        var mergedTLIndices: [Int] = []
+        var mergedUnsigLeftIndices: [Int] = []
+        var mergedUnsigRightIndices: [Int] = []
+
+        for (legIdx, stopCoord) in stopCoords.enumerated() {
+            var curPrefs = legPrefs
+            if legIdx > 0 { curPrefs.startLayer = .automatic }
+            guard let leg = await routingClient.calculateRoute(
+                from: legOrigin,
+                to: stopCoord,
+                originHeadingDegrees: legHeading,
+                preferences: curPrefs,
+                strategyLabel: strategyLabel,
+                isReroute: (legIdx == 0) ? isReroute : false,
+                rerouteBufferMeters: (legIdx == 0) ? rerouteBufferMeters : 0.0
+            ) else {
+                return nil
+            }
+
+            let vtxOffset: Int
+            if mergedCoords.isEmpty {
+                vtxOffset = 0
+                mergedCoords.append(contentsOf: leg.coordinates)
+            } else {
+                vtxOffset = max(0, mergedCoords.count - 1)
+                if leg.coordinates.count > 1 {
+                    mergedCoords.append(contentsOf: leg.coordinates.dropFirst())
+                }
+            }
+
+            mergedLinks.append(contentsOf: leg.linkIDs)
+            for tlIdx in leg.trafficLightVertexIndices {
+                mergedTLIndices.append(tlIdx + vtxOffset)
+            }
+            for uIdx in leg.unsignalizedLeftTurnVertexIndices {
+                mergedUnsigLeftIndices.append(uIdx + vtxOffset)
+            }
+            for uIdx in leg.unsignalizedRightTurnVertexIndices {
+                mergedUnsigRightIndices.append(uIdx + vtxOffset)
+            }
+
+            let isIntermediateLeg = (legIdx < wps.count)
+            for st in leg.steps {
+                if legIdx > 0 && st.maneuver == .depart { continue }
+                if isIntermediateLeg && st.maneuver == .arrive {
+                    let wp = wps[legIdx]
+                    mergedSteps.append(SHRouteStep(
+                        maneuver: .straight,
+                        roadName: "中途點：\(wp.name)",
+                        junctionImageName: nil,
+                        distanceMeters: st.distanceMeters,
+                        durationSeconds: st.durationSeconds,
+                        coordinate: wp.coordinate,
+                        polylineVertexIndex: st.polylineVertexIndex + vtxOffset,
+                        voiceSemanticCode: 900018, // 已到達中途點
+                        isElevated: st.isElevated,
+                        isTunnel: st.isTunnel,
+                        junctionEndVertexIndex: st.junctionEndVertexIndex + vtxOffset,
+                        hasTrafficLight: false,
+                        roadFRC: st.roadFRC
+                    ))
+                } else {
+                    mergedSteps.append(SHRouteStep(
+                        maneuver: st.maneuver,
+                        roadName: st.roadName,
+                        junctionImageName: st.junctionImageName,
+                        distanceMeters: st.distanceMeters,
+                        durationSeconds: st.durationSeconds,
+                        coordinate: st.coordinate,
+                        polylineVertexIndex: st.polylineVertexIndex + vtxOffset,
+                        voiceSemanticCode: st.voiceSemanticCode,
+                        isElevated: st.isElevated,
+                        isTunnel: st.isTunnel,
+                        junctionEndVertexIndex: st.junctionEndVertexIndex + vtxOffset,
+                        hasTrafficLight: st.hasTrafficLight,
+                        roadFRC: st.roadFRC,
+                        laneCount: st.laneCount,
+                        recommendedLaneMask: st.recommendedLaneMask,
+                        entersFastLane: st.entersFastLane,
+                        entersSlowLane: st.entersSlowLane,
+                        isFirstIntersectionAfterSignal: st.isFirstIntersectionAfterSignal,
+                        roundaboutExitNumber: st.roundaboutExitNumber,
+                        isRoundaboutExit: st.isRoundaboutExit,
+                        signpostText: st.signpostText,
+                        signpostBoardStyle: st.signpostBoardStyle,
+                        realImageDay: st.realImageDay,
+                        realImageNight: st.realImageNight,
+                        laneArrowMasks: st.laneArrowMasks
+                    ))
+                }
+            }
+
+            totalDist += leg.totalDistanceMeters
+            totalDur += leg.expectedTravelTimeSeconds
+            totalLights += leg.trafficLightCount
+            totalHooks += leg.twoStageLeftTurnCount
+            totalMs += leg.computeTimeMs
+            legOrigin = stopCoord
+            if leg.coordinates.count >= 2 {
+                legHeading = Self.bearingDegrees(from: leg.coordinates[leg.coordinates.count - 2], to: leg.coordinates[leg.coordinates.count - 1])
+            } else {
+                legHeading = nil
+            }
+        }
+
+        return SHCalculatedRoute(
+            strategyLabel: strategyLabel,
+            vehicle: legPrefs.vehicle,
+            totalDistanceMeters: totalDist,
+            expectedTravelTimeSeconds: totalDur,
+            trafficLightCount: totalLights,
+            twoStageLeftTurnCount: totalHooks,
+            linkIDs: mergedLinks,
+            coordinates: mergedCoords,
+            steps: mergedSteps,
+            computeTimeMs: totalMs,
+            trafficLightVertexIndices: mergedTLIndices,
+            unsignalizedLeftTurnVertexIndices: mergedUnsigLeftIndices,
+            unsignalizedRightTurnVertexIndices: mergedUnsigRightIndices
+        )
+    }
+}
