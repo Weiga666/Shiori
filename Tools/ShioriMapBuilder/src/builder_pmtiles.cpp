@@ -655,26 +655,72 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
     std::vector<CompactBoundary> boundaries;
     {
         sqlite3_stmt* st = nullptr;
-        if (sqlite3_prepare_v2(master_db, "SELECT geom FROM admin_polygons", -1, &st, nullptr) == SQLITE_OK) {
+        // District boundary lines are disabled: the admin polygon geometry in the master data is not reliable
+        // enough to draw as borders (mesh-clipped, fragmented, mislabeled rings). Set to true to re-enable.
+        constexpr bool kEmitAdminBoundaries = false;
+        if (kEmitAdminBoundaries &&
+            sqlite3_prepare_v2(master_db, "SELECT geom FROM admin_polygons", -1, &st, nullptr) == SQLITE_OK) {
             while (sqlite3_step(st) == SQLITE_ROW) {
                 const auto* blob = static_cast<const uint8_t*>(sqlite3_column_blob(st, 0));
                 const int blen = sqlite3_column_bytes(st, 0);
                 if (!blob || blen < 24 || !decodeGpkgPolygons(blob, static_cast<size_t>(blen), tmp_polys)) continue;
                 for (const auto& poly : tmp_polys) {
                     if (poly.empty() || poly[0].size() < 3) continue;
-                    const auto& outer = poly[0];
-                    CompactBoundary cb{};
-                    cb.pt_off = static_cast<uint32_t>(bnd_pts.size());
-                    cb.pt_cnt = static_cast<uint32_t>(outer.size());
-                    int32_t minx = INT32_MAX, miny = INT32_MAX, maxx = INT32_MIN, maxy = INT32_MIN;
-                    for (const auto& c : outer) {
-                        const MercPt mp = wgs84ToMerc27(c.lon, c.lat);
-                        bnd_pts.push_back(mp);
-                        minx = std::min(minx, mp.x); miny = std::min(miny, mp.y);
-                        maxx = std::max(maxx, mp.x); maxy = std::max(maxy, mp.y);
+                    // Admin polygons are stored clipped to a TWD97 mesh grid; the straight clip edges that lie on the
+                    // cell's bounding box are NOT real district borders. Split each ring into open polylines that
+                    // skip those edges so the map does not draw a dashed grid.
+                    std::vector<shiori::Wgs84Coord> ring = poly[0];
+                    if (ring.front().lon != ring.back().lon || ring.front().lat != ring.back().lat) ring.push_back(ring.front());
+                    std::vector<shiori::Twd97Coord> tw;
+                    tw.reserve(ring.size());
+                    double bminx = 1e18, bminy = 1e18, bmaxx = -1e18, bmaxy = -1e18;
+                    for (const auto& c : ring) {
+                        const auto t = shiori::GeoProjection::wgs84ToTwd97(c.lon, c.lat);
+                        tw.push_back(t);
+                        bminx = std::min(bminx, t.x); bmaxx = std::max(bmaxx, t.x);
+                        bminy = std::min(bminy, t.y); bmaxy = std::max(bmaxy, t.y);
                     }
-                    cb.min_x = minx; cb.min_y = miny; cb.max_x = maxx; cb.max_y = maxy;
-                    boundaries.push_back(cb);
+                    constexpr double kTol = 1.5; // meters
+                    constexpr double kMaxSegment = 1500.0; // longer single segments are corrupt vertices, not borders
+                    auto isClipEdge = [&](size_t i) {
+                        const auto& a = tw[i];
+                        const auto& b = tw[i + 1];
+                        if (std::hypot(a.x - b.x, a.y - b.y) > kMaxSegment) return true;
+                        if (std::abs(a.x - b.x) < kTol && (std::abs(a.x - bminx) < kTol || std::abs(a.x - bmaxx) < kTol)) return true;
+                        if (std::abs(a.y - b.y) < kTol && (std::abs(a.y - bminy) < kTol || std::abs(a.y - bmaxy) < kTol)) return true;
+                        return false;
+                    };
+                    // Rotate start to just after a clip edge so runs never wrap around the ring end.
+                    const size_t nseg = ring.size() - 1;
+                    size_t start = 0;
+                    for (size_t i = 0; i < nseg; ++i) {
+                        if (isClipEdge(i)) { start = i + 1; break; }
+                    }
+                    std::vector<size_t> run;
+                    auto flushRun = [&]() {
+                        if (run.size() >= 2) {
+                            CompactBoundary cb{};
+                            cb.pt_off = static_cast<uint32_t>(bnd_pts.size());
+                            cb.pt_cnt = static_cast<uint32_t>(run.size());
+                            int32_t minx = INT32_MAX, miny = INT32_MAX, maxx = INT32_MIN, maxy = INT32_MIN;
+                            for (size_t idx : run) {
+                                const MercPt mp = wgs84ToMerc27(ring[idx].lon, ring[idx].lat);
+                                bnd_pts.push_back(mp);
+                                minx = std::min(minx, mp.x); miny = std::min(miny, mp.y);
+                                maxx = std::max(maxx, mp.x); maxy = std::max(maxy, mp.y);
+                            }
+                            cb.min_x = minx; cb.min_y = miny; cb.max_x = maxx; cb.max_y = maxy;
+                            boundaries.push_back(cb);
+                        }
+                        run.clear();
+                    };
+                    for (size_t k = 0; k < nseg; ++k) {
+                        const size_t i = (start + k) % nseg;
+                        if (isClipEdge(i)) { flushRun(); continue; }
+                        if (run.empty()) run.push_back(i);
+                        run.push_back(i + 1);
+                    }
+                    flushRun();
                 }
             }
             sqlite3_finalize(st);
@@ -886,9 +932,6 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
                         for (uint32_t i = 0; i < b.pt_cnt; ++i) {
                             const auto& mp = bnd_pts[b.pt_off + i];
                             px_buf.emplace_back(mercToTilePx(mp.x, tx, z), mercToTilePx(mp.y, ty, z));
-                        }
-                        if (px_buf.size() >= 3 && px_buf.front() != px_buf.back()) {
-                            px_buf.push_back(px_buf.front());
                         }
                         simplifyPixelLine(px_buf, z <= 10 ? 3 : (z <= 13 ? 2 : 0));
                         lyr_bnds.addClippedLine(px_buf, {});

@@ -238,7 +238,7 @@ public struct DualSearchSheetView: View {
                     }
                 }
             }
-            .containerBackground(Color.clear, for: .navigation)
+            .containerBackground(.background, for: .navigation)
             .navigationTitle(selectedCoord == nil
                 ? theme.tr("搜尋", "Search", "検索")
                 : theme.tr("規劃路線", "Directions", "ルート"))

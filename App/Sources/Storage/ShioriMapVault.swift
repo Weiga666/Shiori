@@ -220,19 +220,21 @@ public final class ShioriMapVault {
 
     // MARK: - Manual Import Entry Points (Files App / Share Sheet Open-In)
 
-    /// Unified importer accepting `.smap` (or `.zip` full map pack), `alerts.sqlite`, or `junctions.spack`.
+    /// Unified importer accepting `.smap` (full map pack), `alerts.sqlite`, or `junctions.spack`.
     public func importFile(from incomingURL: URL) async {
         let ext = incomingURL.pathExtension.lowercased()
         if ext == "spack" {
             await importJunctionPack(from: incomingURL)
-        } else if ext == "sqlite" || ext == "db" {
+        } else if ext == "sqlite" {
             await importAlertsPatch(from: incomingURL)
-        } else {
+        } else if ext == "smap" {
             await importMapPack(from: incomingURL)
+        } else {
+            state = .failed("不支援的檔案類型（.\(ext)）。圖資包請使用 .smap、測速更新請使用 .sqlite、路口圖請使用 .spack。")
         }
     }
 
-    /// Imports a `.smap` (or `.zip`) full Taiwan map release with streaming unzip, SHA-256 verification, and atomic RCU hot-swap.
+    /// Imports a `.smap` full Taiwan map release with streaming unzip, SHA-256 verification, and atomic RCU hot-swap.
     public func importMapPack(from securityScopedURL: URL) async {
         let didAccess = securityScopedURL.startAccessingSecurityScopedResource()
         defer {

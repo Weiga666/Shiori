@@ -1103,7 +1103,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             let thermal = ProcessInfo.processInfo.thermalState
             // Req #60 (v1.0.27): Independent 3D building visibility toggle (still sheds on severe heat if thermal protection is enabled)
             if let bldLayer = mapView.style?.layer(withIdentifier: "buildings-3d") {
-                let thermalBlocks3D = perf.enableThermalFrameRateThrottle && (thermal == .serious || thermal == .critical)
+                let thermalBlocks3D = perf.enableThermalFrameRateThrottle && thermal == .critical
                 let show3DBuildings = perf.enable3DBuildings && !thermalBlocks3D
                 if bldLayer.isVisible != show3DBuildings {
                     bldLayer.isVisible = show3DBuildings
@@ -1154,10 +1154,10 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             lastActiveSectionStartCameraID = activeStartCamID
 
             let isDark = parent.isDarkMap
-            let baseCore = UIColor(Color(hex: isDark ? "#5B21B6" : "#6D28D9"))
-            let baseCasing = UIColor(Color(hex: isDark ? "#2E1065" : "#4C1D95"))
-            let activeCore = UIColor(Color(hex: isDark ? "#C084FC" : "#A855F7"))
-            let activeCasing = UIColor(Color(hex: isDark ? "#7E22CE" : "#6B21A8"))
+            let baseCore = UIColor(Color(hex: isDark ? "#A78BFA" : "#8B5CF6"))
+            let baseCasing = UIColor(Color(hex: isDark ? "#5B21B6" : "#6D28D9"))
+            let activeCore = UIColor(Color(hex: isDark ? "#DDD6FE" : "#C4B5FD"))
+            let activeCasing = UIColor(Color(hex: isDark ? "#7C3AED" : "#7C3AED"))
 
             if let coreLayer = style.layer(withIdentifier: "section-zones-road-color") as? MLNLineStyleLayer {
                 if let activeID = activeStartCamID, activeID > 0 {

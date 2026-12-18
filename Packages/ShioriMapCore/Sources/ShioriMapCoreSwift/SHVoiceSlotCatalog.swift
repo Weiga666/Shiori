@@ -220,6 +220,36 @@ public enum SHVoiceSlotCatalog {
         .init(id: "egg_rain_alert", slotNumber: 137, category: .easterEgg, title: "彩蛋：目的地下雨提醒",    teleprompterLine: "目的地降雨機率偏高，記得帶傘或雨衣喔！")
     ]
 
+    /// Every voice slot key a recorded voice pack may contain (filename stem must equal the key exactly).
+    public static let allSlotKeys: Set<String> = [
+        "dist_50m", "dist_100m", "dist_150m", "dist_200m", "dist_300m", "dist_400m",
+        "dist_500m", "dist_600m", "dist_700m", "dist_800m", "dist_900m", "dist_1km",
+        "dist_1_5km", "dist_2km", "dist_3km", "dist_4km", "dist_5km", "dist_6km",
+        "dist_7km", "dist_8km", "dist_9km", "dist_10km", "dist_11km", "dist_12km",
+        "dist_13km", "dist_14km", "dist_15km", "dist_16km", "dist_17km", "dist_18km",
+        "dist_19km", "dist_20km", "prefix_at_signal", "prefix_second_signal", "prefix_after_signal_junction", "prefix_next_junction",
+        "prefix_ahead", "connector_then", "prefix_continue", "turn_left", "turn_right", "turn_slight_left",
+        "turn_slight_right", "turn_sharp_left", "turn_sharp_right", "turn_u", "turn_two_stage_left", "go_straight",
+        "lane_left", "lane_right", "lane_leftmost", "lane_left_two", "lane_rightmost", "lane_right_two",
+        "lane_middle", "lane_middle_two", "enter_viaduct", "ramp_keep_right", "ramp_keep_left", "ramp_turn_right",
+        "ramp_turn_left", "ramp_exit_right", "enter_expressway", "enter_freeway", "exit_freeway", "exit_expressway",
+        "exit_expressway_left", "exit_expressway_right", "exit_freeway_left", "exit_freeway_right", "enter_expressway_left", "enter_expressway_right",
+        "enter_freeway_left", "enter_freeway_right", "keep_left", "keep_right", "enter_fast_lane", "enter_slow_lane",
+        "enter_tunnel", "enter_underpass", "roundabout_enter", "roundabout_exit", "roundabout_exit_1", "roundabout_exit_2",
+        "roundabout_exit_3", "roundabout_exit_4", "roundabout_exit_5", "roundabout_exit_6", "cam_fixed_speed", "cam_section",
+        "cam_red_light_speed", "cam_red_light", "cam_ai", "cam_mobile_speed", "limit_15", "limit_20",
+        "limit_30", "limit_40", "limit_50", "limit_60", "limit_70", "limit_80",
+        "limit_90", "limit_100", "limit_110", "slow_down", "section_enter", "section_end_approaching",
+        "section_ended", "section_overspeed_prefix", "section_target_20", "section_target_30", "section_target_40", "section_target_50",
+        "section_target_60", "section_target_70", "section_target_80", "section_target_90", "section_target_100", "section_target_110",
+        "cam_ai_multi", "ai_red_light", "ai_sign_violation", "ai_pedestrian_yield", "ai_double_white_line", "ai_improper_turn",
+        "ai_scooter_two_stage", "ai_scooter_box", "ai_box_junction", "ai_illegal_uturn", "ai_noise", "ai_double_yellow_line",
+        "ai_channelization", "drive_safely", "reroute", "waypoint_reached", "arrive_action", "dest_on_left",
+        "dest_on_right", "dest_ahead", "arrived", "headlights_on", "sim_start", "sim_end",
+        "egg_depart", "egg_arrived", "egg_camera_passed", "egg_overspeed", "egg_rest_break", "egg_reroute",
+        "egg_parking_saved", "egg_rain_alert",
+    ]
+
     private static let slotMap: [String: SHVoiceSlot] = Dictionary(uniqueKeysWithValues: allSlots.map { ($0.id, $0) })
 
     private static let englishTextMap: [String: String] = [

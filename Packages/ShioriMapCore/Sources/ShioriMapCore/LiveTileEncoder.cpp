@@ -248,37 +248,42 @@ std::vector<uint8_t> LiveTileEncoder::encodeLiveTile(
             eval_wday = static_cast<uint8_t>(1u << (ltm.tm_wday % 7));
         }
 
+        // One feature per travel direction: geometry always runs in the direction of travel so the
+        // style can offset each ribbon to its own (right-hand) side of the road.
         const uint32_t k_los = traffic_layer.internKey("los");
         const uint32_t k_rnk = traffic_layer.internKey("rank");
         const uint32_t k_spd = traffic_layer.internKey("speed");
+        const uint32_t k_one = traffic_layer.internKey("oneway");
         const auto trf_links = graph->collectTrafficLinksInTwd97Box(qbox, z);
         for (uint32_t gl : trf_links) {
             const auto& cl = graph->link(gl);
-            uint8_t worst_los = 0, worst_spd = 0;
-            if (cl.allowSE()) {
-                const auto st = graph->queryOfflineTraffic(gl, true, eval_mmdd, eval_hhmm, eval_wday);
-                if (st.los > worst_los) { worst_los = st.los; worst_spd = st.speed_kmh; }
-            }
-            if (cl.allowES()) {
-                const auto st = graph->queryOfflineTraffic(gl, false, eval_mmdd, eval_hhmm, eval_wday);
-                if (st.los > worst_los) { worst_los = st.los; worst_spd = st.speed_kmh; }
-            }
-            if (worst_los < 3u) continue;
-            const auto poly = graph->linkPolyline(gl);
-            if (poly.size() < 2) continue;
+            const bool two_way = cl.allowSE() && cl.allowES();
             std::vector<std::pair<int32_t, int32_t>> pts;
-            pts.reserve(poly.size());
-            for (const auto& c : poly) {
-                const Wgs84Coord ll = GeoProjection::twd97ToWgs84(c.x, c.y);
-                int32_t px = 0, py = 0;
-                GeoProjection::wgs84ToTileLocal(ll.lon, ll.lat, z, tile_x, tile_y, extent, px, py);
-                pts.push_back({px, py});
+            for (int d = 0; d < 2; ++d) {
+                const bool forward = (d == 0);
+                if (forward ? !cl.allowSE() : !cl.allowES()) continue;
+                const auto st = graph->queryOfflineTraffic(gl, forward, eval_mmdd, eval_hhmm, eval_wday);
+                if (st.los < 3u) continue;
+                if (pts.empty()) {
+                    const auto poly = graph->linkPolyline(gl);
+                    if (poly.size() < 2) break;
+                    pts.reserve(poly.size());
+                    for (const auto& c : poly) {
+                        const Wgs84Coord ll = GeoProjection::twd97ToWgs84(c.x, c.y);
+                        int32_t px = 0, py = 0;
+                        GeoProjection::wgs84ToTileLocal(ll.lon, ll.lat, z, tile_x, tile_y, extent, px, py);
+                        pts.push_back({px, py});
+                    }
+                }
+                std::vector<std::pair<int32_t, int32_t>> dir_pts = pts;
+                if (!forward) std::reverse(dir_pts.begin(), dir_pts.end());
+                traffic_layer.addClippedLine(dir_pts, cmin, cmax, {
+                    k_los, traffic_layer.internInt(st.los),
+                    k_rnk, traffic_layer.internInt(cl.frc),
+                    k_spd, traffic_layer.internInt(st.speed_kmh),
+                    k_one, traffic_layer.internInt(two_way ? 0 : 1)
+                });
             }
-            traffic_layer.addClippedLine(pts, cmin, cmax, {
-                k_los, traffic_layer.internInt(worst_los),
-                k_rnk, traffic_layer.internInt(cl.frc),
-                k_spd, traffic_layer.internInt(worst_spd)
-            });
         }
     }
 

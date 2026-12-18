@@ -118,7 +118,7 @@ public struct MapVersionManagerView: View {
                     showingMapImporter = true
                 } label: {
                     Label(
-                        theme.tr("匯入完整圖資包 (.smap / .zip)", "Import Full Map Pack (.smap / .zip)", "地図パックを読み込む (.smap)"),
+                        theme.tr("匯入完整圖資包 (.smap)", "Import Full Map Pack (.smap)", "地図パックを読み込む (.smap)"),
                         systemImage: "map.fill"
                     )
                     .font(.subheadline.bold())
@@ -234,7 +234,7 @@ public struct MapVersionManagerView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .containerBackground(Color.clear, for: .navigation)
+        .containerBackground(.background, for: .navigation)
         .navigationTitle(theme.tr("圖資版本管理", "Map Versions", "地図バージョン管理"))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {

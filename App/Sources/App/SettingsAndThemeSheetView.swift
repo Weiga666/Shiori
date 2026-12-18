@@ -92,7 +92,7 @@ public struct SettingsAndThemeSheetView: View {
                     NavigationLink {
                         TripHistoryView(recorder: recorder, theme: theme, embeddedInNavigationStack: true)
                             .scrollContentBackground(.hidden)
-                            .containerBackground(Color.clear, for: .navigation)
+                            .containerBackground(.background, for: .navigation)
                     } label: {
                         settingsCategoryRow(
                             icon: "gauge.with.dots.needle.67percent",
@@ -209,7 +209,7 @@ public struct SettingsAndThemeSheetView: View {
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .containerBackground(Color.clear, for: .navigation)
+            .containerBackground(.background, for: .navigation)
             .navigationTitle(theme.tr("設定中心", "Settings"))
             .navigationBarTitleDisplayMode(.inline)
         }
@@ -324,7 +324,7 @@ private struct LanguageSettingsSubView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .containerBackground(Color.clear, for: .navigation)
+        .containerBackground(.background, for: .navigation)
         .navigationTitle(theme.tr("語言設定", "Language", "言語設定"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -385,7 +385,7 @@ private struct NavAlertSettingsSubView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .containerBackground(Color.clear, for: .navigation)
+        .containerBackground(.background, for: .navigation)
         .navigationTitle(theme.tr("測速與導航提示", "Cameras & Route Preferences"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -592,7 +592,7 @@ private struct VoiceSettingsContainerView: View {
                 Button {
                     showingVoicePackImporter = true
                 } label: {
-                    Label(theme.tr("從「檔案」匯入錄音包 (.svoice / .zip)", "Import Voice Pack (.svoice / .zip)", "ファイルから録音パックを読込"), systemImage: "square.and.arrow.down")
+                    Label(theme.tr("從「檔案」匯入錄音包 (.svoice)", "Import Voice Pack (.svoice)", "ファイルから録音パックを読込"), systemImage: "square.and.arrow.down")
                         .font(.subheadline.bold())
                         .foregroundStyle(theme.routeGlowColor)
                 }
@@ -604,7 +604,7 @@ private struct VoiceSettingsContainerView: View {
                         embeddedInNavigationStack: true
                     )
                     .scrollContentBackground(.hidden)
-                    .containerBackground(Color.clear, for: .navigation)
+                    .containerBackground(.background, for: .navigation)
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "slider.horizontal.below.square.and.square.filled")
@@ -768,7 +768,7 @@ private struct VoiceSettingsContainerView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .containerBackground(Color.clear, for: .navigation)
+        .containerBackground(.background, for: .navigation)
         .navigationTitle(theme.tr("語音設定", "Voice Settings", "音声設定"))
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear {
@@ -894,7 +894,7 @@ private struct SavedAudioDeviceProfilesSubView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .containerBackground(Color.clear, for: .navigation)
+        .containerBackground(.background, for: .navigation)
         .navigationTitle(theme.tr("已記憶的音訊裝置", "Audio Devices", "記憶済みの機器"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -991,7 +991,7 @@ private struct ThemeAppearanceSubView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .containerBackground(Color.clear, for: .navigation)
+        .containerBackground(.background, for: .navigation)
         .navigationTitle(theme.tr("地圖外觀與主題", "Map Style & Theme"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -1057,7 +1057,7 @@ private struct PerformanceSettingsSubView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .containerBackground(Color.clear, for: .navigation)
+        .containerBackground(.background, for: .navigation)
         .navigationTitle(theme.tr("效能與省電設定", "Performance & Power"))
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: theme.performanceSettings) { _, _ in
@@ -1166,7 +1166,7 @@ private struct MapAndBackupSubView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .containerBackground(Color.clear, for: .navigation)
+        .containerBackground(.background, for: .navigation)
         .navigationTitle(theme.tr("離線圖資與備份", "Offline Map & Backup"))
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingMapZipImporter) {

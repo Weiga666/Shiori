@@ -1008,7 +1008,7 @@ public struct RootNavigationShellView: View {
     private func handleIncomingURL(_ url: URL) {
         let ext = url.pathExtension.lowercased()
         let lowerName = url.lastPathComponent.lowercased()
-        if ext == "smap" || ext == "spack" || ((ext == "sqlite" || ext == "db") && lowerName.contains("alert")) {
+        if ext == "smap" || ext == "spack" || (ext == "sqlite" && lowerName.contains("alert")) {
             Task {
                 hasCompletedWelcomeIntro = true
                 await mapManager.importFile(from: url)
@@ -1035,18 +1035,6 @@ public struct RootNavigationShellView: View {
                 await audio.voicevox.importVvmFile(from: url)
                 hasCompletedWelcomeIntro = true
                 activeSheet = .settings
-            }
-            return
-        }
-        if ext == "zip" {
-            Task {
-                if (try? await audio.importVoicePack(from: url)) != nil {
-                    hasCompletedWelcomeIntro = true
-                    activeSheet = .voiceStudio
-                } else {
-                    hasCompletedWelcomeIntro = true
-                    await mapManager.importMapPack(from: url)
-                }
             }
             return
         }

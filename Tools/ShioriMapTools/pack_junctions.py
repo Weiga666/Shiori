@@ -19,6 +19,7 @@ Examples:
 import argparse
 import io
 import os
+import re
 import struct
 import sys
 import zipfile
@@ -28,10 +29,13 @@ SPACK_MAGIC = b"SPACK001"
 SUPPORTED_EXTS = {".webp": 1, ".png": 2, ".jpg": 3, ".jpeg": 3}
 
 
+KEY_PATTERN = re.compile(r"^j_[a-z]+_\d{4}$")
+
+
 def normalize_key(path: Path) -> str:
-    # Junction key = filename stem; anything after a double underscore is a human-readable note
-    # (e.g. "j_tpe_0001__仁愛路_往_敦化南路.webp" -> "j_tpe_0001").
-    return path.stem.split("__", 1)[0].strip().lower()
+    # Single naming rule: the filename stem IS the junction key, exactly (e.g. "j_tpe_0001.webp").
+    stem = path.stem
+    return stem if KEY_PATTERN.match(stem) else ""
 
 
 def fnv1a_64(text: str) -> int:
@@ -81,10 +85,25 @@ def pack_spack(input_dir: Path, out_path: Path, convert_webp: bool, quality: int
         sys.exit(1)
 
     dedup: dict[str, tuple[int, bytes, int]] = {}
+    seen: dict[str, Path] = {}
+    invalid: list[Path] = []
+    duplicates: list[tuple[Path, Path]] = []
     for p in files:
         key = normalize_key(p)
         if not key:
+            invalid.append(p)
             continue
+        if key in seen:
+            duplicates.append((seen[key], p))
+            continue
+        seen[key] = p
+    if invalid or duplicates:
+        for p in invalid:
+            print(f"ERROR: filename is not a junction key (expected j_<area>_<4 digits>.<ext>): {p}", file=sys.stderr)
+        for a, b in duplicates:
+            print(f"ERROR: same junction key in more than one file: {a} / {b}", file=sys.stderr)
+        sys.exit(1)
+    for key, p in seen.items():
         blob, fmt = load_image_bytes(p, convert_webp, quality, max_width)
         dedup[key] = (fnv1a_64(key), blob, fmt)
 

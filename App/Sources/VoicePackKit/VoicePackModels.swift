@@ -1,4 +1,4 @@
-﻿import Foundation
+import Foundation
 import AVFoundation
 import CoreMedia
 import CryptoKit
@@ -1645,11 +1645,10 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    /// Bug #117 (v1.0.47): Bulletproof `.svoice` / `.zip` importer:
+    /// Bug #117 (v1.0.47): Bulletproof `.svoice` importer:
     /// - Copies security-scoped archive locally before unzipping so iCloud / external storage providers never fail.
     /// - Finds `manifest.json` even when zipped inside a single wrapper subfolder (ignoring `__MACOSX`).
-    /// - Reads `slotFiles` keyed by semantic slot keys, tolerating missing `id`/`createdAt` AND case mismatches on APFS.
-    /// - Auto-discovers `<slotKey>.<ext>` audio files (e.g. `turn_left.wav`) even if `manifest.json` is omitted!
+    /// - Slot audio is mapped strictly by filename: `<slotKey>.<ext>` in the pack root (e.g. `turn_left.wav`).
     @discardableResult
     public func importVoicePack(from incomingURL: URL) async throws -> SHCustomVoicePackManifest {
         let didAccess = incomingURL.startAccessingSecurityScopedResource()
@@ -1662,7 +1661,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         try FileManager.default.copyItem(at: incomingURL, to: localZipURL)
 
         let rootVoiceDir = Self.voicePacksRootDirectory
-        let knownSlotKeys: Set<String> = Set(SHVoiceSlotCatalog.allSlots.map { $0.id })
+        let knownSlotKeys: Set<String> = SHVoiceSlotCatalog.allSlotKeys
         let importedManifest: SHCustomVoicePackManifest = try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let fm = FileManager.default
@@ -1694,33 +1693,30 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                         }
                     }
 
-                    // Index all audio files under contentRoot (handles case differences on iOS APFS + manifest-less packs)
+                    // Strict single naming rule: each recording must be `<slotKey>.<ext>` directly in the pack root,
+                    // where the stem equals a slot key exactly (lowercase). One file per slot key; the slot map is
+                    // derived from filenames only (`slotFiles` in manifest.json is ignored).
                     let audioExts: Set<String> = ["wav", "mp3", "m4a", "caf", "aac", "aiff"]
-                    var relFilesByLower: [String: String] = [:]
-                    var baseNameByLower: [String: String] = [:]
-                    var autoDiscoveredSlots: [String: String] = [:]
-                    let rootPathPrefix = contentRoot.standardizedFileURL.path.hasSuffix("/")
-                        ? contentRoot.standardizedFileURL.path
-                        : contentRoot.standardizedFileURL.path + "/"
-
-                    if let enumerator = fm.enumerator(at: contentRoot, includingPropertiesForKeys: [.isRegularFileKey]) {
-                        for case let fileURL as URL in enumerator {
-                            if fileURL.path.contains("__MACOSX") { continue }
-                            let ext = fileURL.pathExtension.lowercased()
-                            guard audioExts.contains(ext) else { continue }
-                            let stdPath = fileURL.standardizedFileURL.path
-                            let relPath = stdPath.hasPrefix(rootPathPrefix)
-                                ? String(stdPath.dropFirst(rootPathPrefix.count))
-                                : fileURL.lastPathComponent
-                            relFilesByLower[relPath.lowercased()] = relPath
-                            baseNameByLower[fileURL.lastPathComponent.lowercased()] = relPath
-
-                            // Auto-detect `<slotKey>.<ext>` (e.g. `turn_left.wav`)
-                            let stem = fileURL.deletingPathExtension().lastPathComponent.lowercased()
-                            if knownSlotKeys.contains(stem), autoDiscoveredSlots[stem] == nil {
-                                autoDiscoveredSlots[stem] = relPath
-                            }
+                    var discovered: [String: String] = [:]
+                    var duplicateKeys: Set<String> = []
+                    let rootItems = (try? fm.contentsOfDirectory(at: contentRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+                    for fileURL in rootItems {
+                        let ext = fileURL.pathExtension.lowercased()
+                        guard audioExts.contains(ext) else { continue }
+                        let stem = fileURL.deletingPathExtension().lastPathComponent
+                        guard knownSlotKeys.contains(stem) else { continue }
+                        if discovered[stem] != nil {
+                            duplicateKeys.insert(stem)
+                        } else {
+                            discovered[stem] = fileURL.lastPathComponent
                         }
+                    }
+                    if !duplicateKeys.isEmpty {
+                        throw NSError(
+                            domain: "VoicePackKit",
+                            code: 409,
+                            userInfo: [NSLocalizedDescriptionKey: "語音包內同一個槽位有多個音檔（每個槽位只能有一個 <槽位鍵>.<副檔名>）：\(duplicateKeys.sorted().joined(separator: ", "))"]
+                        )
                     }
 
                     var manifest: SHCustomVoicePackManifest
@@ -1730,43 +1726,20 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                     } else {
                         manifest = SHCustomVoicePackManifest(
                             packName: fallbackPackName.isEmpty ? "匯入語音包" : fallbackPackName,
-                            authorName: "匯入語音包",
-                            slotFiles: autoDiscoveredSlots
+                            authorName: "匯入語音包"
                         )
                     }
 
                     if manifest.packName.isEmpty {
                         manifest.packName = fallbackPackName.isEmpty ? "匯入語音包" : fallbackPackName
                     }
-
-                    // Normalize `slotFiles` relative paths against actual extracted files (case-insensitive)
-                    var verifiedSlots: [String: String] = [:]
-                    for (sid, rawRel) in manifest.slotFiles {
-                        let cleanRel = rawRel.trimmingCharacters(in: .whitespacesAndNewlines)
-                            .replacingOccurrences(of: "\\", with: "/")
-                        let directURL = contentRoot.appendingPathComponent(cleanRel)
-                        if fm.fileExists(atPath: directURL.path) {
-                            verifiedSlots[sid] = cleanRel
-                        } else if let matched = relFilesByLower[cleanRel.lowercased()] {
-                            verifiedSlots[sid] = matched
-                        } else {
-                            let fileOnly = (cleanRel as NSString).lastPathComponent.lowercased()
-                            if let matchedByName = baseNameByLower[fileOnly] {
-                                verifiedSlots[sid] = matchedByName
-                            }
-                        }
-                    }
-                    // Merge any auto-discovered `<slotKey>.<ext>` files not explicitly listed in manifest
-                    for (sid, rel) in autoDiscoveredSlots where verifiedSlots[sid] == nil {
-                        verifiedSlots[sid] = rel
-                    }
-                    manifest.slotFiles = verifiedSlots
+                    manifest.slotFiles = discovered
 
                     if manifest.slotFiles.isEmpty && (manifest.customTexts?.isEmpty ?? true) {
                         throw NSError(
                             domain: "VoicePackKit",
                             code: 422,
-                            userInfo: [NSLocalizedDescriptionKey: "語音包內找不到有效的音檔或 manifest.json（請確認壓縮包為 ZIP 格式並包含 <語音鍵>.wav/.mp3/.m4a，例如 turn_left.wav）"]
+                            userInfo: [NSLocalizedDescriptionKey: "語音包內找不到有效的音檔或 manifest.json（請確認 .svoice 根目錄內的音檔命名為 <槽位鍵>.wav/.mp3/.m4a，例如 turn_left.wav）"]
                         )
                     }
 
