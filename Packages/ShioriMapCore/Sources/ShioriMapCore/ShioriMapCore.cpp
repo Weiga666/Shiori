@@ -326,6 +326,8 @@ RoadSnapResult ShioriMapContext::snapLocationWithToken(
                 res.next_highway_facility_dist_m = hf->distance_m;
             }
         }
+        res.upcoming_lane_arrows = snap->graph.queryUpcomingLaneArrows(
+            res.global_link_id, res.snapped_forward_se, res.fraction_along_link, 350.0);
     }
     return res;
 }

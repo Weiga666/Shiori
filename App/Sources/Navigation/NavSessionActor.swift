@@ -108,6 +108,7 @@ public final class NavSessionController {
     public internal(set) var nextHighwayFacilityName: String = ""
     public internal(set) var nextHighwayFacilityDistMeters: Double = 0.0
     public internal(set) var currentSpeedLimitKmh: Int = 50
+    public internal(set) var currentFreeDriveLaneArrows: [UInt16] = []
     public internal(set) var isOnElevatedRoad: Bool = false
     public internal(set) var isInTunnel: Bool = false
     public internal(set) var showParallelLayerSwitchButton: Bool = false
@@ -976,6 +977,9 @@ public final class NavSessionController {
             lastDoorplateUpdateTimestamp = sampleTimestamp
         }
         if snap.speedLimitKmh > 0 && currentSpeedLimitKmh != snap.speedLimitKmh { currentSpeedLimitKmh = snap.speedLimitKmh }
+        if currentFreeDriveLaneArrows != snap.upcomingLaneArrows {
+            currentFreeDriveLaneArrows = snap.upcomingLaneArrows
+        }
         if isOnElevatedRoad != snap.isElevated { isOnElevatedRoad = snap.isElevated }
         if isInTunnel != snap.isTunnel { isInTunnel = snap.isTunnel }
         if showParallelLayerSwitchButton != snap.hasParallelElevatedOrSurface {

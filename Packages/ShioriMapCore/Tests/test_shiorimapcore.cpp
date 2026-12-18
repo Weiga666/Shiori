@@ -178,6 +178,24 @@ int main(int argc, char** argv) {
         const auto live_z15 = ctx.getLiveVectorTileMvt(15, z15_x, z15_y, true);
         const double live_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
         std::printf("[PASS] LiveTile z15 (%d,%d): %zu MVT bytes in %.3f ms\n", z15_x, z15_y, live_z15.size(), live_ms);
+
+        // Verify z14 Taipei downtown live tile (emits traffic ribbons / section corridors)
+        const auto live_z14 = ctx.getLiveVectorTileMvt(14, z15_x >> 1, z15_y >> 1, true);
+        const std::string live14_bytes(reinterpret_cast<const char*>(live_z14.data()), live_z14.size());
+        if (live14_bytes.find("traffic") != std::string::npos) {
+            ASSERT_TRUE(live14_bytes.find("los_x10") != std::string::npos && live14_bytes.find("alpha") != std::string::npos,
+                        "Traffic live tile must emit los_x10 and alpha keys for gradients & endpoint fades");
+        }
+        std::printf("[PASS] LiveTile z14 (%d,%d): %zu MVT bytes (has_traffic=%d)\n",
+                    z15_x >> 1, z15_y >> 1, live_z14.size(),
+                    live14_bytes.find("traffic") != std::string::npos ? 1 : 0);
+
+        // Free-drive upcoming lane arrows check (Zhongxiao E Rd / Dunhua S Rd westbound)
+        const auto lane_snap = ctx.snapLocation({121.5512, 25.0415}, shiori::VehicleType::Car,
+                                                shiori::RoadLayerFilter::Auto, true, 270.0, false);
+        ASSERT_TRUE(!lane_snap.upcoming_lane_arrows.empty(), "Expected upcoming free-drive lane arrows on Zhongxiao E Rd");
+        std::printf("[PASS] Free-drive lane snap ('%s'): %zu upcoming lane arrows\n",
+                    lane_snap.road_name.c_str(), lane_snap.upcoming_lane_arrows.size());
     }
 
     // 9. Junction Asset (.spack) round-trip + missing-key fallback check

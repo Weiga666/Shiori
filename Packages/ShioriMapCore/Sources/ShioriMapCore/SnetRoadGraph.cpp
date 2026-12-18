@@ -561,6 +561,114 @@ LaneGuidanceResult SnetRoadGraph::queryLaneGuidance(
     return out;
 }
 
+std::vector<uint16_t> SnetRoadGraph::queryUpcomingLaneArrows(
+    uint32_t link_id, bool forward_se, double fraction_along_link, double lookahead_m) const {
+    if (lane_conns_.empty() || link_id >= links_.size()) return {};
+
+    auto extractArrowsFor = [&](uint32_t gl, bool fwd) -> std::vector<uint16_t> {
+        const auto& cl = links_[gl];
+        const uint32_t exit_node = fwd ? cl.v_node : cl.u_node;
+        const auto* beg = lane_conns_.data();
+        const auto* end = lane_conns_.data() + lane_conns_.size();
+        const auto* lo = std::lower_bound(beg, end, gl,
+            [](const SnetLaneConn& lc, uint32_t k) { return lc.in_link_id < k; });
+        if (lo == end || lo->in_link_id != gl) return {};
+
+        uint8_t max_lanes = 0;
+        std::array<uint16_t, 8> arrows{};
+        for (const auto* it = lo; it < end && it->in_link_id == gl; ++it) {
+            if (it->lane_count == 0 || it->start_lane + it->lane_count > 8u) continue;
+            if (it->target_count > 0 && it->target_begin < lane_targets_.size()) {
+                const uint32_t p0_gl = lane_targets_[it->target_begin];
+                if (p0_gl < links_.size()) {
+                    const auto& ncl = links_[p0_gl];
+                    if (ncl.u_node != exit_node && ncl.v_node != exit_node) continue;
+                }
+            }
+            max_lanes = std::max<uint8_t>(max_lanes, static_cast<uint8_t>(it->start_lane + it->lane_count));
+            for (uint8_t i = 0; i < it->lane_count; ++i) {
+                const uint8_t lidx = static_cast<uint8_t>(it->start_lane + i);
+                const uint8_t mb = it->arrows[i];
+                uint16_t arrow = 0;
+                if (mb & kLaneArrowLeft) arrow |= kLaneMaskLeft;
+                if (mb & kLaneArrowStraight) arrow |= kLaneMaskStraight;
+                if (mb & kLaneArrowRight) arrow |= kLaneMaskRight;
+                if (mb & kLaneArrowUTurn) arrow |= kLaneMaskUTurn;
+                arrows[lidx] |= arrow;
+            }
+        }
+        if (max_lanes < 2u) return {};
+        std::vector<uint16_t> out(max_lanes, 0u);
+        bool any = false;
+        for (uint8_t i = 0; i < max_lanes; ++i) {
+            out[i] = arrows[i];
+            if (arrows[i] != 0u) any = true;
+        }
+        return any ? out : std::vector<uint16_t>{};
+    };
+
+    uint32_t cur_gl = link_id;
+    bool cur_fwd = forward_se;
+    const double max_dist = (links_[cur_gl].frc <= 1) ? std::max(lookahead_m, 700.0) : lookahead_m;
+    double dist_acc = std::max(0.0, (1.0 - std::clamp(fraction_along_link, 0.0, 1.0)) *
+                                    static_cast<double>(links_[cur_gl].length_m));
+    const uint32_t orig_name_off = links_[cur_gl].name_str_off;
+
+    for (int hop = 0; hop < 6; ++hop) {
+        if (dist_acc <= max_dist) {
+            auto found = extractArrowsFor(cur_gl, cur_fwd);
+            if (!found.empty()) return found;
+        }
+        if (dist_acc >= max_dist) break;
+
+        const auto& cl = links_[cur_gl];
+        const uint32_t exit_node = cur_fwd ? cl.v_node : cl.u_node;
+        if (exit_node >= nodes_.size()) break;
+
+        const auto cur_raw = linkPointsRaw(cur_gl);
+        if (cur_raw.size() < 2) break;
+        const auto& p_prev = cur_fwd ? cur_raw[cur_raw.size() - 2] : cur_raw[1];
+        const auto& p_end = cur_fwd ? cur_raw.back() : cur_raw.front();
+        double in_dx = static_cast<double>(p_end.x) - static_cast<double>(p_prev.x);
+        double in_dy = static_cast<double>(p_end.y) - static_cast<double>(p_prev.y);
+        const double in_len = std::hypot(in_dx, in_dy);
+        if (in_len < 1e-3) break;
+        in_dx /= in_len; in_dy /= in_len;
+
+        const auto& nd = nodes_[exit_node];
+        uint32_t best_next = UINT32_MAX;
+        bool best_fwd = true;
+        double best_score = 0.50;
+        for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+            const auto& e = adj_edges_[ei];
+            if (e.link_id == cur_gl || e.link_id >= links_.size()) continue;
+            const auto& ncl = links_[e.link_id];
+            const bool nfwd = (e.forward_se != 0);
+            if (nfwd ? !ncl.allowSE() : !ncl.allowES()) continue;
+            const auto nraw = linkPointsRaw(e.link_id);
+            if (nraw.size() < 2) continue;
+            const auto& np0 = nfwd ? nraw.front() : nraw.back();
+            const auto& np1 = nfwd ? nraw[1] : nraw[nraw.size() - 2];
+            double dx = static_cast<double>(np1.x) - static_cast<double>(np0.x);
+            double dy = static_cast<double>(np1.y) - static_cast<double>(np0.y);
+            const double len = std::hypot(dx, dy);
+            if (len < 1e-3) continue;
+            double score = (dx * in_dx + dy * in_dy) / len;
+            if (orig_name_off != 0u && ncl.name_str_off == orig_name_off) score += 0.20;
+            if (score > best_score) {
+                best_score = score;
+                best_next = e.link_id;
+                best_fwd = nfwd;
+            }
+        }
+        if (best_next == UINT32_MAX) break;
+        cur_gl = best_next;
+        cur_fwd = best_fwd;
+        dist_acc += static_cast<double>(links_[cur_gl].length_m);
+    }
+    return {};
+}
+
 std::vector<uint16_t> SnetRoadGraph::resolveLaneArrowMasks(
     uint8_t lane_count, uint8_t recommended_mask, uint8_t maneuver_raw) const {
     const uint8_t total = std::min<uint8_t>(lane_count, 6u);

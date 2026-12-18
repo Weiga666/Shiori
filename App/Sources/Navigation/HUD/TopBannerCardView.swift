@@ -267,10 +267,12 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: activeSectionZone?.startCameraID)
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: nav.driveMode)
         } else {
-            // BROWSE / CRUISE MODE — Compact Floating Smoked Glass Speed & Enforcement Cluster
+            // BROWSE / CRUISE MODE — Compact Floating Smoked Glass Speed, Cruise Lane & Enforcement Cluster
             let cruiseRadius: CGFloat = compact ? 20 : 24
+            let cruiseLaneArrows = nav.currentFreeDriveLaneArrows
+            let hasCruiseLeftContent = activeCam != nil || activeSectionZone != nil || !cruiseLaneArrows.isEmpty
             HStack(alignment: .center, spacing: compact ? 10 : 12) {
-                if activeCam != nil || activeSectionZone != nil {
+                if hasCruiseLeftContent {
                     VStack(alignment: .leading, spacing: 6) {
                         if let cam = activeCam {
                             TopCameraAlertRowView(
@@ -278,6 +280,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                                 theme: theme,
                                 cam: cam,
                                 btnScale: btnScale,
+                                maxMarqueeWidth: compact ? 150 : 190,
                                 onInspectEnforcement: onInspectEnforcement
                             )
                             .transition(.opacity)
@@ -291,11 +294,20 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                             )
                             .transition(.opacity)
                         }
+                        if !cruiseLaneArrows.isEmpty {
+                            TopCruiseLaneArrowsRow(
+                                laneArrowMasks: cruiseLaneArrows,
+                                theme: theme,
+                                compact: compact
+                            )
+                            .transition(.opacity)
+                        }
                     }
 
+                    let leftRowCount = (activeCam != nil ? 1 : 0) + (activeSectionZone != nil ? 1 : 0) + (!cruiseLaneArrows.isEmpty ? 1 : 0)
                     Rectangle()
                         .fill(Color.white.opacity(0.14))
-                        .frame(width: 0.6, height: (activeSectionZone != nil ? 68 : 42) * btnScale)
+                        .frame(width: 0.6, height: (leftRowCount >= 2 || activeSectionZone != nil ? 64 : 42) * btnScale)
                 }
 
                 TopSpeedAndLimitClusterView(
@@ -321,6 +333,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
             .shAppleMapsTopBannerGlass(theme, cornerRadius: cruiseRadius)
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: activeCam?.id)
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: activeSectionZone?.startCameraID)
+            .animation(.spring(response: 0.34, dampingFraction: 0.84), value: cruiseLaneArrows)
         }
     }
 }
@@ -624,8 +637,8 @@ private struct TopMonochromeLaneBarView: View {
                     ForEach(Array(masks.enumerated()), id: \.offset) { idx, mask in
                         let isRec = (step.recommendedLaneMask & UInt8(1 << min(idx, 7))) != 0
                         let tint: Color = isRec ? .white : Color.white.opacity(0.32)
-                        laneArrowSymbolView(
-                            for: mask,
+                        SHLaneArrowSymbolView(
+                            mask: mask,
                             tint: tint,
                             singleSize: singleArrowPt,
                             dualSize: dualArrowPt,
@@ -655,15 +668,51 @@ private struct TopMonochromeLaneBarView: View {
                 .lineLimit(1)
         }
     }
+}
 
-    @ViewBuilder
-    private func laneArrowSymbolView(
-        for mask: UInt16,
-        tint: Color,
-        singleSize: CGFloat,
-        dualSize: CGFloat,
-        tripleSize: CGFloat
-    ) -> some View {
+/// Compact lane-arrow preview row displayed to the left of the speed limit during free-drive / cruise mode.
+private struct TopCruiseLaneArrowsRow: View {
+    let laneArrowMasks: [UInt16]
+    let theme: ThemeManager
+    let compact: Bool
+
+    var body: some View {
+        let count = laneArrowMasks.count
+        let scale: CGFloat = (compact ? 0.88 : 1.0) * (theme.isGloveLargeButtonMode ? 1.08 : 1.0)
+        let boxSize: CGFloat = (count >= 7 ? 21 : (count >= 5 ? 23 : 26)) * scale
+        let singlePt: CGFloat = (count >= 7 ? 11.5 : 13.5) * scale
+        let dualPt: CGFloat = (count >= 7 ? 9.5 : 11.0) * scale
+        let triplePt: CGFloat = (count >= 7 ? 8.5 : 9.5) * scale
+
+        HStack(spacing: count >= 6 ? 2.5 : 4) {
+            ForEach(Array(laneArrowMasks.enumerated()), id: \.offset) { _, mask in
+                SHLaneArrowSymbolView(
+                    mask: mask,
+                    tint: Color.white.opacity(0.92),
+                    singleSize: singlePt,
+                    dualSize: dualPt,
+                    tripleSize: triplePt
+                )
+                .frame(minWidth: boxSize, minHeight: boxSize)
+                .padding(.horizontal, 2.5)
+                .background(
+                    Color.white.opacity(0.14),
+                    in: RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                )
+            }
+        }
+    }
+}
+
+/// Shared monochrome per-lane arrow glyph renderer (supports straight, left, right, U-turn, and multi-direction combos).
+private struct SHLaneArrowSymbolView: View {
+    let mask: UInt16
+    let tint: Color
+    let singleSize: CGFloat
+    let dualSize: CGFloat
+    let tripleSize: CGFloat
+
+    var body: some View {
         let hasStraight = (mask & 0x02) != 0 || (mask & 0x40) != 0
         let hasRight = (mask & 0x08) != 0
         let hasLeft = (mask & 0x20) != 0
@@ -846,6 +895,7 @@ private struct TopCameraAlertRowView: View {
     let theme: ThemeManager
     let cam: SHSpeedCameraAlert
     let btnScale: CGFloat
+    var maxMarqueeWidth: CGFloat? = nil
     let onInspectEnforcement: ((SHEnforcementDetailItem) -> Void)?
 
     private func cameraSymbol(for type: SHCameraType) -> String {
@@ -862,6 +912,14 @@ private struct TopCameraAlertRowView: View {
             cam.cameraType != .sectionStart &&
             cam.speedLimitKmh > 0 &&
             roundedSpeed > (cam.speedLimitKmh + theme.overspeedToleranceKmh)
+        let multiEnforcementText: String? = {
+            guard cam.cameraType == .aiEnforcement else { return nil }
+            let items = cam.enforcementItems
+            guard items.count >= 2 else { return nil }
+            return items
+                .map { SHAppLocalizer.techViolation($0, lang: theme.appLanguage) }
+                .joined(separator: "  •  ")
+        }()
 
         Button {
             let item = SHEnforcementDetailItem(
@@ -878,35 +936,133 @@ private struct TopCameraAlertRowView: View {
             )
             onInspectEnforcement?(item)
         } label: {
-            HStack(spacing: 8) {
-                Image(systemName: cameraSymbol(for: cam.cameraType))
-                    .font(.system(size: 14 * btnScale, weight: .semibold))
-                    .foregroundStyle(isCamOverspeed ? Color.white : Color.yellow)
-                    .frame(width: 24 * btnScale, height: 24 * btnScale)
-                    .background(
-                        (isCamOverspeed ? Color.white.opacity(0.22) : Color.yellow.opacity(0.18)),
-                        in: Circle()
-                    )
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Image(systemName: cameraSymbol(for: cam.cameraType))
+                        .font(.system(size: 14 * btnScale, weight: .semibold))
+                        .foregroundStyle(isCamOverspeed ? Color.white : Color.yellow)
+                        .frame(width: 24 * btnScale, height: 24 * btnScale)
+                        .background(
+                            (isCamOverspeed ? Color.white.opacity(0.22) : Color.yellow.opacity(0.18)),
+                            in: Circle()
+                        )
 
-                HStack(spacing: 6) {
-                    Text(cam.localizedTypeLabel(theme.appLanguage))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                    Text("\(max(10, Int((cam.distanceMeters / 10.0).rounded() * 10)))m")
-                        .font(.subheadline.weight(.bold).monospacedDigit())
-                        .foregroundStyle(isCamOverspeed ? Color.yellow : Color.white.opacity(0.92))
-                    if cam.speedLimitKmh > 0 {
-                        Text(theme.tr("• 限\(cam.speedLimitKmh)", "• \(cam.speedLimitKmh)", "• 制限\(cam.speedLimitKmh)"))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.68))
+                    HStack(spacing: 6) {
+                        Text(cam.localizedTypeLabel(theme.appLanguage))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                        Text("\(max(10, Int((cam.distanceMeters / 10.0).rounded() * 10)))m")
+                            .font(.subheadline.weight(.bold).monospacedDigit())
+                            .foregroundStyle(isCamOverspeed ? Color.yellow : Color.white.opacity(0.92))
+                        if cam.speedLimitKmh > 0 {
+                            Text(theme.tr("• 限\(cam.speedLimitKmh)", "• \(cam.speedLimitKmh)", "• 制限\(cam.speedLimitKmh)"))
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.white.opacity(0.68))
+                        }
                     }
+                }
+
+                if let marqueeText = multiEnforcementText {
+                    TopEnforcementMarqueeRow(text: marqueeText, maxWidth: maxMarqueeWidth)
+                        .id("\(cam.id)-\(marqueeText)")
                 }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Smooth horizontal marquee displaying all violation items when approaching multi-item AI enforcement.
+private struct TopEnforcementMarqueeRow: View {
+    let text: String
+    let maxWidth: CGFloat?
+
+    @State private var textWidth: CGFloat = 0
+    @State private var containerWidth: CGFloat = 0
+    @State private var animateScroll: Bool = false
+
+    private let gap: CGFloat = 28
+
+    private var needsScroll: Bool {
+        containerWidth > 0 && textWidth > containerWidth + 2
+    }
+
+    var body: some View {
+        let label = Text(text)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Color.orange.opacity(0.95))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                if needsScroll {
+                    HStack(spacing: gap) {
+                        label
+                        label
+                    }
+                    .offset(x: animateScroll ? -(textWidth + gap) : 0)
+                } else {
+                    label
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .onAppear {
+                containerWidth = geo.size.width
+                restartMarqueeIfNeeded()
+            }
+            .onChange(of: geo.size.width) { _, newWidth in
+                containerWidth = newWidth
+                restartMarqueeIfNeeded()
+            }
+        }
+        .frame(height: 16)
+        .frame(maxWidth: maxWidth ?? .infinity, alignment: .leading)
+        .background(
+            label
+                .hidden()
+                .background(
+                    GeometryReader { textGeo in
+                        Color.clear
+                            .onAppear {
+                                textWidth = textGeo.size.width
+                                restartMarqueeIfNeeded()
+                            }
+                            .onChange(of: textGeo.size.width) { _, newW in
+                                textWidth = newW
+                                restartMarqueeIfNeeded()
+                            }
+                    }
+                )
+        )
+        .clipped()
+        .mask(
+            LinearGradient(
+                stops: [
+                    .init(color: needsScroll ? .clear : .black, location: 0.0),
+                    .init(color: .black, location: 0.05),
+                    .init(color: .black, location: 0.94),
+                    .init(color: needsScroll ? .clear : .black, location: 1.0)
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        )
+    }
+
+    private func restartMarqueeIfNeeded() {
+        animateScroll = false
+        guard needsScroll else { return }
+        let distance = textWidth + gap
+        let duration = max(4.2, Double(distance) / 34.0)
+        DispatchQueue.main.async {
+            withAnimation(.linear(duration: duration).repeatForever(autoreverses: false)) {
+                animateScroll = true
+            }
+        }
     }
 }
 

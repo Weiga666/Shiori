@@ -25,6 +25,7 @@ public struct NavigationHUDView: View {
     public var onOpenWaypoints: () -> Void
     public var onInspectEnforcement: ((SHEnforcementDetailItem) -> Void)?
     public var onLongPressSpeedometer: () -> Void
+    public var onLongPressVehicle: () -> Void
     public var onLongPressCompass: () -> Void
     public var onLongPressRoadFooter: () -> Void
     public var onTripleTapRoadFooter: () -> Void
@@ -50,6 +51,7 @@ public struct NavigationHUDView: View {
         onOpenWaypoints: @escaping () -> Void = {},
         onInspectEnforcement: ((SHEnforcementDetailItem) -> Void)? = nil,
         onLongPressSpeedometer: @escaping () -> Void = {},
+        onLongPressVehicle: @escaping () -> Void = {},
         onLongPressCompass: @escaping () -> Void = {},
         onLongPressRoadFooter: @escaping () -> Void = {},
         onTripleTapRoadFooter: @escaping () -> Void = {}
@@ -69,6 +71,7 @@ public struct NavigationHUDView: View {
         self.onOpenWaypoints = onOpenWaypoints
         self.onInspectEnforcement = onInspectEnforcement
         self.onLongPressSpeedometer = onLongPressSpeedometer
+        self.onLongPressVehicle = onLongPressVehicle
         self.onLongPressCompass = onLongPressCompass
         self.onLongPressRoadFooter = onLongPressRoadFooter
         self.onTripleTapRoadFooter = onTripleTapRoadFooter
@@ -171,6 +174,7 @@ public struct NavigationHUDView: View {
                         onOpenCctvNearMe: onOpenCctvNearMe,
                         onOpenSettings: onOpenSettings,
                         onLongPressSettings: onLongPressSettings,
+                        onLongPressVehicle: onLongPressVehicle,
                         onLongPressCompass: onLongPressCompass
                     )
                     .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -323,6 +327,7 @@ public struct NavigationHUDView: View {
                         onOpenCctvNearMe: onOpenCctvNearMe,
                         onOpenSettings: onOpenSettings,
                         onLongPressSettings: onLongPressSettings,
+                        onLongPressVehicle: onLongPressVehicle,
                         onLongPressCompass: onLongPressCompass
                     )
                     .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -471,6 +476,7 @@ private struct EdgeActionIconRailView: View {
     let onOpenCctvNearMe: () -> Void
     let onOpenSettings: () -> Void
     let onLongPressSettings: () -> Void
+    let onLongPressVehicle: () -> Void
     let onLongPressCompass: () -> Void
 
     @State private var isVehicleDrawerExpanded: Bool = false
@@ -540,23 +546,29 @@ private struct EdgeActionIconRailView: View {
                 }
             )
 
-            // 4. Vehicle Mode (expandable clean crystal pill drawer)
+            // 4. Vehicle Mode (tap: expandable switcher drawer; long-press: Vehicle Management)
             VStack(alignment: .trailing, spacing: 8) {
-                Button {
-                    onHudInteraction()
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                        isVehicleDrawerExpanded.toggle()
+                Image(systemName: nav.preferences.vehicle.sfSymbolName)
+                    .font(.system(size: 19 * btnScale, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: orbSize, height: orbSize)
+                    .shAppleMapsOrbGlass(theme, highlightedTint: isVehicleDrawerExpanded ? .blue : nil)
+                    .contentShape(Circle())
+                    .onTapGesture {
+                        onHudInteraction()
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                            isVehicleDrawerExpanded.toggle()
+                        }
                     }
-                } label: {
-                    Image(systemName: nav.preferences.vehicle.sfSymbolName)
-                        .font(.system(size: 19 * btnScale, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .contentTransition(.symbolEffect(.replace))
-                        .frame(width: orbSize, height: orbSize)
-                        .shAppleMapsOrbGlass(theme, highlightedTint: isVehicleDrawerExpanded ? .blue : nil)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("改變模式：目前 \(nav.preferences.vehicle.displayName)")
+                    .highPriorityGesture(
+                        LongPressGesture(minimumDuration: 0.65).onEnded { _ in
+                            onHudInteraction()
+                            collapseVehicleDrawerIfNeeded()
+                            onLongPressVehicle()
+                        }
+                    )
+                    .accessibilityLabel("改變模式：目前 \(nav.preferences.vehicle.displayName)（長按進入車輛管理）")
 
                 if isVehicleDrawerExpanded {
                     VStack(alignment: .trailing, spacing: 8) {

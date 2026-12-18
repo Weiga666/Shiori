@@ -346,6 +346,7 @@ public struct SHRoadSnapInfo: Sendable {
     public let roadkillDistanceMeters: Double
     public let nextHighwayFacilityName: String
     public let nextHighwayFacilityDistMeters: Double
+    public let upcomingLaneArrows: [UInt16]
 
     public init(
         globalLinkID: UInt32,
@@ -375,7 +376,8 @@ public struct SHRoadSnapInfo: Sendable {
         roadkillHazardAhead: Bool = false,
         roadkillDistanceMeters: Double = 0.0,
         nextHighwayFacilityName: String = "",
-        nextHighwayFacilityDistMeters: Double = 0.0
+        nextHighwayFacilityDistMeters: Double = 0.0,
+        upcomingLaneArrows: [UInt16] = []
     ) {
         self.globalLinkID = globalLinkID
         self.snappedCoordinate = snappedCoordinate
@@ -405,6 +407,7 @@ public struct SHRoadSnapInfo: Sendable {
         self.roadkillDistanceMeters = roadkillDistanceMeters
         self.nextHighwayFacilityName = nextHighwayFacilityName
         self.nextHighwayFacilityDistMeters = nextHighwayFacilityDistMeters
+        self.upcomingLaneArrows = upcomingLaneArrows
     }
 }
 
@@ -1604,6 +1607,12 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
             )
             guard snap.distance_m >= 0 else { return nil }
 
+            var upcomingLanes: [UInt16] = []
+            upcomingLanes.reserveCapacity(snap.upcoming_lane_arrows.size())
+            for i in 0..<snap.upcoming_lane_arrows.size() {
+                upcomingLanes.append(snap.upcoming_lane_arrows[i])
+            }
+
             return SHRoadSnapInfo(
                 globalLinkID: snap.global_link_id,
                 snappedCoordinate: CLLocationCoordinate2D(
@@ -1635,7 +1644,8 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
                 roadkillHazardAhead: snap.roadkill_hazard_ahead,
                 roadkillDistanceMeters: snap.roadkill_distance_m,
                 nextHighwayFacilityName: String(snap.next_highway_facility_name),
-                nextHighwayFacilityDistMeters: snap.next_highway_facility_dist_m
+                nextHighwayFacilityDistMeters: snap.next_highway_facility_dist_m,
+                upcomingLaneArrows: upcomingLanes
             )
         }
     }

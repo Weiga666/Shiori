@@ -250,39 +250,187 @@ std::vector<uint8_t> LiveTileEncoder::encodeLiveTile(
 
         // One feature per travel direction: geometry always runs in the direction of travel so the
         // style can offset each ribbon to its own (right-hand) side of the road.
+        // Smooth color transitions at LOS changes and transparent fade-in/out at open endpoints
+        // are emitted as abutting micro-segments (`los_x10` in 30..50, `alpha` in 0..100).
         const uint32_t k_los = traffic_layer.internKey("los");
+        const uint32_t k_los10 = traffic_layer.internKey("los_x10");
+        const uint32_t k_alpha = traffic_layer.internKey("alpha");
         const uint32_t k_rnk = traffic_layer.internKey("rank");
         const uint32_t k_spd = traffic_layer.internKey("speed");
         const uint32_t k_one = traffic_layer.internKey("oneway");
+
+        auto adj_edges = graph->adjEdges();
+        auto neighborTrafficLos = [&](uint32_t cur_gl, uint32_t node_id, bool incoming,
+                                      double ref_dx, double ref_dy, uint32_t cur_name_off) -> uint8_t {
+            if (node_id >= graph->nodeCount()) return 0u;
+            const auto& nd = graph->node(node_id);
+            double best_score = 0.25; // cos(angle) > 0.25 (~75 deg) = continuing corridor
+            uint8_t best_los = 0u;
+            for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+                const auto& e = adj_edges[ei];
+                if (e.link_id == cur_gl || e.link_id >= graph->linkCount()) continue;
+                const auto& ncl = graph->link(e.link_id);
+                // If incoming to node_id, travel direction along neighbor is opposite of leaving node_id.
+                const bool nfwd = incoming ? (e.forward_se == 0) : (e.forward_se != 0);
+                if (nfwd ? !ncl.allowSE() : !ncl.allowES()) continue;
+                const auto nst = graph->queryOfflineTraffic(e.link_id, nfwd, eval_mmdd, eval_hhmm, eval_wday);
+                if (nst.los < 3u) continue;
+
+                const auto nraw = graph->linkPointsRaw(e.link_id);
+                if (nraw.size() < 2) continue;
+                double dx = 0.0, dy = 0.0;
+                if (incoming) {
+                    const auto& pa = nfwd ? nraw[nraw.size() - 2] : nraw[1];
+                    const auto& pb = nfwd ? nraw.back() : nraw.front();
+                    dx = static_cast<double>(pb.x) - static_cast<double>(pa.x);
+                    dy = static_cast<double>(pb.y) - static_cast<double>(pa.y);
+                } else {
+                    const auto& pa = nfwd ? nraw.front() : nraw.back();
+                    const auto& pb = nfwd ? nraw[1] : nraw[nraw.size() - 2];
+                    dx = static_cast<double>(pb.x) - static_cast<double>(pa.x);
+                    dy = static_cast<double>(pb.y) - static_cast<double>(pa.y);
+                }
+                const double len = std::hypot(dx, dy);
+                if (len < 1e-3) continue;
+                double score = (dx * ref_dx + dy * ref_dy) / len;
+                if (cur_name_off != 0u && ncl.name_str_off == cur_name_off) score += 0.15;
+                if (score > best_score) {
+                    best_score = score;
+                    best_los = nst.los;
+                }
+            }
+            return best_los;
+        };
+
+        auto sliceAndEmit = [&](const std::vector<Twd97Coord>& poly, const std::vector<double>& cum,
+                                double d0, double d1,
+                                uint8_t base_los, int64_t los_x10, int64_t alpha_pct,
+                                uint8_t frc, uint8_t speed_kmh, int64_t oneway_flag) {
+            if (d1 <= d0 + 0.25 || poly.size() < 2) return;
+            std::vector<std::pair<int32_t, int32_t>> px_pts;
+            px_pts.reserve(poly.size() + 2);
+            auto pushTwd = [&](double tx, double ty) {
+                const Wgs84Coord ll = GeoProjection::twd97ToWgs84(tx, ty);
+                int32_t px = 0, py = 0;
+                GeoProjection::wgs84ToTileLocal(ll.lon, ll.lat, z, tile_x, tile_y, extent, px, py);
+                if (px_pts.empty() || px_pts.back().first != px || px_pts.back().second != py) {
+                    px_pts.push_back({px, py});
+                }
+            };
+            auto interpAt = [&](double target_d) {
+                auto it = std::lower_bound(cum.begin(), cum.end(), target_d);
+                size_t idx = static_cast<size_t>(it - cum.begin());
+                if (idx == 0) { pushTwd(poly[0].x, poly[0].y); return; }
+                if (idx >= poly.size()) { pushTwd(poly.back().x, poly.back().y); return; }
+                const double seg = cum[idx] - cum[idx - 1];
+                const double t = (seg > 1e-6) ? std::clamp((target_d - cum[idx - 1]) / seg, 0.0, 1.0) : 0.0;
+                pushTwd(poly[idx - 1].x + (poly[idx].x - poly[idx - 1].x) * t,
+                        poly[idx - 1].y + (poly[idx].y - poly[idx - 1].y) * t);
+            };
+            interpAt(d0);
+            for (size_t i = 1; i + 1 < poly.size(); ++i) {
+                if (cum[i] > d0 + 0.05 && cum[i] < d1 - 0.05) {
+                    pushTwd(poly[i].x, poly[i].y);
+                }
+            }
+            interpAt(d1);
+            if (px_pts.size() < 2) return;
+            traffic_layer.addClippedLine(px_pts, cmin, cmax, {
+                k_los, traffic_layer.internInt(base_los),
+                k_los10, traffic_layer.internInt(los_x10),
+                k_alpha, traffic_layer.internInt(alpha_pct),
+                k_rnk, traffic_layer.internInt(frc),
+                k_spd, traffic_layer.internInt(speed_kmh),
+                k_one, traffic_layer.internInt(oneway_flag)
+            });
+        };
+
+        const int kSteps = (z >= 14) ? 6 : (z >= 13 ? 4 : 3);
         const auto trf_links = graph->collectTrafficLinksInTwd97Box(qbox, z);
         for (uint32_t gl : trf_links) {
             const auto& cl = graph->link(gl);
             const bool two_way = cl.allowSE() && cl.allowES();
-            std::vector<std::pair<int32_t, int32_t>> pts;
+            const int64_t oneway_flag = two_way ? 0 : 1;
+            std::vector<Twd97Coord> base_poly;
             for (int d = 0; d < 2; ++d) {
                 const bool forward = (d == 0);
                 if (forward ? !cl.allowSE() : !cl.allowES()) continue;
                 const auto st = graph->queryOfflineTraffic(gl, forward, eval_mmdd, eval_hhmm, eval_wday);
                 if (st.los < 3u) continue;
-                if (pts.empty()) {
-                    const auto poly = graph->linkPolyline(gl);
-                    if (poly.size() < 2) break;
-                    pts.reserve(poly.size());
-                    for (const auto& c : poly) {
-                        const Wgs84Coord ll = GeoProjection::twd97ToWgs84(c.x, c.y);
-                        int32_t px = 0, py = 0;
-                        GeoProjection::wgs84ToTileLocal(ll.lon, ll.lat, z, tile_x, tile_y, extent, px, py);
-                        pts.push_back({px, py});
+                if (base_poly.empty()) {
+                    base_poly = graph->linkPolyline(gl);
+                    if (base_poly.size() < 2) break;
+                }
+                std::vector<Twd97Coord> poly = base_poly;
+                if (!forward) std::reverse(poly.begin(), poly.end());
+
+                std::vector<double> cum(poly.size(), 0.0);
+                for (size_t i = 1; i < poly.size(); ++i) {
+                    cum[i] = cum[i - 1] + std::hypot(poly[i].x - poly[i - 1].x, poly[i].y - poly[i - 1].y);
+                }
+                const double total_len = cum.back();
+                if (total_len < 0.5) continue;
+
+                // Start & end unit vectors along travel direction
+                double s_dx = poly[1].x - poly[0].x, s_dy = poly[1].y - poly[0].y;
+                double s_l = std::hypot(s_dx, s_dy);
+                if (s_l > 1e-3) { s_dx /= s_l; s_dy /= s_l; }
+                double e_dx = poly.back().x - poly[poly.size() - 2].x;
+                double e_dy = poly.back().y - poly[poly.size() - 2].y;
+                double e_l = std::hypot(e_dx, e_dy);
+                if (e_l > 1e-3) { e_dx /= e_l; e_dy /= e_l; }
+
+                const uint32_t start_node = forward ? cl.u_node : cl.v_node;
+                const uint32_t end_node = forward ? cl.v_node : cl.u_node;
+                const uint8_t prev_los = (s_l > 1e-3)
+                    ? neighborTrafficLos(gl, start_node, true, s_dx, s_dy, cl.name_str_off) : 0u;
+                const uint8_t next_los = (e_l > 1e-3)
+                    ? neighborTrafficLos(gl, end_node, false, e_dx, e_dy, cl.name_str_off) : 0u;
+
+                const bool start_open = (prev_los < 3u);
+                const bool start_blend = (!start_open && prev_los != st.los);
+                const bool end_open = (next_los < 3u);
+                const bool end_blend = (!end_open && next_los != st.los);
+
+                double start_len = (start_open || start_blend)
+                    ? std::min(start_open ? 36.0 : 42.0, total_len * 0.44) : 0.0;
+                double end_len = (end_open || end_blend)
+                    ? std::min(end_open ? 36.0 : 42.0, total_len * 0.44) : 0.0;
+                if (start_len + end_len > total_len * 0.92) {
+                    const double scale = (total_len * 0.92) / (start_len + end_len);
+                    start_len *= scale;
+                    end_len *= scale;
+                }
+
+                const double my10 = static_cast<double>(st.los) * 10.0;
+                if (start_len > 1.5) {
+                    const double step = start_len / static_cast<double>(kSteps);
+                    const double mid10 = start_blend ? 0.5 * (static_cast<double>(prev_los) * 10.0 + my10) : my10;
+                    for (int s = 0; s < kSteps; ++s) {
+                        const double t = (static_cast<double>(s) + 0.5) / static_cast<double>(kSteps);
+                        const int64_t a = start_open ? std::clamp<int64_t>(static_cast<int64_t>(std::llround(t * 100.0)), 8, 95) : 100;
+                        const int64_t l10 = start_blend ? static_cast<int64_t>(std::llround(mid10 + (my10 - mid10) * t)) : static_cast<int64_t>(my10);
+                        sliceAndEmit(poly, cum, step * s, step * (s + 1), st.los, l10, a, cl.frc, st.speed_kmh, oneway_flag);
+                    }
+                } else {
+                    start_len = 0.0;
+                }
+
+                const double mid_end = (end_len > 1.5) ? (total_len - end_len) : total_len;
+                if (mid_end > start_len + 0.5) {
+                    sliceAndEmit(poly, cum, start_len, mid_end, st.los, static_cast<int64_t>(my10), 100, cl.frc, st.speed_kmh, oneway_flag);
+                }
+
+                if (end_len > 1.5) {
+                    const double step = end_len / static_cast<double>(kSteps);
+                    const double mid10 = end_blend ? 0.5 * (my10 + static_cast<double>(next_los) * 10.0) : my10;
+                    for (int s = 0; s < kSteps; ++s) {
+                        const double t = (static_cast<double>(s) + 0.5) / static_cast<double>(kSteps);
+                        const int64_t a = end_open ? std::clamp<int64_t>(static_cast<int64_t>(std::llround((1.0 - t) * 100.0)), 8, 95) : 100;
+                        const int64_t l10 = end_blend ? static_cast<int64_t>(std::llround(my10 + (mid10 - my10) * t)) : static_cast<int64_t>(my10);
+                        sliceAndEmit(poly, cum, mid_end + step * s, mid_end + step * (s + 1), st.los, l10, a, cl.frc, st.speed_kmh, oneway_flag);
                     }
                 }
-                std::vector<std::pair<int32_t, int32_t>> dir_pts = pts;
-                if (!forward) std::reverse(dir_pts.begin(), dir_pts.end());
-                traffic_layer.addClippedLine(dir_pts, cmin, cmax, {
-                    k_los, traffic_layer.internInt(st.los),
-                    k_rnk, traffic_layer.internInt(cl.frc),
-                    k_spd, traffic_layer.internInt(st.speed_kmh),
-                    k_one, traffic_layer.internInt(two_way ? 0 : 1)
-                });
             }
         }
     }

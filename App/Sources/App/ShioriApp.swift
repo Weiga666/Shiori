@@ -174,6 +174,7 @@ public struct RootNavigationShellView: View {
         case cctvNearMe
         case settings
         case developerDebug
+        case vehicleManager
         case waypoints
         case parkedFinder
         case emergencyCard
@@ -187,6 +188,7 @@ public struct RootNavigationShellView: View {
             case .cctvNearMe: return "cctvNearMe"
             case .settings: return "settings"
             case .developerDebug: return "developerDebug"
+            case .vehicleManager: return "vehicleManager"
             case .waypoints: return "waypoints"
             case .parkedFinder: return "parkedFinder"
             case .emergencyCard: return "emergencyCard"
@@ -468,6 +470,8 @@ public struct RootNavigationShellView: View {
                             showTransientToast("已退出開發者調試，回到真實定位點")
                         }
                     )
+                case .vehicleManager:
+                    VehicleManagerSheetView(nav: nav, theme: theme)
                 case .waypoints:
                     WaypointManagerSheetView(nav: nav, theme: theme)
                 case .parkedFinder:
@@ -658,6 +662,10 @@ public struct RootNavigationShellView: View {
                     onLongPressSpeedometer: {
                         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
                         showWindshieldHud = true
+                    },
+                    onLongPressVehicle: {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        activeSheet = .vehicleManager
                     },
                     onLongPressCompass: {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()

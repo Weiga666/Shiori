@@ -42,16 +42,22 @@ public enum MapStyleGenerator {
         let trafficCongested = isDark ? "#E5384D" : "#C81E2C"
 
         // Administrative boundaries (`boundaries` layer: level = county / town)
+        // Smooth fade-in after tile minzoom (county z6, town z10) so tiles never pop in.
         let boundaryColor = isDark ? "#475569" : "#94A3B8"
         let isCounty: [Any] = ["==", ["get", "level"], "county"]
+        func bndStop(_ county: Double, _ town: Double) -> [Any] {
+            ["case", isCounty, county, town]
+        }
         let boundaryWidth: [Any] = ["interpolate", ["linear"], ["zoom"],
-                                    6, ["case", isCounty, 0.9, 0.5],
-                                    12, ["case", isCounty, 1.6, 0.9],
-                                    16, ["case", isCounty, 2.2, 1.3]]
+                                    6, bndStop(0.9, 0.5),
+                                    12, bndStop(1.6, 0.9),
+                                    16, bndStop(2.2, 1.3)]
         let boundaryOpacity: [Any] = ["interpolate", ["linear"], ["zoom"],
-                                      6, ["case", isCounty, 0.55, 0.0],
-                                      10, ["case", isCounty, 0.6, 0.35],
-                                      14, ["case", isCounty, 0.6, 0.45]]
+                                      6.0, 0.0,
+                                      7.2, bndStop(0.55, 0.0),
+                                      10.5, bndStop(0.58, 0.0),
+                                      12.0, bndStop(0.60, 0.38),
+                                      14.0, bndStop(0.60, 0.45)]
         let boundaryLayer: [String: Any] = [
             "id": "admin-boundaries",
             "type": "line",
@@ -66,7 +72,63 @@ public enum MapStyleGenerator {
             ] as [String: Any]
         ]
 
-        // Traffic ribbon expressions are built separately (typed) to keep the style literal cheap to type-check.
+        // Land-use polygons split by zoom tier so detail polygons (parks, urban, road surfaces) fade in smoothly
+        // instead of popping on tile grid boundaries.
+        let baseLandColor: [Any] = [
+            "match", ["get", "class"],
+            ["water_river", "water_lake"], water,
+            ["urban_area", "admin_area"], landTown,
+            landTown
+        ]
+        let baseLandLayer: [String: Any] = [
+            "id": "polygons-land-water",
+            "type": "fill",
+            "source": "shiori-base",
+            "source-layer": "polygons",
+            "filter": ["match", ["get", "class"], ["water_river", "water_lake", "admin_area"], true, false] as [Any],
+            "paint": [
+                "fill-color": baseLandColor,
+                "fill-opacity": 0.94
+            ] as [String: Any]
+        ]
+        let urbanParkColor: [Any] = [
+            "match", ["get", "class"],
+            ["park", "greenery"], park,
+            landTown
+        ]
+        let urbanParkLayer: [String: Any] = [
+            "id": "polygons-urban-park",
+            "type": "fill",
+            "source": "shiori-base",
+            "source-layer": "polygons",
+            "minzoom": 11,
+            "filter": ["match", ["get", "class"], ["urban_area", "park", "greenery"], true, false] as [Any],
+            "paint": [
+                "fill-color": urbanParkColor,
+                "fill-opacity": ["interpolate", ["linear"], ["zoom"], 11.4, 0.0, 12.6, 0.94] as [Any]
+            ] as [String: Any]
+        ]
+        let detailSurfaceColor: [Any] = [
+            "match", ["get", "class"],
+            ["road_surface", "highway_surface"], roadSurface,
+            "tunnel_surface", isDark ? "#172554" : "#E2E8F0",
+            isDark ? "#131F34" : "#E5E7EB"
+        ]
+        let detailSurfaceLayer: [String: Any] = [
+            "id": "polygons-detail-surface",
+            "type": "fill",
+            "source": "shiori-base",
+            "source-layer": "polygons",
+            "minzoom": 13,
+            "filter": ["match", ["get", "class"], ["water_river", "water_lake", "admin_area", "urban_area", "park", "greenery"], false, true] as [Any],
+            "paint": [
+                "fill-color": detailSurfaceColor,
+                "fill-opacity": ["interpolate", ["linear"], ["zoom"], 13.5, 0.0, 14.8, 0.94] as [Any]
+            ] as [String: Any]
+        ]
+
+        // Traffic ribbon expressions: smooth color gradient across LOS junctions (`los_x10` in 30..50),
+        // transparent endpoint fade-in/out (`alpha` in 0..100), and zoom-based fade-in/out (no hard filter pops).
         let rankIsHighway: [Any] = ["<=", ["get", "rank"], 1]
         let rankIsArterial: [Any] = ["<=", ["get", "rank"], 4]
         let isOneWay: [Any] = ["==", ["get", "oneway"], 1]
@@ -76,7 +138,20 @@ public enum MapStyleGenerator {
         func offsetStop(_ v: Double) -> [Any] {
             ["case", isOneWay, 0, v]
         }
-        let trafficColor: [Any] = ["match", ["get", "los"], 3, trafficModerate, 4, trafficSlow, 5, trafficCongested, trafficCongested]
+        let losTen: [Any] = ["number", ["get", "los_x10"], 30]
+        let edgeAlpha: [Any] = ["/", ["number", ["get", "alpha"], 100], 100.0]
+        // At z11.3..12.6 only slow/congested (los >= 4) fade in; moderate (los 3) fades in smoothly from z12.6..13.8.
+        let slowVisibility: [Any] = ["interpolate", ["linear"], losTen, 30, 0.0, 40, 1.0]
+        let slowAndAlpha: [Any] = ["*", edgeAlpha, slowVisibility]
+        let opacityZ12: [Any] = ["*", 0.85, slowAndAlpha]
+        let opacityZ13: [Any] = ["*", 0.88, edgeAlpha]
+        let opacityZ16: [Any] = ["*", 0.92, edgeAlpha]
+        let trafficColor: [Any] = [
+            "interpolate", ["linear"], losTen,
+            30, trafficModerate,
+            40, trafficSlow,
+            50, trafficCongested
+        ]
         let trafficWidth: [Any] = ["interpolate", ["exponential", 1.5], ["zoom"],
                                    11, widthStop(1.6, 1.0, 1.0),
                                    14, widthStop(3.0, 2.4, 1.8),
@@ -85,14 +160,18 @@ public enum MapStyleGenerator {
         // Each direction is drawn on its own right-hand side (Taiwan drives on the right); one-way stays centred.
         let trafficOffset: [Any] = ["interpolate", ["exponential", 1.5], ["zoom"],
                                     12, offsetStop(0.8), 15, offsetStop(2.2), 17, offsetStop(3.6), 19, offsetStop(5.4)]
-        // z11-12: only slow / congested; moderate traffic appears from z13 to avoid clutter.
-        let trafficFilter: [Any] = ["any", [">=", ["get", "los"], 4], [">=", ["zoom"], 13]]
         let trafficLayout: [String: Any] = [
             "visibility": showTrafficOverlay ? "visible" : "none",
             "line-cap": "butt",
             "line-join": "round"
         ]
-        let trafficOpacity: [Any] = ["interpolate", ["linear"], ["zoom"], 11, 0.0, 11.8, 0.85, 16, 0.92]
+        let trafficOpacity: [Any] = [
+            "interpolate", ["linear"], ["zoom"],
+            11.3, 0.0,
+            12.6, opacityZ12,
+            13.8, opacityZ13,
+            16.0, opacityZ16
+        ]
         let trafficPaint: [String: Any] = [
             "line-color": trafficColor,
             "line-opacity": trafficOpacity,
@@ -105,7 +184,6 @@ public enum MapStyleGenerator {
             "source": "shiori-live",
             "source-layer": "traffic",
             "minzoom": 11,
-            "filter": trafficFilter,
             "layout": trafficLayout,
             "paint": trafficPaint
         ]
@@ -116,25 +194,10 @@ public enum MapStyleGenerator {
                 "type": "background",
                 "paint": ["background-color": bg]
             ],
-            [
-                "id": "polygons-landuse",
-                "type": "fill",
-                "source": "shiori-base",
-                "source-layer": "polygons",
-                "paint": [
-                    "fill-color": [
-                        "match", ["get", "class"],
-                        ["water_river", "water_lake"], water,
-                        ["park", "greenery"], park,
-                        ["road_surface", "highway_surface"], roadSurface,
-                        "tunnel_surface", isDark ? "#172554" : "#E2E8F0",
-                        ["urban_area", "admin_area"], landTown,
-                        isDark ? "#131F34" : "#E5E7EB"
-                    ],
+            baseLandLayer,
+            urbanParkLayer,
+            detailSurfaceLayer,
             boundaryLayer,
-                    "fill-opacity": 0.94
-                ]
-            ],
 
             // PASS 1: Road Casings below Road Cores
             [
@@ -147,7 +210,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadCasing,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 14.3, 0.0, 15.6, 0.92],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 14.6, 0.0, 15.8, 0.92],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 14, 1.2, 15, 2.2, 16, 3.8, 17, 6.2, 18, 9.6]
                 ]
             ],
@@ -161,7 +224,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadCasing,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 12.35, 0.0, 13.8, 0.95],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 12.6, 0.0, 14.0, 0.95],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 12, 1.0, 13, 1.5, 14, 2.6, 15, 4.4, 16, 6.8, 17, 10.2, 18, 14.8]
                 ]
             ],
@@ -175,7 +238,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadCasing,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 10.55, 0.0, 12.1, 0.96],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 10.8, 0.0, 12.3, 0.96],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 10, 1.1, 12, 2.3, 14, 4.8, 15, 7.2, 16, 10.4, 17, 14.8, 18, 20.5]
                 ]
             ],
@@ -189,7 +252,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadCasing,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 10.25, 0.0, 11.7, 1.0],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 10.6, 0.0, 12.0, 1.0],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 10, 2.0, 12, 4.0, 14, 7.2, 15, 9.8, 16, 13.4, 17, 18.2, 18, 24.5]
                 ]
             ],
@@ -203,7 +266,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadCasing,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 8.25, 0.0, 9.8, 1.0],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 8.6, 0.0, 10.1, 1.0],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 8, 1.4, 10, 2.3, 12, 4.2, 14, 7.4, 15, 10.0, 16, 13.6, 17, 18.4, 18, 24.8]
                 ]
             ],
@@ -217,7 +280,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadRampCasing,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 9.25, 0.0, 11.2, 0.95],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 9.6, 0.0, 11.3, 0.95],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 9, 1.4, 12, 3.4, 14, 6.4, 15, 8.8, 16, 12.0, 17, 16.4, 18, 22.0]
                 ]
             ],
@@ -231,7 +294,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadExpressCasing,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 5.4, 0.0, 7.2, 1.0],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 5.6, 0.0, 7.2, 1.0],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 5, 1.3, 6, 1.6, 9, 2.8, 12, 5.2, 14, 8.6, 15, 11.4, 16, 15.2, 17, 20.4, 18, 27.0]
                 ]
             ],
@@ -261,7 +324,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadAlley,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 14.3, 0.0, 15.6, 1.0],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 14.6, 0.0, 15.8, 1.0],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 14, 0.7, 15, 1.4, 16, 2.6, 17, 4.6, 18, 7.4]
                 ]
             ],
@@ -275,7 +338,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadLocal,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 12.35, 0.0, 13.8, 1.0],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 12.6, 0.0, 14.0, 1.0],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 12, 0.6, 13, 0.9, 14, 1.7, 15, 3.1, 16, 5.2, 17, 8.2, 18, 12.2]
                 ]
             ],
@@ -289,7 +352,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadUrban,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 10.55, 0.0, 12.1, 1.0],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 10.8, 0.0, 12.3, 1.0],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 10, 0.7, 12, 1.5, 14, 3.5, 15, 5.5, 16, 8.4, 17, 12.4, 18, 17.6]
                 ]
             ],
@@ -303,7 +366,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadArterial,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 10.25, 0.0, 11.7, 1.0],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 10.6, 0.0, 12.0, 1.0],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 10, 1.3, 12, 2.9, 14, 5.6, 15, 8.0, 16, 11.2, 17, 15.6, 18, 21.4]
                 ]
             ],
@@ -317,7 +380,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadArterial,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 8.25, 0.0, 9.8, 1.0],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 8.6, 0.0, 10.1, 1.0],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 8, 0.9, 10, 1.6, 12, 3.0, 14, 5.8, 15, 8.2, 16, 11.4, 17, 15.8, 18, 21.6]
                 ]
             ],
@@ -332,7 +395,7 @@ public enum MapStyleGenerator {
                 "paint": [
                     "line-color": roadRamp,
                     "line-blur": 0.25,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 9.25, 0.0, 11.2, 0.96],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 9.6, 0.0, 11.3, 0.96],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 9, 0.9, 12, 2.3, 14, 4.8, 15, 6.8, 16, 9.6, 17, 13.4, 18, 18.6]
                 ]
             ],
@@ -346,7 +409,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadExpress,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 5.4, 0.0, 7.2, 1.0],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 5.6, 0.0, 7.2, 1.0],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 5, 0.8, 6, 1.1, 9, 2.0, 12, 3.8, 14, 6.6, 15, 9.0, 16, 12.4, 17, 17.0, 18, 23.0]
                 ]
             ],
@@ -379,7 +442,7 @@ public enum MapStyleGenerator {
                     "fill-extrusion-color": bldColor,
                     "fill-extrusion-height": ["coalesce", ["get", "height"], 10],
                     "fill-extrusion-base": 0,
-                    "fill-extrusion-opacity": ["interpolate", ["linear"], ["zoom"], 15.0, isDark ? 0.45 : 0.38, 15.4, isDark ? 0.70 : 0.58]
+                    "fill-extrusion-opacity": ["interpolate", ["linear"], ["zoom"], 15.1, 0.0, 15.7, isDark ? 0.70 : 0.58]
                 ]
             ],
 
@@ -393,7 +456,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "butt", "line-join": "round"],
                 "paint": [
                     "line-color": sectionZoneCasing,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 11.2, 0.0, 12.4, 0.95],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 11.5, 0.0, 12.8, 0.95],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 11, 3.8, 14, 7.6, 16, 12.2, 17, 16.2]
                 ]
             ],
@@ -406,7 +469,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "butt", "line-join": "round"],
                 "paint": [
                     "line-color": sectionZoneTint,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 11.2, 0.0, 12.4, 0.95],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 11.5, 0.0, 12.8, 0.95],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 11, 2.6, 14, 5.8, 16, 9.8, 17, 13.4]
                 ]
             ],
@@ -432,7 +495,7 @@ public enum MapStyleGenerator {
                     "text-color": textColor,
                     "text-halo-color": textHalo,
                     "text-halo-width": 1.6,
-                    "text-opacity": ["interpolate", ["linear"], ["zoom"], 13.2, 0.0, 14.2, 1.0]
+                    "text-opacity": ["interpolate", ["linear"], ["zoom"], 13.5, 0.0, 14.5, 1.0]
                 ]
             ],
 
@@ -450,7 +513,7 @@ public enum MapStyleGenerator {
                     "icon-padding": 4
                 ],
                 "paint": [
-                    "icon-opacity": ["interpolate", ["linear"], ["zoom"], 15.0, 0.0, 15.5, 1.0]
+                    "icon-opacity": ["interpolate", ["linear"], ["zoom"], 15.2, 0.0, 15.8, 1.0]
                 ]
             ],
 
@@ -482,8 +545,8 @@ public enum MapStyleGenerator {
                     "text-optional": true
                 ],
                 "paint": [
-                    "icon-opacity": ["interpolate", ["linear"], ["zoom"], 15.0, 0.0, 15.5, 1.0],
-                    "text-opacity": ["interpolate", ["linear"], ["zoom"], 15.0, 0.0, 15.5, 1.0],
+                    "icon-opacity": ["interpolate", ["linear"], ["zoom"], 15.2, 0.0, 15.8, 1.0],
+                    "text-opacity": ["interpolate", ["linear"], ["zoom"], 15.2, 0.0, 15.8, 1.0],
                     "text-color": "#FFFFFF",
                     "text-halo-color": "#991B1B",
                     "text-halo-width": 1.8

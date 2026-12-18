@@ -119,6 +119,7 @@ struct RoadSnapResult {
     double roadkill_distance_m = 0.0;
     std::string next_highway_facility_name;
     double next_highway_facility_dist_m = 0.0;
+    std::vector<uint16_t> upcoming_lane_arrows;
 };
 
 // Local heading-up junction road geometry for Top-Down Tactical Junction Fallback View
@@ -204,6 +205,10 @@ public:
                                          const uint32_t* next_links,
                                          size_t next_count,
                                          int8_t in_forward_se_hint = -1) const;
+    std::vector<uint16_t> queryUpcomingLaneArrows(uint32_t link_id,
+                                                  bool forward_se,
+                                                  double fraction_along_link,
+                                                  double lookahead_m = 350.0) const;
     std::vector<uint16_t> resolveLaneArrowMasks(uint8_t lane_count, uint8_t recommended_mask, uint8_t maneuver_raw) const;
     std::optional<SignpostMatch> findSignpostForRouteStep(const std::vector<uint32_t>& state_seq, size_t step_idx) const;
     std::vector<RouteJunctionMatch> findAllJunctionMatchesForRoute(const std::vector<uint32_t>& route_links) const;
