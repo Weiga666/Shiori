@@ -1,0 +1,8 @@
+name = "shiori-map-feed"
+main = "src/worker.js"
+compatibility_date = "2025-12-01"
+
+# Private R2 bucket binding (keep Public Access DISABLED in Cloudflare Dashboard!)
+[[r2_buckets]]
+binding = "MAP_BUCKET"
+bucket_name = "shiori-maps"

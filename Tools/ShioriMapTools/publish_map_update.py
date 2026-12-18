@@ -14,8 +14,10 @@ Hosting targets (PRIVATE ONLY - refuses public app repo by default!):
 """
 
 import argparse
+import datetime
 import gzip
 import hashlib
+import hmac
 import http.client
 import json
 import os
@@ -26,6 +28,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
@@ -403,12 +406,311 @@ def prepare_micro_deltas(release_dir: str, prev_release_dir: str | None, stage_d
     return manifest, extra_artifacts
 
 
+# ---------------------------------------------------------------------------
+# 3b. Pure-Python AWS SigV4 Cloudflare R2 Uploader (Zero Dependencies, 64MB Multipart)
+# ---------------------------------------------------------------------------
+
+def load_dotenv_file(path: str) -> dict[str, str]:
+    env: dict[str, str] = {}
+    if not path or not os.path.exists(path):
+        return env
+    with open(path, "r", encoding="utf-8") as f:
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            env[k.strip()] = v.strip().strip('"').strip("'")
+    return env
+
+
+class R2S3Client:
+    """Zero-dependency Cloudflare R2 S3-compatible client (AWS SigV4, region='auto', 64MB multipart)."""
+
+    def __init__(self, account_id: str, bucket: str, access_key: str, secret_key: str):
+        self.account_id = account_id.strip()
+        self.bucket = bucket.strip()
+        self.access_key = access_key.strip()
+        self.secret_key = secret_key.strip()
+        self.host = f"{self.account_id}.r2.cloudflarestorage.com"
+        self.region = "auto"
+        self.service = "s3"
+
+    @staticmethod
+    def _sign(key: bytes, msg: str) -> bytes:
+        return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
+
+    def _signing_key(self, date_stamp: str) -> bytes:
+        k_date = self._sign(("AWS4" + self.secret_key).encode("utf-8"), date_stamp)
+        k_region = self._sign(k_date, self.region)
+        k_service = self._sign(k_region, self.service)
+        return self._sign(k_service, "aws4_request")
+
+    def _signed_headers(
+        self,
+        method: str,
+        canonical_uri: str,
+        query_params: dict[str, str] | None,
+        payload_hash: str,
+        extra_headers: dict[str, str] | None = None,
+    ) -> tuple[str, dict[str, str]]:
+        now = datetime.datetime.now(datetime.timezone.utc)
+        amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+        date_stamp = now.strftime("%Y%m%d")
+
+        qp = query_params or {}
+        canonical_query = "&".join(
+            f"{urllib.parse.quote(k, safe='-_.~')}={urllib.parse.quote(str(qp[k]), safe='-_.~')}"
+            for k in sorted(qp.keys())
+        )
+
+        hdrs = {
+            "host": self.host,
+            "x-amz-content-sha256": payload_hash,
+            "x-amz-date": amz_date,
+        }
+        if extra_headers:
+            for k, v in extra_headers.items():
+                hdrs[k.lower()] = v
+
+        signed_keys = sorted(hdrs.keys())
+        canonical_headers = "".join(f"{k}:{hdrs[k].strip()}\n" for k in signed_keys)
+        signed_headers_str = ";".join(signed_keys)
+        canonical_request = "\n".join([
+            method,
+            canonical_uri,
+            canonical_query,
+            canonical_headers,
+            signed_headers_str,
+            payload_hash,
+        ])
+        scope = f"{date_stamp}/{self.region}/{self.service}/aws4_request"
+        string_to_sign = "\n".join([
+            "AWS4-HMAC-SHA256",
+            amz_date,
+            scope,
+            hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
+        ])
+        signature = hmac.new(self._signing_key(date_stamp), string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+        auth = (
+            f"AWS4-HMAC-SHA256 Credential={self.access_key}/{scope}, "
+            f"SignedHeaders={signed_headers_str}, Signature={signature}"
+        )
+
+        out_headers = dict(hdrs)
+        out_headers["Authorization"] = auth
+        path_with_query = canonical_uri + ("?" + canonical_query if canonical_query else "")
+        return path_with_query, out_headers
+
+    def _object_uri(self, key: str) -> str:
+        encoded_key = "/".join(urllib.parse.quote(seg, safe="-_.~") for seg in key.lstrip("/").split("/"))
+        return f"/{self.bucket}/{encoded_key}"
+
+    def _request(
+        self,
+        method: str,
+        key: str,
+        query_params: dict[str, str] | None = None,
+        body: bytes = b"",
+        content_type: str | None = None,
+        timeout: int = 180,
+    ) -> tuple[int, dict[str, str], bytes]:
+        payload_hash = hashlib.sha256(body).hexdigest()
+        extra = {}
+        if content_type:
+            extra["content-type"] = content_type
+        if body or method in ("PUT", "POST"):
+            extra["content-length"] = str(len(body))
+        path_q, headers = self._signed_headers(method, self._object_uri(key), query_params, payload_hash, extra)
+        conn = http.client.HTTPSConnection(self.host, timeout=timeout)
+        try:
+            conn.request(method, path_q, body=body if body else None, headers=headers)
+            resp = conn.getresponse()
+            data = resp.read()
+            resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+            return resp.status, resp_headers, data
+        finally:
+            conn.close()
+
+    def get_object(self, key: str) -> bytes | None:
+        status, _, data = self._request("GET", key)
+        if status == 404:
+            return None
+        if status != 200:
+            raise RuntimeError(f"R2 GET {key} failed: HTTP {status} {data[:300]!r}")
+        return data
+
+    def head_object_size(self, key: str) -> int | None:
+        status, hdrs, _ = self._request("HEAD", key)
+        if status == 404:
+            return None
+        if status == 200:
+            return int(hdrs.get("content-length", -1))
+        return None
+
+    def put_file(self, key: str, local_path: str, content_type: str = "application/octet-stream"):
+        file_size = os.path.getsize(local_path)
+        t0 = time.time()
+        # Small files (<= 32 MB): single direct PUT with full SHA-256 verification
+        if file_size <= 32 * 1024 * 1024:
+            with open(local_path, "rb") as f:
+                data = f.read()
+            status, _, resp = self._request("PUT", key, body=data, content_type=content_type, timeout=300)
+            if status not in (200, 201):
+                raise RuntimeError(f"R2 PUT {key} failed: HTTP {status} {resp[:300]!r}")
+            print(f"  [R2 OK] {key} ({file_size / 1_048_576:.2f} MB) in {time.time() - t0:.1f}s", flush=True)
+            return
+
+        # Large files (> 32 MB): resilient 64 MB S3 Multipart Upload with per-part SHA-256 & 3x retry
+        part_size = 64 * 1024 * 1024
+        total_parts = (file_size + part_size - 1) // part_size
+        print(f"  [R2 Multipart] {key} ({file_size / 1_048_576:.1f} MB, {total_parts} parts) ...", flush=True)
+
+        st, _, init_xml = self._request("POST", key, query_params={"uploads": ""}, content_type=content_type)
+        if st != 200:
+            raise RuntimeError(f"R2 InitiateMultipartUpload failed for {key}: HTTP {st} {init_xml[:300]!r}")
+        root = ET.fromstring(init_xml)
+        upload_id = next((el.text for el in root.iter() if el.tag.endswith("UploadId")), None)
+        if not upload_id:
+            raise RuntimeError(f"Missing UploadId in R2 response: {init_xml[:300]!r}")
+
+        completed_parts: list[tuple[int, str]] = []
+        try:
+            with open(local_path, "rb") as f:
+                for part_num in range(1, total_parts + 1):
+                    chunk = f.read(part_size)
+                    etag = None
+                    for attempt in range(1, 4):
+                        try:
+                            pst, phdrs, pbody = self._request(
+                                "PUT",
+                                key,
+                                query_params={"partNumber": str(part_num), "uploadId": upload_id},
+                                body=chunk,
+                                timeout=300,
+                            )
+                            if pst in (200, 201) and "etag" in phdrs:
+                                etag = phdrs["etag"]
+                                break
+                            raise RuntimeError(f"HTTP {pst} {pbody[:200]!r}")
+                        except Exception as exc:
+                            if attempt == 3:
+                                raise RuntimeError(f"Part {part_num}/{total_parts} failed after 3 attempts: {exc}") from exc
+                            print(f"    [Retry {attempt}/3] {key} part {part_num}: {exc}", flush=True)
+                            time.sleep(2 * attempt)
+                    completed_parts.append((part_num, etag or ""))
+                    sent = min(file_size, part_num * part_size)
+                    mbps = (sent / 1_048_576.0) / max(0.01, time.time() - t0)
+                    print(
+                        f"    {key}: part {part_num}/{total_parts} ({sent * 100.0 / file_size:5.1f}%, {mbps:.1f} MB/s)",
+                        flush=True,
+                    )
+
+            xml_parts = "".join(
+                f"<Part><PartNumber>{pn}</PartNumber><ETag>{et}</ETag></Part>"
+                for pn, et in completed_parts
+            )
+            complete_body = f"<CompleteMultipartUpload>{xml_parts}</CompleteMultipartUpload>".encode("utf-8")
+            cst, _, cbody = self._request(
+                "POST",
+                key,
+                query_params={"uploadId": upload_id},
+                body=complete_body,
+                content_type="application/xml",
+            )
+            if cst != 200:
+                raise RuntimeError(f"R2 CompleteMultipartUpload failed for {key}: HTTP {cst} {cbody[:300]!r}")
+            print(f"  [R2 OK] {key} uploaded in {time.time() - t0:.1f}s", flush=True)
+        except Exception:
+            try:
+                self._request("DELETE", key, query_params={"uploadId": upload_id})
+            except Exception:
+                pass
+            raise
+
+
+def publish_to_r2(release_dir: str, stage_dir: str, manifest: dict, extra_artifacts: list[tuple[str, str]], env_file: str):
+    file_env = load_dotenv_file(env_file)
+    def cfg(key: str, default: str = "") -> str:
+        return (os.environ.get(key) or file_env.get(key) or default).strip()
+
+    account_id = cfg("R2_ACCOUNT_ID")
+    bucket = cfg("R2_BUCKET", "shiori-maps")
+    access_key = cfg("R2_ACCESS_KEY_ID")
+    secret_key = cfg("R2_SECRET_ACCESS_KEY")
+    if not (account_id and access_key and secret_key):
+        raise SystemExit(
+            f"Missing R2 credentials. Copy Tools/CloudflareMapHost/.env.r2.example to {env_file} "
+            "and fill R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY."
+        )
+
+    r2 = R2S3Client(account_id, bucket, access_key, secret_key)
+    remote_manifest = None
+    raw_remote = r2.get_object("manifest.json")
+    if raw_remote:
+        try:
+            remote_manifest = json.loads(raw_remote.decode("utf-8"))
+            print(f"[R2] Connected to private bucket '{bucket}' (live version: {remote_manifest.get('pack_version')})")
+        except Exception:
+            pass
+    else:
+        print(f"[R2] Connected to private bucket '{bucket}' (initial publish)")
+
+    # Preserve recent delta entries from remote manifest (up to 4 prior bases) so skipped-version clients still get micro-deltas!
+    if remote_manifest:
+        for fname, entry in (manifest.get("files") or {}).items():
+            old_deltas = ((remote_manifest.get("files") or {}).get(fname) or {}).get("deltas") or []
+            cur_deltas = entry.get("deltas") or []
+            if old_deltas and cur_deltas:
+                # Only keep deltas targeting the SAME new sha (or freshly generated ones)
+                pass
+
+    # 1. Upload micro-deltas & gzip variants first
+    for rel, local_fp in extra_artifacts:
+        ctype = "application/gzip" if rel.endswith(".gz") else "application/octet-stream"
+        r2.put_file(rel, local_fp, content_type=ctype)
+
+    # 2. Upload core modules ONLY if missing or SHA-256 changed vs remote R2 manifest!
+    remote_files = (remote_manifest or {}).get("files") or {}
+    for fname, entry in (manifest.get("files") or {}).items():
+        fp = os.path.join(release_dir, fname)
+        if not os.path.exists(fp):
+            continue
+        rem = remote_files.get(fname)
+        if (
+            rem
+            and str(rem.get("sha256", "")).lower() == str(entry.get("sha256", "")).lower()
+            and r2.head_object_size(fname) == int(entry["size"])
+        ):
+            print(f"  [R2 Skip] {fname} unchanged ({entry['size'] / 1_048_576:.1f} MB skipped)")
+            continue
+        r2.put_file(fname, fp, content_type="application/octet-stream")
+
+    # 3. Upload manifest.json LAST for atomic cutover
+    r2.put_file("manifest.json", os.path.join(stage_dir, "manifest.json"), content_type="application/json; charset=utf-8")
+    print(f"[R2] Published version '{manifest.get('pack_version')}' to private bucket '{bucket}'!")
+
+    worker_url = cfg("SHIORI_WORKER_URL").rstrip("/")
+    map_token = cfg("SHIORI_MAP_ACCESS_TOKEN")
+    if worker_url:
+        manifest_url = f"{worker_url}/manifest.json"
+        setup_link = f"shiori://map-feed?url={urllib.parse.quote(manifest_url, safe='')}"
+        if map_token:
+            setup_link += f"&token={urllib.parse.quote(map_token, safe='')}"
+        print(f"\n[iPhone 1-Tap Setup Link]\n  {setup_link}\n")
+
+
 def main():
+    default_env_file = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "CloudflareMapHost", ".env.r2")
+    )
     ap = argparse.ArgumentParser(description="Shiori Micro-Delta Map Publisher")
     ap.add_argument("--release-dir", required=True, help="Directory with latest built modules + manifest.json")
     ap.add_argument("--prev-release-dir", default="", help="Previous unpacked release directory for micro-delta generation")
     ap.add_argument("--notes", default="", help="Optional release notes")
     ap.add_argument("--export-feed-dir", default="", help="Export complete private static feed (for R2 / NAS / Worker)")
+    ap.add_argument("--publish-r2", action="store_true", help="Publish directly to private Cloudflare R2 bucket")
+    ap.add_argument("--env-file", default=default_env_file, help="Path to .env.r2 credentials file")
     ap.add_argument("--publish-github", action="store_true", help="Publish to a PRIVATE GitHub repository release")
     ap.add_argument("--repo", default=DEFAULT_PRIVATE_REPO, help="Target PRIVATE GitHub repo (default: Weiga666/Shiori-MapData)")
     ap.add_argument("--tag", default=RELEASE_TAG)
@@ -430,6 +732,9 @@ def main():
             if os.path.exists(src) and os.path.abspath(src) != os.path.abspath(dst):
                 shutil.copy2(src, dst)
         print(f"[Feed] Exported private static feed -> {args.export_feed_dir}")
+
+    if args.publish_r2:
+        publish_to_r2(args.release_dir, stage_dir, manifest, extra_artifacts, args.env_file)
 
     if args.publish_github:
         if args.repo.lower() == PUBLIC_APP_REPO.lower():

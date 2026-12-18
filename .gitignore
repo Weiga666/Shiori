@@ -25,7 +25,11 @@ App/Resources/open_jtalk_dic_utf_8-1.11/
 *.svoice
 *.sbak
 
-# Python caches
+# Python caches & local secrets
 __pycache__/
 *.pyc
 .venv/
+.env
+.env.*
+!.env.*.example
+.wrangler/
