@@ -41,6 +41,50 @@ public enum MapStyleGenerator {
         let trafficSlow = isDark ? "#F47C3C" : "#EA580C"
         let trafficCongested = isDark ? "#E5384D" : "#C81E2C"
 
+        // Traffic ribbon expressions are built separately (typed) to keep the style literal cheap to type-check.
+        let rankIsHighway: [Any] = ["<=", ["get", "rank"], 1]
+        let rankIsArterial: [Any] = ["<=", ["get", "rank"], 4]
+        let isOneWay: [Any] = ["==", ["get", "oneway"], 1]
+        func widthStop(_ highway: Double, _ arterial: Double, _ other: Double) -> [Any] {
+            ["case", rankIsHighway, highway, rankIsArterial, arterial, other]
+        }
+        func offsetStop(_ v: Double) -> [Any] {
+            ["case", isOneWay, 0, v]
+        }
+        let trafficColor: [Any] = ["match", ["get", "los"], 3, trafficModerate, 4, trafficSlow, 5, trafficCongested, trafficCongested]
+        let trafficWidth: [Any] = ["interpolate", ["exponential", 1.5], ["zoom"],
+                                   11, widthStop(1.6, 1.0, 1.0),
+                                   14, widthStop(3.0, 2.4, 1.8),
+                                   17, widthStop(5.0, 4.2, 3.2),
+                                   19, widthStop(7.0, 6.0, 4.6)]
+        // Each direction is drawn on its own right-hand side (Taiwan drives on the right); one-way stays centred.
+        let trafficOffset: [Any] = ["interpolate", ["exponential", 1.5], ["zoom"],
+                                    12, offsetStop(0.8), 15, offsetStop(2.2), 17, offsetStop(3.6), 19, offsetStop(5.4)]
+        // z11-12: only slow / congested; moderate traffic appears from z13 to avoid clutter.
+        let trafficFilter: [Any] = ["any", [">=", ["get", "los"], 4], [">=", ["zoom"], 13]]
+        let trafficLayout: [String: Any] = [
+            "visibility": showTrafficOverlay ? "visible" : "none",
+            "line-cap": "butt",
+            "line-join": "round"
+        ]
+        let trafficOpacity: [Any] = ["interpolate", ["linear"], ["zoom"], 11, 0.0, 11.8, 0.85, 16, 0.92]
+        let trafficPaint: [String: Any] = [
+            "line-color": trafficColor,
+            "line-opacity": trafficOpacity,
+            "line-width": trafficWidth,
+            "line-offset": trafficOffset
+        ]
+        let trafficLayer: [String: Any] = [
+            "id": "traffic-condition-overlay",
+            "type": "line",
+            "source": "shiori-live",
+            "source-layer": "traffic",
+            "minzoom": 11,
+            "filter": trafficFilter,
+            "layout": trafficLayout,
+            "paint": trafficPaint
+        ]
+
         let layers: [[String: Any]] = [
             [
                 "id": "background",
@@ -296,47 +340,7 @@ public enum MapStyleGenerator {
             ],
 
             // PASS 3: Dynamic Offline Traffic Ribbons (`shiori-live`)
-            [
-                "id": "traffic-condition-overlay",
-                "type": "line",
-                "source": "shiori-live",
-                "source-layer": "traffic",
-                "minzoom": 11,
-                // z11-12: only slow / congested; moderate traffic appears from z13 to avoid clutter.
-                "filter": ["any", [">=", ["get", "los"], 4], [">=", ["zoom"], 13]],
-                "layout": [
-                    "visibility": showTrafficOverlay ? "visible" : "none",
-                    "line-cap": "butt",
-                    "line-join": "round"
-                ],
-                "paint": [
-                    "line-color": [
-                        "match", ["get", "los"],
-                        3, trafficModerate,
-                        4, trafficSlow,
-                        5, trafficCongested,
-                        trafficCongested
-                    ],
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 11, 0.0, 11.8, 0.85, 16, 0.92],
-                    // Width follows road importance (rank = road_class: 0 freeway ... 10 track).
-                    "line-width": [
-                        "interpolate", ["exponential", 1.5], ["zoom"],
-                        11, ["case", ["<=", ["get", "rank"], 1], 1.6, 1.0],
-                        14, ["case", ["<=", ["get", "rank"], 1], 3.0, ["<=", ["get", "rank"], 4], 2.4, 1.8],
-                        17, ["case", ["<=", ["get", "rank"], 1], 5.0, ["<=", ["get", "rank"], 4], 4.2, 3.2],
-                        19, ["case", ["<=", ["get", "rank"], 1], 7.0, ["<=", ["get", "rank"], 4], 6.0, 4.6]
-                    ],
-                    // Each direction is drawn on its own right-hand side (Taiwan drives on the right);
-                    // one-way carriageways stay centred on their road.
-                    "line-offset": [
-                        "interpolate", ["exponential", 1.5], ["zoom"],
-                        12, ["case", ["==", ["get", "oneway"], 1], 0, 0.8],
-                        15, ["case", ["==", ["get", "oneway"], 1], 0, 2.2],
-                        17, ["case", ["==", ["get", "oneway"], 1], 0, 3.6],
-                        19, ["case", ["==", ["get", "oneway"], 1], 0, 5.4]
-                    ]
-                ]
-            ],
+            trafficLayer,
 
             // 3D Extruded Buildings (`shiori-base`, z >= 15)
             [
