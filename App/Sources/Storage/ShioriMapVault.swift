@@ -241,6 +241,19 @@ public final class ShioriMapVault {
 
         state = .extracting(progress: 0.0, currentEntry: "準備讀取圖資包...")
 
+        // Free space pre-flight: leftover staging folders and incompatible (old-format) releases are
+        // removed first, then the uncompressed pack size (+ 300 MB margin) must fit on the device.
+        Self.removeLeftoverStagingFolders()
+        let requiredBytes = Self.uncompressedSize(ofZip: securityScopedURL) + 300 * 1024 * 1024
+        if Self.availableDiskBytes() < requiredBytes {
+            purgeIncompatibleReleases()
+        }
+        let availableBytes = Self.availableDiskBytes()
+        if availableBytes < requiredBytes {
+            state = .failed("手機儲存空間不足：匯入此圖資包需要約 \(Self.gbText(requiredBytes))，目前可用 \(Self.gbText(availableBytes))。請刪除舊圖資版本或其他檔案後再試。")
+            return
+        }
+
         let stagingDir = Self.vaultRootDirectory.appendingPathComponent("staging_\(UUID().uuidString)", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
@@ -310,7 +323,11 @@ public final class ShioriMapVault {
             await mountRelease(version: manifest?.pack_version ?? safeVersion)
         } catch {
             try? FileManager.default.removeItem(at: stagingDir)
-            state = .failed("匯入圖資包失敗：\(error.localizedDescription)")
+            if Self.availableDiskBytes() < 512 * 1024 * 1024 || String(describing: error).contains("unwritable") {
+                state = .failed("匯入圖資包失敗：解壓縮時無法寫入檔案（可能是儲存空間不足）。目前可用 \(Self.gbText(Self.availableDiskBytes()))。")
+            } else {
+                state = .failed("匯入圖資包失敗：\(error.localizedDescription)")
+            }
         }
     }
 
@@ -563,6 +580,51 @@ public final class ShioriMapVault {
             NSLocalizedDescriptionKey: "ZIPFoundation 未啟用，請透過 Finder 直接複製解壓後的版本資料夾至 Documents/ShioriMaps。"
         ])
         #endif
+    }
+
+    /// Deletes installed releases whose manifest format is older than `minimumFormatVersion`
+    /// (they can no longer be opened by this app version) to reclaim space.
+    private func purgeIncompatibleReleases() {
+        for rel in installedReleases {
+            let fmt = Self.readManifest(in: rel.directoryURL)?.format_version ?? 0
+            if fmt < Self.minimumFormatVersion {
+                if rel.version == activeReleaseVersion {
+                    activeReleaseVersion = nil
+                }
+                try? FileManager.default.removeItem(at: rel.directoryURL)
+            }
+        }
+        refreshCatalog()
+    }
+
+    nonisolated private static func removeLeftoverStagingFolders() {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(at: vaultRootDirectory, includingPropertiesForKeys: nil) else { return }
+        for u in items where u.lastPathComponent.hasPrefix("staging_") {
+            try? fm.removeItem(at: u)
+        }
+    }
+
+    nonisolated private static func uncompressedSize(ofZip url: URL) -> Int64 {
+        #if canImport(ZIPFoundation)
+        guard let archive = try? Archive(url: url, accessMode: .read) else { return 0 }
+        var total: Int64 = 0
+        for entry in archive {
+            total += Int64(clamping: entry.uncompressedSize)
+        }
+        return total
+        #else
+        return 0
+        #endif
+    }
+
+    nonisolated private static func availableDiskBytes() -> Int64 {
+        let values = try? vaultRootDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return values?.volumeAvailableCapacityForImportantUsage ?? Int64.max
+    }
+
+    nonisolated private static func gbText(_ bytes: Int64) -> String {
+        String(format: "%.1f GB", Double(bytes) / 1_073_741_824.0)
     }
 
     nonisolated private static func sanitizeVersionFolderName(_ raw: String) -> String {
