@@ -1,0 +1,805 @@
+import Foundation
+import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
+#if canImport(SceneKit)
+import SceneKit
+#endif
+#if canImport(Metal)
+import Metal
+#endif
+
+// MARK: - Vehicle 3D Model Storage (`Documents/UserData/VehicleModels/`, auto-included in `.sbak` backups)
+
+public enum SHVehicleModelStore {
+    public static var modelsDirectory: URL {
+        let dir = BackupManager.userDataDirectory.appendingPathComponent("VehicleModels", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    public static func fileURL(for fileName: String?) -> URL? {
+        guard let fileName, !fileName.isEmpty else { return nil }
+        let safe = URL(fileURLWithPath: fileName).lastPathComponent
+        let url = modelsDirectory.appendingPathComponent(safe)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    #if canImport(UIKit)
+    public static func loadPuckImage(fileName: String?) -> UIImage? {
+        guard let url = fileURL(for: fileName),
+              let data = try? Data(contentsOf: url),
+              let raw = UIImage(data: data),
+              let cg = raw.cgImage else {
+            return nil
+        }
+        return UIImage(cgImage: cg, scale: 3.0, orientation: .up)
+    }
+
+    @MainActor
+    public static func importGLB(
+        from sourceURL: URL,
+        profileID: UUID,
+        yawOffsetDeg: Int
+    ) throws -> (modelFileName: String, puckFileName: String, scene: SCNScene, puckImage: UIImage) {
+        let accessed = sourceURL.startAccessingSecurityScopedResource()
+        defer { if accessed { sourceURL.stopAccessingSecurityScopedResource() } }
+
+        let data = try Data(contentsOf: sourceURL)
+        let scene = try SHVehicleGLBLoader.loadScene(from: data)
+
+        let modelName = "\(profileID.uuidString).glb"
+        let dstURL = modelsDirectory.appendingPathComponent(modelName)
+        try data.write(to: dstURL, options: .atomic)
+
+        let puckImage = SHVehicleTopDownPuckRenderer.renderTopDownPuck(from: scene, yawOffsetDeg: yawOffsetDeg)
+        let puckName = "\(profileID.uuidString)_puck.png"
+        let puckURL = modelsDirectory.appendingPathComponent(puckName)
+        if let png = puckImage.pngData() {
+            try png.write(to: puckURL, options: .atomic)
+        }
+        return (modelName, puckName, scene, puckImage)
+    }
+
+    @MainActor
+    public static func regenerateTopDownPuck(
+        modelFileName: String,
+        profileID: UUID,
+        yawOffsetDeg: Int
+    ) -> (puckFileName: String, puckImage: UIImage)? {
+        guard let url = fileURL(for: modelFileName),
+              let data = try? Data(contentsOf: url),
+              let scene = try? SHVehicleGLBLoader.loadScene(from: data) else {
+            return nil
+        }
+        let puckImage = SHVehicleTopDownPuckRenderer.renderTopDownPuck(from: scene, yawOffsetDeg: yawOffsetDeg)
+        let puckName = "\(profileID.uuidString)_puck.png"
+        let puckURL = modelsDirectory.appendingPathComponent(puckName)
+        if let png = puckImage.pngData() {
+            try? png.write(to: puckURL, options: .atomic)
+        }
+        return (puckName, puckImage)
+    }
+    #endif
+
+    public static func deleteAssets(modelFileName: String?, puckFileName: String?) {
+        if let url = fileURL(for: modelFileName) {
+            try? FileManager.default.removeItem(at: url)
+        }
+        if let url = fileURL(for: puckFileName) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+}
+
+// MARK: - Pure-Swift Binary glTF 2.0 (.glb) -> SceneKit Loader (Zero External Dependencies)
+
+public enum SHGLBLoaderError: LocalizedError {
+    case invalidHeader
+    case unsupportedVersion(UInt32)
+    case missingJsonChunk
+    case malformedJson
+    case noGeometryFound
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidHeader: return "這不是有效的 .glb (glTF 2.0 Binary) 模型檔案。"
+        case .unsupportedVersion(let v): return "不支援的 glTF 版本（v\(v)），請匯出為 glTF 2.0 (.glb)。"
+        case .missingJsonChunk: return ".glb 檔案缺少 JSON 結構資料區塊。"
+        case .malformedJson: return ".glb 模型中繼資料解析失敗。"
+        case .noGeometryFound: return "模型內未找到可顯示的 3D 網格幾何體。"
+        }
+    }
+}
+
+#if canImport(SceneKit) && canImport(UIKit)
+@MainActor
+public enum SHVehicleGLBLoader {
+    public static let vehicleContainerNodeName = "ShioriVehicleModelRoot"
+
+    private struct GLTFDoc: Decodable {
+        struct SceneObj: Decodable { let nodes: [Int]? }
+        struct NodeObj: Decodable {
+            let name: String?
+            let mesh: Int?
+            let children: [Int]?
+            let matrix: [Float]?
+            let translation: [Float]?
+            let rotation: [Float]?
+            let scale: [Float]?
+        }
+        struct MeshObj: Decodable {
+            let name: String?
+            let primitives: [PrimitiveObj]
+        }
+        struct PrimitiveObj: Decodable {
+            let attributes: [String: Int]
+            let indices: Int?
+            let material: Int?
+            let mode: Int?
+        }
+        struct AccessorObj: Decodable {
+            let bufferView: Int?
+            let byteOffset: Int?
+            let componentType: Int
+            let normalized: Bool?
+            let count: Int
+            let type: String
+        }
+        struct BufferViewObj: Decodable {
+            let buffer: Int
+            let byteOffset: Int?
+            let byteLength: Int
+            let byteStride: Int?
+        }
+        struct MaterialObj: Decodable {
+            struct PBR: Decodable {
+                struct TexInfo: Decodable { let index: Int }
+                let baseColorFactor: [Float]?
+                let baseColorTexture: TexInfo?
+                let metallicFactor: Float?
+                let roughnessFactor: Float?
+            }
+            let name: String?
+            let pbrMetallicRoughness: PBR?
+            let emissiveFactor: [Float]?
+            let alphaMode: String?
+            let doubleSided: Bool?
+        }
+        struct TextureObj: Decodable { let source: Int? }
+        struct ImageObj: Decodable {
+            let bufferView: Int?
+            let mimeType: String?
+            let uri: String?
+        }
+
+        let scene: Int?
+        let scenes: [SceneObj]?
+        let nodes: [NodeObj]?
+        let meshes: [MeshObj]?
+        let accessors: [AccessorObj]?
+        let bufferViews: [BufferViewObj]?
+        let materials: [MaterialObj]?
+        let textures: [TextureObj]?
+        let images: [ImageObj]?
+    }
+
+    public static func loadScene(fromURL url: URL) throws -> SCNScene {
+        let data = try Data(contentsOf: url)
+        return try loadScene(from: data)
+    }
+
+    public static func loadScene(from data: Data) throws -> SCNScene {
+        guard data.count >= 20 else { throw SHGLBLoaderError.invalidHeader }
+        let magic = readUInt32LE(data, at: 0)
+        guard magic == 0x46546C67 else { throw SHGLBLoaderError.invalidHeader } // "glTF"
+        let version = readUInt32LE(data, at: 4)
+        guard version == 2 else { throw SHGLBLoaderError.unsupportedVersion(version) }
+
+        var offset = 12
+        var jsonChunk: Data?
+        var binChunk = Data()
+
+        while offset + 8 <= data.count {
+            let chunkLen = Int(readUInt32LE(data, at: offset))
+            let chunkType = readUInt32LE(data, at: offset + 4)
+            let payloadStart = offset + 8
+            let payloadEnd = payloadStart + chunkLen
+            guard chunkLen >= 0, payloadEnd <= data.count else { break }
+            if chunkType == 0x4E4F534A { // "JSON"
+                jsonChunk = data.subdata(in: payloadStart..<payloadEnd)
+            } else if chunkType == 0x004E4942 { // "BIN\0"
+                binChunk = data.subdata(in: payloadStart..<payloadEnd)
+            }
+            offset = payloadEnd
+        }
+
+        guard let jsonChunk else { throw SHGLBLoaderError.missingJsonChunk }
+        let doc: GLTFDoc
+        do {
+            doc = try JSONDecoder().decode(GLTFDoc.self, from: jsonChunk)
+        } catch {
+            throw SHGLBLoaderError.malformedJson
+        }
+
+        let accessors = doc.accessors ?? []
+        let bufferViews = doc.bufferViews ?? []
+        let meshes = doc.meshes ?? []
+        let nodes = doc.nodes ?? []
+
+        // Pre-decode embedded textures (PNG / JPEG / WebP)
+        var decodedImages: [Int: UIImage] = [:]
+        if let images = doc.images {
+            for (idx, img) in images.enumerated() {
+                if let bvIdx = img.bufferView, bvIdx >= 0, bvIdx < bufferViews.count {
+                    let bv = bufferViews[bvIdx]
+                    let start = bv.byteOffset ?? 0
+                    let end = start + bv.byteLength
+                    if start >= 0, end <= binChunk.count,
+                       let uiImg = UIImage(data: binChunk.subdata(in: start..<end)) {
+                        decodedImages[idx] = uiImg
+                    }
+                } else if let uri = img.uri, let commaRange = uri.range(of: "base64,") {
+                    let b64 = String(uri[commaRange.upperBound...])
+                    if let raw = Data(base64Encoded: b64), let uiImg = UIImage(data: raw) {
+                        decodedImages[idx] = uiImg
+                    }
+                }
+            }
+        }
+
+        // Pre-build SceneKit PBR materials
+        let scnMaterials: [SCNMaterial] = (doc.materials ?? []).map { mat in
+            let m = SCNMaterial()
+            m.lightingModel = .physicallyBased
+            m.isDoubleSided = mat.doubleSided ?? false
+            if let pbr = mat.pbrMetallicRoughness {
+                let factor = pbr.baseColorFactor ?? [1, 1, 1, 1]
+                let r = CGFloat(factor.count > 0 ? factor[0] : 1)
+                let g = CGFloat(factor.count > 1 ? factor[1] : 1)
+                let b = CGFloat(factor.count > 2 ? factor[2] : 1)
+                let a = CGFloat(factor.count > 3 ? factor[3] : 1)
+                if let texIdx = pbr.baseColorTexture?.index,
+                   let textures = doc.textures,
+                   texIdx >= 0, texIdx < textures.count,
+                   let srcIdx = textures[texIdx].source,
+                   let uiImg = decodedImages[srcIdx] {
+                    m.diffuse.contents = uiImg
+                    m.diffuse.wrapS = .repeat
+                    m.diffuse.wrapT = .repeat
+                    if factor.count >= 4 && a < 0.99 {
+                        m.transparency = a
+                    }
+                } else {
+                    m.diffuse.contents = UIColor(red: r, green: g, blue: b, alpha: a)
+                }
+                m.metalness.contents = NSNumber(value: pbr.metallicFactor ?? 0.25)
+                m.roughness.contents = NSNumber(value: pbr.roughnessFactor ?? 0.55)
+            } else {
+                m.diffuse.contents = UIColor(white: 0.85, alpha: 1.0)
+                m.metalness.contents = NSNumber(value: 0.2)
+                m.roughness.contents = NSNumber(value: 0.5)
+            }
+            if let em = mat.emissiveFactor, em.count >= 3, (em[0] > 0.01 || em[1] > 0.01 || em[2] > 0.01) {
+                m.emission.contents = UIColor(red: CGFloat(em[0]), green: CGFloat(em[1]), blue: CGFloat(em[2]), alpha: 1.0)
+            }
+            if mat.alphaMode == "BLEND" {
+                m.transparencyMode = .aOne
+                m.writesToDepthBuffer = false
+            }
+            return m
+        }
+
+        let defaultMaterial: SCNMaterial = {
+            let m = SCNMaterial()
+            m.lightingModel = .physicallyBased
+            m.diffuse.contents = UIColor(red: 0.82, green: 0.86, blue: 0.92, alpha: 1.0)
+            m.metalness.contents = NSNumber(value: 0.35)
+            m.roughness.contents = NSNumber(value: 0.45)
+            return m
+        }()
+
+        // Build SCNNode tree recursively
+        var builtGeometryCount = 0
+
+        func buildPrimitiveNode(_ prim: GLTFDoc.PrimitiveObj) -> SCNNode? {
+            let mode = prim.mode ?? 4 // 4 = TRIANGLES
+            guard mode == 4 else { return nil }
+            guard let posIdx = prim.attributes["POSITION"],
+                  posIdx >= 0, posIdx < accessors.count else { return nil }
+            guard let posFloats = readFloatVectors(accessor: accessors[posIdx], bufferViews: bufferViews, bin: binChunk, expectedComponents: 3),
+                  !posFloats.isEmpty else { return nil }
+            let vertexCount = posFloats.count / 3
+            guard vertexCount >= 3 else { return nil }
+
+            var sources: [SCNGeometrySource] = []
+            let posData = posFloats.withUnsafeBufferPointer { Data(buffer: $0) }
+            sources.append(SCNGeometrySource(
+                data: posData,
+                semantic: .vertex,
+                vectorCount: vertexCount,
+                usesFloatComponents: true,
+                componentsPerVector: 3,
+                bytesPerComponent: 4,
+                dataOffset: 0,
+                dataStride: 12
+            ))
+
+            // Indices (or sequential non-indexed)
+            let indicesU32: [UInt32]
+            if let idxAccIdx = prim.indices, idxAccIdx >= 0, idxAccIdx < accessors.count {
+                indicesU32 = readIndices(accessor: accessors[idxAccIdx], bufferViews: bufferViews, bin: binChunk)
+            } else {
+                indicesU32 = (0..<UInt32(vertexCount)).map { $0 }
+            }
+            guard indicesU32.count >= 3 else { return nil }
+
+            // Normals (use provided or synthesize smooth vertex normals)
+            let normalFloats: [Float]
+            if let nIdx = prim.attributes["NORMAL"], nIdx >= 0, nIdx < accessors.count,
+               let parsed = readFloatVectors(accessor: accessors[nIdx], bufferViews: bufferViews, bin: binChunk, expectedComponents: 3),
+               parsed.count == vertexCount * 3 {
+                normalFloats = parsed
+            } else {
+                normalFloats = computeSmoothNormals(positions: posFloats, indices: indicesU32)
+            }
+            let normData = normalFloats.withUnsafeBufferPointer { Data(buffer: $0) }
+            sources.append(SCNGeometrySource(
+                data: normData,
+                semantic: .normal,
+                vectorCount: vertexCount,
+                usesFloatComponents: true,
+                componentsPerVector: 3,
+                bytesPerComponent: 4,
+                dataOffset: 0,
+                dataStride: 12
+            ))
+
+            // Optional TEXCOORD_0
+            if let uvIdx = prim.attributes["TEXCOORD_0"], uvIdx >= 0, uvIdx < accessors.count,
+               let uvFloats = readFloatVectors(accessor: accessors[uvIdx], bufferViews: bufferViews, bin: binChunk, expectedComponents: 2),
+               uvFloats.count == vertexCount * 2 {
+                let uvData = uvFloats.withUnsafeBufferPointer { Data(buffer: $0) }
+                sources.append(SCNGeometrySource(
+                    data: uvData,
+                    semantic: .texcoord,
+                    vectorCount: vertexCount,
+                    usesFloatComponents: true,
+                    componentsPerVector: 2,
+                    bytesPerComponent: 4,
+                    dataOffset: 0,
+                    dataStride: 8
+                ))
+            }
+
+            // Optional COLOR_0
+            if let colIdx = prim.attributes["COLOR_0"], colIdx >= 0, colIdx < accessors.count {
+                let compCount = (accessors[colIdx].type == "VEC4") ? 4 : 3
+                if let colFloats = readFloatVectors(accessor: accessors[colIdx], bufferViews: bufferViews, bin: binChunk, expectedComponents: compCount),
+                   colFloats.count == vertexCount * compCount {
+                    let colData = colFloats.withUnsafeBufferPointer { Data(buffer: $0) }
+                    sources.append(SCNGeometrySource(
+                        data: colData,
+                        semantic: .color,
+                        vectorCount: vertexCount,
+                        usesFloatComponents: true,
+                        componentsPerVector: compCount,
+                        bytesPerComponent: 4,
+                        dataOffset: 0,
+                        dataStride: compCount * 4
+                    ))
+                }
+            }
+
+            let indexData = indicesU32.withUnsafeBufferPointer { Data(buffer: $0) }
+            let element = SCNGeometryElement(
+                data: indexData,
+                primitiveType: .triangles,
+                primitiveCount: indicesU32.count / 3,
+                bytesPerIndex: 4
+            )
+            let geom = SCNGeometry(sources: sources, elements: [element])
+            if let matIdx = prim.material, matIdx >= 0, matIdx < scnMaterials.count {
+                geom.materials = [scnMaterials[matIdx]]
+            } else {
+                geom.materials = [defaultMaterial]
+            }
+            builtGeometryCount += 1
+            return SCNNode(geometry: geom)
+        }
+
+        func buildNode(_ nodeIdx: Int, depth: Int) -> SCNNode {
+            let scnNode = SCNNode()
+            guard depth < 64, nodeIdx >= 0, nodeIdx < nodes.count else { return scnNode }
+            let n = nodes[nodeIdx]
+            scnNode.name = n.name
+
+            if let m = n.matrix, m.count == 16 {
+                scnNode.transform = SCNMatrix4(
+                    m11: m[0], m12: m[1], m13: m[2], m14: m[3],
+                    m21: m[4], m22: m[5], m23: m[6], m24: m[7],
+                    m31: m[8], m32: m[9], m33: m[10], m34: m[11],
+                    m41: m[12], m42: m[13], m43: m[14], m44: m[15]
+                )
+            } else {
+                if let t = n.translation, t.count >= 3 {
+                    scnNode.position = SCNVector3(t[0], t[1], t[2])
+                }
+                if let r = n.rotation, r.count >= 4 {
+                    scnNode.orientation = SCNQuaternion(r[0], r[1], r[2], r[3])
+                }
+                if let s = n.scale, s.count >= 3 {
+                    scnNode.scale = SCNVector3(s[0], s[1], s[2])
+                }
+            }
+
+            if let meshIdx = n.mesh, meshIdx >= 0, meshIdx < meshes.count {
+                for prim in meshes[meshIdx].primitives {
+                    if let pNode = buildPrimitiveNode(prim) {
+                        scnNode.addChildNode(pNode)
+                    }
+                }
+            }
+            for childIdx in (n.children ?? []) {
+                scnNode.addChildNode(buildNode(childIdx, depth: depth + 1))
+            }
+            return scnNode
+        }
+
+        let modelPivot = SCNNode()
+        modelPivot.name = vehicleContainerNodeName
+
+        let contentRoot = SCNNode()
+        let rootIndices: [Int]
+        if let scenes = doc.scenes, !scenes.isEmpty {
+            let scIdx = min(max(0, doc.scene ?? 0), scenes.count - 1)
+            rootIndices = scenes[scIdx].nodes ?? []
+        } else {
+            rootIndices = Array(nodes.indices)
+        }
+        for idx in rootIndices {
+            contentRoot.addChildNode(buildNode(idx, depth: 0))
+        }
+        guard builtGeometryCount > 0 else { throw SHGLBLoaderError.noGeometryFound }
+
+        // Normalize: center XZ at 0, place bottom at Y = 0, scale longest dimension to 2.4 units
+        let (bMin, bMax) = contentRoot.boundingBox
+        let sizeX = max(1e-4, bMax.x - bMin.x)
+        let sizeY = max(1e-4, bMax.y - bMin.y)
+        let sizeZ = max(1e-4, bMax.z - bMin.z)
+        let maxDim = max(sizeX, max(sizeY, sizeZ))
+        let scaleFactor: Float = 2.4 / maxDim
+        let cx = (bMin.x + bMax.x) * 0.5
+        let cz = (bMin.z + bMax.z) * 0.5
+
+        contentRoot.scale = SCNVector3(scaleFactor, scaleFactor, scaleFactor)
+        contentRoot.position = SCNVector3(-cx * scaleFactor, -bMin.y * scaleFactor, -cz * scaleFactor)
+        modelPivot.addChildNode(contentRoot)
+
+        let scene = SCNScene()
+        scene.rootNode.addChildNode(modelPivot)
+        installStudioLighting(in: scene)
+        return scene
+    }
+
+    public static func installStudioLighting(in scene: SCNScene) {
+        let ambient = SCNNode()
+        ambient.light = SCNLight()
+        ambient.light?.type = .ambient
+        ambient.light?.intensity = 650
+        ambient.light?.color = UIColor(white: 0.95, alpha: 1.0)
+        scene.rootNode.addChildNode(ambient)
+
+        let key = SCNNode()
+        key.light = SCNLight()
+        key.light?.type = .directional
+        key.light?.intensity = 1250
+        key.light?.color = UIColor(white: 1.0, alpha: 1.0)
+        key.eulerAngles = SCNVector3(-Float.pi * 0.34, Float.pi * 0.22, 0)
+        scene.rootNode.addChildNode(key)
+
+        let fill = SCNNode()
+        fill.light = SCNLight()
+        fill.light?.type = .directional
+        fill.light?.intensity = 520
+        fill.light?.color = UIColor(red: 0.85, green: 0.92, blue: 1.0, alpha: 1.0)
+        fill.eulerAngles = SCNVector3(-Float.pi * 0.20, -Float.pi * 0.72, 0)
+        scene.rootNode.addChildNode(fill)
+
+        let top = SCNNode()
+        top.light = SCNLight()
+        top.light?.type = .directional
+        top.light?.intensity = 450
+        top.light?.color = UIColor(white: 1.0, alpha: 1.0)
+        top.eulerAngles = SCNVector3(-Float.pi * 0.48, 0, 0)
+        scene.rootNode.addChildNode(top)
+    }
+
+    // MARK: - Binary Buffer Readers
+
+    private static func readUInt32LE(_ data: Data, at offset: Int) -> UInt32 {
+        let b0 = UInt32(data[offset])
+        let b1 = UInt32(data[offset + 1]) << 8
+        let b2 = UInt32(data[offset + 2]) << 16
+        let b3 = UInt32(data[offset + 3]) << 24
+        return b0 | b1 | b2 | b3
+    }
+
+    private static func readUInt16LE(_ data: Data, at offset: Int) -> UInt16 {
+        UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)
+    }
+
+    private static func readFloat32LE(_ data: Data, at offset: Int) -> Float {
+        Float(bitPattern: readUInt32LE(data, at: offset))
+    }
+
+    private static func componentByteSize(_ componentType: Int) -> Int {
+        switch componentType {
+        case 5120, 5121: return 1 // BYTE / UBYTE
+        case 5122, 5123: return 2 // SHORT / USHORT
+        case 5125, 5126: return 4 // UINT / FLOAT
+        default: return 4
+        }
+    }
+
+    private static func readComponentAsFloat(_ data: Data, at offset: Int, componentType: Int, normalized: Bool) -> Float {
+        switch componentType {
+        case 5126:
+            return readFloat32LE(data, at: offset)
+        case 5121: // UNSIGNED_BYTE
+            let v = Float(data[offset])
+            return normalized ? (v / 255.0) : v
+        case 5120: // BYTE
+            let v = Float(Int8(bitPattern: data[offset]))
+            return normalized ? max(-1.0, v / 127.0) : v
+        case 5123: // UNSIGNED_SHORT
+            let v = Float(readUInt16LE(data, at: offset))
+            return normalized ? (v / 65535.0) : v
+        case 5122: // SHORT
+            let v = Float(Int16(bitPattern: readUInt16LE(data, at: offset)))
+            return normalized ? max(-1.0, v / 32767.0) : v
+        case 5125: // UNSIGNED_INT
+            return Float(readUInt32LE(data, at: offset))
+        default:
+            return 0
+        }
+    }
+
+    private static func readFloatVectors(
+        accessor: GLTFDoc.AccessorObj,
+        bufferViews: [GLTFDoc.BufferViewObj],
+        bin: Data,
+        expectedComponents: Int
+    ) -> [Float]? {
+        guard let bvIdx = accessor.bufferView, bvIdx >= 0, bvIdx < bufferViews.count else { return nil }
+        let bv = bufferViews[bvIdx]
+        let compBytes = componentByteSize(accessor.componentType)
+        let elemSize = compBytes * expectedComponents
+        let stride = max(elemSize, bv.byteStride ?? elemSize)
+        let baseOffset = (bv.byteOffset ?? 0) + (accessor.byteOffset ?? 0)
+        guard baseOffset >= 0, accessor.count > 0 else { return nil }
+        let lastByte = baseOffset + (accessor.count - 1) * stride + elemSize
+        guard lastByte <= bin.count else { return nil }
+
+        let norm = accessor.normalized ?? false
+        var out = [Float](repeating: 0, count: accessor.count * expectedComponents)
+        for i in 0..<accessor.count {
+            let rowStart = baseOffset + i * stride
+            for c in 0..<expectedComponents {
+                out[i * expectedComponents + c] = readComponentAsFloat(
+                    bin,
+                    at: rowStart + c * compBytes,
+                    componentType: accessor.componentType,
+                    normalized: norm
+                )
+            }
+        }
+        return out
+    }
+
+    private static func readIndices(
+        accessor: GLTFDoc.AccessorObj,
+        bufferViews: [GLTFDoc.BufferViewObj],
+        bin: Data
+    ) -> [UInt32] {
+        guard let bvIdx = accessor.bufferView, bvIdx >= 0, bvIdx < bufferViews.count else { return [] }
+        let bv = bufferViews[bvIdx]
+        let compBytes = componentByteSize(accessor.componentType)
+        let stride = max(compBytes, bv.byteStride ?? compBytes)
+        let baseOffset = (bv.byteOffset ?? 0) + (accessor.byteOffset ?? 0)
+        guard baseOffset >= 0, accessor.count > 0 else { return [] }
+        let lastByte = baseOffset + (accessor.count - 1) * stride + compBytes
+        guard lastByte <= bin.count else { return [] }
+
+        var out = [UInt32](repeating: 0, count: accessor.count)
+        for i in 0..<accessor.count {
+            let off = baseOffset + i * stride
+            switch accessor.componentType {
+            case 5121: out[i] = UInt32(bin[off])
+            case 5123: out[i] = UInt32(readUInt16LE(bin, at: off))
+            case 5125: out[i] = readUInt32LE(bin, at: off)
+            default: out[i] = 0
+            }
+        }
+        return out
+    }
+
+    private static func computeSmoothNormals(positions: [Float], indices: [UInt32]) -> [Float] {
+        var normals = [Float](repeating: 0, count: positions.count)
+        let vCount = positions.count / 3
+        let triCount = indices.count / 3
+        for t in 0..<triCount {
+            let i0 = Int(indices[t * 3])
+            let i1 = Int(indices[t * 3 + 1])
+            let i2 = Int(indices[t * 3 + 2])
+            guard i0 < vCount, i1 < vCount, i2 < vCount else { continue }
+            let ax = positions[i0 * 3], ay = positions[i0 * 3 + 1], az = positions[i0 * 3 + 2]
+            let bx = positions[i1 * 3], by = positions[i1 * 3 + 1], bz = positions[i1 * 3 + 2]
+            let cx = positions[i2 * 3], cy = positions[i2 * 3 + 1], cz = positions[i2 * 3 + 2]
+            let e1x = bx - ax, e1y = by - ay, e1z = bz - az
+            let e2x = cx - ax, e2y = cy - ay, e2z = cz - az
+            let nx = e1y * e2z - e1z * e2y
+            let ny = e1z * e2x - e1x * e2z
+            let nz = e1x * e2y - e1y * e2x
+            for idx in [i0, i1, i2] {
+                normals[idx * 3] += nx
+                normals[idx * 3 + 1] += ny
+                normals[idx * 3 + 2] += nz
+            }
+        }
+        for i in 0..<vCount {
+            let nx = normals[i * 3], ny = normals[i * 3 + 1], nz = normals[i * 3 + 2]
+            let len = sqrt(nx * nx + ny * ny + nz * nz)
+            if len > 1e-6 {
+                normals[i * 3] = nx / len
+                normals[i * 3 + 1] = ny / len
+                normals[i * 3 + 2] = nz / len
+            } else {
+                normals[i * 3 + 1] = 1.0
+            }
+        }
+        return normals
+    }
+}
+
+// MARK: - Top-Down Orthographic Map Puck Snapshot Renderer
+
+@MainActor
+public enum SHVehicleTopDownPuckRenderer {
+    /// Renders a crisp transparent Retina top-down snapshot (`168x168` px @3x = `56x56` pt) of the 3D vehicle
+    /// facing straight UP (`0 deg` North on MapLibre), with a subtle ground drop-shadow for contrast on any map!
+    public static func renderTopDownPuck(from sourceScene: SCNScene, yawOffsetDeg: Int) -> UIImage {
+        let renderScene = SCNScene()
+        renderScene.background.contents = UIColor.clear
+
+        if let origRoot = sourceScene.rootNode.childNode(withName: SHVehicleGLBLoader.vehicleContainerNodeName, recursively: false) {
+            let clone = origRoot.clone()
+            let yawRad = Float(yawOffsetDeg) * Float.pi / 180.0
+            clone.eulerAngles = SCNVector3(0, yawRad, 0)
+            renderScene.rootNode.addChildNode(clone)
+        }
+        SHVehicleGLBLoader.installStudioLighting(in: renderScene)
+
+        let camNode = SCNNode()
+        let cam = SCNCamera()
+        cam.usesOrthographicProjection = true
+        cam.orthographicScale = 1.42
+        cam.zNear = 0.1
+        cam.zFar = 25.0
+        camNode.camera = cam
+        camNode.position = SCNVector3(0, 8.0, 0)
+        camNode.eulerAngles = SCNVector3(-Float.pi * 0.5, 0, 0)
+        renderScene.rootNode.addChildNode(camNode)
+
+        let pixelSize = CGSize(width: 168, height: 168)
+        let renderer = SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
+        renderer.scene = renderScene
+        renderer.pointOfView = camNode
+        renderer.autoenablesDefaultLighting = false
+
+        let rawSnapshot = renderer.snapshot(atTime: 0, with: pixelSize, antialiasingMode: .multisampling4X)
+
+        // Composite a subtle contact drop-shadow behind the top-down vehicle silhouette
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 3.0
+        format.opaque = false
+        let ptSize = CGSize(width: 56, height: 56)
+        let imgRenderer = UIGraphicsImageRenderer(size: ptSize, format: format)
+        return imgRenderer.image { ctx in
+            let cg = ctx.cgContext
+            cg.setShadow(offset: CGSize(width: 0, height: 1.5), blur: 3.5, color: UIColor.black.withAlphaComponent(0.45).cgColor)
+            rawSnapshot.draw(in: CGRect(origin: .zero, size: ptSize))
+        }
+    }
+}
+
+// MARK: - Interactive 360° Orbit SceneKit Vehicle Preview View
+
+public struct SHVehicle3DPreviewView: UIViewRepresentable {
+    public let scene: SCNScene
+    public let yawOffsetDeg: Int
+    public let isDark: Bool
+
+    public init(scene: SCNScene, yawOffsetDeg: Int, isDark: Bool) {
+        self.scene = scene
+        self.yawOffsetDeg = yawOffsetDeg
+        self.isDark = isDark
+    }
+
+    public func makeUIView(context: Context) -> SCNView {
+        let scnView = SCNView(frame: .zero)
+        scnView.scene = scene
+        scnView.backgroundColor = isDark
+            ? UIColor(red: 0.08, green: 0.12, blue: 0.19, alpha: 1.0)
+            : UIColor(red: 0.92, green: 0.95, blue: 0.98, alpha: 1.0)
+        scnView.antialiasingMode = .multisampling4X
+        scnView.allowsCameraControl = true
+        scnView.autoenablesDefaultLighting = false
+        scnView.defaultCameraController.interactionMode = .orbitTurntable
+        scnView.defaultCameraController.inertiaEnabled = true
+        scnView.defaultCameraController.minimumVerticalAngle = -85
+        scnView.defaultCameraController.maximumVerticalAngle = 85
+
+        configureSceneRig(on: scnView, scene: scene)
+        applyYawOffset(to: scene, yawOffsetDeg: yawOffsetDeg)
+        return scnView
+    }
+
+    public func updateUIView(_ scnView: SCNView, context: Context) {
+        if scnView.scene !== scene {
+            scnView.scene = scene
+            configureSceneRig(on: scnView, scene: scene)
+        }
+        scnView.backgroundColor = isDark
+            ? UIColor(red: 0.08, green: 0.12, blue: 0.19, alpha: 1.0)
+            : UIColor(red: 0.92, green: 0.95, blue: 0.98, alpha: 1.0)
+        applyYawOffset(to: scene, yawOffsetDeg: yawOffsetDeg)
+    }
+
+    private func configureSceneRig(on scnView: SCNView, scene: SCNScene) {
+        // Add subtle studio ground disc if not yet present
+        if scene.rootNode.childNode(withName: "ShioriStudioPedestal", recursively: false) == nil {
+            let disc = SCNCylinder(radius: 1.65, height: 0.02)
+            let mat = SCNMaterial()
+            mat.lightingModel = .physicallyBased
+            mat.diffuse.contents = isDark
+                ? UIColor(red: 0.15, green: 0.21, blue: 0.31, alpha: 0.75)
+                : UIColor(red: 0.80, green: 0.85, blue: 0.91, alpha: 0.75)
+            mat.roughness.contents = NSNumber(value: 0.75)
+            disc.materials = [mat]
+            let discNode = SCNNode(geometry: disc)
+            discNode.name = "ShioriStudioPedestal"
+            discNode.position = SCNVector3(0, -0.015, 0)
+            scene.rootNode.addChildNode(discNode)
+        }
+
+        // Studio 3/4 hero camera framing the normalized vehicle
+        if let existingCam = scene.rootNode.childNode(withName: "ShioriStudioCamera", recursively: false) {
+            scnView.pointOfView = existingCam
+        } else {
+            let camNode = SCNNode()
+            camNode.name = "ShioriStudioCamera"
+            let cam = SCNCamera()
+            cam.fieldOfView = 36
+            cam.zNear = 0.05
+            cam.zFar = 100
+            camNode.camera = cam
+            camNode.position = SCNVector3(2.8, 1.85, 3.1)
+            if let targetNode = scene.rootNode.childNode(withName: SHVehicleGLBLoader.vehicleContainerNodeName, recursively: false) {
+                let look = SCNLookAtConstraint(target: targetNode)
+                look.isGimbalLockEnabled = true
+                camNode.constraints = [look]
+            }
+            scene.rootNode.addChildNode(camNode)
+            scnView.pointOfView = camNode
+        }
+    }
+
+    private func applyYawOffset(to scene: SCNScene, yawOffsetDeg: Int) {
+        guard let root = scene.rootNode.childNode(withName: SHVehicleGLBLoader.vehicleContainerNodeName, recursively: false) else { return }
+        let yawRad = Float(yawOffsetDeg) * Float.pi / 180.0
+        root.eulerAngles = SCNVector3(0, yawRad, 0)
+    }
+}
+#endif

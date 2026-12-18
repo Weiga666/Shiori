@@ -143,6 +143,8 @@ public struct ShioriMapLibreView: View {
             routeGlowHex: theme.effectiveRouteHex,
             highContrast: theme.isSunlightHighContrast,
             showTrafficOverlay: theme.showOfflineTrafficOverlay,
+            customPuckFileName: theme.activeCustomPuckFileName,
+            customPuckVersion: theme.customPuckVersionStamp,
             mapVersionTag: mapVersionTag,
             performanceSettings: performanceSettings,
             onLongPressCoordinate: onLongPressCoordinate,
@@ -258,6 +260,8 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
     let routeGlowHex: String
     let highContrast: Bool
     let showTrafficOverlay: Bool
+    let customPuckFileName: String?
+    let customPuckVersion: Int
     let mapVersionTag: String
     let performanceSettings: SHPerformanceSettings
     var onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)?
@@ -370,6 +374,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         } else {
             context.coordinator.syncTrafficLayerVisibility(on: mapView, visible: showTrafficOverlay)
             context.coordinator.syncActiveSectionZoneHighlight(on: mapView, activeStartCamID: activeSectionStartCameraID)
+            context.coordinator.syncCustomPuckIfNeeded(on: mapView)
             context.coordinator.syncOverlaysIfNeeded(on: mapView)
         }
 
@@ -402,6 +407,8 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         var lastGlowHex: String?
         var lastHC: Bool?
         var lastMapVersionTag: String?
+        var lastCustomPuckFileName: String?
+        var lastCustomPuckVersion: Int = -1
         var lastPerformanceSettings: SHPerformanceSettings?
         var isPausedForBackground: Bool = false
         /// Req #103 (v1.0.54): Temporary 120Hz ProMotion boost while user touches, zooms, pans, or map decelerates.
@@ -1227,7 +1234,33 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             for idx in 1...9 {
                 style.setImage(Self.makeWaypointPinIcon(number: idx), forName: "shiori-icon-waypoint-\(idx)")
             }
-            style.setImage(Self.makeDirectionalPuckIcon(accentColor: UIColor(Color(hex: parent.routeGlowHex))), forName: "shiori-icon-user-puck")
+            applyUserPuckIcon(on: style)
+        }
+
+        private func applyUserPuckIcon(on style: MLNStyle) {
+            lastCustomPuckFileName = parent.customPuckFileName
+            lastCustomPuckVersion = parent.customPuckVersion
+            if let customImg = SHVehicleModelStore.loadPuckImage(fileName: parent.customPuckFileName) {
+                style.setImage(customImg, forName: "shiori-icon-user-puck")
+                if let arrowLayer = style.layer(withIdentifier: "shiori-ov-user-puck-arrow") as? MLNSymbolStyleLayer {
+                    arrowLayer.iconScale = NSExpression(forConstantValue: 1.0)
+                }
+            } else {
+                style.setImage(
+                    Self.makeDirectionalPuckIcon(accentColor: UIColor(Color(hex: parent.routeGlowHex))),
+                    forName: "shiori-icon-user-puck"
+                )
+                if let arrowLayer = style.layer(withIdentifier: "shiori-ov-user-puck-arrow") as? MLNSymbolStyleLayer {
+                    arrowLayer.iconScale = NSExpression(forConstantValue: 0.92)
+                }
+            }
+        }
+
+        func syncCustomPuckIfNeeded(on mapView: MLNMapView) {
+            guard lastCustomPuckFileName != parent.customPuckFileName ||
+                  lastCustomPuckVersion != parent.customPuckVersion,
+                  let style = mapView.style else { return }
+            applyUserPuckIcon(on: style)
         }
 
         /// Subtle thin directional arrow pointing right (+X) for MapLibre `symbol-placement: "line"` one-way streets.
@@ -1770,7 +1803,8 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 arrowLayer.iconPitchAlignment = NSExpression(forConstantValue: "map")
                 arrowLayer.iconAllowsOverlap = NSExpression(forConstantValue: true)
                 arrowLayer.iconIgnoresPlacement = NSExpression(forConstantValue: true)
-                arrowLayer.iconScale = NSExpression(forConstantValue: 0.92)
+                let hasCustomPuck = SHVehicleModelStore.loadPuckImage(fileName: parent.customPuckFileName) != nil
+                arrowLayer.iconScale = NSExpression(forConstantValue: hasCustomPuck ? 1.0 : 0.92)
                 style.addLayer(arrowLayer)
                 enforceOverlayZOrder(in: style)
             }

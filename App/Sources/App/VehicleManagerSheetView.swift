@@ -1,26 +1,60 @@
 import SwiftUI
+import UniformTypeIdentifiers
+#if canImport(SceneKit)
+import SceneKit
+#endif
 import ShioriMapCoreSwift
 
-/// Saved vehicle entry for Shiori Vehicle Management (extensible foundation for maintenance, specs & routing rules).
+/// Saved vehicle entry for Shiori Vehicle Management (with optional 3D `.glb` model & top-down map puck).
 public struct SHManagedVehicleProfile: Identifiable, Codable, Sendable, Equatable {
     public var id: UUID = UUID()
     public var name: String
     public var vehicleMode: SHVehicleMode
     public var licensePlate: String
     public var notes: String
+    public var modelFileName: String?
+    public var puckImageFileName: String?
+    public var modelYawOffsetDeg: Int
+    public var useTopDownModelAsMapPuck: Bool
 
     public init(
         id: UUID = UUID(),
         name: String,
         vehicleMode: SHVehicleMode,
         licensePlate: String = "",
-        notes: String = ""
+        notes: String = "",
+        modelFileName: String? = nil,
+        puckImageFileName: String? = nil,
+        modelYawOffsetDeg: Int = 0,
+        useTopDownModelAsMapPuck: Bool = false
     ) {
         self.id = id
         self.name = name
         self.vehicleMode = vehicleMode
         self.licensePlate = licensePlate
         self.notes = notes
+        self.modelFileName = modelFileName
+        self.puckImageFileName = puckImageFileName
+        self.modelYawOffsetDeg = modelYawOffsetDeg
+        self.useTopDownModelAsMapPuck = useTopDownModelAsMapPuck
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, vehicleMode, licensePlate, notes
+        case modelFileName, puckImageFileName, modelYawOffsetDeg, useTopDownModelAsMapPuck
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.name = try c.decode(String.self, forKey: .name)
+        self.vehicleMode = try c.decode(SHVehicleMode.self, forKey: .vehicleMode)
+        self.licensePlate = try c.decodeIfPresent(String.self, forKey: .licensePlate) ?? ""
+        self.notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        self.modelFileName = try c.decodeIfPresent(String.self, forKey: .modelFileName)
+        self.puckImageFileName = try c.decodeIfPresent(String.self, forKey: .puckImageFileName)
+        self.modelYawOffsetDeg = try c.decodeIfPresent(Int.self, forKey: .modelYawOffsetDeg) ?? 0
+        self.useTopDownModelAsMapPuck = try c.decodeIfPresent(Bool.self, forKey: .useTopDownModelAsMapPuck) ?? false
     }
 }
 
@@ -37,6 +71,30 @@ public struct VehicleManagerSheetView: View {
 
     private static let storageKey = "shiori.vehicles.garage.v1"
     private static let activeIDKey = "shiori.vehicles.activeProfileID.v1"
+
+    /// Synchronizes the map's custom top-down 3D puck when switching vehicle mode from the main HUD orb.
+    @MainActor
+    public static func syncCustomPuck(for vehicleMode: SHVehicleMode, theme: ThemeManager) {
+        guard let data = UserDefaults.standard.data(forKey: storageKey),
+              let savedProfiles = try? JSONDecoder().decode([SHManagedVehicleProfile].self, from: data) else {
+            return
+        }
+        let currentActiveID = UserDefaults.standard.string(forKey: activeIDKey).flatMap(UUID.init(uuidString:))
+        let chosen = savedProfiles.first(where: { $0.id == currentActiveID && $0.vehicleMode == vehicleMode })
+            ?? savedProfiles.first(where: { $0.vehicleMode == vehicleMode && $0.useTopDownModelAsMapPuck && $0.puckImageFileName != nil })
+            ?? savedProfiles.first(where: { $0.vehicleMode == vehicleMode })
+
+        if let chosen {
+            UserDefaults.standard.set(chosen.id.uuidString, forKey: activeIDKey)
+            if chosen.useTopDownModelAsMapPuck, let puckFile = chosen.puckImageFileName {
+                theme.setActiveCustomPuck(fileName: puckFile)
+            } else {
+                theme.setActiveCustomPuck(fileName: nil)
+            }
+        } else {
+            theme.setActiveCustomPuck(fileName: nil)
+        }
+    }
 
     public init(nav: NavSessionController, theme: ThemeManager) {
         self.nav = nav
@@ -70,7 +128,17 @@ public struct VehicleManagerSheetView: View {
                         theme.tr("快速切換車種", "Quick Switch", "車種切替"),
                         selection: Binding(
                             get: { nav.preferences.vehicle },
-                            set: { nav.setVehicleMode($0) }
+                            set: { mode in
+                                nav.setVehicleMode(mode)
+                                if let matched = profiles.first(where: { $0.id == activeProfileID && $0.vehicleMode == mode })
+                                    ?? profiles.first(where: { $0.vehicleMode == mode }) {
+                                    activeProfileID = matched.id
+                                } else {
+                                    activeProfileID = nil
+                                }
+                                saveProfiles()
+                                syncActivePuckForSelection()
+                            }
                         )
                     ) {
                         ForEach(SHVehicleMode.allCases) { mode in
@@ -104,6 +172,27 @@ public struct VehicleManagerSheetView: View {
                                 selectProfile(profile)
                             } label: {
                                 HStack(spacing: 12) {
+                                    #if canImport(UIKit)
+                                    if let puckImg = SHVehicleModelStore.loadPuckImage(fileName: profile.puckImageFileName) {
+                                        Image(uiImage: puckImg)
+                                            .resizable()
+                                            .scaledToFit()
+                                            .frame(width: 36, height: 36)
+                                            .background(
+                                                isSelected ? theme.routeGlowColor.opacity(0.24) : Color.secondary.opacity(0.14),
+                                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            )
+                                    } else {
+                                        Image(systemName: profile.vehicleMode.sfSymbolName)
+                                            .font(.system(size: 18, weight: .semibold))
+                                            .foregroundStyle(isSelected ? .white : .primary)
+                                            .frame(width: 36, height: 36)
+                                            .background(
+                                                isSelected ? theme.routeGlowColor : Color.secondary.opacity(0.16),
+                                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            )
+                                    }
+                                    #else
                                     Image(systemName: profile.vehicleMode.sfSymbolName)
                                         .font(.system(size: 18, weight: .semibold))
                                         .foregroundStyle(isSelected ? .white : .primary)
@@ -112,12 +201,24 @@ public struct VehicleManagerSheetView: View {
                                             isSelected ? theme.routeGlowColor : Color.secondary.opacity(0.16),
                                             in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                                         )
+                                    #endif
 
                                     VStack(alignment: .leading, spacing: 2) {
                                         HStack(spacing: 6) {
                                             Text(profile.name)
                                                 .font(.subheadline.weight(.semibold))
                                                 .foregroundStyle(.primary)
+                                            if profile.modelFileName != nil {
+                                                Text(profile.useTopDownModelAsMapPuck ? "3D 車標" : "3D")
+                                                    .font(.caption2.weight(.bold))
+                                                    .foregroundStyle(profile.useTopDownModelAsMapPuck ? .white : theme.routeGlowColor)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(
+                                                        profile.useTopDownModelAsMapPuck ? theme.routeGlowColor : theme.routeGlowColor.opacity(0.16),
+                                                        in: Capsule()
+                                                    )
+                                            }
                                             if !profile.licensePlate.isEmpty {
                                                 Text(profile.licensePlate)
                                                     .font(.caption2.weight(.semibold).monospaced())
@@ -227,10 +328,22 @@ public struct VehicleManagerSheetView: View {
         UserDefaults.standard.set(activeProfileID?.uuidString, forKey: Self.activeIDKey)
     }
 
+    private func syncActivePuckForSelection() {
+        if let activeID = activeProfileID,
+           let active = profiles.first(where: { $0.id == activeID }),
+           active.useTopDownModelAsMapPuck,
+           let puckFile = active.puckImageFileName {
+            theme.setActiveCustomPuck(fileName: puckFile)
+        } else {
+            theme.setActiveCustomPuck(fileName: nil)
+        }
+    }
+
     private func selectProfile(_ profile: SHManagedVehicleProfile) {
         activeProfileID = profile.id
         nav.setVehicleMode(profile.vehicleMode)
         saveProfiles()
+        syncActivePuckForSelection()
     }
 
     private func upsertProfile(_ profile: SHManagedVehicleProfile) {
@@ -242,19 +355,26 @@ public struct VehicleManagerSheetView: View {
         activeProfileID = profile.id
         nav.setVehicleMode(profile.vehicleMode)
         saveProfiles()
+        syncActivePuckForSelection()
     }
 
     private func deleteProfile(_ profile: SHManagedVehicleProfile) {
+        SHVehicleModelStore.deleteAssets(
+            modelFileName: profile.modelFileName,
+            puckFileName: profile.puckImageFileName
+        )
         profiles.removeAll { $0.id == profile.id }
         if activeProfileID == profile.id {
             activeProfileID = nil
         }
         saveProfiles()
+        syncActivePuckForSelection()
     }
 }
 
 private struct VehicleProfileEditorSheet: View {
     let existing: SHManagedVehicleProfile?
+    let profileID: UUID
     let theme: ThemeManager
     let onSave: (SHManagedVehicleProfile) -> Void
 
@@ -263,6 +383,16 @@ private struct VehicleProfileEditorSheet: View {
     @State private var vehicleMode: SHVehicleMode
     @State private var licensePlate: String
     @State private var notes: String
+    @State private var modelFileName: String?
+    @State private var puckImageFileName: String?
+    @State private var modelYawOffsetDeg: Int
+    @State private var useTopDownModelAsMapPuck: Bool
+    @State private var isPickingModelFile: Bool = false
+    @State private var modelLoadError: String? = nil
+    #if canImport(SceneKit) && canImport(UIKit)
+    @State private var loadedScene: SCNScene? = nil
+    @State private var topDownPreviewImage: UIImage? = nil
+    #endif
 
     init(
         existing: SHManagedVehicleProfile?,
@@ -271,12 +401,17 @@ private struct VehicleProfileEditorSheet: View {
         onSave: @escaping (SHManagedVehicleProfile) -> Void
     ) {
         self.existing = existing
+        self.profileID = existing?.id ?? UUID()
         self.theme = theme
         self.onSave = onSave
         self._name = State(initialValue: existing?.name ?? "")
         self._vehicleMode = State(initialValue: existing?.vehicleMode ?? defaultMode)
         self._licensePlate = State(initialValue: existing?.licensePlate ?? "")
         self._notes = State(initialValue: existing?.notes ?? "")
+        self._modelFileName = State(initialValue: existing?.modelFileName)
+        self._puckImageFileName = State(initialValue: existing?.puckImageFileName)
+        self._modelYawOffsetDeg = State(initialValue: existing?.modelYawOffsetDeg ?? 0)
+        self._useTopDownModelAsMapPuck = State(initialValue: existing?.useTopDownModelAsMapPuck ?? false)
     }
 
     var body: some View {
@@ -293,6 +428,137 @@ private struct VehicleProfileEditorSheet: View {
                         .textInputAutocapitalization(.characters)
                     TextField(theme.tr("備註（選填）", "Notes (Optional)", "メモ（任意）"), text: $notes)
                 }
+
+                #if canImport(SceneKit) && canImport(UIKit)
+                Section {
+                    if let scene = loadedScene {
+                        VStack(spacing: 10) {
+                            ZStack(alignment: .bottomLeading) {
+                                SHVehicle3DPreviewView(
+                                    scene: scene,
+                                    yawOffsetDeg: modelYawOffsetDeg,
+                                    isDark: theme.effectiveDarkMapMode
+                                )
+                                .frame(height: 230)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                                Label(
+                                    theme.tr("拖曳可 360° 旋轉 • 雙指可縮放", "Drag to rotate 360° • Pinch to zoom", "ドラッグで360°回転・ピンチで拡大"),
+                                    systemImage: "rotate.3d"
+                                )
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(.black.opacity(0.55), in: Capsule())
+                                .padding(10)
+                            }
+
+                            HStack(spacing: 8) {
+                                Button {
+                                    rotateHeadingBy90()
+                                } label: {
+                                    Label(theme.tr("車頭轉 90°", "Rotate 90°", "正面を90°回転"), systemImage: "arrow.clockwise")
+                                        .font(.caption.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
+
+                                Button {
+                                    isPickingModelFile = true
+                                } label: {
+                                    Label(theme.tr("更換 .glb", "Replace .glb", ".glb変更"), systemImage: "cube.transparent")
+                                        .font(.caption.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
+
+                                Button(role: .destructive) {
+                                    removeModel()
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                        .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
+
+                        Toggle(isOn: $useTopDownModelAsMapPuck) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(theme.tr("將導航車標改為車輛俯視圖", "Use Top-Down Vehicle as Map Puck", "ナビアイコンを車両の上面図にする"))
+                                    .font(.subheadline.weight(.medium))
+                                Text(theme.tr("自動從 .glb 模型擷取高解析俯視圖，取代預設箭頭", "Renders a crisp top-down vehicle icon from your .glb model", ".glbモデルから上面図アイコンを自動生成します"))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        if let puck = topDownPreviewImage {
+                            HStack(spacing: 14) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(theme.effectiveDarkMapMode ? Color(hex: "#162238") : Color(hex: "#E2E8F0"))
+                                        .frame(width: 68, height: 68)
+                                    // Road lane center dashed guide showing Forward (Up) direction
+                                    Rectangle()
+                                        .fill(Color.white.opacity(0.28))
+                                        .frame(width: 2, height: 54)
+                                    Image(uiImage: puck)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(width: 52, height: 52)
+                                }
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(theme.tr("導航俯視車標預覽（車頭朝上 ↑）", "Top-Down Map Puck Preview (Front ↑)", "上面図アイコンプレビュー（正面 ↑）"))
+                                        .font(.caption.weight(.semibold))
+                                    Text(theme.tr(
+                                        "若車頭沒有朝正上方，請點選上方「車頭轉 90°」校正（目前角度：\(modelYawOffsetDeg)°）。",
+                                        "If the nose is not pointing straight up, tap \"Rotate 90°\" above (offset: \(modelYawOffsetDeg)°).",
+                                        "正面が上を向いていない場合は「正面を90°回転」で調整してください（現在：\(modelYawOffsetDeg)°）。"
+                                    ))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    } else {
+                        Button {
+                            isPickingModelFile = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "cube.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(theme.routeGlowColor)
+                                    .frame(width: 36, height: 36)
+                                    .background(theme.routeGlowColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(theme.tr("匯入 3D 車輛模型（.glb）", "Import 3D Vehicle Model (.glb)", "3D車両モデル (.glb) を読み込む"))
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text(theme.tr("匯入後可 360° 旋轉檢視，並可切換為導航俯視車標", "Inspect in 360° 3D and optionally use its top-down view as your map puck", "360°回転表示や上面図ナビアイコンに対応"))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+
+                    if let err = modelLoadError {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                } header: {
+                    Text(theme.tr("3D 車輛模型（.glb）", "3D Vehicle Model (.glb)", "3D車両モデル (.glb)"))
+                }
+                #endif
             }
             .containerBackground(.background, for: .navigation)
             .navigationTitle(existing == nil
@@ -308,17 +574,98 @@ private struct VehicleProfileEditorSheet: View {
                         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
                         let finalName = trimmed.isEmpty ? vehicleMode.localizedName(theme.appLanguage) : trimmed
                         let profile = SHManagedVehicleProfile(
-                            id: existing?.id ?? UUID(),
+                            id: profileID,
                             name: finalName,
                             vehicleMode: vehicleMode,
                             licensePlate: licensePlate.trimmingCharacters(in: .whitespacesAndNewlines),
-                            notes: notes.trimmingCharacters(in: .whitespacesAndNewlines)
+                            notes: notes.trimmingCharacters(in: .whitespacesAndNewlines),
+                            modelFileName: modelFileName,
+                            puckImageFileName: puckImageFileName,
+                            modelYawOffsetDeg: modelYawOffsetDeg,
+                            useTopDownModelAsMapPuck: modelFileName != nil ? useTopDownModelAsMapPuck : false
                         )
                         onSave(profile)
                         dismiss()
                     }
                 }
             }
+            #if canImport(SceneKit) && canImport(UIKit)
+            .onAppear {
+                loadExistingModelIfPresent()
+            }
+            .sheet(isPresented: $isPickingModelFile) {
+                SHDocumentPickerSheet(
+                    contentTypes: [.item],
+                    onPick: { url in
+                        isPickingModelFile = false
+                        handlePickedGLB(url)
+                    },
+                    onCancel: {
+                        isPickingModelFile = false
+                    }
+                )
+            }
+            #endif
         }
     }
+
+    #if canImport(SceneKit) && canImport(UIKit)
+    private func loadExistingModelIfPresent() {
+        guard loadedScene == nil, let modelName = modelFileName,
+              let url = SHVehicleModelStore.fileURL(for: modelName) else { return }
+        if let sc = try? SHVehicleGLBLoader.loadScene(fromURL: url) {
+            loadedScene = sc
+            if let existingPuck = SHVehicleModelStore.loadPuckImage(fileName: puckImageFileName) {
+                topDownPreviewImage = existingPuck
+            } else if let regen = SHVehicleModelStore.regenerateTopDownPuck(
+                modelFileName: modelName,
+                profileID: profileID,
+                yawOffsetDeg: modelYawOffsetDeg
+            ) {
+                puckImageFileName = regen.puckFileName
+                topDownPreviewImage = regen.puckImage
+            }
+        }
+    }
+
+    private func handlePickedGLB(_ url: URL) {
+        modelLoadError = nil
+        do {
+            let result = try SHVehicleModelStore.importGLB(
+                from: url,
+                profileID: profileID,
+                yawOffsetDeg: modelYawOffsetDeg
+            )
+            modelFileName = result.modelFileName
+            puckImageFileName = result.puckFileName
+            loadedScene = result.scene
+            topDownPreviewImage = result.puckImage
+        } catch {
+            modelLoadError = error.localizedDescription
+        }
+    }
+
+    private func rotateHeadingBy90() {
+        modelYawOffsetDeg = (modelYawOffsetDeg + 90) % 360
+        guard let modelName = modelFileName else { return }
+        if let regen = SHVehicleModelStore.regenerateTopDownPuck(
+            modelFileName: modelName,
+            profileID: profileID,
+            yawOffsetDeg: modelYawOffsetDeg
+        ) {
+            puckImageFileName = regen.puckFileName
+            topDownPreviewImage = regen.puckImage
+        }
+    }
+
+    private func removeModel() {
+        SHVehicleModelStore.deleteAssets(modelFileName: modelFileName, puckFileName: puckImageFileName)
+        modelFileName = nil
+        puckImageFileName = nil
+        useTopDownModelAsMapPuck = false
+        loadedScene = nil
+        topDownPreviewImage = nil
+        modelLoadError = nil
+    }
+    #endif
 }

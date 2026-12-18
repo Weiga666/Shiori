@@ -407,12 +407,11 @@ inline uint8_t mapRoadRank(int frc, bool is_ramp) noexcept {
     if (frc == 1 && !is_ramp) return 1; // Expressway / Viaduct
     if (is_ramp) return 2;              // Interchange / Ramp bridge
     if (frc == 2) return 3;             // Primary Provincial
-    if (frc == 3) return 4;             // Secondary Arterial A
-    if (frc == 4) return 5;             // Secondary Arterial B
-    if (frc == 5) return 6;             // Urban Main
-    if (frc == 6) return 7;             // Local Street
-    if (frc == 7) return 8;             // Alley A
-    return 9;                           // Alley B
+    if (frc == 3) return 4;             // Arterial (忠孝/中山/羅斯福/重慶)
+    if (frc == 4) return 5;             // Major / County Road
+    if (frc == 5 || frc == 6) return 6; // Urban Main & Collector Boulevards (仁愛/信義/敦化/南京/市民/民生/和平/復興/松江/建國/新生)
+    if (frc == 7) return 7;             // Local Street
+    return 8;                           // Alley / Lane / Track
 }
 
 inline uint8_t minZoomForRank(uint8_t rank) noexcept {
@@ -421,7 +420,7 @@ inline uint8_t minZoomForRank(uint8_t rank) noexcept {
         case 1: return 5;
         case 2: return 9;
         case 3: return 8;
-        case 4: return 10;
+        case 4: return 9;
         case 5: return 10;
         case 6: return 10;
         case 7: return 12;
@@ -529,6 +528,8 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
     road_pts.reserve(7'500'000);
     std::vector<CompactRoad> roads;
     roads.reserve(1'600'000);
+    std::vector<std::pair<uint32_t, uint32_t>> road_endpoints;
+    road_endpoints.reserve(1'600'000);
     std::vector<std::string> road_names = {""};
     std::unordered_map<std::string, uint32_t> name_intern;
     name_intern.reserve(120'000);
@@ -594,6 +595,7 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
             if (tl_se) traffic_lights.emplace(v_node, road_pts[cr.pt_off + cr.pt_cnt - 1]);
             if (tl_es) traffic_lights.emplace(u_node, road_pts[cr.pt_off]);
             roads.push_back(cr);
+            road_endpoints.emplace_back(u_node, v_node);
         }
         sqlite3_finalize(st);
     }
@@ -678,6 +680,150 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
     }
     std::printf("  [PMTiles] Loaded %zu roads (%zu verts), %zu traffic lights\n",
                 roads.size(), road_pts.size(), traffic_lights.size());
+
+    // Stitch connected same-rank road links into continuous polylines for z5-z14 so short
+    // links (10-30m) NEVER collapse independently into dotted gaps when zoomed out!
+    // (z15 still renders per-link `roads` so per-link `oneway` arrows remain exact.)
+    std::vector<MercPt> merged_pts;
+    std::vector<CompactRoad> merged_roads;
+    {
+        const size_t n_roads = roads.size();
+        std::unordered_map<uint32_t, std::vector<uint32_t>> node_inc;
+        node_inc.reserve(n_roads);
+        for (uint32_t rid = 0; rid < static_cast<uint32_t>(n_roads); ++rid) {
+            const auto [u, v] = road_endpoints[rid];
+            node_inc[u].push_back(rid);
+            if (v != u) node_inc[v].push_back(rid);
+        }
+
+        std::vector<uint8_t> visited(n_roads, 0);
+        merged_pts.reserve(road_pts.size());
+        merged_roads.reserve(n_roads / 2);
+        std::vector<MercPt> chain;
+        chain.reserve(256);
+
+        auto dirVec = [&](uint32_t rid, bool from_u) -> std::pair<double, double> {
+            const auto& r = roads[rid];
+            const MercPt& pa = from_u ? road_pts[r.pt_off] : road_pts[r.pt_off + r.pt_cnt - 1];
+            const MercPt& pb = from_u ? road_pts[r.pt_off + 1] : road_pts[r.pt_off + r.pt_cnt - 2];
+            double dx = static_cast<double>(pb.x - pa.x);
+            double dy = static_cast<double>(pb.y - pa.y);
+            const double l = std::hypot(dx, dy);
+            return (l > 1e-3) ? std::make_pair(dx / l, dy / l) : std::make_pair(0.0, 0.0);
+        };
+
+        auto pickNext = [&](uint32_t node_id, uint8_t rank, uint32_t name_id,
+                            double ref_dx, double ref_dy) -> std::pair<uint32_t, bool> {
+            auto it = node_inc.find(node_id);
+            if (it == node_inc.end()) return {UINT32_MAX, true};
+            uint32_t best_id = UINT32_MAX;
+            bool best_fwd = true;
+            double best_score = -2.0;
+            for (uint32_t cand : it->second) {
+                if (visited[cand]) continue;
+                const auto& cr = roads[cand];
+                if (cr.rank != rank) continue;
+                const auto [cu, cv] = road_endpoints[cand];
+                const bool fwd = (cu == node_id);
+                if (!fwd && cv != node_id) continue;
+                const auto [cdx, cdy] = dirVec(cand, fwd);
+                const double dot = ref_dx * cdx + ref_dy * cdy;
+                const bool same_name = (name_id != 0 && cr.name_id == name_id);
+                const bool unnamed_bridge = (name_id == 0 || cr.name_id == 0);
+                // Prefer exact same road name; allow smooth continuation (>= ~60 deg, dot > 0.25) across unnamed connectors
+                if (!same_name && !unnamed_bridge && dot < 0.45) continue;
+                if (dot < -0.25 && !same_name) continue;
+                double score = dot + (same_name ? 2.0 : (unnamed_bridge ? 0.4 : 0.0));
+                if (score > best_score) {
+                    best_score = score;
+                    best_id = cand;
+                    best_fwd = fwd;
+                }
+            }
+            return {best_id, best_fwd};
+        };
+
+        for (uint32_t start_rid = 0; start_rid < static_cast<uint32_t>(n_roads); ++start_rid) {
+            if (visited[start_rid]) continue;
+            visited[start_rid] = 1;
+            const auto& sr = roads[start_rid];
+            const uint8_t rank = sr.rank;
+            uint32_t chain_name = sr.name_id;
+
+            chain.clear();
+            for (uint16_t k = 0; k < sr.pt_cnt; ++k) chain.push_back(road_pts[sr.pt_off + k]);
+            uint32_t head_node = road_endpoints[start_rid].first;
+            uint32_t tail_node = road_endpoints[start_rid].second;
+
+            // Extend forward from tail_node
+            while (chain.size() < 220) {
+                const MercPt& p1 = chain[chain.size() - 2];
+                const MercPt& p2 = chain.back();
+                double rdx = static_cast<double>(p2.x - p1.x), rdy = static_cast<double>(p2.y - p1.y);
+                const double rl = std::hypot(rdx, rdy);
+                if (rl > 1e-3) { rdx /= rl; rdy /= rl; }
+                const auto [nxt, fwd] = pickNext(tail_node, rank, chain_name, rdx, rdy);
+                if (nxt == UINT32_MAX) break;
+                visited[nxt] = 1;
+                const auto& nr = roads[nxt];
+                if (chain_name == 0 && nr.name_id != 0) chain_name = nr.name_id;
+                if (fwd) {
+                    for (uint16_t k = 1; k < nr.pt_cnt; ++k) chain.push_back(road_pts[nr.pt_off + k]);
+                    tail_node = road_endpoints[nxt].second;
+                } else {
+                    for (int k = static_cast<int>(nr.pt_cnt) - 2; k >= 0; --k) chain.push_back(road_pts[nr.pt_off + k]);
+                    tail_node = road_endpoints[nxt].first;
+                }
+                if (tail_node == head_node) break;
+            }
+
+            // Extend backward from head_node (reverse chain, extend tail, then keep)
+            if (chain.size() < 220 && head_node != tail_node) {
+                std::reverse(chain.begin(), chain.end());
+                std::swap(head_node, tail_node);
+                while (chain.size() < 220) {
+                    const MercPt& p1 = chain[chain.size() - 2];
+                    const MercPt& p2 = chain.back();
+                    double rdx = static_cast<double>(p2.x - p1.x), rdy = static_cast<double>(p2.y - p1.y);
+                    const double rl = std::hypot(rdx, rdy);
+                    if (rl > 1e-3) { rdx /= rl; rdy /= rl; }
+                    const auto [nxt, fwd] = pickNext(tail_node, rank, chain_name, rdx, rdy);
+                    if (nxt == UINT32_MAX) break;
+                    visited[nxt] = 1;
+                    const auto& nr = roads[nxt];
+                    if (chain_name == 0 && nr.name_id != 0) chain_name = nr.name_id;
+                    if (fwd) {
+                        for (uint16_t k = 1; k < nr.pt_cnt; ++k) chain.push_back(road_pts[nr.pt_off + k]);
+                        tail_node = road_endpoints[nxt].second;
+                    } else {
+                        for (int k = static_cast<int>(nr.pt_cnt) - 2; k >= 0; --k) chain.push_back(road_pts[nr.pt_off + k]);
+                        tail_node = road_endpoints[nxt].first;
+                    }
+                    if (tail_node == head_node) break;
+                }
+            }
+
+            CompactRoad mr{};
+            mr.pt_off = static_cast<uint32_t>(merged_pts.size());
+            mr.pt_cnt = static_cast<uint16_t>(std::min<size_t>(chain.size(), 65535));
+            mr.rank = rank;
+            mr.min_zoom = sr.min_zoom;
+            mr.name_id = chain_name;
+            int32_t minx = INT32_MAX, miny = INT32_MAX, maxx = INT32_MIN, maxy = INT32_MIN;
+            for (uint16_t k = 0; k < mr.pt_cnt; ++k) {
+                const auto& mp = chain[k];
+                merged_pts.push_back(mp);
+                minx = std::min(minx, mp.x); miny = std::min(miny, mp.y);
+                maxx = std::max(maxx, mp.x); maxy = std::max(maxy, mp.y);
+            }
+            mr.min_x = minx; mr.min_y = miny; mr.max_x = maxx; mr.max_y = maxy;
+            merged_roads.push_back(mr);
+        }
+        road_endpoints.clear();
+        road_endpoints.shrink_to_fit();
+        std::printf("  [PMTiles] Merged z5-z14 road chains: %zu links -> %zu continuous polylines\n",
+                    n_roads, merged_roads.size());
+    }
 
     // ------------------------------------------------------------------------
     // 2. Load basemap_polygons & admin_polygons (boundaries)
@@ -805,10 +951,20 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
         std::unordered_map<uint64_t, TileBucket> buckets;
         buckets.reserve(z == 15 ? 24000 : (z >= 13 ? 8000 : 1024));
 
-        // Bin roads
-        for (uint32_t i = 0; i < roads.size(); ++i) {
-            const auto& r = roads[i];
+        // Bin roads: use stitched continuous polylines for z <= 14 (zero gaps/dots), per-link at z == 15 (exact oneway)
+        const auto& active_roads = (z <= 14) ? merged_roads : roads;
+        const auto& active_road_pts = (z <= 14) ? merged_pts : road_pts;
+        // MVT extent is 4096 per tile (16 MVT units = 1 CSS px on a 256px tile).
+        // Drop isolated ultra-short surface-road stubs / intersection crossovers at low zoom so they never render as stray dots
+        // when drawn with round line caps, while keeping freeways/expressways (rank <= 1) and all continuous boulevards intact.
+        const int32_t surface_min_span_mvt = (z <= 10) ? 32 : (z == 11 ? 24 : (z == 12 ? 16 : (z == 13 ? 8 : 0)));
+        const int32_t surface_min_span_merc = surface_min_span_mvt << (kMaxZoom - z);
+        const int32_t hwy_min_span_merc = (z <= 11) ? (8 << (kMaxZoom - z)) : 0;
+        for (uint32_t i = 0; i < active_roads.size(); ++i) {
+            const auto& r = active_roads[i];
             if (z < r.min_zoom) continue;
+            const int32_t min_span_merc = (r.rank <= 1) ? hwy_min_span_merc : surface_min_span_merc;
+            if (min_span_merc > 0 && (r.max_x - r.min_x) + (r.max_y - r.min_y) < min_span_merc) continue;
             uint32_t tx0, tx1, ty0, ty1;
             toTileRange(r.min_x, r.max_x, tx0, tx1);
             toTileRange(r.min_y, r.max_y, ty0, ty1);
@@ -990,11 +1146,11 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
                     std::unordered_set<uint64_t> label_dedup;
 
                     for (uint32_t rid : tb.road_ids) {
-                        const auto& r = roads[rid];
+                        const auto& r = active_roads[rid];
                         px_buf.clear();
                         px_buf.reserve(r.pt_cnt);
                         for (uint16_t i = 0; i < r.pt_cnt; ++i) {
-                            const auto& mp = road_pts[r.pt_off + i];
+                            const auto& mp = active_road_pts[r.pt_off + i];
                             const std::pair<int32_t, int32_t> pt{mercToTilePx(mp.x, tx, z), mercToTilePx(mp.y, ty, z)};
                             if (px_buf.empty() || px_buf.back() != pt) px_buf.push_back(pt);
                         }

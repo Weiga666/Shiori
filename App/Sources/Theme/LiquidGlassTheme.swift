@@ -237,7 +237,22 @@ public final class ThemeManager {
 
     /// Automatically driven by `SensorFusionActor` / `NavSessionActor` when entering `isTunnel == true`
     public private(set) var isTunnelDarkActive: Bool = false
+    /// Custom top-down 3D vehicle puck image filename inside `SHVehicleModelStore.modelsDirectory` (nil = default arrow).
+    public var activeCustomPuckFileName: String? = nil
+    /// Monotonically bumped whenever the active puck PNG changes on disk (e.g. yaw re-render or model swap).
+    public var customPuckVersionStamp: Int = 0
     @ObservationIgnored private var isReloadingFromDefaults: Bool = false
+
+    public func setActiveCustomPuck(fileName: String?) {
+        let normalized = (fileName?.isEmpty == false) ? fileName : nil
+        activeCustomPuckFileName = normalized
+        customPuckVersionStamp &+= 1
+        if let normalized {
+            UserDefaults.standard.set(normalized, forKey: "shiori.vehicle.activePuckFileName")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "shiori.vehicle.activePuckFileName")
+        }
+    }
 
     /// Per-vehicle bound presets so riders instantly distinguish Car vs BigBike vs Scooter road rights!
     public var vehicleThemeBinding: [SHVehicleMode: SHThemePreset] = [
@@ -292,6 +307,8 @@ public final class ThemeManager {
         self.imuSamplingRate = savedImu ?? legacyFallback.imuSamplingRate
         self.keepScreenAwakeWhileIdle = UserDefaults.standard.object(forKey: "shiori.perf.keepAwakeIdle") as? Bool
             ?? legacyFallback.keepScreenAwakeWhileIdle
+        let savedPuck = UserDefaults.standard.string(forKey: "shiori.vehicle.activePuckFileName")
+        self.activeCustomPuckFileName = (savedPuck?.isEmpty == false) ? savedPuck : nil
     }
 
     /// Hot-reloads all persisted theme, alert, and performance settings immediately after `.sbak` restore.
@@ -342,9 +359,13 @@ public final class ThemeManager {
         self.imuSamplingRate = savedImu ?? legacyFallback.imuSamplingRate
         self.keepScreenAwakeWhileIdle = UserDefaults.standard.object(forKey: "shiori.perf.keepAwakeIdle") as? Bool
             ?? legacyFallback.keepScreenAwakeWhileIdle
+        let savedPuck = UserDefaults.standard.string(forKey: "shiori.vehicle.activePuckFileName")
+        self.activeCustomPuckFileName = (savedPuck?.isEmpty == false) ? savedPuck : nil
+        self.customPuckVersionStamp &+= 1
     }
 
     public func onVehicleModeChanged(_ vehicle: SHVehicleMode) {
+        VehicleManagerSheetView.syncCustomPuck(for: vehicle, theme: self)
         guard autoSwitchByVehicle, let target = vehicleThemeBinding[vehicle] else { return }
         withAnimation(.spring(duration: 0.45)) {
             selectedPreset = target
