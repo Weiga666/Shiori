@@ -369,6 +369,7 @@ struct CompactRoad {
     uint8_t min_zoom = 14;
     int32_t min_x = 0, min_y = 0, max_x = 0, max_y = 0;
     uint32_t name_id = 0; // 0 = unnamed
+    uint8_t oneway = 0;   // 0 = two-way / suppressed dual-carriageway, 1 = forward, 2 = backward
 };
 
 struct CompactPoly {
@@ -539,7 +540,7 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
     {
         sqlite3_stmt* st = nullptr;
         const char* sql =
-            "SELECT from_node, to_node, name, road_class, is_ramp, signal_fwd, signal_bwd, geom FROM road_links";
+            "SELECT from_node, to_node, name, road_class, road_form, oneway, is_ramp, signal_fwd, signal_bwd, geom FROM road_links";
         if (sqlite3_prepare_v2(master_db, sql, -1, &st, nullptr) != SQLITE_OK) {
             std::fprintf(stderr, "[PMTiles] Failed preparing road_links query: %s\n", sqlite3_errmsg(master_db));
             return false;
@@ -549,11 +550,13 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
             const uint32_t v_node = static_cast<uint32_t>(sqlite3_column_int64(st, 1));
             const std::string name = colText(st, 2);
             const int frc = static_cast<int>(roadClassFromText(colText(st, 3)));
-            const bool is_ramp = sqlite3_column_int(st, 4) != 0;
-            const bool tl_se = sqlite3_column_int(st, 5) != 0;
-            const bool tl_es = sqlite3_column_int(st, 6) != 0;
-            const auto* blob = static_cast<const uint8_t*>(sqlite3_column_blob(st, 7));
-            const int blen = sqlite3_column_bytes(st, 7);
+            const std::string form = colText(st, 4);
+            const std::string oneway_str = colText(st, 5);
+            const bool is_ramp = sqlite3_column_int(st, 6) != 0;
+            const bool tl_se = sqlite3_column_int(st, 7) != 0;
+            const bool tl_es = sqlite3_column_int(st, 8) != 0;
+            const auto* blob = static_cast<const uint8_t*>(sqlite3_column_blob(st, 9));
+            const int blen = sqlite3_column_bytes(st, 9);
             if (!blob || blen < 16 || !decodeGpkgLineString(blob, static_cast<size_t>(blen), tmp_line) || tmp_line.size() < 2) {
                 continue;
             }
@@ -563,6 +566,11 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
             cr.pt_cnt = static_cast<uint16_t>(std::min<size_t>(tmp_line.size(), 65535));
             cr.rank = mapRoadRank(frc, is_ramp);
             cr.min_zoom = minZoomForRank(cr.rank);
+            // Eligible surface one-way streets (exclude freeways, expressways, ramps, roundabouts, fast/slow lanes, connectors)
+            if (cr.rank >= 3 && (oneway_str == "forward" || oneway_str == "backward") &&
+                (form == "normal" || form == "divided_road" || form == "frontage_road" || form == "under_viaduct")) {
+                cr.oneway = (oneway_str == "backward") ? 2u : 1u;
+            }
             if (!name.empty()) {
                 auto it = name_intern.find(name);
                 if (it != name_intern.end()) {
@@ -588,6 +596,85 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
             roads.push_back(cr);
         }
         sqlite3_finalize(st);
+    }
+
+    // Filter out dual-carriageway two-way arterials (e.g. Zhongxiao E Rd / Civic Blvd / Xibin Hwy) where an
+    // opposing one-way carriageway runs closely parallel (< 38m same name, or < 24m unnamed), leaving genuine
+    // surface one-way streets & alleys (e.g. Renai Rd, Xinyi Rd, Lishui St, one-way lanes/alleys)!
+    {
+        struct OnewayCand {
+            uint32_t rid = 0;
+            uint32_t name_id = 0;
+            double mx = 0.0, my = 0.0; // WebMercator-27 pixel units (~0.27m/px at Taiwan lat 24N)
+            double dx = 0.0, dy = 0.0;
+        };
+        constexpr double kPxPerMeter = 1.0 / 0.273; // ~3.66 px/m at lat 24 deg
+        constexpr int32_t kCellPx = 200;          // ~55m grid cell
+        std::vector<OnewayCand> cands;
+        cands.reserve(100'000);
+        std::unordered_map<int64_t, std::vector<uint32_t>> ow_grid;
+        ow_grid.reserve(65'536);
+
+        for (uint32_t rid = 0; rid < static_cast<uint32_t>(roads.size()); ++rid) {
+            const auto& r = roads[rid];
+            if (r.oneway == 0 || r.pt_cnt < 2) continue;
+            const auto& p0 = road_pts[r.pt_off];
+            const auto& p1 = road_pts[r.pt_off + r.pt_cnt - 1];
+            double vx = static_cast<double>(p1.x - p0.x);
+            double vy = static_cast<double>(p1.y - p0.y);
+            if (r.oneway == 2) { vx = -vx; vy = -vy; }
+            const double vlen = std::hypot(vx, vy);
+            if (vlen < 12.0) { // Skip ultra-short (< 3.5m) stubs
+                roads[rid].oneway = 0;
+                continue;
+            }
+            const auto& pmid = road_pts[r.pt_off + r.pt_cnt / 2];
+            const double mx = static_cast<double>(pmid.x);
+            const double my = static_cast<double>(pmid.y);
+            const uint32_t ci = static_cast<uint32_t>(cands.size());
+            cands.push_back({rid, r.name_id, mx, my, vx / vlen, vy / vlen});
+            const int32_t gx = static_cast<int32_t>(std::floor(mx / kCellPx));
+            const int32_t gy = static_cast<int32_t>(std::floor(my / kCellPx));
+            const int64_t gkey = (static_cast<int64_t>(gx) << 32) | static_cast<uint32_t>(gy);
+            ow_grid[gkey].push_back(ci);
+        }
+
+        const double same_name_r2 = (38.0 * kPxPerMeter) * (38.0 * kPxPerMeter);
+        const double unnamed_r2 = (24.0 * kPxPerMeter) * (24.0 * kPxPerMeter);
+        size_t kept_ow = 0;
+        for (const auto& c : cands) {
+            const int32_t gx = static_cast<int32_t>(std::floor(c.mx / kCellPx));
+            const int32_t gy = static_cast<int32_t>(std::floor(c.my / kCellPx));
+            bool is_dual = false;
+            for (int32_t ox = -1; ox <= 1 && !is_dual; ++ox) {
+                for (int32_t oy = -1; oy <= 1 && !is_dual; ++oy) {
+                    const int64_t gkey = (static_cast<int64_t>(gx + ox) << 32) | static_cast<uint32_t>(gy + oy);
+                    auto it = ow_grid.find(gkey);
+                    if (it == ow_grid.end()) continue;
+                    for (uint32_t oi : it->second) {
+                        const auto& o = cands[oi];
+                        if (o.rid == c.rid) continue;
+                        if (c.dx * o.dx + c.dy * o.dy > -0.55) continue; // Not opposite direction
+                        const double dx = c.mx - o.mx, dy = c.my - o.my;
+                        const double d2 = dx * dx + dy * dy;
+                        if (c.name_id != 0 && c.name_id == o.name_id && d2 <= same_name_r2) {
+                            is_dual = true;
+                            break;
+                        }
+                        if (d2 <= unnamed_r2 && (c.name_id == 0 || o.name_id == 0)) {
+                            is_dual = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (is_dual) {
+                roads[c.rid].oneway = 0;
+            } else {
+                ++kept_ow;
+            }
+        }
+        std::printf("  [PMTiles] One-way surface street filter: %zu / %zu candidates kept\n", kept_ow, cands.size());
     }
     std::printf("  [PMTiles] Loaded %zu roads (%zu verts), %zu traffic lights\n",
                 roads.size(), road_pts.size(), traffic_lights.size());
@@ -897,6 +984,7 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
                 // 3. Roads + Road Labels
                 if (!tb.road_ids.empty()) {
                     const uint32_t k_rank = lyr_roads.internKey("rank");
+                    const uint32_t k_oneway = (z >= 15) ? lyr_roads.internKey("oneway") : 0;
                     const uint32_t k_lname = (z >= 13) ? lyr_labels.internKey("name") : 0;
                     const uint32_t k_langle = (z >= 13) ? lyr_labels.internKey("angle_deg") : 0;
                     std::unordered_set<uint64_t> label_dedup;
@@ -913,8 +1001,15 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
                         simplifyPixelLine(px_buf, road_simp_px);
                         if (px_buf.size() < 2) continue;
 
+                        if (z >= 15 && r.oneway == 2) {
+                            std::reverse(px_buf.begin(), px_buf.end());
+                        }
                         const uint32_t v_rank = lyr_roads.internInt(r.rank);
-                        lyr_roads.addClippedLine(px_buf, {k_rank, v_rank});
+                        if (z >= 15 && r.oneway != 0) {
+                            lyr_roads.addClippedLine(px_buf, {k_rank, v_rank, k_oneway, lyr_roads.internInt(1)});
+                        } else {
+                            lyr_roads.addClippedLine(px_buf, {k_rank, v_rank});
+                        }
 
                         // Emit road label at z >= 13 for eligible road classes
                         if (z >= 13 && r.name_id != 0) {

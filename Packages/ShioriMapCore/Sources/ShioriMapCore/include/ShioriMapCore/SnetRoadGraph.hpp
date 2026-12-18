@@ -205,6 +205,10 @@ public:
                                          const uint32_t* next_links,
                                          size_t next_count,
                                          int8_t in_forward_se_hint = -1) const;
+    // Returns union of kLaneMask* arrow bits for a specific in_link -> out_link transition (including 1-lane approaches).
+    uint16_t queryTransitionArrowMask(uint32_t in_link_id,
+                                      uint32_t out_link_id,
+                                      int8_t in_forward_se_hint = -1) const;
     std::vector<uint16_t> queryUpcomingLaneArrows(uint32_t link_id,
                                                   bool forward_se,
                                                   double fraction_along_link,

@@ -725,6 +725,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     #endif
     @ObservationIgnored private var isAudioSessionActive: Bool = false
     @ObservationIgnored private var lastEasterEggTimestamps: [String: TimeInterval] = [:]
+    @ObservationIgnored private var lastArrivedSpokenTimestamp: TimeInterval = 0
     @ObservationIgnored private var boostedCustomClipCache: [String: Data] = [:]
 
     public static var voicePacksRootDirectory: URL {
@@ -1932,6 +1933,13 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         allowSoftYield: Bool = true
     ) {
         guard canPlayNavigationAudioNow() else { return }
+        if tokens.contains(where: { $0.slotID == "arrived" }) {
+            let now = Date().timeIntervalSince1970
+            if (now - lastArrivedSpokenTimestamp) < 8.0 {
+                return
+            }
+            lastArrivedSpokenTimestamp = now
+        }
         let items = resolveTokensToItems(tokens)
         guard !items.isEmpty else { return }
 

@@ -147,7 +147,7 @@ int main(int argc, char** argv) {
         std::printf("[PASS] Intersection search ('仁愛路 x 敦化南路'): %zu hits\n", inters.size());
     }
 
-    // 7. Enforcement Cameras & CCTV (alerts.sqlite)
+    // 7. Enforcement Cameras & CCTV (alerts.sqlite) + Merged AI Display Markers
     {
         const auto cams = ctx.getApproachingCameras({121.564468, 25.033964}, 270.0, 60.0, 2000.0);
         std::printf("[PASS] Approaching cameras near Taipei 101: %zu\n", cams.size());
@@ -155,6 +155,53 @@ int main(int argc, char** argv) {
         ASSERT_TRUE(!cctvs.empty(), "Nearby CCTV query returned 0");
         std::printf("[PASS] Nearby CCTV within 5km of Taipei 101: %zu (first: '%s')\n",
                     cctvs.size(), cctvs[0].name.c_str());
+
+        shiori::SnetRoadGraph rg;
+        ASSERT_TRUE(rg.open(paths.routing_snet), "Direct SnetRoadGraph open failed");
+        shiori::SqliteAlertEngine ae;
+        ASSERT_TRUE(ae.open(paths.alerts_sqlite, &rg), "Direct SqliteAlertEngine open failed");
+        ASSERT_TRUE(ae.displayCameraCount() < ae.cameraCount(),
+                    "Expected merged AI enforcement display count < raw directional camera count");
+        std::printf("[PASS] AI Enforcement Merge: raw=%zu directional cams -> display=%zu map markers\n",
+                    ae.cameraCount(), ae.displayCameraCount());
+    }
+
+    // 7b. Dunhua S Rd Sec 2 Fast Lane -> Keelung Viaduct Ramp Two-Step Regression (keep_left -> ramp_turn_right)
+    {
+        shiori::RouteOptions opts{};
+        opts.vehicle = shiori::VehicleType::Car;
+        opts.use_offline_traffic = false;
+        const auto route = ctx.calculateRoute({121.5487, 25.0245}, {121.5382, 25.0121}, opts);
+        ASSERT_TRUE(route.success, "Dunhua S -> Keelung Viaduct route failed");
+        int keep_left_idx = -1, ramp_right_idx = -1;
+        for (size_t i = 0; i < route.steps.size(); ++i) {
+            if (route.steps[i].voice_key == "keep_left" && keep_left_idx < 0) keep_left_idx = static_cast<int>(i);
+            if (route.steps[i].voice_key == "ramp_turn_right" && ramp_right_idx < 0) ramp_right_idx = static_cast<int>(i);
+        }
+        ASSERT_TRUE(keep_left_idx >= 0 && ramp_right_idx == keep_left_idx + 1,
+                    "Expected sequential keep_left -> ramp_turn_right on Dunhua S fast lane to Keelung Viaduct ramp");
+        std::printf("[PASS] Dunhua S -> Keelung Viaduct ramp: step[%d]=keep_left -> step[%d]=ramp_turn_right\n",
+                    keep_left_idx, ramp_right_idx);
+    }
+
+    // 7c. Slow-Lane LaneConnector Entry Regression (Siyuan Rd UnderpassSurface -> LaneConnector -> SlowLane)
+    {
+        shiori::RouteOptions opts{};
+        opts.vehicle = shiori::VehicleType::Car;
+        opts.use_offline_traffic = false;
+        // Siyuan Rd (link 1117717 -> 1118336 -> 1118334)
+        const auto route = ctx.calculateRoute({121.4601, 25.0522}, {121.4606, 25.0545}, opts);
+        if (route.success && route.total_distance_m < 500.0) {
+            for (const auto& st : route.steps) {
+                ASSERT_TRUE(!(st.voice_key == "turn_right" && st.road_name == "\xE6\x80\x9D\xE6\xBA\x90\xE8\xB7\xAF"),
+                            "Same-road slow lane entry must not emit spurious turn_right");
+            }
+        }
+        // Small alley arrival step must carry road_frc >= 7 for direction-independent alley arrival
+        const auto alley_route = ctx.calculateRoute({121.5491, 25.0320}, {121.5465, 25.0290}, opts);
+        ASSERT_TRUE(alley_route.success && !alley_route.steps.empty(), "Alley destination route failed");
+        ASSERT_TRUE(alley_route.steps.back().road_frc >= 7, "Small alley arrival step must preserve road_frc >= 7");
+        std::printf("[PASS] Small alley arrival step FRC=%u\n", alley_route.steps.back().road_frc);
     }
 
     // 8. Dual Vector Tiles: PMTiles Basemap + Dynamic Live MVT
@@ -168,7 +215,10 @@ int main(int argc, char** argv) {
         const auto base_z15 = ctx.getBaseVectorTileMvt(15, z15_x, z15_y);
         const double base_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         ASSERT_TRUE(base_z15.size() > 500, "PMTiles z15 Taipei 101 tile empty");
-        std::printf("[PASS] PMTiles z15 (%d,%d): %zu MVT bytes in %.3f ms\n", z15_x, z15_y, base_z15.size(), base_ms);
+        const std::string base15_bytes(reinterpret_cast<const char*>(base_z15.data()), base_z15.size());
+        ASSERT_TRUE(base15_bytes.find("oneway") != std::string::npos,
+                    "PMTiles z15 Taipei basemap tile must emit 'oneway' property for one-way streets");
+        std::printf("[PASS] PMTiles z15 (%d,%d): %zu MVT bytes in %.3f ms (oneway=yes)\n", z15_x, z15_y, base_z15.size(), base_ms);
 
         const auto base_z10 = ctx.getBaseVectorTileMvt(10, z15_x >> 5, z15_y >> 5);
         ASSERT_TRUE(base_z10.size() > 100, "PMTiles z10 Taipei tile empty");

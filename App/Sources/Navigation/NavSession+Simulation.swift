@@ -25,6 +25,7 @@ extension NavSessionController {
             destinationCoordinate: destinationCoordinate
         )
         voiceGuidanceEngine.reset(steps: simVoiceSteps, initialSpeedKmh: 50.0)
+        hasCompletedArrivalForActiveRoute = false
         lastSpokenRouteStepIndex = nil
         announcedCameraCoords.removeAll()
         activeSectionSpeedZone = nil

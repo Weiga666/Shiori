@@ -444,17 +444,20 @@ std::vector<uint8_t> LiveTileEncoder::encodeLiveTile(
         const uint32_t k_ext = cameras_layer.internKey("section_length");
         const uint32_t k_road = cameras_layer.internKey("road_name");
 
-        const auto cams = alerts->collectCamerasInTwd97Box(bbox);
+        const auto cams = alerts->collectDisplayCamerasInTwd97Box(bbox);
         std::unordered_map<int64_t, uint8_t> dedup;
         for (const auto& cam : cams) {
             int32_t px = 0, py = 0;
             GeoProjection::wgs84ToTileLocal(cam.wgs84.lon, cam.wgs84.lat, z, tile_x, tile_y, extent, px, py);
             if (px < 0 || px > static_cast<int32_t>(extent) || py < 0 || py > static_cast<int32_t>(extent)) continue;
 
-            const int64_t skey = (static_cast<int64_t>(static_cast<int32_t>(cam.x) / 16) << 32) |
-                                 static_cast<uint32_t>(static_cast<int32_t>(cam.y) / 16);
-            if (dedup.count(skey) > 0 && !cam.isSection()) continue;
-            dedup[skey] = static_cast<uint8_t>(cam.camera_type);
+            // AI enforcement clusters are already globally merged per intersection; only dedup tight non-section poles.
+            if (cam.camera_type != CameraType::AiEnforcement && !cam.isSection()) {
+                const int64_t skey = (static_cast<int64_t>(static_cast<int32_t>(cam.x) / 16) << 32) |
+                                     static_cast<uint32_t>(static_cast<int32_t>(cam.y) / 16);
+                if (dedup.count(skey) > 0) continue;
+                dedup[skey] = static_cast<uint8_t>(cam.camera_type);
+            }
 
             std::string lbl;
             switch (cam.camera_type) {

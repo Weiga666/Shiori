@@ -428,6 +428,30 @@ public enum MapStyleGenerator {
                 ]
             ],
 
+            // Subtle One-Way Street Arrows (`shiori-base`, z >= 15, unobtrusive fade-in)
+            [
+                "id": "roads-oneway-arrows",
+                "type": "symbol",
+                "source": "shiori-base",
+                "source-layer": "roads",
+                "minzoom": 15,
+                "filter": ["==", ["get", "oneway"], 1],
+                "layout": [
+                    "symbol-placement": "line",
+                    "symbol-spacing": 115,
+                    "icon-image": isDark ? "shiori-icon-oneway-dark" : "shiori-icon-oneway-light",
+                    "icon-size": ["interpolate", ["linear"], ["zoom"], 15, 0.56, 17, 0.72, 18, 0.84],
+                    "icon-rotation-alignment": "map",
+                    "icon-pitch-alignment": "map",
+                    "icon-allow-overlap": false,
+                    "icon-ignore-placement": false,
+                    "icon-padding": 8
+                ],
+                "paint": [
+                    "icon-opacity": ["interpolate", ["linear"], ["zoom"], 15.3, 0.0, 16.3, isDark ? 0.34 : 0.38]
+                ]
+            ],
+
             // PASS 3: Dynamic Offline Traffic Ribbons (`shiori-live`)
             trafficLayer,
 

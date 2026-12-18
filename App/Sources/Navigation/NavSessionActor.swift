@@ -217,6 +217,8 @@ public final class NavSessionController {
     static let savedUseOfflineTrafficDefaultsKey = "shiori.prefs.useOfflineTraffic"
     var voiceGuidanceEngine = NavVoiceGuidanceEngine()
     var lastSpokenRouteStepIndex: Int?
+    var hasCompletedArrivalForActiveRoute: Bool = false
+    var isProcessingTelemetrySample: Bool = false
     /// Item #5 Spec Compliance: Monotonic set of already-announced camera IDs (mapped to pole coordinate so
     /// each enforcement camera is spoken STRICTLY ONCE; only pruned after traveling > 500m past it).
     var announcedCameraCoords: [Int32: CLLocationCoordinate2D] = [:]
@@ -612,12 +614,15 @@ public final class NavSessionController {
                 combinedTokens.append(departToken)
             }
             combinedTokens.append(contentsOf: initialEmission.tokens)
-            audioManager.enqueueNavigationTokens(combinedTokens, priority: initialEmission.priority)
             if voiceGuidanceEngine.state == .arrived {
+                guard !hasCompletedArrivalForActiveRoute else { return }
+                hasCompletedArrivalForActiveRoute = true
+                audioManager.enqueueNavigationTokens(combinedTokens, priority: initialEmission.priority)
                 audioManager.enqueueEasterEggPrompt(slotID: "egg_arrived", cooldownSeconds: 60.0, allowQueueIfBusy: true)
                 completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: false)
                 return
             }
+            audioManager.enqueueNavigationTokens(combinedTokens, priority: initialEmission.priority)
         } else if voiceGuidanceEngine.state == .arrived {
             completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: false)
             return
@@ -726,6 +731,7 @@ public final class NavSessionController {
             destinationCoordinate: destinationCoordinate
         )
         voiceGuidanceEngine.reset(steps: effectiveVoiceSteps, initialSpeedKmh: currentSpeedKmh)
+        hasCompletedArrivalForActiveRoute = false
         lastSpokenRouteStepIndex = nil
         remainingDistanceMeters = route.totalDistanceMeters
         remainingDurationSeconds = route.expectedTravelTimeSeconds
@@ -746,9 +752,11 @@ public final class NavSessionController {
     /// while preserving the queued P1 arrival speech (and optional celebration Easter egg) so it plays ONCE and never loops!
     func completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: Bool = false) {
         guard driveMode == .activeNavigation else { return }
+        let alreadyHandledArrival = hasCompletedArrivalForActiveRoute
+        hasCompletedArrivalForActiveRoute = true
         let destSide: SHDestinationSide = voiceGuidanceEngine.steps.last(where: \.isDestination)?.destinationSide ?? .ahead
         let wasSimulating = isSimulating
-        if emitFallbackVoiceIfNotSpoken && themeManager.enableVoiceGuidance {
+        if emitFallbackVoiceIfNotSpoken && !alreadyHandledArrival && themeManager.enableVoiceGuidance {
             let arrivalTokens = NavVoiceGuidanceEngine.buildArrivalAnnouncement(
                 side: destSide,
                 language: audioManager.voiceLanguage
@@ -1001,6 +1009,14 @@ public final class NavSessionController {
     // MARK: - Core 1Hz-10Hz Telemetry & Guidance Pipeline
 
     func processTelemetrySample(_ sample: SHFusedTelemetrySample) async {
+        // Serialize overlapping 4Hz telemetry tasks so two ticks cannot race across `await` boundaries
+        // (eliminates duplicate arrival voice & state-machine double-evaluation).
+        if isProcessingTelemetrySample && !isSimulating {
+            return
+        }
+        isProcessingTelemetrySample = true
+        defer { isProcessingTelemetrySample = false }
+
         rawGPSCoordinate = sample.coordinate
         currentSpeedKmh = sample.speedKmh
         isDeadReckoningInTunnel = sample.isDeadReckoningInTunnel
@@ -1666,11 +1682,22 @@ public final class NavSessionController {
         // Bug #130 & #138 (v1.0.65): Center arrival detection on the road-snapped destination endpoint
         // (`route.coordinates.last`, projected onto the road) rather than an off-road building pin, and
         // tighten the arrival zone so navigation never terminates prematurely 35–40m before the destination!
+        // Small residential alleys/local streets (`roadFRC >= 7`) allow arriving from ANY heading without
+        // forcing the driver to loop around the block just to align with the planned approach direction.
         let roadSnappedDestCoord = route.coordinates.last ?? destinationCoordinate
         let distToRoadSnappedDest: Double = roadSnappedDestCoord.map {
             Self.planarApproxDistanceMeters(currentCoordinate, $0)
         } ?? .greatestFiniteMagnitude
+        let distToRawDest: Double = destinationCoordinate.map {
+            Self.planarApproxDistanceMeters(currentCoordinate, $0)
+        } ?? .greatestFiniteMagnitude
+        let finalDestStep = route.steps.last
+        let isSmallAlleyDest: Bool = (finalDestStep?.roadFRC ?? 5) >= 7
+        let isSameSurfaceAsDest: Bool = !(finalDestStep?.isElevated ?? false) && !isOnElevatedRoad
+        let nearSmallAlleyDest = waypoints.isEmpty && isSmallAlleyDest && isSameSurfaceAsDest &&
+            (distToRoadSnappedDest <= 32.0 || distToRawDest <= 32.0)
         let nearFinalDestination = waypoints.isEmpty && (
+            nearSmallAlleyDest ||
             (distToRoadSnappedDest <= 26.0 && remainingDistanceMeters <= 42.0) ||
             remainingDistanceMeters <= NavVoiceGuidanceEngine.arrivalTriggerRadiusMeters + 6.0
         )
@@ -1845,37 +1872,48 @@ public final class NavSessionController {
             timestamp: sample.timestamp
         ) {
             if themeManager.enableVoiceGuidance {
-                let pTag: String
-                switch voiceEmission.priority {
-                case .p1Arrival: pTag = "P1"
-                case .p2PreManeuver: pTag = "P2"
-                case .p3Preview: pTag = "P3"
-                case .p4PostManeuver: pTag = "P4"
-                }
-                lastVoiceDebugSummary = "[\(pTag)] \(voiceEmission.renderedDefaultText)"
-                if voiceGuidanceEngine.activeIndex < voiceGuidanceEngine.steps.count {
-                    lastSpokenRouteStepIndex = voiceGuidanceEngine.steps[voiceGuidanceEngine.activeIndex].routeStepIndex
-                }
-                // Req #51: Allow soft clause-boundary yielding unless arrival or critically close (< 40m) to turn!
-                let allowSoftYield = (voiceEmission.priority != .p1Arrival) && (distToStopLine > 40.0)
-                audioManager.enqueueNavigationTokens(
-                    voiceEmission.tokens,
-                    priority: voiceEmission.priority,
-                    allowSoftYield: allowSoftYield
-                )
-                // Req #76: Arrival Celebration Easter Egg (slot egg_arrived) right after reaching destination
-                if voiceEmission.priority == .p1Arrival && voiceGuidanceEngine.state == .arrived {
-                    audioManager.enqueueEasterEggPrompt(slotID: "egg_arrived", cooldownSeconds: 60.0, allowQueueIfBusy: true)
+                let isFinalArrivalEmission = (voiceEmission.priority == .p1Arrival && voiceGuidanceEngine.state == .arrived)
+                if !(isFinalArrivalEmission && hasCompletedArrivalForActiveRoute) {
+                    if isFinalArrivalEmission {
+                        hasCompletedArrivalForActiveRoute = true
+                    }
+                    let pTag: String
+                    switch voiceEmission.priority {
+                    case .p1Arrival: pTag = "P1"
+                    case .p2PreManeuver: pTag = "P2"
+                    case .p3Preview: pTag = "P3"
+                    case .p4PostManeuver: pTag = "P4"
+                    }
+                    lastVoiceDebugSummary = "[\(pTag)] \(voiceEmission.renderedDefaultText)"
+                    if voiceGuidanceEngine.activeIndex < voiceGuidanceEngine.steps.count {
+                        lastSpokenRouteStepIndex = voiceGuidanceEngine.steps[voiceGuidanceEngine.activeIndex].routeStepIndex
+                    }
+                    // Req #51: Allow soft clause-boundary yielding unless arrival or critically close (< 40m) to turn!
+                    let allowSoftYield = (voiceEmission.priority != .p1Arrival) && (distToStopLine > 40.0)
+                    audioManager.enqueueNavigationTokens(
+                        voiceEmission.tokens,
+                        priority: voiceEmission.priority,
+                        allowSoftYield: allowSoftYield
+                    )
+                    // Req #76: Arrival Celebration Easter Egg (slot egg_arrived) right after reaching destination
+                    if isFinalArrivalEmission {
+                        audioManager.enqueueEasterEggPrompt(slotID: "egg_arrived", cooldownSeconds: 60.0, allowQueueIfBusy: true)
+                    }
                 }
             }
         }
 
-        // Bug #130 & #138 (v1.0.65): Immediately terminate active navigation only when within the tight 15m
-        // circle centered on the road-snapped destination endpoint, preserving the queued arrival speech!
-        let reachedDirectDestination = waypoints.isEmpty &&
-            distToRoadSnappedDest <= NavVoiceGuidanceEngine.arrivalTriggerRadiusMeters &&
-            remainingDistanceMeters <= 24.0 &&
-            currentStepIndex >= max(0, route.steps.count - 1)
+        // Bug #130 & #138 (v1.0.65): Immediately terminate active navigation when reaching the destination:
+        // - Main/divided roads require aligned route completion (`remainingDistanceMeters <= 24m` & final step)
+        //   so driving on the opposite carriageway never falsely triggers arrival.
+        // - Small alleys/local streets (`roadFRC >= 7`, same surface level) accept direct arrival from ANY direction!
+        let reachedDirectDestination = waypoints.isEmpty && (
+            (distToRoadSnappedDest <= NavVoiceGuidanceEngine.arrivalTriggerRadiusMeters &&
+             remainingDistanceMeters <= 24.0 &&
+             currentStepIndex >= max(0, route.steps.count - 1)) ||
+            (isSmallAlleyDest && isSameSurfaceAsDest && !sample.isPredictedSubTick &&
+             (distToRoadSnappedDest <= 18.0 || distToRawDest <= 18.0))
+        )
         if voiceGuidanceEngine.state == .arrived {
             completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: false)
             return

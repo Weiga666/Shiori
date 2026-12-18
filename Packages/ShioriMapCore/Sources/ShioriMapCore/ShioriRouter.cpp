@@ -202,8 +202,13 @@ int detectDivergingForkSide(const SnetRoadGraph& net, uint32_t node_id,
     const std::string prev_base = (prev_cl.name_str_off != 0) ? normalizeRoadBaseName(net.roadName(prev_cl.name_str_off)) : "";
     const bool surface_name_changed = (!cur_base.empty() && !prev_base.empty() && cur_base != prev_base);
     // On a flat surface city boulevard (not elevated/bridge/ramp/expressway), driving straight (< 12 deg)
-    // without changing road name past a side slip lane or viaduct ramp must NOT emit Keep Left/Right (Bug #20)!
-    if (!on_elevated_or_highway && std::abs(chosen_delta) < 12.0 && !surface_name_changed) {
+    // without changing road name past a side slip lane or viaduct ramp must NOT emit Keep Left/Right (Bug #20),
+    // EXCEPT when a dedicated fast lane genuinely Y-splits into TWO diverging fast-lane carriageways
+    // (e.g. 敦化南路二段快車道 left branch to Keelung Viaduct ramp vs right branch to Keelung Rd surface)!
+    const bool fast_lane_split_only =
+        (!on_elevated_or_highway && std::abs(chosen_delta) < 12.0 && !surface_name_changed &&
+         cur_cl.isFastLane() && prev_cl.isFastLane());
+    if (!on_elevated_or_highway && std::abs(chosen_delta) < 12.0 && !surface_name_changed && !fast_lane_split_only) {
         return 0;
     }
 
@@ -222,12 +227,13 @@ int detectDivergingForkSide(const SnetRoadGraph& net, uint32_t node_id,
         if (!SnetRoadGraph::isVehicleAllowed(alt, vt, unlock_bigbike)) continue;
         if (net.isTurnProhibited(prev_gl, e.link_id)) continue;
         if (alt.isRoundabout()) continue;
+        if (fast_lane_split_only && !alt.isFastLane()) continue;
         // On surface corridors, ignore internal intersection box stubs (fac==11); when entering a ramp,
         // keep fac==11 if it is the competing surface road (e.g. 敦化南路快車道 -> 敦化南路入口匝道 vs 基隆路三段)!
         if (alt.isJunctionConnector() && !cur_cl.isRamp()) continue;
 
         // Ignore minor side streets / alleys branching off a major road
-        if (!on_elevated_or_highway && !alt.isRamp() && !alt.isElevated() && cur_cl.frc > 3) {
+        if (!on_elevated_or_highway && !fast_lane_split_only && !alt.isRamp() && !alt.isElevated() && cur_cl.frc > 3) {
             continue;
         }
         // When entering a high-class viaduct/highway ramp (frc 1-2) from a surface arterial (prev_cl.frc 4-6),
@@ -702,13 +708,17 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                                               : std::nullopt;
     const auto s_snap = net_.snapToRoad(
         orig_twd.x, orig_twd.y, opts.vehicle, opts.start_layer, 500.0, hdg_opt, opts.unlock_bigbike_freeway);
-    // For short-hop destinations (< 800m), propagate start_layer & heading hint if very close to same corridor
+    // For destination snapping, never force the driver's current travel heading onto surface/alley
+    // destinations (so small alleys allow arriving from either direction without detouring around the block!).
+    // Only propagate start_layer on short hops when already on an elevated/highway deck.
     const bool short_hop = GeoProjection::planarDistance(orig_twd.x, orig_twd.y, dest_twd.x, dest_twd.y) < 800.0;
+    const bool start_on_elev_or_hwy = s_snap.has_value() &&
+        (net_.link(s_snap->global_link_id).isElevated() || net_.link(s_snap->global_link_id).frc <= 1);
     auto e_snap = net_.snapToRoad(
         dest_twd.x, dest_twd.y, opts.vehicle,
-        short_hop ? opts.start_layer : RoadLayerFilter::Auto,
+        (short_hop && start_on_elev_or_hwy) ? opts.start_layer : RoadLayerFilter::Auto,
         500.0,
-        short_hop ? hdg_opt : std::nullopt,
+        std::nullopt,
         opts.unlock_bigbike_freeway);
     if (!s_snap || !e_snap) return res;
 
@@ -794,6 +804,8 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             arr_st.location = res.geometry.back();
             arr_st.polyline_vertex_index = static_cast<uint32_t>(res.geometry.size() - 1);
             arr_st.voice_key = voice::kArrived;
+            arr_st.road_frc = e_link.frc;
+            arr_st.is_elevated = e_link.isElevated();
             res.steps.push_back(std::move(arr_st));
             res.success = true;
             const auto t1 = std::chrono::steady_clock::now();
@@ -1599,30 +1611,47 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             }
         }
 
-        // Item #6 (v1.0.20) + Bug #90 (v1.0.26) Fix: Detect single-link OR multi-link parallel fast<->slow lane shifts
-        // ONLY once `cl` actually departs `prev_cl`'s lane class (`!cl.isFastLane()` when leaving fast lane,
-        // `!cl.isSlowLane()` when leaving slow lane) — never trigger 1 link early while still on the same fast/slow lane!
-        int parallel_lane_switch_dir = 0; // -1 = Slow->Fast (靠左進入快車道), +1 = Fast->Slow (靠右進入慢車道)
+        // Item #6 (v1.0.20) + Bug #90 (v1.0.26) Fix: Detect single-link OR multi-link parallel fast<->slow lane shifts:
+        // 1. Departing FastLane -> SlowLane (or SlowLane -> FastLane), OR
+        // 2. Entering an explicit LaneConnector (`road_form == LaneConnector`, e.g. 思源路 UnderpassSurface -> LaneConnector -> SlowLane), OR
+        // 3. Same-road shift from a non-slow main carriageway (Normal / DividedRoad / UnderpassSurface / UnderViaduct / JunctionConnector)
+        //    directly or via a short cutout (<= 45m) into SlowLane of the EXACT SAME road name continuing parallel (<= 40 deg)!
+        // Emits ONE clean `enter_slow_lane` / `enter_fast_lane` instead of a spurious "右轉" + "左轉進入慢車道"!
+        int parallel_lane_switch_dir = 0; // -1 = ->Fast (靠左進入快車道), +1 = ->Slow (靠右進入慢車道)
         size_t lane_switch_end_idx = i;
         const bool departed_fast_or_slow_lane =
             (prev_cl.isSlowLane() && !cl.isSlowLane()) ||
             (prev_cl.isFastLane() && !cl.isFastLane());
+        const bool entered_lane_connector =
+            cl.isLaneConnector() && !prev_cl.isLaneConnector();
+        const bool same_road_cutout_or_direct_to_slow =
+            !prev_cl.isSlowLane() && !prev_cl.isRamp() && !prev_cl.isRoundabout() &&
+            !cur_rname.empty() &&
+            (cl.isSlowLane() || cl.length_m <= 45u);
         if (prev_exists && !skip_dup_turn && prev_bearing >= 0.0 && !cl.isRamp() && !cl.isRoundabout() &&
-            !is_divided_uturn && departed_fast_or_slow_lane) {
-            const bool want_fast = prev_cl.isSlowLane();
+            !is_divided_uturn && (departed_fast_or_slow_lane || entered_lane_connector || same_road_cutout_or_direct_to_slow)) {
             const std::string prev_base_nm = normalizeRoadBaseName(cur_rname);
             double cutout_acc = 0.0;
             for (size_t k = i; k < n_links && k <= i + 3 && cutout_acc <= 110.0; ++k) {
                 const auto& kcl = net_.link(state_seq[k] >> 1);
                 if (kcl.isRamp() || kcl.isRoundabout()) break;
-                const bool hit_target = want_fast ? kcl.isFastLane() : kcl.isSlowLane();
-                if (hit_target) {
+                const bool can_switch_to_fast = (prev_cl.isSlowLane() || (entered_lane_connector && !prev_cl.isFastLane()));
+                const bool can_switch_to_slow = (!prev_cl.isSlowLane());
+                const bool hit_fast = can_switch_to_fast && kcl.isFastLane();
+                const bool hit_slow = can_switch_to_slow && kcl.isSlowLane();
+                if (hit_fast || hit_slow) {
                     const std::string k_base = normalizeRoadBaseName(net_.roadName(kcl.name_str_off));
-                    const bool same_road = (prev_base_nm.empty() || k_base.empty() || k_base == prev_base_nm);
+                    const bool strict_same = (!prev_base_nm.empty() && !k_base.empty() && k_base == prev_base_nm);
+                    const bool loose_same = (prev_base_nm.empty() || k_base.empty() || k_base == prev_base_nm);
+                    const bool same_road = (departed_fast_or_slow_lane || entered_lane_connector) ? loose_same : strict_same;
                     const double k_brg = walkRouteChordBearing(
                         route_twd97, link_start_vtx[k], link_start_vtx[k], link_end_vtx[k], true, 22.0);
                     if (same_road && k_brg >= 0.0 && std::abs(signedAngleDeltaDeg(prev_bearing, k_brg)) <= 40.0) {
-                        parallel_lane_switch_dir = want_fast ? -1 : +1;
+                        // Guard against direct straight slow_lane continuation without a real split/cutout
+                        if (!departed_fast_or_slow_lane && !entered_lane_connector && k == i && std::abs(delta) < 18.0) {
+                            break;
+                        }
+                        parallel_lane_switch_dir = hit_fast ? -1 : +1;
                         lane_switch_end_idx = k;
                         break;
                     }
@@ -1867,9 +1896,31 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             bool rb_exit_enters_slow = false;
 
             // Helper: measure ramp curvature ahead up to max_dist_m for smooth left/right ramp side disambiguation
+            // Samples BOTH interior vertices of a long curved ramp link (e.g. 敦化南路入口匝道 413m curving +52 deg right)
+            // AND subsequent ramp links up to max_dist_m!
             auto measureRampCurvature = [&](double max_dist_m) -> double {
                 double net_d = delta;
                 if (prev_bearing >= 0.0) {
+                    const size_t s_vtx = link_start_vtx[i];
+                    const size_t e_vtx = link_end_vtx[i];
+                    if (e_vtx > s_vtx && e_vtx < route_twd97.size()) {
+                        double walk = 0.0;
+                        double next_sample = 40.0;
+                        for (size_t v = s_vtx; v < e_vtx && walk <= max_dist_m; ++v) {
+                            walk += GeoProjection::planarDistance(
+                                route_twd97[v].x, route_twd97[v].y,
+                                route_twd97[v + 1].x, route_twd97[v + 1].y);
+                            if (walk >= next_sample) {
+                                const double seg_brg = walkRouteChordBearing(
+                                    route_twd97, v, s_vtx, e_vtx, true, 24.0);
+                                if (seg_brg >= 0.0) {
+                                    const double nd = signedAngleDeltaDeg(prev_bearing, seg_brg);
+                                    if (std::abs(nd) > std::abs(net_d)) net_d = nd;
+                                }
+                                next_sample += 45.0;
+                            }
+                        }
+                    }
                     double acc = seg_dist;
                     for (size_t k = i + 1; k < n_links && acc <= max_dist_m; ++k) {
                         const auto& kcl = net_.link(state_seq[k] >> 1);
@@ -2033,6 +2084,13 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                                                    (r_mask & static_cast<uint8_t>(1u << (r_lanes - 1u))) != 0u &&
                                                    (r_mask & 0x01u) == 0u);
                 const double ramp_net_delta = measureRampCurvature(160.0);
+                // Also inspect direct lane_connections arrow mask (works for 1-lane dedicated ramp approaches
+                // like 敦化南路快車道 -> 敦化南路入口匝道 where lane_connections explicitly marks 'R'!)
+                const uint16_t trans_arrow = net_.queryTransitionArrowMask(prev_gl, gl_id, prev_forward_se ? 1 : 0);
+                const bool lane_conn_pure_right = ((trans_arrow & kLaneMaskRight) != 0u &&
+                                                   (trans_arrow & (kLaneMaskLeft | kLaneMaskStraight)) == 0u);
+                const bool lane_conn_pure_left = ((trans_arrow & kLaneMaskLeft) != 0u &&
+                                                  (trans_arrow & (kLaneMaskRight | kLaneMaskStraight)) == 0u);
                 if (ramp_lane_left_only) {
                     if (delta < -52.0) {
                         mtype = ManeuverType::TurnLeft;
@@ -2041,13 +2099,21 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                         mtype = ManeuverType::EnterRampLeft;
                         vcode = voice::kRampKeepLeft; // 靠左上匝道
                     }
-                } else if (delta > 52.0 && (!fork_side || fork_side > 0 || ramp_lane_right_only)) {
+                } else if (delta > 52.0 && (!fork_side || fork_side > 0 || ramp_lane_right_only || lane_conn_pure_right)) {
                     mtype = ManeuverType::TurnRight;
                     vcode = voice::kRampTurnRight; // 右轉上匝道
-                } else if (delta < -52.0) {
+                } else if (lane_conn_pure_right && (delta > 3.0 || ramp_net_delta >= 22.0)) {
+                    if (delta >= 32.0 || ramp_net_delta >= 32.0) {
+                        mtype = ManeuverType::TurnRight;
+                        vcode = voice::kRampTurnRight; // 右轉上匝道
+                    } else {
+                        mtype = ManeuverType::SlightRight;
+                        vcode = voice::kTurnSlightRight; // 往右前方行駛
+                    }
+                } else if (delta < -52.0 || (lane_conn_pure_left && delta < -25.0)) {
                     mtype = ManeuverType::TurnLeft;
                     vcode = voice::kRampTurnLeft; // 左轉上匝道
-                } else if (!ramp_lane_right_only &&
+                } else if (!ramp_lane_right_only && !lane_conn_pure_right &&
                            (delta < -8.0 || ramp_net_delta < -16.0 || fork_side < 0 || (has_fork && delta < -2.5))) {
                     mtype = ManeuverType::EnterRampLeft;
                     vcode = voice::kRampKeepLeft; // 靠左上匝道
@@ -2330,6 +2396,8 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         arr_step.polyline_vertex_index = last_vtx;
         arr_step.voice_key = voice::kArrived;
         arr_step.junction_end_vertex_index = last_vtx;
+        arr_step.road_frc = e_link.frc;
+        arr_step.is_elevated = e_link.isElevated();
         res.steps.push_back(std::move(arr_step));
     }
 

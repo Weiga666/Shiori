@@ -133,6 +133,7 @@ public:
                                                                         double speed_kmh,
                                                                         double lookahead_m = 850.0) const;
     SpeedCameraRecord getCameraById(int32_t camera_id) const;
+    SpeedCameraRecord getDisplayCameraById(int32_t camera_id) const;
     std::vector<VirtualGatePassEvent> evaluateVirtualGate(
         Wgs84Coord prev_pos, double prev_time_sec, double prev_speed_kmh,
         Wgs84Coord curr_pos, double curr_time_sec, double curr_speed_kmh) const;

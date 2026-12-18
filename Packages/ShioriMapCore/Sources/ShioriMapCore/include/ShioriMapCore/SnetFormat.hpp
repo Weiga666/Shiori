@@ -166,6 +166,7 @@ struct SnetLink {
     SnetRoadForm form() const noexcept { return static_cast<SnetRoadForm>(road_form); }
     bool isFastLane() const noexcept { return form() == SnetRoadForm::FastLane; }
     bool isSlowLane() const noexcept { return form() == SnetRoadForm::SlowLane; }
+    bool isLaneConnector() const noexcept { return form() == SnetRoadForm::LaneConnector; }
     bool isRoundabout() const noexcept { return form() == SnetRoadForm::Roundabout; }
     bool isUnderpass() const noexcept { return form() == SnetRoadForm::Underpass; }
     bool isTrueTunnel() const noexcept { return form() == SnetRoadForm::Tunnel; }

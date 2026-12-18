@@ -419,6 +419,13 @@ SpeedCameraRecord ShioriMapContext::getCameraById(int32_t camera_id) const {
     return {};
 }
 
+SpeedCameraRecord ShioriMapContext::getDisplayCameraById(int32_t camera_id) const {
+    auto snap = impl_->loadSnapshot();
+    if (!snap || camera_id <= 0) return {};
+    if (auto c = snap->alerts.findDisplayCameraById(camera_id)) return *c;
+    return {};
+}
+
 std::vector<VirtualGatePassEvent> ShioriMapContext::evaluateVirtualGate(
     Wgs84Coord prev_pos, double prev_time_sec, double prev_speed_kmh,
     Wgs84Coord curr_pos, double curr_time_sec, double curr_speed_kmh) const {

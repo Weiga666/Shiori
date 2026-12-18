@@ -556,6 +556,8 @@ public enum SHCameraType: UInt8, Sendable, Codable, CaseIterable, Equatable, Has
 public struct SHSpeedCameraAlert: Identifiable, Sendable {
     public let id: Int32
     public let coordinate: CLLocationCoordinate2D
+    /// Map icon anchor coordinate (equals intersection centroid for merged AI enforcement markers; otherwise `coordinate`).
+    public let displayCoordinate: CLLocationCoordinate2D
     public let distanceMeters: Double
     public let speedLimitKmh: Int
     public let cameraType: SHCameraType
@@ -572,6 +574,7 @@ public struct SHSpeedCameraAlert: Identifiable, Sendable {
     public init(
         id: Int32,
         coordinate: CLLocationCoordinate2D,
+        displayCoordinate: CLLocationCoordinate2D? = nil,
         distanceMeters: Double,
         speedLimitKmh: Int,
         cameraType: SHCameraType,
@@ -587,6 +590,7 @@ public struct SHSpeedCameraAlert: Identifiable, Sendable {
     ) {
         self.id = id
         self.coordinate = coordinate
+        self.displayCoordinate = displayCoordinate ?? coordinate
         self.distanceMeters = distanceMeters
         self.speedLimitKmh = speedLimitKmh
         self.cameraType = cameraType
@@ -1781,9 +1785,14 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
     // MARK: - Direction-Filtered Speed Cameras & Virtual Gate (alerts.sqlite)
 
     private static func mapCameraAlert(_ a: shiori.ApproachingCameraAlert) -> SHSpeedCameraAlert {
-        SHSpeedCameraAlert(
+        let exactCoord = CLLocationCoordinate2D(latitude: a.camera.wgs84.lat, longitude: a.camera.wgs84.lon)
+        let dispCoord = (a.camera.display_wgs84.lat != 0.0 || a.camera.display_wgs84.lon != 0.0)
+            ? CLLocationCoordinate2D(latitude: a.camera.display_wgs84.lat, longitude: a.camera.display_wgs84.lon)
+            : exactCoord
+        return SHSpeedCameraAlert(
             id: a.camera.camera_id,
-            coordinate: CLLocationCoordinate2D(latitude: a.camera.wgs84.lat, longitude: a.camera.wgs84.lon),
+            coordinate: exactCoord,
+            displayCoordinate: dispCoord,
             distanceMeters: a.distance_m,
             speedLimitKmh: Int(a.camera.speed_limit_kmh),
             cameraType: SHCameraType(rawCode: a.camera.camera_type.rawValue),
@@ -1802,7 +1811,7 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
     public func cameraDetails(id: Int32) async -> SHEnforcementDetailItem? {
         await runOnEngineQueue { [self] () -> SHEnforcementDetailItem? in
             guard ctx.isOpen(), id != 0 else { return nil }
-            let cam = ctx.getCameraById(id)
+            let cam = ctx.getDisplayCameraById(id)
             guard cam.camera_id != 0 else { return nil }
             return SHEnforcementDetailItem(
                 cameraID: cam.camera_id,

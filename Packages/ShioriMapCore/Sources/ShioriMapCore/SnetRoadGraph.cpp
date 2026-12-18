@@ -561,6 +561,40 @@ LaneGuidanceResult SnetRoadGraph::queryLaneGuidance(
     return out;
 }
 
+uint16_t SnetRoadGraph::queryTransitionArrowMask(
+    uint32_t in_link_id, uint32_t out_link_id, int8_t in_forward_se_hint) const {
+    if (lane_conns_.empty() || in_link_id >= links_.size() || out_link_id >= links_.size()) return 0u;
+    const auto& cl = links_[in_link_id];
+    uint32_t exit_node = UINT32_MAX;
+    if (in_forward_se_hint == 1) exit_node = cl.v_node;
+    else if (in_forward_se_hint == 0) exit_node = cl.u_node;
+
+    const auto* beg = lane_conns_.data();
+    const auto* end = lane_conns_.data() + lane_conns_.size();
+    const auto* lo = std::lower_bound(beg, end, in_link_id,
+        [](const SnetLaneConn& lc, uint32_t k) { return lc.in_link_id < k; });
+    if (lo == end || lo->in_link_id != in_link_id) return 0u;
+
+    uint16_t mask = 0u;
+    for (const auto* it = lo; it < end && it->in_link_id == in_link_id; ++it) {
+        if (it->lane_count == 0 || it->target_count == 0 || it->target_begin >= lane_targets_.size()) continue;
+        const uint32_t p0_gl = lane_targets_[it->target_begin];
+        if (p0_gl != out_link_id) continue;
+        if (exit_node != UINT32_MAX) {
+            const auto& ncl = links_[p0_gl];
+            if (ncl.u_node != exit_node && ncl.v_node != exit_node) continue;
+        }
+        for (uint8_t i = 0; i < it->lane_count && i < 8u; ++i) {
+            const uint8_t mb = it->arrows[i];
+            if (mb & kLaneArrowLeft) mask |= kLaneMaskLeft;
+            if (mb & kLaneArrowStraight) mask |= kLaneMaskStraight;
+            if (mb & kLaneArrowRight) mask |= kLaneMaskRight;
+            if (mb & kLaneArrowUTurn) mask |= kLaneMaskUTurn;
+        }
+    }
+    return mask;
+}
+
 std::vector<uint16_t> SnetRoadGraph::queryUpcomingLaneArrows(
     uint32_t link_id, bool forward_se, double fraction_along_link, double lookahead_m) const {
     if (lane_conns_.empty() || link_id >= links_.size()) return {};

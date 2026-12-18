@@ -35,6 +35,7 @@ struct SpeedCameraRecord {
     double x = 0.0;
     double y = 0.0;
     Wgs84Coord wgs84{};
+    Wgs84Coord display_wgs84{};
     double heading_deg = 0.0;
     uint8_t speed_limit_kmh = 0;
     uint16_t section_length_m = 0;
@@ -99,15 +100,19 @@ public:
 
     bool isOpen() const noexcept { return loaded_; }
     size_t cameraCount() const noexcept { return cameras_.size(); }
+    size_t displayCameraCount() const noexcept { return display_cameras_.size(); }
     size_t sectionCorridorCount() const noexcept { return section_corridors_.size(); }
     size_t cctvCount() const noexcept { return cctv_stations_.size(); }
     const std::string& alertsEpoch() const noexcept { return alerts_epoch_; }
 
     const std::vector<SpeedCameraRecord>& allCameras() const noexcept { return cameras_; }
+    const std::vector<SpeedCameraRecord>& allDisplayCameras() const noexcept { return display_cameras_; }
     const std::vector<SectionSpeedCorridor>& sectionCorridors() const noexcept { return section_corridors_; }
 
     std::optional<SpeedCameraRecord> findCameraById(int32_t camera_id) const noexcept;
+    std::optional<SpeedCameraRecord> findDisplayCameraById(int32_t camera_id) const noexcept;
     std::vector<SpeedCameraRecord> collectCamerasInTwd97Box(const Twd97Box& box) const;
+    std::vector<SpeedCameraRecord> collectDisplayCamerasInTwd97Box(const Twd97Box& box) const;
 
     // Free-drive directional cone fallback
     std::vector<ApproachingCameraAlert> findApproaching(Wgs84Coord pos,
@@ -148,6 +153,11 @@ private:
     std::unordered_map<int32_t, size_t> id_to_idx_;
     std::unordered_map<uint32_t, std::vector<uint32_t>> cameras_by_state_;
     std::unordered_map<int64_t, std::vector<uint32_t>> camera_grid_;
+    // Map-display camera list where multi-direction AI enforcement cameras at the same
+    // intersection are merged into a single centroid icon (directional `cameras_` stays untouched).
+    std::vector<SpeedCameraRecord> display_cameras_;
+    std::unordered_map<int64_t, std::vector<uint32_t>> display_camera_grid_;
+    std::unordered_map<int32_t, size_t> camera_id_to_display_idx_;
     std::vector<SectionSpeedCorridor> section_corridors_;
     std::vector<CctvStation> cctv_stations_;
     std::string alerts_epoch_;

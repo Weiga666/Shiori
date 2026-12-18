@@ -5,6 +5,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <numeric>
 #include <queue>
 #include <unordered_set>
 
@@ -58,6 +59,32 @@ ApproachingCameraAlert makeAlert(const SpeedCameraRecord& rec, double dist_m, do
         al.overspeed_kmh = speed_kmh - static_cast<double>(rec.speed_limit_kmh);
     }
     return al;
+}
+
+std::string buildEnforcementTagsLabel(uint32_t tags) {
+    struct TagText { uint32_t bit; const char* zh; };
+    static constexpr TagText kOrder[] = {
+        {kTagRedLight, "\xE9\x97\x96\xE7\xB4\x85\xE7\x87\x88"},                                     // 闖紅燈
+        {kTagPedestrianYield, "\xE6\x9C\xAA\xE7\xA6\xAE\xE8\xAE\x93\xE8\xA1\x8C\xE4\xBA\xBA"},       // 未禮讓行人
+        {kTagSignViolation, "\xE6\x9C\xAA\xE4\xBE\x9D\xE6\xA8\x99\xE8\xAA\x8C\xE6\xA8\x99\xE7\xB7\x9A"}, // 未依標誌標線
+        {kTagDoubleWhiteLine, "\xE8\xB7\xA8\xE8\xB6\x8A\xE9\x9B\x99\xE7\x99\xBD\xE7\xB7\x9A"},       // 跨越雙白線
+        {kTagImproperTurn, "\xE9\x81\x95\xE8\xA6\x8F\xE8\xBD\x89\xE5\xBD\x8E"},                      // 違規轉彎
+        {kTagScooterTwoStage, "\xE6\x9C\xAA\xE5\x85\xA9\xE6\xAE\xB5\xE5\xBC\x8F\xE5\xB7\xA6\xE8\xBD\x89"}, // 未兩段式左轉
+        {kTagScooterBox, "\xE4\xBD\x94\xE7\x94\xA8\xE6\xA9\x9F\xE8\xBB\x8A\xE5\x81\x9C\xE7\xAD\x89\xE5\x8D\x80"}, // 佔用機車停等區
+        {kTagBoxJunction, "\xE6\x9C\xAA\xE4\xBF\x9D\xE6\x8C\x81\xE8\xB7\xAF\xE5\x8F\xA3\xE6\xB7\xA8\xE7\xA9\xBA"}, // 未保持路口淨空
+        {kTagIllegalUturn, "\xE9\x81\x95\xE8\xA6\x8F\xE8\xBF\xB4\xE8\xBD\x89"},                      // 違規迴轉
+        {kTagNoise, "\xE5\x99\xAA\xE9\x9F\xB3\xE5\x8F\x96\xE7\xB7\xA0"},                             // 噪音取締
+        {kTagDoubleYellowLine, "\xE8\xB7\xA8\xE8\xB6\x8A\xE9\x9B\x99\xE9\xBB\x83\xE7\xB7\x9A"},      // 跨越雙黃線
+        {kTagChannelization, "\xE8\xB7\xA8\xE8\xB6\x8A\xE6\xA7\xBD\xE5\x8C\x96\xE7\xB7\x9A"},        // 跨越槽化線
+    };
+    std::string out;
+    for (const auto& t : kOrder) {
+        if ((tags & t.bit) != 0u) {
+            if (!out.empty()) out += "\xE3\x80\x81"; // 、
+            out += t.zh;
+        }
+    }
+    return out;
 }
 
 } // namespace
@@ -155,6 +182,7 @@ bool SqliteAlertEngine::open(const std::filesystem::path& alerts_sqlite_path, co
             c.enforcement_tag_count = static_cast<uint8_t>(std::popcount(c.enforcement_tags));
             c.enforcement_label = colStr(st, 11);
             c.wgs84 = {sqlite3_column_double(st, 12), sqlite3_column_double(st, 13)};
+            c.display_wgs84 = c.wgs84;
             const Twd97Coord pt = GeoProjection::wgs84ToTwd97(c.wgs84.lon, c.wgs84.lat);
             c.x = pt.x;
             c.y = pt.y;
@@ -229,6 +257,196 @@ bool SqliteAlertEngine::open(const std::filesystem::path& alerts_sqlite_path, co
     }
 
     sqlite3_close(db);
+
+    // Build intersection-merged map-display camera index:
+    // - Non-AI cameras keep exact 1:1 records.
+    // - Multi-direction AI enforcement cameras at the same intersection are merged into a SINGLE
+    //   centroid marker for map display & tap inspection, while directional `cameras_` stays 100% intact
+    //   for exact approach detection and voice announcements!
+    {
+        display_cameras_.reserve(cameras_.size());
+        std::vector<uint32_t> ai_cam_indices;
+        ai_cam_indices.reserve(3072);
+
+        for (uint32_t idx = 0; idx < static_cast<uint32_t>(cameras_.size()); ++idx) {
+            const auto& c = cameras_[idx];
+            if (c.camera_type == CameraType::AiEnforcement) {
+                ai_cam_indices.push_back(idx);
+            } else {
+                const uint32_t didx = static_cast<uint32_t>(display_cameras_.size());
+                display_cameras_.push_back(c);
+                camera_id_to_display_idx_[c.camera_id] = didx;
+                const int32_t gx = static_cast<int32_t>(std::floor(c.x / 1000.0));
+                const int32_t gy = static_cast<int32_t>(std::floor(c.y / 1000.0));
+                display_camera_grid_[gridKey(gx, gy)].push_back(didx);
+            }
+        }
+
+        const size_t n_ai = ai_cam_indices.size();
+        if (n_ai > 0) {
+            std::vector<size_t> uf(n_ai);
+            std::iota(uf.begin(), uf.end(), 0);
+            std::vector<std::vector<size_t>> members(n_ai);
+            for (size_t i = 0; i < n_ai; ++i) members[i].push_back(i);
+
+            auto findRoot = [&](size_t x) {
+                while (uf[x] != x) { uf[x] = uf[uf[x]]; x = uf[x]; }
+                return x;
+            };
+            // Diameter-bounded union (<= 70m) so transitive chains can NEVER merge adjacent distinct intersections!
+            auto tryUnite = [&](size_t a, size_t b, double max_diam_m = 70.0) {
+                a = findRoot(a);
+                b = findRoot(b);
+                if (a == b) return;
+                const double max_d2 = max_diam_m * max_diam_m;
+                for (size_t ia : members[a]) {
+                    const auto& ca = cameras_[ai_cam_indices[ia]];
+                    for (size_t ib : members[b]) {
+                        const auto& cb = cameras_[ai_cam_indices[ib]];
+                        const double dx = ca.x - cb.x;
+                        const double dy = ca.y - cb.y;
+                        if (dx * dx + dy * dy > max_d2) return;
+                    }
+                }
+                if (members[a].size() < members[b].size()) std::swap(a, b);
+                uf[b] = a;
+                members[a].insert(members[a].end(), members[b].begin(), members[b].end());
+                members[b].clear();
+            };
+
+            // Pass 1: Topology-based grouping via road_graph intersection exit nodes
+            if (road_graph && road_graph->isOpen()) {
+                std::unordered_map<uint32_t, std::vector<size_t>> by_exit_node;
+                by_exit_node.reserve(n_ai);
+                std::vector<uint32_t> exit_nodes(n_ai, UINT32_MAX);
+                for (size_t i = 0; i < n_ai; ++i) {
+                    const auto& c = cameras_[ai_cam_indices[i]];
+                    if (c.global_link_id < road_graph->linkCount()) {
+                        const auto& cl = road_graph->link(c.global_link_id);
+                        const uint32_t en = c.forward_se ? cl.v_node : cl.u_node;
+                        exit_nodes[i] = en;
+                        by_exit_node[en].push_back(i);
+                    }
+                }
+                // 1a. Exact same intersection exit node
+                for (const auto& [nd_id, vec] : by_exit_node) {
+                    for (size_t k = 1; k < vec.size(); ++k) tryUnite(vec[0], vec[k], 70.0);
+                }
+                // 1b. Exit nodes directly connected by 1 intersection-box link (junction_connector <= 45m or link <= 28m)
+                const auto adj = road_graph->adjEdges();
+                for (size_t i = 0; i < n_ai; ++i) {
+                    const uint32_t en = exit_nodes[i];
+                    if (en >= road_graph->nodeCount()) continue;
+                    const auto& nd = road_graph->node(en);
+                    for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+                        const auto& e = adj[ei];
+                        if (e.link_id >= road_graph->linkCount()) continue;
+                        const auto& l = road_graph->link(e.link_id);
+                        if (!((l.isJunctionConnector() && l.length_m <= 45u) || l.length_m <= 28u)) continue;
+                        auto it = by_exit_node.find(e.to_node);
+                        if (it == by_exit_node.end()) continue;
+                        const auto& ci = cameras_[ai_cam_indices[i]];
+                        for (size_t j : it->second) {
+                            const auto& cj = cameras_[ai_cam_indices[j]];
+                            const double dx = ci.x - cj.x, dy = ci.y - cj.y;
+                            if (dx * dx + dy * dy <= 55.0 * 55.0) {
+                                tryUnite(i, j, 70.0);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Pass 2: Local 50m spatial hash for tight same-intersection parallel lanes / opposing approaches (<= 25m)
+            std::unordered_map<int64_t, std::vector<size_t>> ai_small_grid;
+            ai_small_grid.reserve(n_ai);
+            for (size_t i = 0; i < n_ai; ++i) {
+                const auto& c = cameras_[ai_cam_indices[i]];
+                const int32_t cx = static_cast<int32_t>(std::floor(c.x / 50.0));
+                const int32_t cy = static_cast<int32_t>(std::floor(c.y / 50.0));
+                ai_small_grid[gridKey(cx, cy)].push_back(i);
+            }
+            for (size_t i = 0; i < n_ai; ++i) {
+                const auto& ci = cameras_[ai_cam_indices[i]];
+                const int32_t cx = static_cast<int32_t>(std::floor(ci.x / 50.0));
+                const int32_t cy = static_cast<int32_t>(std::floor(ci.y / 50.0));
+                for (int32_t ox = -1; ox <= 1; ++ox) {
+                    for (int32_t oy = -1; oy <= 1; ++oy) {
+                        auto it = ai_small_grid.find(gridKey(cx + ox, cy + oy));
+                        if (it == ai_small_grid.end()) continue;
+                        for (size_t j : it->second) {
+                            if (j <= i) continue;
+                            const auto& cj = cameras_[ai_cam_indices[j]];
+                            const double dx = ci.x - cj.x, dy = ci.y - cj.y;
+                            if (dx * dx + dy * dy <= 25.0 * 25.0) {
+                                tryUnite(i, j, 70.0);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Materialize 1 merged display marker per cluster & stamp centroid onto each member's display_wgs84
+            for (size_t r = 0; r < n_ai; ++r) {
+                if (findRoot(r) != r || members[r].empty()) continue;
+                const auto& grp = members[r];
+                double sum_x = 0.0, sum_y = 0.0;
+                uint32_t union_tags = 0;
+                uint8_t max_spd = 0;
+                int32_t rep_id = INT32_MAX;
+                size_t rep_cam_idx = ai_cam_indices[grp[0]];
+                std::string road_a, road_b;
+                std::string fallback_label;
+
+                for (size_t li : grp) {
+                    const auto& c = cameras_[ai_cam_indices[li]];
+                    sum_x += c.x;
+                    sum_y += c.y;
+                    union_tags |= c.enforcement_tags;
+                    max_spd = std::max(max_spd, c.speed_limit_kmh);
+                    if (c.camera_id < rep_id) {
+                        rep_id = c.camera_id;
+                        rep_cam_idx = ai_cam_indices[li];
+                    }
+                    if (!c.road_name.empty()) {
+                        if (road_a.empty()) road_a = c.road_name;
+                        else if (road_b.empty() && c.road_name != road_a) road_b = c.road_name;
+                    }
+                    if (fallback_label.empty() && !c.enforcement_label.empty()) {
+                        fallback_label = c.enforcement_label;
+                    }
+                }
+
+                SpeedCameraRecord merged = cameras_[rep_cam_idx];
+                merged.x = sum_x / static_cast<double>(grp.size());
+                merged.y = sum_y / static_cast<double>(grp.size());
+                merged.wgs84 = GeoProjection::twd97ToWgs84(merged.x, merged.y);
+                merged.display_wgs84 = merged.wgs84;
+                merged.speed_limit_kmh = max_spd;
+                merged.enforcement_tags = union_tags;
+                merged.enforcement_tag_count = static_cast<uint8_t>(std::popcount(union_tags));
+                std::string rebuilt_lbl = buildEnforcementTagsLabel(union_tags);
+                merged.enforcement_label = !rebuilt_lbl.empty() ? std::move(rebuilt_lbl) : fallback_label;
+                if (!road_a.empty() && !road_b.empty()) {
+                    merged.road_name = road_a + " \xC3\x97 " + road_b; // ×
+                } else if (!road_a.empty()) {
+                    merged.road_name = road_a;
+                }
+
+                const uint32_t didx = static_cast<uint32_t>(display_cameras_.size());
+                for (size_t li : grp) {
+                    auto& orig_cam = cameras_[ai_cam_indices[li]];
+                    orig_cam.display_wgs84 = merged.wgs84;
+                    camera_id_to_display_idx_[orig_cam.camera_id] = didx;
+                }
+                const int32_t gx = static_cast<int32_t>(std::floor(merged.x / 1000.0));
+                const int32_t gy = static_cast<int32_t>(std::floor(merged.y / 1000.0));
+                display_camera_grid_[gridKey(gx, gy)].push_back(didx);
+                display_cameras_.push_back(std::move(merged));
+            }
+        }
+    }
+
     loaded_ = true;
     return true;
 }
@@ -239,6 +457,9 @@ void SqliteAlertEngine::close() noexcept {
     id_to_idx_.clear();
     cameras_by_state_.clear();
     camera_grid_.clear();
+    display_cameras_.clear();
+    display_camera_grid_.clear();
+    camera_id_to_display_idx_.clear();
     section_corridors_.clear();
     cctv_stations_.clear();
     alerts_epoch_.clear();
@@ -248,6 +469,36 @@ std::optional<SpeedCameraRecord> SqliteAlertEngine::findCameraById(int32_t camer
     auto it = id_to_idx_.find(camera_id);
     if (it == id_to_idx_.end()) return std::nullopt;
     return cameras_[it->second];
+}
+
+std::optional<SpeedCameraRecord> SqliteAlertEngine::findDisplayCameraById(int32_t camera_id) const noexcept {
+    auto it = camera_id_to_display_idx_.find(camera_id);
+    if (it != camera_id_to_display_idx_.end() && it->second < display_cameras_.size()) {
+        return display_cameras_[it->second];
+    }
+    return findCameraById(camera_id);
+}
+
+std::vector<SpeedCameraRecord> SqliteAlertEngine::collectDisplayCamerasInTwd97Box(const Twd97Box& box) const {
+    std::vector<SpeedCameraRecord> out;
+    if (!loaded_) return out;
+    const int32_t gx0 = static_cast<int32_t>(std::floor(box.min_x / 1000.0));
+    const int32_t gx1 = static_cast<int32_t>(std::floor(box.max_x / 1000.0));
+    const int32_t gy0 = static_cast<int32_t>(std::floor(box.min_y / 1000.0));
+    const int32_t gy1 = static_cast<int32_t>(std::floor(box.max_y / 1000.0));
+    for (int32_t gx = gx0; gx <= gx1; ++gx) {
+        for (int32_t gy = gy0; gy <= gy1; ++gy) {
+            auto it = display_camera_grid_.find(gridKey(gx, gy));
+            if (it == display_camera_grid_.end()) continue;
+            for (uint32_t idx : it->second) {
+                const auto& c = display_cameras_[idx];
+                if (c.x >= box.min_x && c.x <= box.max_x && c.y >= box.min_y && c.y <= box.max_y) {
+                    out.push_back(c);
+                }
+            }
+        }
+    }
+    return out;
 }
 
 std::vector<SpeedCameraRecord> SqliteAlertEngine::collectCamerasInTwd97Box(const Twd97Box& box) const {

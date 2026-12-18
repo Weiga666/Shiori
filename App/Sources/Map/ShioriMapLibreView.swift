@@ -1218,6 +1218,8 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         /// for `traffic signal layer` signals and `alerts.sqlite` fixed/section/red-light enforcement cameras!
         private func registerBuiltinMapIcons(on style: MLNStyle) {
             style.setImage(Self.makeTrafficLightIcon(), forName: "shiori-icon-traffic-light")
+            style.setImage(Self.makeOneWayArrowIcon(isDark: true), forName: "shiori-icon-oneway-dark")
+            style.setImage(Self.makeOneWayArrowIcon(isDark: false), forName: "shiori-icon-oneway-light")
             style.setImage(Self.makeCameraBadgeIcon(ringColor: .systemRed, glyph: "camera.metering.spot"), forName: "shiori-icon-camera-fixed")
             style.setImage(Self.makeCameraBadgeIcon(ringColor: .systemPurple, glyph: "gauge.with.dots.needle.67percent"), forName: "shiori-icon-camera-section")
             style.setImage(Self.makeCameraBadgeIcon(ringColor: .systemOrange, glyph: "exclamationmark.triangle.fill"), forName: "shiori-icon-camera-redlight")
@@ -1226,6 +1228,29 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 style.setImage(Self.makeWaypointPinIcon(number: idx), forName: "shiori-icon-waypoint-\(idx)")
             }
             style.setImage(Self.makeDirectionalPuckIcon(accentColor: UIColor(Color(hex: parent.routeGlowHex))), forName: "shiori-icon-user-puck")
+        }
+
+        /// Subtle thin directional arrow pointing right (+X) for MapLibre `symbol-placement: "line"` one-way streets.
+        private static func makeOneWayArrowIcon(isDark: Bool) -> UIImage {
+            let size = CGSize(width: 22, height: 14)
+            let renderer = UIGraphicsImageRenderer(size: size)
+            return renderer.image { _ in
+                let path = UIBezierPath()
+                path.move(to: CGPoint(x: 3.0, y: 7.0))
+                path.addLine(to: CGPoint(x: 18.0, y: 7.0))
+                path.move(to: CGPoint(x: 13.0, y: 3.0))
+                path.addLine(to: CGPoint(x: 18.0, y: 7.0))
+                path.addLine(to: CGPoint(x: 13.0, y: 11.0))
+
+                let strokeColor = isDark
+                    ? UIColor(red: 0.78, green: 0.85, blue: 0.96, alpha: 1.0)
+                    : UIColor(red: 0.28, green: 0.36, blue: 0.48, alpha: 1.0)
+                strokeColor.setStroke()
+                path.lineWidth = 1.65
+                path.lineCapStyle = .round
+                path.lineJoinStyle = .round
+                path.stroke()
+            }
         }
 
         /// New Req #14: Crisp Retina directional navigation delta/chevron icon rotated by travel heading (`0 deg = North`).
@@ -1930,12 +1955,19 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             }
 
             // 2. Item #5 (v1.0.20): Pixel-Exact Concentric 3-Wave Water Ripples + Centered Icon on the EXACT same source!
+            // Uses `alert.displayCoordinate` so merged AI enforcement markers keep ripples pixel-concentric with the single map icon.
             let camIDs = parent.approachingCameras.map(\.id)
             if force || camIDs != renderedCameraIDs {
                 renderedCameraIDs = camIDs
-                let features: [MLNPointFeature] = parent.approachingCameras.map { alert in
+                var seenDisplayCoords: [CLLocationCoordinate2D] = []
+                let features: [MLNPointFeature] = parent.approachingCameras.compactMap { alert in
+                    let targetCoord = alert.displayCoordinate
+                    if seenDisplayCoords.contains(where: { Self.planarDistanceMeters($0, targetCoord) < 2.0 }) {
+                        return nil
+                    }
+                    seenDisplayCoords.append(targetCoord)
                     let f = MLNPointFeature()
-                    f.coordinate = alert.coordinate
+                    f.coordinate = targetCoord
                     let iconImg: String = {
                         switch alert.cameraType {
                         case .sectionStart, .sectionEnd: return "shiori-icon-camera-section"
@@ -2040,7 +2072,9 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                     let road = (attrs["road_name"] as? String) ?? ""
                     let coord = feature.coordinate
                     let matchedAlert = parent.approachingCameras.first { alert in
-                        (camID != 0 && alert.id == camID) || Self.planarDistanceMeters(alert.coordinate, coord) <= 25.0
+                        (camID != 0 && alert.id == camID) ||
+                        Self.planarDistanceMeters(alert.displayCoordinate, coord) <= 25.0 ||
+                        Self.planarDistanceMeters(alert.coordinate, coord) <= 25.0
                     }
                     let item = SHEnforcementDetailItem(
                         cameraID: matchedAlert?.id ?? camID,
@@ -2060,7 +2094,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
 
                 // Fallback screen-space hit test for approaching camera alerts
                 for alert in parent.approachingCameras {
-                    let screenPt = mapView.convert(alert.coordinate, toPointTo: mapView)
+                    let screenPt = mapView.convert(alert.displayCoordinate, toPointTo: mapView)
                     if hypot(screenPt.x - pt.x, screenPt.y - pt.y) <= 24.0 {
                         let item = SHEnforcementDetailItem(
                             cameraID: alert.id,
