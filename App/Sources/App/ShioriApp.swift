@@ -332,6 +332,9 @@ public struct RootNavigationShellView: View {
             if case .ready = mapManager.state {
                 nav.startBrowseLocationUpdates()
             }
+            Task {
+                await mapManager.checkForOnlineMapUpdate(silent: true)
+            }
         }
         .onChange(of: mapManager.state) { _, newState in
             if case .ready = newState {

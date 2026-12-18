@@ -12,6 +12,7 @@ public struct MapVersionManagerView: View {
     @State private var showingMapImporter = false
     @State private var showingAlertsImporter = false
     @State private var showingJunctionsImporter = false
+    @State private var showingFeedURLConfig = false
     @State private var statusMessage: String?
 
     public init(vault: ShioriMapVault, theme: ThemeManager) {
@@ -21,6 +22,9 @@ public struct MapVersionManagerView: View {
 
     public var body: some View {
         Form {
+            // 0. Direct Online Delta OTA Map Updater
+            onlineDirectUpdateSection
+
             // 1. Active Map Summary
             Section(theme.tr("目前使用中圖資", "Active Map Pack", "使用中の地図パック")) {
                 switch vault.state {
@@ -118,7 +122,7 @@ public struct MapVersionManagerView: View {
                     showingMapImporter = true
                 } label: {
                     Label(
-                        theme.tr("匯入完整圖資包 (.smap)", "Import Full Map Pack (.smap)", "地図パックを読み込む (.smap)"),
+                        theme.tr("匯入完整或差異更新包 (.smap / .pmtiles / .snet)", "Import Full or Delta Pack (.smap / .pmtiles / .snet)", "地図パック・差分パッチ読込 (.smap / .pmtiles)"),
                         systemImage: "map.fill"
                     )
                     .font(.subheadline.bold())
@@ -148,12 +152,12 @@ public struct MapVersionManagerView: View {
                         .foregroundStyle(.green)
                 }
             } header: {
-                Text(theme.tr("從「檔案」手動匯入更新", "Manual Import from Files", "ファイルから手動インポート"))
+                Text(theme.tr("離線手動匯入（支援差異包與單模組）", "Manual Offline Import (Delta & Single Module)", "オフライン手動インポート"))
             } footer: {
                 Text(theme.tr(
-                    "您也可直接在 iOS「檔案」App 點選 .smap、.spack 或 alerts.sqlite，透過「分享 → Shiori」一鍵匯入。",
-                    "You can also tap .smap, .spack, or alerts.sqlite directly in the iOS Files app and choose Open in Shiori.",
-                    "iOSの「ファイル」Appから .smap / .spack / alerts.sqlite を直接Shioriで開くこともできます。"
+                    "除了直接線上更新外，也支援匯入精簡差異包（如僅含 basemap.pmtiles 的 .smap）或單獨匯入 .pmtiles / .snet / .sqlite / .spack。",
+                    "In addition to direct online updates, you can import compact delta .smap patches or single .pmtiles / .snet / .sqlite / .spack modules.",
+                    "オンライン更新のほか、差分 .smap パッチや単体 .pmtiles / .snet / .sqlite / .spack の手動読み込みにも対応しています。"
                 ))
             }
 
@@ -244,7 +248,7 @@ public struct MapVersionManagerView: View {
             #if canImport(UIKit)
             SHDocumentPickerSheet(contentTypes: [.item, .data, .zip]) { url in
                 showingMapImporter = false
-                Task { await vault.importMapPack(from: url) }
+                Task { await vault.importFile(from: url) }
             } onCancel: {
                 showingMapImporter = false
             }
@@ -269,6 +273,229 @@ public struct MapVersionManagerView: View {
                 showingJunctionsImporter = false
             }
             #endif
+        }
+    }
+
+    @ViewBuilder
+    private var onlineDirectUpdateSection: some View {
+        Section {
+            switch vault.onlineUpdateState {
+            case .idle:
+                Button {
+                    Task { await vault.checkForOnlineMapUpdate(silent: false) }
+                } label: {
+                    Label(
+                        theme.tr("檢查線上圖資更新", "Check for Online Map Updates", "オンライン地図更新を確認"),
+                        systemImage: "arrow.triangle.2.circlepath.circle.fill"
+                    )
+                    .font(.subheadline.bold())
+                    .foregroundStyle(theme.routeGlowColor)
+                }
+
+            case .checking:
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text(theme.tr("正在比對遠端圖資模組清單...", "Checking remote map modules...", "リモート地図モジュールを確認中..."))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+
+            case .upToDate(let ver):
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(theme.tr("目前已是最新圖資", "Map Is Up to Date", "地図は最新です"))
+                            .font(.subheadline.bold())
+                        Text(ver)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(theme.tr("重新檢查", "Recheck", "再確認")) {
+                        Task { await vault.checkForOnlineMapUpdate(silent: false) }
+                    }
+                    .font(.caption.bold())
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
+            case .available(let plan):
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Label(
+                            plan.isInitialInstall
+                                ? theme.tr("線上直接安裝：\(plan.targetVersion)", "Install Online: \(plan.targetVersion)", "オンライン導入：\(plan.targetVersion)")
+                                : theme.tr("發現新圖資：\(plan.targetVersion)", "Update Available: \(plan.targetVersion)", "新しい地図：\(plan.targetVersion)"),
+                            systemImage: "icloud.and.arrow.down.fill"
+                        )
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.blue)
+                        Spacer()
+                    }
+
+                    if let notes = plan.releaseNotes, !notes.isEmpty {
+                        Text(notes)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(plan.modulesToDownload) { mod in
+                            HStack {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(.blue)
+                                Text(mod.displayNameZh)
+                                    .font(.caption)
+                                Spacer()
+                                Text(ByteCountFormatter.string(fromByteCount: Int64(mod.sizeBytes), countStyle: .file))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .padding(8)
+                    .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                    if !plan.modulesReused.isEmpty {
+                        HStack(spacing: 6) {
+                            Image(systemName: "bolt.shield.fill")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                            Text(theme.tr(
+                                "已略過 \(plan.modulesReused.count) 個未變動模組，省去 \(ByteCountFormatter.string(fromByteCount: Int64(plan.savedBytes), countStyle: .file)) 下載流量",
+                                "Skipping \(plan.modulesReused.count) unchanged modules (saving \(ByteCountFormatter.string(fromByteCount: Int64(plan.savedBytes), countStyle: .file)))",
+                                "変更なし \(plan.modulesReused.count) モジュールを省略（\(ByteCountFormatter.string(fromByteCount: Int64(plan.savedBytes), countStyle: .file)) 節約）"
+                            ))
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.green)
+                        }
+                    }
+
+                    HStack(spacing: 10) {
+                        Button {
+                            Task { await vault.installOnlineMapUpdate() }
+                        } label: {
+                            Label(
+                                theme.tr(
+                                    "立即下載更新（\(ByteCountFormatter.string(fromByteCount: Int64(plan.totalDownloadBytes), countStyle: .file))）",
+                                    "Download Update (\(ByteCountFormatter.string(fromByteCount: Int64(plan.totalDownloadBytes), countStyle: .file)))",
+                                    "今すぐ更新（\(ByteCountFormatter.string(fromByteCount: Int64(plan.totalDownloadBytes), countStyle: .file))）"
+                                ),
+                                systemImage: "arrow.down.to.line.compact"
+                            )
+                            .font(.subheadline.bold())
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+
+                        Button {
+                            Task { await vault.checkForOnlineMapUpdate(silent: false) }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .padding(.vertical, 4)
+
+            case .downloading(let progress, let currentModule, let dlBytes, let totalBytes):
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(theme.tr("正在下載：\(currentModule)", "Downloading: \(currentModule)", "ダウンロード中：\(currentModule)"))
+                            .font(.caption.bold())
+                            .lineLimit(1)
+                        Spacer()
+                        Text("\(Int((progress * 100).rounded()))%")
+                            .font(.caption.bold().monospacedDigit())
+                            .foregroundStyle(.blue)
+                    }
+                    ProgressView(value: progress)
+                    HStack {
+                        Text("\(ByteCountFormatter.string(fromByteCount: dlBytes, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file))")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button(theme.tr("取消", "Cancel", "キャンセル"), role: .destructive) {
+                            vault.cancelOnlineUpdate()
+                        }
+                        .font(.caption.bold())
+                    }
+                }
+                .padding(.vertical, 4)
+
+            case .installing(let detail):
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text(detail)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+
+            case .failed(let msg):
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(msg)
+                        .font(.caption.bold())
+                        .foregroundStyle(.red)
+                    Button {
+                        Task { await vault.checkForOnlineMapUpdate(silent: false) }
+                    } label: {
+                        Label(theme.tr("重新檢查更新", "Retry Check", "再試行"), systemImage: "arrow.clockwise")
+                            .font(.caption.bold())
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .padding(.vertical, 2)
+            }
+
+            DisclosureGroup(
+                isExpanded: $showingFeedURLConfig,
+                content: {
+                    VStack(alignment: .leading, spacing: 8) {
+                        TextField(
+                            "https://.../manifest.json",
+                            text: Binding(
+                                get: { vault.mapUpdateFeedURLString },
+                                set: { vault.mapUpdateFeedURLString = $0 }
+                            )
+                        )
+                        .font(.caption.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                        .keyboardType(.URL)
+
+                        HStack {
+                            Button(theme.tr("還原預設來源", "Reset Default", "デフォルトに戻す")) {
+                                vault.resetUpdateFeedURLToDefault()
+                            }
+                            .font(.caption)
+                            Spacer()
+                            Button(theme.tr("測試此來源", "Check Now", "接続確認")) {
+                                Task { await vault.checkForOnlineMapUpdate(silent: false) }
+                            }
+                            .font(.caption.bold())
+                        }
+                    }
+                    .padding(.vertical, 4)
+                },
+                label: {
+                    Label(
+                        theme.tr("更新來源網址（預設 GitHub Releases）", "Update Feed URL (Default: GitHub)", "更新ソースURL設定"),
+                        systemImage: "link"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            )
+        } header: {
+            Text(theme.tr("線上差異直連更新（免手動抓整包）", "Direct Online Delta Update", "オンライン差分ダイレクト更新"))
+        } footer: {
+            Text(theme.tr(
+                "App 會自動比對各模組 SHA-256，只下載有變動的檔案（例如僅更新底圖或測速），未變動的門牌與路網直接沿用本機零空間複本，完成後即時熱切換免重開。",
+                "Shiori compares per-module SHA-256 hashes and downloads ONLY changed modules, reusing unchanged local files via zero-copy cloning and hot-swapping live.",
+                "モジュールごとのSHA-256を比較し、変更されたファイルのみをダウンロードして即時適用します。"
+            ))
         }
     }
 }

@@ -147,12 +147,22 @@ public struct SettingsAndThemeSheetView: View {
                             nav: nav
                         )
                     } label: {
-                        settingsCategoryRow(
-                            icon: "map.fill",
-                            tint: .blue,
-                            title: theme.tr("離線圖資與備份", "Offline Map & Backup"),
-                            subtitle: mapStatusSubtitle
-                        )
+                        HStack {
+                            settingsCategoryRow(
+                                icon: "map.fill",
+                                tint: .blue,
+                                title: theme.tr("離線圖資與備份", "Offline Map & Backup"),
+                                subtitle: mapStatusSubtitle
+                            )
+                            if mapManager.hasAvailableOnlineUpdate {
+                                Text(theme.tr("有新圖資", "Update", "更新あり"))
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.blue.opacity(0.18), in: Capsule())
+                                    .foregroundStyle(Color.blue)
+                            }
+                        }
                     }
                 }
 
@@ -1108,6 +1118,79 @@ private struct MapAndBackupSubView: View {
                     Text(err).font(.caption).foregroundStyle(.red)
                 }
 
+                // Quick Online Direct Map Update entry
+                switch mapManager.onlineUpdateState {
+                case .available(let plan):
+                    Button {
+                        Task { await mapManager.installOnlineMapUpdate() }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "icloud.and.arrow.down.fill")
+                                .foregroundStyle(.blue)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(theme.tr(
+                                    "一鍵線上更新圖資：\(plan.targetVersion)",
+                                    "Update Map Online: \(plan.targetVersion)",
+                                    "オンライン地図更新：\(plan.targetVersion)"
+                                ))
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.blue)
+                                Text(theme.tr(
+                                    "僅需下載 \(ByteCountFormatter.string(fromByteCount: Int64(plan.totalDownloadBytes), countStyle: .file))（共 \(plan.modulesToDownload.count) 個更新模組）",
+                                    "Only \(ByteCountFormatter.string(fromByteCount: Int64(plan.totalDownloadBytes), countStyle: .file)) (\(plan.modulesToDownload.count) changed modules)",
+                                    "ダウンロード \(ByteCountFormatter.string(fromByteCount: Int64(plan.totalDownloadBytes), countStyle: .file))（\(plan.modulesToDownload.count) モジュール）"
+                                ))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                case .downloading(let progress, let mod, let dl, let tot):
+                    VStack(alignment: .leading, spacing: 6) {
+                        ProgressView(value: progress) {
+                            Text(theme.tr(
+                                "線上更新中 (\(Int((progress * 100).rounded()))%)：\(mod)",
+                                "Updating (\(Int((progress * 100).rounded()))%): \(mod)",
+                                "更新中 (\(Int((progress * 100).rounded()))%)：\(mod)"
+                            ))
+                            .font(.caption)
+                        }
+                        HStack {
+                            Text("\(ByteCountFormatter.string(fromByteCount: dl, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: tot, countStyle: .file))")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button(theme.tr("取消", "Cancel", "キャンセル"), role: .destructive) {
+                                mapManager.cancelOnlineUpdate()
+                            }
+                            .font(.caption.bold())
+                        }
+                    }
+                case .installing(let step):
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text(step).font(.caption).foregroundStyle(.secondary)
+                    }
+                case .checking:
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text(theme.tr("正在檢查線上圖資更新...", "Checking for map updates...", "地図更新を確認中..."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                default:
+                    Button {
+                        Task { await mapManager.checkForOnlineMapUpdate(silent: false) }
+                    } label: {
+                        Label(
+                            theme.tr("檢查線上圖資更新（僅下載差異模組）", "Check for Online Map Updates", "オンライン地図更新を確認"),
+                            systemImage: "arrow.triangle.2.circlepath.circle.fill"
+                        )
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.blue)
+                    }
+                }
+
                 NavigationLink {
                     MapVersionManagerView(vault: mapManager, theme: theme)
                 } label: {
@@ -1121,7 +1204,7 @@ private struct MapAndBackupSubView: View {
                 Button {
                     showingMapZipImporter = true
                 } label: {
-                    Label(theme.tr("匯入圖資包 / 測速 / 路口圖 (.smap / .sqlite / .spack)", "Import .smap / alerts.sqlite / .spack", ".smap / .sqlite / .spack を読み込む"), systemImage: "doc.zipper")
+                    Label(theme.tr("離線匯入圖資包 / 差異包 / 單模組 (.smap / .pmtiles / .sqlite / .spack)", "Import .smap / .pmtiles / .sqlite / .spack", ".smap / .pmtiles / .sqlite / .spack を読み込む"), systemImage: "doc.zipper")
                 }
 
                 Button {
