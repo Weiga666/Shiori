@@ -24,6 +24,7 @@ ShioriMap-<version>.smap  ──► Transfer via AirDrop / iCloud Drive / Files 
    - `cctv_stations`: roadside live traffic cameras.
    - `pois` / `doorplates` / `intersections`: offline search records.
    - `basemap_polygons` / `basemap_buildings`: land use (`land_class`, `detail_level`), water, road surfaces, and 3D building heights (`building_class`, `height_m`).
+   - `admin_boundary_lines`: county (`boundary_level = county`) and town (`town`) border polylines drawn as dashed map boundaries.
    - `turn_restrictions`, `lane_connections`, `signposts`, `junction_views`: readable text columns (e.g. `link_path` = `+12,-34`, `lane_arrows` = `L|S|SR`).
    - `meta`: `schema_version` = 2, `network_epoch`, routing cost parameters (`routing_*`).
 3. To discover newly opened highways or interchanges from OpenStreetMap, run:

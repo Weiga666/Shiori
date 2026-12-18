@@ -385,6 +385,7 @@ struct CompactPoly {
 struct CompactBoundary {
     uint32_t pt_off = 0;
     uint32_t pt_cnt = 0;
+    bool is_town = false;
     int32_t min_x = 0, min_y = 0, max_x = 0, max_y = 0;
 };
 
@@ -651,77 +652,30 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
         }
     }
 
+    // Administrative boundary polylines (admin_boundary_lines: county = 縣市界, town = 鄉鎮市區界).
     std::vector<MercPt> bnd_pts;
     std::vector<CompactBoundary> boundaries;
     {
         sqlite3_stmt* st = nullptr;
-        // District boundary lines are disabled: the admin polygon geometry in the master data is not reliable
-        // enough to draw as borders (mesh-clipped, fragmented, mislabeled rings). Set to true to re-enable.
-        constexpr bool kEmitAdminBoundaries = false;
-        if (kEmitAdminBoundaries &&
-            sqlite3_prepare_v2(master_db, "SELECT geom FROM admin_polygons", -1, &st, nullptr) == SQLITE_OK) {
+        if (sqlite3_prepare_v2(master_db, "SELECT boundary_level, geom FROM admin_boundary_lines", -1, &st, nullptr) == SQLITE_OK) {
             while (sqlite3_step(st) == SQLITE_ROW) {
-                const auto* blob = static_cast<const uint8_t*>(sqlite3_column_blob(st, 0));
-                const int blen = sqlite3_column_bytes(st, 0);
-                if (!blob || blen < 24 || !decodeGpkgPolygons(blob, static_cast<size_t>(blen), tmp_polys)) continue;
-                for (const auto& poly : tmp_polys) {
-                    if (poly.empty() || poly[0].size() < 3) continue;
-                    // Admin polygons are stored clipped to a TWD97 mesh grid; the straight clip edges that lie on the
-                    // cell's bounding box are NOT real district borders. Split each ring into open polylines that
-                    // skip those edges so the map does not draw a dashed grid.
-                    std::vector<shiori::Wgs84Coord> ring = poly[0];
-                    if (ring.front().lon != ring.back().lon || ring.front().lat != ring.back().lat) ring.push_back(ring.front());
-                    std::vector<shiori::Twd97Coord> tw;
-                    tw.reserve(ring.size());
-                    double bminx = 1e18, bminy = 1e18, bmaxx = -1e18, bmaxy = -1e18;
-                    for (const auto& c : ring) {
-                        const auto t = shiori::GeoProjection::wgs84ToTwd97(c.lon, c.lat);
-                        tw.push_back(t);
-                        bminx = std::min(bminx, t.x); bmaxx = std::max(bmaxx, t.x);
-                        bminy = std::min(bminy, t.y); bmaxy = std::max(bmaxy, t.y);
-                    }
-                    constexpr double kTol = 1.5; // meters
-                    constexpr double kMaxSegment = 1500.0; // longer single segments are corrupt vertices, not borders
-                    auto isClipEdge = [&](size_t i) {
-                        const auto& a = tw[i];
-                        const auto& b = tw[i + 1];
-                        if (std::hypot(a.x - b.x, a.y - b.y) > kMaxSegment) return true;
-                        if (std::abs(a.x - b.x) < kTol && (std::abs(a.x - bminx) < kTol || std::abs(a.x - bmaxx) < kTol)) return true;
-                        if (std::abs(a.y - b.y) < kTol && (std::abs(a.y - bminy) < kTol || std::abs(a.y - bmaxy) < kTol)) return true;
-                        return false;
-                    };
-                    // Rotate start to just after a clip edge so runs never wrap around the ring end.
-                    const size_t nseg = ring.size() - 1;
-                    size_t start = 0;
-                    for (size_t i = 0; i < nseg; ++i) {
-                        if (isClipEdge(i)) { start = i + 1; break; }
-                    }
-                    std::vector<size_t> run;
-                    auto flushRun = [&]() {
-                        if (run.size() >= 2) {
-                            CompactBoundary cb{};
-                            cb.pt_off = static_cast<uint32_t>(bnd_pts.size());
-                            cb.pt_cnt = static_cast<uint32_t>(run.size());
-                            int32_t minx = INT32_MAX, miny = INT32_MAX, maxx = INT32_MIN, maxy = INT32_MIN;
-                            for (size_t idx : run) {
-                                const MercPt mp = wgs84ToMerc27(ring[idx].lon, ring[idx].lat);
-                                bnd_pts.push_back(mp);
-                                minx = std::min(minx, mp.x); miny = std::min(miny, mp.y);
-                                maxx = std::max(maxx, mp.x); maxy = std::max(maxy, mp.y);
-                            }
-                            cb.min_x = minx; cb.min_y = miny; cb.max_x = maxx; cb.max_y = maxy;
-                            boundaries.push_back(cb);
-                        }
-                        run.clear();
-                    };
-                    for (size_t k = 0; k < nseg; ++k) {
-                        const size_t i = (start + k) % nseg;
-                        if (isClipEdge(i)) { flushRun(); continue; }
-                        if (run.empty()) run.push_back(i);
-                        run.push_back(i + 1);
-                    }
-                    flushRun();
+                const bool is_town = colText(st, 0) == "town";
+                const auto* blob = static_cast<const uint8_t*>(sqlite3_column_blob(st, 1));
+                const int blen = sqlite3_column_bytes(st, 1);
+                if (!blob || blen < 16 || !decodeGpkgLineString(blob, static_cast<size_t>(blen), tmp_line) || tmp_line.size() < 2) continue;
+                CompactBoundary cb{};
+                cb.pt_off = static_cast<uint32_t>(bnd_pts.size());
+                cb.pt_cnt = static_cast<uint32_t>(tmp_line.size());
+                cb.is_town = is_town;
+                int32_t minx = INT32_MAX, miny = INT32_MAX, maxx = INT32_MIN, maxy = INT32_MIN;
+                for (const auto& c : tmp_line) {
+                    const MercPt mp = wgs84ToMerc27(c.lon, c.lat);
+                    bnd_pts.push_back(mp);
+                    minx = std::min(minx, mp.x); miny = std::min(miny, mp.y);
+                    maxx = std::max(maxx, mp.x); maxy = std::max(maxy, mp.y);
                 }
+                cb.min_x = minx; cb.min_y = miny; cb.max_x = maxx; cb.max_y = maxy;
+                boundaries.push_back(cb);
             }
             sqlite3_finalize(st);
         }
@@ -800,6 +754,7 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
         if (z >= 6) {
             for (uint32_t i = 0; i < boundaries.size(); ++i) {
                 const auto& b = boundaries[i];
+                if (b.is_town && z < 10) continue; // town lines only from z10; county lines from z6
                 uint32_t tx0, tx1, ty0, ty1;
                 toTileRange(b.min_x, b.max_x, tx0, tx1);
                 toTileRange(b.min_y, b.max_y, ty0, ty1);
@@ -925,6 +880,7 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
 
                 // 2. Admin boundaries
                 if (!tb.bnd_ids.empty()) {
+                    const uint32_t k_level = lyr_bnds.internKey("level");
                     for (uint32_t bid : tb.bnd_ids) {
                         const auto& b = boundaries[bid];
                         px_buf.clear();
@@ -934,7 +890,7 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
                             px_buf.emplace_back(mercToTilePx(mp.x, tx, z), mercToTilePx(mp.y, ty, z));
                         }
                         simplifyPixelLine(px_buf, z <= 10 ? 3 : (z <= 13 ? 2 : 0));
-                        lyr_bnds.addClippedLine(px_buf, {});
+                        lyr_bnds.addClippedLine(px_buf, {k_level, lyr_bnds.internStr(b.is_town ? "town" : "county")});
                     }
                 }
 

@@ -41,6 +41,31 @@ public enum MapStyleGenerator {
         let trafficSlow = isDark ? "#F47C3C" : "#EA580C"
         let trafficCongested = isDark ? "#E5384D" : "#C81E2C"
 
+        // Administrative boundaries (`boundaries` layer: level = county / town)
+        let boundaryColor = isDark ? "#475569" : "#94A3B8"
+        let isCounty: [Any] = ["==", ["get", "level"], "county"]
+        let boundaryWidth: [Any] = ["interpolate", ["linear"], ["zoom"],
+                                    6, ["case", isCounty, 0.9, 0.5],
+                                    12, ["case", isCounty, 1.6, 0.9],
+                                    16, ["case", isCounty, 2.2, 1.3]]
+        let boundaryOpacity: [Any] = ["interpolate", ["linear"], ["zoom"],
+                                      6, ["case", isCounty, 0.55, 0.0],
+                                      10, ["case", isCounty, 0.6, 0.35],
+                                      14, ["case", isCounty, 0.6, 0.45]]
+        let boundaryLayer: [String: Any] = [
+            "id": "admin-boundaries",
+            "type": "line",
+            "source": "shiori-base",
+            "source-layer": "boundaries",
+            "layout": ["line-join": "round"] as [String: Any],
+            "paint": [
+                "line-color": boundaryColor,
+                "line-width": boundaryWidth,
+                "line-dasharray": [4, 3],
+                "line-opacity": boundaryOpacity
+            ] as [String: Any]
+        ]
+
         // Traffic ribbon expressions are built separately (typed) to keep the style literal cheap to type-check.
         let rankIsHighway: [Any] = ["<=", ["get", "rank"], 1]
         let rankIsArterial: [Any] = ["<=", ["get", "rank"], 4]
@@ -106,6 +131,7 @@ public enum MapStyleGenerator {
                         ["urban_area", "admin_area"], landTown,
                         isDark ? "#131F34" : "#E5E7EB"
                     ],
+            boundaryLayer,
                     "fill-opacity": 0.94
                 ]
             ],
