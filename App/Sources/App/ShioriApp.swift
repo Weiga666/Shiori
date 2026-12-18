@@ -333,7 +333,13 @@ public struct RootNavigationShellView: View {
                 nav.startBrowseLocationUpdates()
             }
             Task {
-                await mapManager.checkForOnlineMapUpdate(silent: true)
+                await mapManager.checkForOnlineMapUpdate(silent: true, autoInstallIfSmall: true)
+            }
+        }
+        .onChange(of: mapManager.lastAutoUpdateBannerMessage) { _, msg in
+            if let msg, !msg.isEmpty {
+                showTransientToast(msg)
+                mapManager.lastAutoUpdateBannerMessage = nil
             }
         }
         .onChange(of: mapManager.state) { _, newState in
@@ -1019,7 +1025,8 @@ public struct RootNavigationShellView: View {
     private func handleIncomingURL(_ url: URL) {
         let ext = url.pathExtension.lowercased()
         let lowerName = url.lastPathComponent.lowercased()
-        if ext == "smap" || ext == "spack" || (ext == "sqlite" && lowerName.contains("alert")) {
+        if ext == "smap" || ext == "spack" || ext == "pmtiles" || ext == "snet"
+            || (ext == "sqlite" && (lowerName.contains("alert") || lowerName.contains("search"))) {
             Task {
                 hasCompletedWelcomeIntro = true
                 await mapManager.importFile(from: url)
@@ -1063,6 +1070,18 @@ public struct RootNavigationShellView: View {
             return
         }
         if url.scheme?.lowercased() == "shiori" {
+            if mapManager.applyFeedSetupURL(url) {
+                hasCompletedWelcomeIntro = true
+                showTransientToast(theme.tr(
+                    "已套用私有圖資更新來源，正在背景檢查更新...",
+                    "Private map feed configured. Checking updates...",
+                    "プライベート地図更新源を設定しました"
+                ))
+                Task {
+                    await mapManager.checkForOnlineMapUpdate(silent: false, autoInstallIfSmall: true)
+                }
+                return
+            }
             Task {
                 hasCompletedWelcomeIntro = true
                 if let resolved = await GoogleMapsLinkParser.resolveSharedInput(url.absoluteString) {

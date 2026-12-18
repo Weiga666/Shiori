@@ -1,33 +1,271 @@
 #!/usr/bin/env python3
 """
-Shiori Modular Map Release Publisher & Delta Patch Packager.
+Shiori Micro-Delta Map Publisher (Tile-Level PMTiles Overlay + 64KB SHPATCH1 Block Delta + Gzip).
 
-Usage:
-  1. Generate a compact offline delta patch (.smap) containing ONLY modules that changed
-     compared to a baseline manifest (or previous .smap):
-       python publish_map_update.py --release-dir <dir> --prev-manifest <old_manifest.json> --patch-out <ShioriMap-Patch-vX.smap>
+Produces sub-5-second incremental updates for Shiori iOS:
+  - basemap.pmtiles -> tile-level PMTiles v3 overlay containing ONLY changed/added vector tiles
+  - routing.snet / search.sqlite -> 64 KB block-level SHPATCH1 raw-deflate binary patch
+  - alerts.sqlite -> RFC 1952 gzip (~300 KB)
 
-  2. Publish modular assets directly to GitHub Release `map-latest` on Weiga666/Shiori
-     (uploads ONLY modules whose SHA-256 changed vs the currently live remote manifest.json!):
-       python publish_map_update.py --release-dir <dir> --publish-github --notes "修正縮小道路點狀化與台北主要幹道顯示"
+Hosting targets (PRIVATE ONLY - refuses public app repo by default!):
+  1) Private GitHub Repository Release (`--publish-github --repo Owner/PrivateMapRepo --tag map-latest`)
+  2) Static Private Feed Directory for Cloudflare R2 / NAS / Tailscale (`--export-feed-dir <dir>`)
+  3) Compact Offline Delta .smap (`--patch-out <path>`)
 """
 
 import argparse
+import gzip
 import hashlib
+import http.client
 import json
 import os
+import shutil
+import struct
 import subprocess
-import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 
-REPO = "Weiga666/Shiori"
+PUBLIC_APP_REPO = "Weiga666/Shiori"
+DEFAULT_PRIVATE_REPO = "Weiga666/Shiori-MapData"
 RELEASE_TAG = "map-latest"
-CORE_MODULES = ["basemap.pmtiles", "routing.snet", "search.sqlite", "alerts.sqlite", "junctions.spack"]
 
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# 1. Pure-Python PMTiles v3 Tile-Level Diff Writer (ONLY changed tiles!)
+# ---------------------------------------------------------------------------
+
+def _read_varint(buf: bytes, pos: int) -> tuple[int, int]:
+    res, shift = 0, 0
+    while True:
+        b = buf[pos]
+        pos += 1
+        res |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            return res, pos
+        shift += 7
+
+
+def _write_varint(out: bytearray, val: int):
+    while val >= 0x80:
+        out.append((val & 0x7F) | 0x80)
+        val >>= 7
+    out.append(val)
+
+
+def _parse_pmtiles_dir(raw: bytes) -> list[tuple[int, int, int, int]]:
+    pos = 0
+    n, pos = _read_varint(raw, pos)
+    tids = []
+    last = 0
+    for _ in range(n):
+        d, pos = _read_varint(raw, pos)
+        last += d
+        tids.append(last)
+    runs = []
+    for _ in range(n):
+        v, pos = _read_varint(raw, pos)
+        runs.append(v)
+    lens = []
+    for _ in range(n):
+        v, pos = _read_varint(raw, pos)
+        lens.append(v)
+    offs = []
+    for i in range(n):
+        v, pos = _read_varint(raw, pos)
+        offs.append(offs[i - 1] + lens[i - 1] if (v == 0 and i > 0) else v - 1)
+    return list(zip(tids, offs, lens, runs))
+
+
+def _serialize_pmtiles_dir(entries: list[tuple[int, int, int, int]]) -> bytes:
+    raw = bytearray()
+    _write_varint(raw, len(entries))
+    last = 0
+    for tid, _, _, _ in entries:
+        _write_varint(raw, tid - last)
+        last = tid
+    for _, _, _, run in entries:
+        _write_varint(raw, run)
+    for _, _, length, _ in entries:
+        _write_varint(raw, length)
+    for i, (_, off, length, _) in enumerate(entries):
+        if i > 0 and off == entries[i - 1][1] + entries[i - 1][2]:
+            _write_varint(raw, 0)
+        else:
+            _write_varint(raw, off + 1)
+    return gzip.compress(bytes(raw), compresslevel=6)
+
+
+def _read_pmtiles_index(f) -> tuple[bytes, dict[int, tuple[int, int]]]:
+    f.seek(0)
+    hdr = f.read(127)
+    if hdr[:7] != b"PMTiles":
+        raise ValueError("Invalid PMTiles header")
+    ro, rl, _mo, _ml, lo, _ll, do, _dl = struct.unpack("<8Q", hdr[8:72])
+    tiles: dict[int, tuple[int, int]] = {}
+
+    def walk(off: int, length: int):
+        f.seek(off)
+        raw = gzip.decompress(f.read(length))
+        for tid, eoff, elen, erun in _parse_pmtiles_dir(raw):
+            if erun == 0:
+                walk(lo + eoff, elen)
+            else:
+                for r in range(erun):
+                    tiles[tid + r] = (do + eoff, elen)
+
+    walk(ro, rl)
+    return hdr, tiles
+
+
+def build_pmtiles_tile_delta(old_pmtiles: str, new_pmtiles: str, out_delta_pmtiles: str) -> tuple[int, int]:
+    """Writes a valid PMTiles v3 overlay containing ONLY tiles that changed or were added vs old_pmtiles."""
+    t0 = time.time()
+    with open(old_pmtiles, "rb") as fo, open(new_pmtiles, "rb") as fn:
+        _old_hdr, old_idx = _read_pmtiles_index(fo)
+        new_hdr, new_idx = _read_pmtiles_index(fn)
+
+        changed_blobs: list[tuple[int, bytes]] = []
+        for tid in sorted(new_idx.keys()):
+            n_off, n_len = new_idx[tid]
+            o_loc = old_idx.get(tid)
+            fn.seek(n_off)
+            n_bytes = fn.read(n_len)
+            if o_loc is not None and o_loc[1] == n_len:
+                fo.seek(o_loc[0])
+                if fo.read(o_loc[1]) == n_bytes:
+                    continue
+            changed_blobs.append((tid, n_bytes))
+
+    if not changed_blobs:
+        return 0, len(new_idx)
+
+    # Deduplicate identical blobs and build PMTiles v3 root + leaf directories
+    data_buf = bytearray()
+    blob_map: dict[bytes, tuple[int, int]] = {}
+    dir_entries: list[tuple[int, int, int, int]] = []
+    for tid, blob in changed_blobs:
+        loc = blob_map.get(blob)
+        if loc is None:
+            loc = (len(data_buf), len(blob))
+            blob_map[blob] = loc
+            data_buf.extend(blob)
+        dir_entries.append((tid, loc[0], loc[1], 1))
+
+    # Split into leaves if root > 16 KB (PMTiles v3 spec)
+    root_gz = _serialize_pmtiles_dir(dir_entries)
+    leaf_buf = bytearray()
+    if len(root_gz) > 16384:
+        chunk_size = 2048
+        root_entries = []
+        for i in range(0, len(dir_entries), chunk_size):
+            sub = dir_entries[i : i + chunk_size]
+            lgz = _serialize_pmtiles_dir(sub)
+            root_entries.append((sub[0][0], len(leaf_buf), len(lgz), 0))
+            leaf_buf.extend(lgz)
+        root_gz = _serialize_pmtiles_dir(root_entries)
+
+    meta_gz = gzip.compress(b'{"name":"shiori_delta"}', compresslevel=6)
+    root_off = 127
+    meta_off = root_off + len(root_gz)
+    leaf_off = meta_off + len(meta_gz)
+    data_off = leaf_off + len(leaf_buf)
+
+    hdr = bytearray(new_hdr)
+    struct.pack_into(
+        "<8Q",
+        hdr,
+        8,
+        root_off,
+        len(root_gz),
+        meta_off,
+        len(meta_gz),
+        leaf_off,
+        len(leaf_buf),
+        data_off,
+        len(data_buf),
+    )
+    struct.pack_into("<3Q", hdr, 72, len(dir_entries), len(dir_entries), len(blob_map))
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_delta_pmtiles)), exist_ok=True)
+    with open(out_delta_pmtiles, "wb") as out:
+        out.write(hdr)
+        out.write(root_gz)
+        out.write(meta_gz)
+        out.write(leaf_buf)
+        out.write(data_buf)
+
+    print(
+        f"  [TileDelta] {len(changed_blobs)}/{len(new_idx)} tiles changed -> "
+        f"{os.path.getsize(out_delta_pmtiles) / 1_048_576:.2f} MB in {time.time() - t0:.2f}s"
+    )
+    return len(changed_blobs), len(new_idx)
+
+
+# ---------------------------------------------------------------------------
+# 2. SHPATCH1 64KB Block-Level Binary Delta (matches Apple COMPRESSION_ZLIB)
+# ---------------------------------------------------------------------------
+
+def build_shpatch1(old_path: str, new_path: str, out_patch: str, block_size: int = 65536) -> int:
+    """Produces SHPATCH1 binary patch with raw RFC 1951 deflate (wbits=-15) matching Apple COMPRESSION_ZLIB."""
+    t0 = time.time()
+    new_size = os.path.getsize(new_path)
+    ops: list[tuple[int, int, int, bytes]] = []
+
+    with open(old_path, "rb") as fo, open(new_path, "rb") as fn:
+        offset = 0
+        while offset < new_size:
+            nb = fn.read(block_size)
+            ob = fo.read(len(nb))
+            if nb != ob:
+                comp = zlib.compressobj(6, zlib.DEFLATED, -15)
+                zbytes = comp.compress(nb) + comp.flush()
+                if len(zbytes) < len(nb):
+                    ops.append((offset, len(nb), len(zbytes), zbytes))
+                else:
+                    ops.append((offset, len(nb), 0, nb))
+            offset += len(nb)
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_patch)), exist_ok=True)
+    with open(out_patch, "wb") as out:
+        out.write(b"SHPATCH1")
+        out.write(struct.pack("<QII", new_size, block_size, len(ops)))
+        for off, raw_len, comp_len, payload in ops:
+            out.write(struct.pack("<QII", off, raw_len, comp_len))
+            out.write(payload)
+
+    sz = os.path.getsize(out_patch)
+    print(
+        f"  [SHPATCH1] {os.path.basename(new_path)}: {len(ops)} changed 64KB blocks -> "
+        f"{sz / 1_048_576:.2f} MB (vs {new_size / 1_048_576:.2f} MB full) in {time.time() - t0:.2f}s"
+    )
+    return sz
+
+
+def build_gzip_variant(src_path: str, out_gz: str) -> tuple[int, str]:
+    os.makedirs(os.path.dirname(os.path.abspath(out_gz)), exist_ok=True)
+    with open(src_path, "rb") as fi, gzip.open(out_gz, "wb", compresslevel=6) as fo:
+        shutil.copyfileobj(fi, fo, length=1024 * 1024)
+    return os.path.getsize(out_gz), sha256_file(out_gz)
+
+
+# ---------------------------------------------------------------------------
+# 3. GitHub Private Release Uploader & Feed Generator
+# ---------------------------------------------------------------------------
 
 def get_github_token() -> str:
     env_tok = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
@@ -43,7 +281,7 @@ def get_github_token() -> str:
     for line in out.splitlines():
         if line.startswith("password="):
             return line.split("=", 1)[1].strip()
-    raise RuntimeError("Cannot obtain GitHub token from GITHUB_TOKEN or git credential helper.")
+    raise RuntimeError("Cannot obtain GitHub token.")
 
 
 def gh_api(url: str, token: str, method: str = "GET", payload: bytes | None = None,
@@ -51,7 +289,7 @@ def gh_api(url: str, token: str, method: str = "GET", payload: bytes | None = No
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
-        "User-Agent": "ShioriMapPublisher/1.0",
+        "User-Agent": "ShioriMapPublisher/2.0",
     }
     if payload is not None:
         headers["Content-Type"] = content_type
@@ -62,222 +300,186 @@ def gh_api(url: str, token: str, method: str = "GET", payload: bytes | None = No
 
 
 def upload_release_asset(upload_url_template: str, file_path: str, asset_name: str, token: str):
-    """Streams large files (up to 2 GiB) cleanly to GitHub Releases without loading entire file into RAM."""
-    import http.client
-
     base = upload_url_template.split("{", 1)[0]
     full_url = f"{base}?name={urllib.parse.quote(asset_name)}"
     parsed = urllib.parse.urlparse(full_url)
     file_size = os.path.getsize(file_path)
 
-    print(f"  [Upload] {asset_name} ({file_size / 1_048_576:.2f} MB) -> {RELEASE_TAG} ...", flush=True)
+    print(f"  [Upload] {asset_name} ({file_size / 1_048_576:.2f} MB) ...", flush=True)
     t0 = time.time()
-
     conn = http.client.HTTPSConnection(parsed.netloc, timeout=600)
-    path_with_query = parsed.path + ("?" + parsed.query if parsed.query else "")
-    conn.putrequest("POST", path_with_query)
+    conn.putrequest("POST", parsed.path + ("?" + parsed.query if parsed.query else ""))
     conn.putheader("Authorization", f"Bearer {token}")
     conn.putheader("Accept", "application/vnd.github+json")
-    conn.putheader("User-Agent", "ShioriMapPublisher/1.0")
+    conn.putheader("User-Agent", "ShioriMapPublisher/2.0")
     conn.putheader("Content-Type", "application/octet-stream")
     conn.putheader("Content-Length", str(file_size))
     conn.endheaders()
 
     sent = 0
-    last_print = t0
-    chunk_size = 4 * 1024 * 1024
     with open(file_path, "rb") as f:
         while True:
-            buf = f.read(chunk_size)
+            buf = f.read(4 * 1024 * 1024)
             if not buf:
                 break
             conn.send(buf)
             sent += len(buf)
-            now = time.time()
-            if file_size > 20 * 1024 * 1024 and (now - last_print >= 5.0 or sent == file_size):
-                pct = sent * 100.0 / file_size
-                mbps = (sent / 1_048_576.0) / max(0.01, now - t0)
-                print(f"    {asset_name}: {pct:5.1f}% ({sent / 1_048_576:.1f}/{file_size / 1_048_576:.1f} MB, {mbps:.1f} MB/s)", flush=True)
-                last_print = now
-
     resp = conn.getresponse()
     body = resp.read()
     conn.close()
     if resp.status not in (200, 201):
-        raise RuntimeError(f"Upload failed for {asset_name}: HTTP {resp.status} {body[:400]!r}")
-    elapsed = time.time() - t0
-    print(f"  [OK] Uploaded {asset_name} in {elapsed:.1f}s", flush=True)
+        raise RuntimeError(f"Upload failed for {asset_name}: HTTP {resp.status} {body[:300]!r}")
+    print(f"  [OK] Uploaded {asset_name} in {time.time() - t0:.1f}s", flush=True)
     return json.loads(body)
 
 
-def load_manifest_from_path(path: str) -> dict:
-    if path.lower().endswith(".smap") or path.lower().endswith(".zip"):
-        with zipfile.ZipFile(path, "r") as zf:
-            return json.loads(zf.read("manifest.json").decode("utf-8"))
-    with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)
+def prepare_micro_deltas(release_dir: str, prev_release_dir: str | None, stage_dir: str, notes: str) -> tuple[dict, list[tuple[str, str]]]:
+    """Generates gzip variants + tile-level PMTiles delta + SHPATCH1 block deltas into stage_dir."""
+    with open(os.path.join(release_dir, "manifest.json"), "r", encoding="utf-8") as f:
+        manifest = json.load(f)
+    if notes:
+        manifest["release_notes"] = notes
 
+    prev_manifest = None
+    if prev_release_dir and os.path.exists(os.path.join(prev_release_dir, "manifest.json")):
+        with open(os.path.join(prev_release_dir, "manifest.json"), "r", encoding="utf-8") as f:
+            prev_manifest = json.load(f)
 
-def compute_changed_modules(new_manifest: dict, old_manifest: dict | None) -> tuple[list[str], list[str]]:
-    new_files = new_manifest.get("files") or {}
-    old_files = (old_manifest or {}).get("files") or {}
-    changed = []
-    unchanged = []
-    for name, entry in new_files.items():
-        old_entry = old_files.get(name)
-        if (
-            old_entry
-            and str(old_entry.get("sha256", "")).lower() == str(entry.get("sha256", "")).lower()
-            and int(old_entry.get("size", -1)) == int(entry.get("size", -2))
-        ):
-            unchanged.append(name)
-        else:
-            changed.append(name)
-    return changed, unchanged
+    extra_artifacts: list[tuple[str, str]] = []  # (relative_path, local_disk_path)
+    ver_tag = manifest.get("pack_version", "latest").replace("/", "_")
+    os.makedirs(os.path.join(stage_dir, "deltas"), exist_ok=True)
 
+    for fname, entry in (manifest.get("files") or {}).items():
+        new_fp = os.path.join(release_dir, fname)
+        if not os.path.exists(new_fp):
+            continue
 
-def build_delta_patch_smap(release_dir: str, manifest: dict, changed_modules: list[str], out_path: str):
-    patch_manifest = dict(manifest)
-    patch_manifest["update_mode"] = "delta"
-    patch_manifest["changed_files"] = list(changed_modules)
+        # 1. Gzip fast-transfer for compact SQLite/asset modules (<= 25 MB, e.g. alerts.sqlite -> ~300 KB!)
+        if fname.endswith(".sqlite") and entry["size"] <= 25 * 1024 * 1024:
+            gz_rel = f"{fname}.gz"
+            gz_path = os.path.join(stage_dir, gz_rel)
+            gz_size, gz_sha = build_gzip_variant(new_fp, gz_path)
+            if gz_size < entry["size"]:
+                entry["gzip"] = {"file": gz_rel, "size": gz_size, "sha256": gz_sha}
+                extra_artifacts.append((gz_rel, gz_path))
 
-    t0 = time.time()
-    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
-        zf.writestr("manifest.json", json.dumps(patch_manifest, ensure_ascii=False, indent=2).encode("utf-8"))
-        for name in changed_modules:
-            fp = os.path.join(release_dir, name)
-            if not os.path.exists(fp):
-                raise FileNotFoundError(f"Missing module {fp}")
-            zf.write(fp, arcname=name)
-            print(f"  [Patch] + {name} ({os.path.getsize(fp) / 1_048_576:.2f} MB)")
-    print(
-        f"[ShioriMapPublisher] Wrote delta patch {out_path} "
-        f"({os.path.getsize(out_path) / 1_048_576:.2f} MB) in {time.time() - t0:.2f}s"
-    )
+        # 2. Micro-delta against previous release directory (tile overlay for PMTiles, SHPATCH1 for snet/sqlite)
+        if prev_release_dir and prev_manifest:
+            old_entry = (prev_manifest.get("files") or {}).get(fname)
+            old_fp = os.path.join(prev_release_dir, fname)
+            if old_entry and os.path.exists(old_fp) and old_entry["sha256"].lower() != entry["sha256"].lower():
+                short_old = old_entry["sha256"][:8]
+                if fname == "basemap.pmtiles":
+                    rel = f"deltas/basemap_{short_old}_to_{ver_tag}.pmtiles"
+                    out_fp = os.path.join(stage_dir, rel)
+                    changed_cnt, _ = build_pmtiles_tile_delta(old_fp, new_fp, out_fp)
+                    if changed_cnt > 0 and os.path.getsize(out_fp) < entry["size"] * 0.85:
+                        entry.setdefault("deltas", []).append({
+                            "from_sha256": old_entry["sha256"],
+                            "kind": "pmtiles_overlay",
+                            "file": rel,
+                            "size": os.path.getsize(out_fp),
+                            "sha256": sha256_file(out_fp),
+                        })
+                        extra_artifacts.append((rel, out_fp))
+                elif fname in ("routing.snet", "search.sqlite"):
+                    stem = fname.split(".")[0]
+                    rel = f"deltas/{stem}_{short_old}_to_{ver_tag}.shpatch"
+                    out_fp = os.path.join(stage_dir, rel)
+                    psz = build_shpatch1(old_fp, new_fp, out_fp)
+                    if psz < entry["size"] * 0.70:
+                        entry.setdefault("deltas", []).append({
+                            "from_sha256": old_entry["sha256"],
+                            "kind": "block_patch",
+                            "file": rel,
+                            "size": psz,
+                            "sha256": sha256_file(out_fp),
+                        })
+                        extra_artifacts.append((rel, out_fp))
 
-
-def publish_to_github_release(release_dir: str, manifest: dict, repo: str, tag: str):
-    token = get_github_token()
-
-    # 1. Fetch or create release
-    release = None
-    try:
-        _, release = gh_api(f"https://api.github.com/repos/{repo}/releases/tags/{tag}", token)
-        print(f"[GitHub] Found existing release '{tag}' (id={release['id']}, {len(release.get('assets', []))} assets)")
-    except urllib.error.HTTPError as e:
-        if e.code != 404:
-            raise
-        body = json.dumps({
-            "tag_name": tag,
-            "target_commitish": "main",
-            "name": "Shiori Offline Map Live Feed (Taiwan)",
-            "body": (
-                "Shiori App 內一鍵差異線上圖資更新源（自動依 SHA-256 比對，僅下載變動模組）。\n\n"
-                f"最新版本：`{manifest.get('pack_version', '')}`"
-            ),
-            "draft": False,
-            "prerelease": False,
-        }).encode("utf-8")
-        _, release = gh_api(f"https://api.github.com/repos/{repo}/releases", token, method="POST", payload=body)
-        print(f"[GitHub] Created release '{tag}' (id={release['id']})")
-
-    existing_assets = {a["name"]: a for a in release.get("assets", [])}
-    upload_url = release["upload_url"]
-
-    # 2. Fetch currently live remote manifest.json (if present) to skip unchanged modules!
-    remote_manifest = None
-    if "manifest.json" in existing_assets:
-        try:
-            dl_url = existing_assets["manifest.json"]["browser_download_url"]
-            req = urllib.request.Request(dl_url, headers={"User-Agent": "ShioriMapPublisher/1.0"})
-            with urllib.request.urlopen(req, timeout=30) as r:
-                remote_manifest = json.loads(r.read().decode("utf-8"))
-        except Exception as exc:
-            print(f"  [Warn] Could not read remote manifest.json ({exc}); will verify against asset sizes.")
-
-    # Ensure every file in manifest actually exists on remote release; if not present, mark changed
-    changed, unchanged = compute_changed_modules(manifest, remote_manifest)
-    really_upload = []
-    for name in (manifest.get("files") or {}).keys():
-        asset = existing_assets.get(name)
-        expected_size = int(manifest["files"][name]["size"])
-        if name in changed or asset is None or int(asset.get("size", -1)) != expected_size:
-            really_upload.append(name)
-
-    skipped = [n for n in (manifest.get("files") or {}).keys() if n not in really_upload]
-    print(f"[GitHub] Modules to upload: {really_upload}")
-    print(f"[GitHub] Unchanged modules skipped on CDN: {skipped}")
-
-    # 3. Upload changed modules FIRST (delete old asset of same name right before replacing)
-    for name in really_upload:
-        fp = os.path.join(release_dir, name)
-        if name in existing_assets:
-            aid = existing_assets[name]["id"]
-            gh_api(f"https://api.github.com/repos/{repo}/releases/assets/{aid}", token, method="DELETE")
-        upload_release_asset(upload_url, fp, name, token)
-
-    # 4. Upload manifest.json LAST so clients never see a manifest pointing to half-uploaded modules!
-    tmp_manifest_path = os.path.join(release_dir, "manifest.json")
-    with open(tmp_manifest_path, "w", encoding="utf-8") as f:
+    out_manifest_path = os.path.join(stage_dir, "manifest.json")
+    with open(out_manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
-    if "manifest.json" in existing_assets:
-        aid = existing_assets["manifest.json"]["id"]
-        gh_api(f"https://api.github.com/repos/{repo}/releases/assets/{aid}", token, method="DELETE")
-    upload_release_asset(upload_url, tmp_manifest_path, "manifest.json", token)
-
-    # 5. Update release description with latest version & notes
-    notes = manifest.get("release_notes") or ""
-    file_lines = "\n".join(
-        f"- `{k}`: {v['size'] / 1_048_576:.2f} MB (`{v['sha256'][:12]}…`)"
-        for k, v in (manifest.get("files") or {}).items()
-    )
-    patch_body = json.dumps({
-        "name": f"Shiori Map Live Feed ({manifest.get('pack_version', '')})",
-        "body": (
-            f"Shiori App 內一鍵線上差異圖資更新源（僅下載 SHA-256 變動的模組）。\n\n"
-            f"- **最新版本**：`{manifest.get('pack_version', '')}`\n"
-            f"- **建置時間**：`{manifest.get('built_at', '')}`\n"
-            + (f"- **更新說明**：{notes}\n" if notes else "")
-            + f"\n### 模組清單\n{file_lines}\n"
-        ),
-    }).encode("utf-8")
-    gh_api(f"https://api.github.com/repos/{repo}/releases/{release['id']}", token, method="PATCH", payload=patch_body)
-    print(
-        f"[GitHub] Published live feed: "
-        f"https://github.com/{repo}/releases/download/{tag}/manifest.json"
-    )
+    return manifest, extra_artifacts
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Shiori Modular Map Publisher & Delta Patch Packager")
-    ap.add_argument("--release-dir", required=True, help="Directory containing built manifest.json & map modules")
-    ap.add_argument("--notes", default="", help="Optional release notes stored in manifest.json")
-    ap.add_argument("--prev-manifest", default="", help="Previous manifest.json or .smap to diff against for delta patch")
-    ap.add_argument("--patch-out", default="", help="Output path for compact offline delta patch .smap")
-    ap.add_argument("--publish-github", action="store_true", help="Publish changed modules + manifest to GitHub Release")
-    ap.add_argument("--repo", default=REPO)
+    ap = argparse.ArgumentParser(description="Shiori Micro-Delta Map Publisher")
+    ap.add_argument("--release-dir", required=True, help="Directory with latest built modules + manifest.json")
+    ap.add_argument("--prev-release-dir", default="", help="Previous unpacked release directory for micro-delta generation")
+    ap.add_argument("--notes", default="", help="Optional release notes")
+    ap.add_argument("--export-feed-dir", default="", help="Export complete private static feed (for R2 / NAS / Worker)")
+    ap.add_argument("--publish-github", action="store_true", help="Publish to a PRIVATE GitHub repository release")
+    ap.add_argument("--repo", default=DEFAULT_PRIVATE_REPO, help="Target PRIVATE GitHub repo (default: Weiga666/Shiori-MapData)")
     ap.add_argument("--tag", default=RELEASE_TAG)
     args = ap.parse_args()
 
-    manifest_path = os.path.join(args.release_dir, "manifest.json")
-    manifest = load_manifest_from_path(manifest_path)
-    if args.notes:
-        manifest["release_notes"] = args.notes
-        with open(manifest_path, "w", encoding="utf-8") as f:
-            json.dump(manifest, f, ensure_ascii=False, indent=2)
+    stage_dir = args.export_feed_dir or os.path.join(args.release_dir, "_delta_stage")
+    os.makedirs(stage_dir, exist_ok=True)
+    manifest, extra_artifacts = prepare_micro_deltas(
+        args.release_dir,
+        args.prev_release_dir or None,
+        stage_dir,
+        args.notes,
+    )
 
-    if args.patch_out:
-        prev = load_manifest_from_path(args.prev_manifest) if args.prev_manifest else None
-        changed, unchanged = compute_changed_modules(manifest, prev)
-        print(f"[Diff] Changed modules: {changed} | Unchanged: {unchanged}")
-        if not changed:
-            print("[Diff] No modules changed compared to baseline; skipping patch.")
-        else:
-            build_delta_patch_smap(args.release_dir, manifest, changed, args.patch_out)
+    if args.export_feed_dir:
+        for fname in (manifest.get("files") or {}).keys():
+            src = os.path.join(args.release_dir, fname)
+            dst = os.path.join(args.export_feed_dir, fname)
+            if os.path.exists(src) and os.path.abspath(src) != os.path.abspath(dst):
+                shutil.copy2(src, dst)
+        print(f"[Feed] Exported private static feed -> {args.export_feed_dir}")
 
     if args.publish_github:
-        publish_to_github_release(args.release_dir, manifest, args.repo, args.tag)
+        if args.repo.lower() == PUBLIC_APP_REPO.lower():
+            raise SystemExit(
+                f"Refusing to publish map data to public app repo '{PUBLIC_APP_REPO}'. "
+                f"Use a private repo such as '{DEFAULT_PRIVATE_REPO}'."
+            )
+        token = get_github_token()
+        _, repo_info = gh_api(f"https://api.github.com/repos/{args.repo}", token)
+        if not repo_info.get("private", False):
+            raise SystemExit(f"Refusing to publish map data to PUBLIC repo '{args.repo}'. Make it Private first!")
+
+        try:
+            _, release = gh_api(f"https://api.github.com/repos/{args.repo}/releases/tags/{args.tag}", token)
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            body = json.dumps({
+                "tag_name": args.tag,
+                "name": "Shiori Private Map Feed",
+                "body": "Private micro-delta map feed for Shiori iOS.",
+            }).encode("utf-8")
+            _, release = gh_api(f"https://api.github.com/repos/{args.repo}/releases", token, method="POST", payload=body)
+
+        existing = {a["name"]: a for a in release.get("assets", [])}
+        upload_url = release["upload_url"]
+
+        def replace_asset(local_fp: str, asset_name: str):
+            if asset_name in existing:
+                gh_api(f"https://api.github.com/repos/{args.repo}/releases/assets/{existing[asset_name]['id']}", token, method="DELETE")
+            upload_release_asset(upload_url, local_fp, asset_name, token)
+
+        # Upload micro-deltas & gzip variants (flatten "/" -> "__" for GitHub asset naming)
+        for rel, local_fp in extra_artifacts:
+            replace_asset(local_fp, rel.replace("/", "__"))
+
+        # Upload full modules only if missing or size changed
+        for fname, entry in (manifest.get("files") or {}).items():
+            fp = os.path.join(args.release_dir, fname)
+            if not os.path.exists(fp):
+                continue
+            cur = existing.get(fname)
+            if cur and int(cur.get("size", -1)) == int(entry["size"]):
+                print(f"  [Skip] {fname} unchanged on private release")
+                continue
+            replace_asset(fp, fname)
+
+        # Upload manifest.json last
+        replace_asset(os.path.join(stage_dir, "manifest.json"), "manifest.json")
+        print(f"[GitHub Private] Published -> github://{args.repo}/{args.tag}")
 
 
 if __name__ == "__main__":

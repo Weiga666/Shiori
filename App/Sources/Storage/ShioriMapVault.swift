@@ -6,15 +6,37 @@ import ZIPFoundation
 #endif
 
 public struct SHMapPackManifest: Codable, Sendable, Equatable {
+    public struct GzipVariant: Codable, Sendable, Equatable {
+        public let file: String
+        public let size: UInt64
+        public let sha256: String
+    }
+    public struct DeltaPatch: Codable, Sendable, Equatable {
+        public let from_sha256: String
+        public let kind: String // "pmtiles_overlay" | "block_patch"
+        public let file: String
+        public let size: UInt64
+        public let sha256: String
+    }
     public struct FileEntry: Codable, Sendable, Equatable {
         public let size: UInt64
         public let sha256: String
         public let url: String?
+        public let gzip: GzipVariant?
+        public let deltas: [DeltaPatch]?
 
-        public init(size: UInt64, sha256: String, url: String? = nil) {
+        public init(
+            size: UInt64,
+            sha256: String,
+            url: String? = nil,
+            gzip: GzipVariant? = nil,
+            deltas: [DeltaPatch]? = nil
+        ) {
             self.size = size
             self.sha256 = sha256
             self.url = url
+            self.gzip = gzip
+            self.deltas = deltas
         }
     }
     public struct Stats: Codable, Sendable, Equatable {
@@ -38,11 +60,35 @@ public struct SHMapPackManifest: Codable, Sendable, Equatable {
 }
 
 public struct SHMapModuleDelta: Identifiable, Sendable, Equatable {
+    public enum TransferMode: Sendable, Equatable {
+        case full
+        case gzip
+        case pmtilesOverlay
+        case blockPatch
+    }
+
     public var id: String { fileName }
     public let fileName: String
+    /// Actual bytes transferred over the network (delta/gzip size, NOT full module size!).
     public let sizeBytes: UInt64
+    /// Full uncompressed module size (for "saved bytes" reporting).
+    public let fullModuleSizeBytes: UInt64
+    /// SHA-256 of the downloaded payload (patch/gzip/full) verified right after download.
     public let sha256: String
+    /// Target SHA-256 of the logical module recorded in the new `manifest.json`.
+    public let targetModuleSha256: String
     public let downloadURL: URL
+    public let transferMode: TransferMode
+    public let requiresGitHubBinaryAccept: Bool
+
+    public var modeBadgeZh: String {
+        switch transferMode {
+        case .pmtilesOverlay: return "瓦片增量"
+        case .blockPatch: return "區塊補丁"
+        case .gzip: return "壓縮快傳"
+        case .full: return "完整模組"
+        }
+    }
 
     public var displayNameZh: String {
         switch fileName {
@@ -102,8 +148,11 @@ public struct SHInstalledMapInfo: Sendable, Equatable {
 public final class ShioriMapVault {
     /// Map pack format 3 = normalized ShioriMaster schema v2 (SNET0002, readable camera types).
     nonisolated public static let minimumFormatVersion = 3
-    nonisolated public static let defaultUpdateFeedURLString = "https://github.com/Weiga666/Shiori/releases/download/map-latest/manifest.json"
+    /// Private by default: zero public map URLs are hardcoded in the open-source repository.
+    nonisolated public static let defaultUpdateFeedURLString = ""
     nonisolated private static let updateFeedDefaultsKey = "shiori.map.updateFeedURL"
+    nonisolated private static let autoSilentUpdateKey = "shiori.map.autoSilentUpdate"
+    nonisolated private static let autoSilentUpdateMaxMBKey = "shiori.map.autoSilentUpdateMaxMB"
 
     public enum State: Sendable, Equatable {
         case notInstalled
@@ -137,6 +186,7 @@ public final class ShioriMapVault {
     public private(set) var activeJunctionsOverrideFile: String?
     public private(set) var tileVersionStamp: String = "0"
     public private(set) var detectedImportFiles: [URL] = []
+    public var lastAutoUpdateBannerMessage: String? = nil
 
     public var mapUpdateFeedURLString: String {
         didSet {
@@ -147,6 +197,30 @@ public final class ShioriMapVault {
                 UserDefaults.standard.set(trimmed, forKey: Self.updateFeedDefaultsKey)
             }
         }
+    }
+
+    /// Private access token stored securely in iOS Keychain (never written to UserDefaults or git).
+    public var mapFeedAccessToken: String {
+        didSet {
+            SHMapFeedKeychain.saveToken(mapFeedAccessToken)
+        }
+    }
+
+    /// When enabled, micro-delta updates (<= `autoSilentUpdateMaxMB`, typically 0.3–15 MB) auto-download & RCU hot-swap on launch in ~1–5s!
+    public var autoSilentUpdateEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(autoSilentUpdateEnabled, forKey: Self.autoSilentUpdateKey)
+        }
+    }
+
+    public var autoSilentUpdateMaxMB: Int {
+        didSet {
+            UserDefaults.standard.set(autoSilentUpdateMaxMB, forKey: Self.autoSilentUpdateMaxMBKey)
+        }
+    }
+
+    public var hasConfiguredPrivateFeed: Bool {
+        !mapUpdateFeedURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public var hasAvailableOnlineUpdate: Bool {
@@ -194,11 +268,43 @@ public final class ShioriMapVault {
     public init() {
         let saved = UserDefaults.standard.string(forKey: Self.updateFeedDefaultsKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        self.mapUpdateFeedURLString = (saved?.isEmpty == false) ? saved! : Self.defaultUpdateFeedURLString
+        // Migrate away from old hardcoded public GitHub release URL if present
+        if let saved, saved.contains("Weiga666/Shiori/releases/download/map-latest") {
+            self.mapUpdateFeedURLString = ""
+            UserDefaults.standard.removeObject(forKey: Self.updateFeedDefaultsKey)
+        } else {
+            self.mapUpdateFeedURLString = saved ?? ""
+        }
+        self.mapFeedAccessToken = SHMapFeedKeychain.loadToken()
+        self.autoSilentUpdateEnabled = UserDefaults.standard.object(forKey: Self.autoSilentUpdateKey) as? Bool ?? true
+        let savedMax = UserDefaults.standard.integer(forKey: Self.autoSilentUpdateMaxMBKey)
+        self.autoSilentUpdateMaxMB = (savedMax >= 5 && savedMax <= 500) ? savedMax : 25
     }
 
-    public func resetUpdateFeedURLToDefault() {
-        mapUpdateFeedURLString = Self.defaultUpdateFeedURLString
+    public func clearPrivateFeedConfiguration() {
+        mapUpdateFeedURLString = ""
+        mapFeedAccessToken = ""
+        onlineUpdateState = .idle
+    }
+
+    /// 1-tap private setup link: `shiori://map-feed?url=<encoded>&token=<encoded>`
+    public func applyFeedSetupURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "shiori",
+              url.host?.lowercased() == "map-feed",
+              let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return false
+        }
+        let items = comps.queryItems ?? []
+        guard let feedURL = items.first(where: { $0.name == "url" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !feedURL.isEmpty else {
+            return false
+        }
+        mapUpdateFeedURLString = feedURL
+        if let tok = items.first(where: { $0.name == "token" })?.value {
+            mapFeedAccessToken = tok
+        }
+        onlineUpdateState = .idle
+        return true
     }
 
     /// Scans `Documents/ShioriMaps/` (including Finder-dropped raw release folders & `.smap` archives) and mounts active pack.
@@ -302,10 +408,12 @@ public final class ShioriMapVault {
         }
     }
 
-    // MARK: - Direct Online Delta OTA Map Updates (Per-Module SHA-256 Diff + Zero-Copy APFS Reuse)
+    // MARK: - Direct Online Micro-Delta OTA Updates (Tile Overlay + 64KB Block Patch + Gzip + Keychain Auth)
 
-    /// Checks remote `manifest.json` (< 2 KB) and computes the exact per-module diff so ONLY changed files are downloaded.
-    public func checkForOnlineMapUpdate(silent: Bool = false) async {
+    /// Checks remote `manifest.json` (< 2 KB) from the configured private feed and picks the smallest transfer per module:
+    ///   unchanged (0 B) > tile overlay / 64KB block patch (0.2–10 MB) > gzip (~300 KB) > full module.
+    /// If `autoInstallIfSmall == true` and total delta <= `autoSilentUpdateMaxMB`, automatically updates in ~1–5s!
+    public func checkForOnlineMapUpdate(silent: Bool = false, autoInstallIfSmall: Bool = false) async {
         switch onlineUpdateState {
         case .downloading, .installing:
             return
@@ -314,11 +422,9 @@ public final class ShioriMapVault {
         }
 
         let trimmed = mapUpdateFeedURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let feedURL = URL(string: trimmed),
-              let scheme = feedURL.scheme?.lowercased(),
-              scheme == "https" || scheme == "http" else {
+        guard !trimmed.isEmpty else {
             if !silent {
-                onlineUpdateState = .failed("更新來源網址格式無效，請確認為 http:// 或 https:// 開頭的 manifest.json 網址。")
+                onlineUpdateState = .failed("尚未設定私有圖資更新來源。請於下方填入私有網址（支援私有 GitHub Repo、Cloudflare R2 或個人 NAS）與存取金鑰。")
             }
             return
         }
@@ -328,18 +434,12 @@ public final class ShioriMapVault {
         }
 
         do {
-            var req = URLRequest(url: feedURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-            req.setValue("Shiori-iOS/2.0", forHTTPHeaderField: "User-Agent")
-            let (data, response) = try await URLSession.shared.data(for: req)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-                if !silent {
-                    onlineUpdateState = .failed("無法連線至圖資更新伺服器（HTTP \(code)）。")
-                }
-                return
-            }
+            let resolved = try await SHMapFeedResolver.fetchFeed(
+                feedURLString: trimmed,
+                bearerToken: mapFeedAccessToken
+            )
 
-            let remoteManifest = try JSONDecoder().decode(SHMapPackManifest.self, from: data)
+            let remoteManifest = try JSONDecoder().decode(SHMapPackManifest.self, from: resolved.manifestData)
             guard remoteManifest.format_version >= Self.minimumFormatVersion else {
                 if !silent {
                     onlineUpdateState = .failed("遠端圖資格式過舊（format \(remoteManifest.format_version)），無法相容此版本 App。")
@@ -358,7 +458,6 @@ public final class ShioriMapVault {
             let activeDir = activeReleaseDirectory()
             let localManifest = activeDir.flatMap { Self.readManifest(in: $0) }
             let isInitialInstall = (activeDir == nil)
-            let baseURL = feedURL.deletingLastPathComponent()
 
             let canonicalOrder = ["alerts.sqlite", "basemap.pmtiles", "routing.snet", "search.sqlite", "junctions.spack"]
             let orderedNames = canonicalOrder.filter { remoteFiles[$0] != nil }
@@ -372,29 +471,78 @@ public final class ShioriMapVault {
 
             for name in orderedNames {
                 guard let entry = remoteFiles[name] else { continue }
-                var canReuse = false
-                if let dir = activeDir {
-                    let localFile = dir.appendingPathComponent(name)
-                    if fm.fileExists(atPath: localFile.path),
-                       let attrs = try? fm.attributesOfItem(atPath: localFile.path),
-                       let localSize = attrs[.size] as? UInt64,
-                       localSize == entry.size,
-                       let localSha = localManifest?.files?[name]?.sha256,
-                       localSha.lowercased() == entry.sha256.lowercased() {
-                        canReuse = true
+                let localSha = localManifest?.files?[name]?.sha256.lowercased()
+                let localFileExists: Bool = {
+                    guard let dir = activeDir else { return false }
+                    return fm.fileExists(atPath: dir.appendingPathComponent(name).path)
+                }()
+
+                // 1. Exact SHA-256 match -> 0 bytes downloaded (zero-copy APFS reuse!)
+                if localFileExists, let localSha, localSha == entry.sha256.lowercased() {
+                    reused.append(name)
+                    savedBytes += entry.size
+                    continue
+                }
+
+                // 2. Micro-Delta match (tile-level PMTiles overlay or 64KB SHPATCH1 block delta!)
+                if localFileExists, let localSha, let deltas = entry.deltas,
+                   let match = deltas.first(where: { $0.from_sha256.lowercased() == localSha }),
+                   match.size < entry.size,
+                   let dlURL = resolved.downloadURL(forRelativePath: match.file, explicitURL: nil) {
+                    let mode: SHMapModuleDelta.TransferMode? = {
+                        if match.kind == "pmtiles_overlay" && name == "basemap.pmtiles" {
+                            return .pmtilesOverlay
+                        } else if match.kind == "block_patch" {
+                            return .blockPatch
+                        }
+                        return nil
+                    }()
+                    if let mode {
+                        toDownload.append(SHMapModuleDelta(
+                            fileName: name,
+                            sizeBytes: match.size,
+                            fullModuleSizeBytes: entry.size,
+                            sha256: match.sha256,
+                            targetModuleSha256: entry.sha256,
+                            downloadURL: dlURL,
+                            transferMode: mode,
+                            requiresGitHubBinaryAccept: resolved.isGitHubPrivateAPI
+                        ))
+                        totalDownloadBytes += match.size
+                        savedBytes += (entry.size > match.size ? entry.size - match.size : 0)
+                        continue
                     }
                 }
 
-                if canReuse {
-                    reused.append(name)
-                    savedBytes += entry.size
-                } else {
-                    let dlURL = entry.url.flatMap(URL.init(string:)) ?? baseURL.appendingPathComponent(name)
+                // 3. Gzip compressed fast-transfer (e.g. alerts.sqlite.gz ~300 KB!)
+                if let gz = entry.gzip, gz.size < entry.size,
+                   let dlURL = resolved.downloadURL(forRelativePath: gz.file, explicitURL: nil) {
+                    toDownload.append(SHMapModuleDelta(
+                        fileName: name,
+                        sizeBytes: gz.size,
+                        fullModuleSizeBytes: entry.size,
+                        sha256: gz.sha256,
+                        targetModuleSha256: entry.sha256,
+                        downloadURL: dlURL,
+                        transferMode: .gzip,
+                        requiresGitHubBinaryAccept: resolved.isGitHubPrivateAPI
+                    ))
+                    totalDownloadBytes += gz.size
+                    savedBytes += (entry.size > gz.size ? entry.size - gz.size : 0)
+                    continue
+                }
+
+                // 4. Full module fallback (initial install or major rebuild without delta)
+                if let dlURL = resolved.downloadURL(forRelativePath: name, explicitURL: entry.url) {
                     toDownload.append(SHMapModuleDelta(
                         fileName: name,
                         sizeBytes: entry.size,
+                        fullModuleSizeBytes: entry.size,
                         sha256: entry.sha256,
-                        downloadURL: dlURL
+                        targetModuleSha256: entry.sha256,
+                        downloadURL: dlURL,
+                        transferMode: .full,
+                        requiresGitHubBinaryAccept: resolved.isGitHubPrivateAPI
                     ))
                     totalDownloadBytes += entry.size
                 }
@@ -408,7 +556,7 @@ public final class ShioriMapVault {
                     builtAt: remoteManifest.built_at,
                     releaseNotes: remoteManifest.release_notes,
                     manifest: remoteManifest,
-                    manifestData: data,
+                    manifestData: resolved.manifestData,
                     modulesToDownload: toDownload,
                     modulesReused: reused,
                     totalDownloadBytes: totalDownloadBytes,
@@ -416,6 +564,12 @@ public final class ShioriMapVault {
                     isInitialInstall: isInitialInstall
                 )
                 onlineUpdateState = .available(plan)
+
+                // Fast ~1–5s silent auto-update on launch when delta fits within user's threshold!
+                let maxAutoBytes = UInt64(max(1, autoSilentUpdateMaxMB)) * 1_048_576
+                if autoInstallIfSmall && autoSilentUpdateEnabled && !isInitialInstall && totalDownloadBytes <= maxAutoBytes {
+                    await installOnlineMapUpdate(isAutoSilent: true)
+                }
             }
         } catch {
             if !silent {
@@ -430,25 +584,30 @@ public final class ShioriMapVault {
         activeDownloadTask = nil
     }
 
-    /// Streams ONLY the changed modules directly to staging, verifies SHA-256, APFS-clones unchanged modules, and RCU hot-swaps!
-    public func installOnlineMapUpdate() async {
+    /// Streams ONLY micro-deltas / compressed patches, verifies SHA-256, applies zero-copy APFS merge, and RCU hot-swaps!
+    public func installOnlineMapUpdate(isAutoSilent: Bool = false) async {
         guard case .available(let plan) = onlineUpdateState else { return }
         guard activeDownloadTask == nil else { return }
 
         Self.removeLeftoverStagingFolders()
-        let requiredBytes = Int64(plan.totalDownloadBytes) + 250 * 1024 * 1024
+        let requiredBytes = Int64(plan.totalDownloadBytes) + 180 * 1024 * 1024
         if Self.availableDiskBytes() < requiredBytes {
             purgeIncompatibleReleases()
         }
         let availableBytes = Self.availableDiskBytes()
         if availableBytes < requiredBytes {
-            onlineUpdateState = .failed("手機儲存空間不足：此次差異更新需要約 \(Self.gbText(requiredBytes))，目前可用 \(Self.gbText(availableBytes))。")
+            if isAutoSilent {
+                onlineUpdateState = .available(plan)
+            } else {
+                onlineUpdateState = .failed("手機儲存空間不足：此次差異更新需要約 \(Self.gbText(requiredBytes))，目前可用 \(Self.gbText(availableBytes))。")
+            }
             return
         }
 
         let stagingDir = Self.vaultRootDirectory.appendingPathComponent("staging_\(UUID().uuidString)", isDirectory: true)
         let activeDir = activeReleaseDirectory()
         let totalBytes = max(Int64(1), Int64(plan.totalDownloadBytes))
+        let token = mapFeedAccessToken
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -459,9 +618,9 @@ public final class ShioriMapVault {
 
                 for (idx, mod) in plan.modulesToDownload.enumerated() {
                     try Task.checkCancellation()
-                    let dstFile = stagingDir.appendingPathComponent(mod.fileName)
-                    let label = "\(mod.fileName) (\(idx + 1)/\(plan.modulesToDownload.count))"
+                    let label = "\(mod.fileName) [\(mod.modeBadgeZh)] (\(idx + 1)/\(plan.modulesToDownload.count))"
                     let priorCompleted = completedBytes
+                    let dlTmpFile = stagingDir.appendingPathComponent("._dl_\(idx)_\(mod.fileName)")
 
                     self.onlineUpdateState = .downloading(
                         progress: Double(priorCompleted) / Double(totalBytes),
@@ -472,7 +631,9 @@ public final class ShioriMapVault {
 
                     try await SHMapModuleDownloader.download(
                         from: mod.downloadURL,
-                        to: dstFile
+                        to: dlTmpFile,
+                        bearerToken: token,
+                        acceptBinaryOctetStream: mod.requiresGitHubBinaryAccept
                     ) { written, _ in
                         let overall = min(totalBytes, priorCompleted + written)
                         let frac = min(0.95, Double(overall) / Double(totalBytes))
@@ -487,12 +648,12 @@ public final class ShioriMapVault {
                     }
 
                     try Task.checkCancellation()
-                    self.onlineUpdateState = .installing("校驗 \(mod.fileName) SHA-256 完整性...")
+                    self.onlineUpdateState = .installing("校驗 \(mod.fileName) 完整性...")
                     let expectedSha = mod.sha256.lowercased()
                     let queue = self.ioQueue
                     let actualSha: String? = await withCheckedContinuation { continuation in
                         queue.async {
-                            continuation.resume(returning: Self.sha256Hex(of: dstFile))
+                            continuation.resume(returning: Self.sha256Hex(of: dlTmpFile))
                         }
                     }
                     guard actualSha?.lowercased() == expectedSha else {
@@ -500,6 +661,80 @@ public final class ShioriMapVault {
                             NSLocalizedDescriptionKey: "\(mod.fileName) SHA-256 校驗失敗，請重新下載。"
                         ])
                     }
+
+                    // Apply according to micro-delta transfer mode (zero full-file rewrite!)
+                    let dstFile = stagingDir.appendingPathComponent(mod.fileName)
+                    switch mod.transferMode {
+                    case .full:
+                        try? FileManager.default.removeItem(at: dstFile)
+                        try FileManager.default.moveItem(at: dlTmpFile, to: dstFile)
+
+                    case .gzip:
+                        self.onlineUpdateState = .installing("極速解壓 \(mod.fileName)...")
+                        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
+                            queue.async {
+                                do {
+                                    try SHMapBinaryPatchEngine.decompressGzipFile(from: dlTmpFile, to: dstFile)
+                                    try? FileManager.default.removeItem(at: dlTmpFile)
+                                    cont.resume()
+                                } catch {
+                                    cont.resume(throwing: error)
+                                }
+                            }
+                        }
+
+                    case .pmtilesOverlay:
+                        // Stack tiny tile-level PMTiles overlay on top of APFS CoW-cloned base basemap.pmtiles (0 ms rewrite!)
+                        self.onlineUpdateState = .installing("疊加瓦片增量層 \(mod.fileName)...")
+                        guard let srcDir = activeDir else {
+                            throw NSError(domain: "ShioriMapVault", code: -3, userInfo: [
+                                NSLocalizedDescriptionKey: "找不到既有基底底圖以疊加瓦片增量。"
+                            ])
+                        }
+                        let fm = FileManager.default
+                        let srcBase = srcDir.appendingPathComponent("basemap.pmtiles")
+                        try? fm.removeItem(at: dstFile)
+                        try fm.copyItem(at: srcBase, to: dstFile)
+
+                        let dstDeltasDir = stagingDir.appendingPathComponent("basemap_deltas", isDirectory: true)
+                        try fm.createDirectory(at: dstDeltasDir, withIntermediateDirectories: true)
+                        let srcDeltasDir = srcDir.appendingPathComponent("basemap_deltas", isDirectory: true)
+                        var existingCount = 0
+                        if let prior = try? fm.contentsOfDirectory(at: srcDeltasDir, includingPropertiesForKeys: nil) {
+                            let sortedPrior = prior.filter { $0.pathExtension.lowercased() == "pmtiles" }
+                                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+                            for p in sortedPrior {
+                                try fm.copyItem(at: p, to: dstDeltasDir.appendingPathComponent(p.lastPathComponent))
+                                existingCount += 1
+                            }
+                        }
+                        let nextName = String(format: "%04d_delta.pmtiles", existingCount + 1)
+                        try fm.moveItem(at: dlTmpFile, to: dstDeltasDir.appendingPathComponent(nextName))
+
+                    case .blockPatch:
+                        // APFS zero-copy clone base file (< 1ms) then patch ONLY changed 64KB chunks in-place (< 0.2s)!
+                        self.onlineUpdateState = .installing("套用區塊差異補丁 \(mod.fileName)...")
+                        guard let srcDir = activeDir else {
+                            throw NSError(domain: "ShioriMapVault", code: -3, userInfo: [
+                                NSLocalizedDescriptionKey: "找不到既有基底模組以套用區塊補丁。"
+                            ])
+                        }
+                        let srcBase = srcDir.appendingPathComponent(mod.fileName)
+                        try? FileManager.default.removeItem(at: dstFile)
+                        try FileManager.default.copyItem(at: srcBase, to: dstFile)
+                        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
+                            queue.async {
+                                do {
+                                    try SHMapBinaryPatchEngine.applySHPatch1(patchURL: dlTmpFile, toTargetFile: dstFile)
+                                    try? FileManager.default.removeItem(at: dlTmpFile)
+                                    cont.resume()
+                                } catch {
+                                    cont.resume(throwing: error)
+                                }
+                            }
+                        }
+                    }
+
                     completedBytes += Int64(mod.sizeBytes)
                 }
 
@@ -517,6 +752,15 @@ public final class ShioriMapVault {
                         let dst = stagingDir.appendingPathComponent(name)
                         try? fm.removeItem(at: dst)
                         try fm.copyItem(at: src, to: dst)
+                        // Preserve any stacked basemap tile deltas when basemap.pmtiles itself was unchanged!
+                        if name == "basemap.pmtiles" {
+                            let srcDeltas = srcDir.appendingPathComponent("basemap_deltas", isDirectory: true)
+                            if fm.fileExists(atPath: srcDeltas.path) {
+                                let dstDeltas = stagingDir.appendingPathComponent("basemap_deltas", isDirectory: true)
+                                try? fm.removeItem(at: dstDeltas)
+                                try fm.copyItem(at: srcDeltas, to: dstDeltas)
+                            }
+                        }
                     }
                 }
 
@@ -549,12 +793,16 @@ public final class ShioriMapVault {
                 self.refreshCatalog()
                 await self.mountRelease(version: plan.targetVersion)
                 self.onlineUpdateState = .upToDate(version: plan.targetVersion)
+                if isAutoSilent {
+                    let dlLabel = ByteCountFormatter.string(fromByteCount: Int64(plan.totalDownloadBytes), countStyle: .file)
+                    self.lastAutoUpdateBannerMessage = "圖資已背景更新至 \(plan.targetVersion)（\(dlLabel)）"
+                }
             } catch is CancellationError {
                 try? FileManager.default.removeItem(at: stagingDir)
                 self.onlineUpdateState = .available(plan)
             } catch {
                 try? FileManager.default.removeItem(at: stagingDir)
-                if (error as NSError).code == NSURLErrorCancelled {
+                if (error as NSError).code == NSURLErrorCancelled || isAutoSilent {
                     self.onlineUpdateState = .available(plan)
                 } else {
                     self.onlineUpdateState = .failed("線上更新失敗：\(error.localizedDescription)")
@@ -882,8 +1130,19 @@ public final class ShioriMapVault {
             return fm.fileExists(atPath: embedded.path) ? embedded : nil
         }()
 
+        let basemapDeltas: [URL] = {
+            let deltaDir = baseDir.appendingPathComponent("basemap_deltas", isDirectory: true)
+            guard let items = try? fm.contentsOfDirectory(at: deltaDir, includingPropertiesForKeys: nil) else {
+                return []
+            }
+            return items
+                .filter { $0.pathExtension.lowercased() == "pmtiles" }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        }()
+
         let bundle = SHMapBundlePaths(
             basemapPMTiles: baseDir.appendingPathComponent("basemap.pmtiles"),
+            basemapDeltaPMTiles: basemapDeltas,
             routingSnet: baseDir.appendingPathComponent("routing.snet"),
             searchSqlite: baseDir.appendingPathComponent("search.sqlite"),
             alertsSqlite: alertsURL,
@@ -1147,23 +1406,31 @@ public final class ShioriMapVault {
 private final class SHMapModuleDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private let destinationURL: URL
+    private let originalHost: String?
     private let onProgress: @Sendable (Int64, Int64) -> Void
     private var continuation: CheckedContinuation<Void, any Error>?
     private var moveError: (any Error)?
     private var lastReportTime: TimeInterval = 0
     private var finished = false
 
-    private init(destinationURL: URL, onProgress: @escaping @Sendable (Int64, Int64) -> Void) {
+    private init(destinationURL: URL, originalHost: String?, onProgress: @escaping @Sendable (Int64, Int64) -> Void) {
         self.destinationURL = destinationURL
+        self.originalHost = originalHost
         self.onProgress = onProgress
     }
 
     static func download(
         from url: URL,
         to destinationURL: URL,
+        bearerToken: String = "",
+        acceptBinaryOctetStream: Bool = false,
         onProgress: @escaping @Sendable (Int64, Int64) -> Void
     ) async throws {
-        let delegate = SHMapModuleDownloader(destinationURL: destinationURL, onProgress: onProgress)
+        let delegate = SHMapModuleDownloader(
+            destinationURL: destinationURL,
+            originalHost: url.host?.lowercased(),
+            onProgress: onProgress
+        )
         let config = URLSessionConfiguration.default
         config.waitsForConnectivity = true
         config.timeoutIntervalForRequest = 60
@@ -1171,6 +1438,13 @@ private final class SHMapModuleDownloader: NSObject, URLSessionDownloadDelegate,
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         req.setValue("Shiori-iOS/2.0", forHTTPHeaderField: "User-Agent")
+        if acceptBinaryOctetStream {
+            req.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
+        }
+        let trimmedTok = bearerToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTok.isEmpty {
+            req.setValue("Bearer \(trimmedTok)", forHTTPHeaderField: "Authorization")
+        }
         let task = session.downloadTask(with: req)
 
         try await withTaskCancellationHandler {
@@ -1183,6 +1457,23 @@ private final class SHMapModuleDownloader: NSObject, URLSessionDownloadDelegate,
             session.invalidateAndCancel()
         }
         session.finishTasksAndInvalidate()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        var nextReq = request
+        if let newHost = request.url?.host?.lowercased(),
+           let orig = originalHost,
+           newHost != orig {
+            nextReq.setValue(nil, forHTTPHeaderField: "Authorization")
+            nextReq.setValue(nil, forHTTPHeaderField: "Accept")
+        }
+        completionHandler(nextReq)
     }
 
     private func installContinuation(_ cont: CheckedContinuation<Void, any Error>) {

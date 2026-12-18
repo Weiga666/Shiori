@@ -28,13 +28,18 @@ inline void copyBytesOut(const ByteVector& src, uint8_t* dst, size_t count) noex
     }
 }
 
-// Explicit paths for an immutable RCU map snapshot (supports multi-version & single-module overrides!)
+// Explicit paths for an immutable RCU map snapshot (supports multi-version, tile-level delta overlays & module overrides!)
 struct MapBundlePaths {
     std::string basemap_pmtiles;
+    std::vector<std::string> basemap_delta_pmtiles; // Newest-first or oldest-first; checked newest-first in ShioriMapContext!
     std::string routing_snet;
     std::string search_sqlite;
     std::string alerts_sqlite;
     std::string junctions_spack; // Optional; empty if not installed yet
+
+    void addBasemapDelta(const std::string& path) {
+        if (!path.empty()) basemap_delta_pmtiles.push_back(path);
+    }
 };
 
 // Swift 6 C++ Interop facade backed by lock-free RCU immutable snapshot swapping (`std::shared_ptr<const Snapshot>`)

@@ -66,6 +66,7 @@ std::filesystem::path toFsPath(const std::string& utf8) {
 // Immutable RCU map snapshot: once published, readers access it lock-free without ever blocking on hot-swap!
 struct MapSnapshot {
     PMTilesReader basemap;
+    std::vector<std::unique_ptr<PMTilesReader>> basemap_deltas; // Ordered newest-first for tile-level delta overrides!
     SnetRoadGraph graph;
     SqliteSearchEngine search;
     SqliteAlertEngine alerts;
@@ -111,6 +112,14 @@ bool ShioriMapContext::openBundle(const MapBundlePaths& paths) {
     }
     if (!paths.basemap_pmtiles.empty()) {
         next->basemap.open(toFsPath(paths.basemap_pmtiles));
+    }
+    // Mount stacked tile-level delta PMTiles overlays (stored oldest->newest in paths; stored newest->oldest in snapshot)
+    for (auto it = paths.basemap_delta_pmtiles.rbegin(); it != paths.basemap_delta_pmtiles.rend(); ++it) {
+        if (it->empty()) continue;
+        auto reader = std::make_unique<PMTilesReader>();
+        if (reader->open(toFsPath(*it))) {
+            next->basemap_deltas.push_back(std::move(reader));
+        }
     }
     if (!paths.search_sqlite.empty()) {
         next->search.open(toFsPath(paths.search_sqlite));
@@ -360,6 +369,12 @@ std::vector<ParallelRoadOption> ShioriMapContext::collectParallelRoadOptions(
 ByteVector ShioriMapContext::getBaseVectorTileMvt(int z, int tile_x, int tile_y) const {
     auto snap = impl_->loadSnapshot();
     if (!snap || !snap->valid) return {};
+    for (const auto& delta : snap->basemap_deltas) {
+        if (delta && delta->isOpen()) {
+            auto patched = delta->getTile(z, tile_x, tile_y);
+            if (!patched.empty()) return patched;
+        }
+    }
     return snap->basemap.getTile(z, tile_x, tile_y);
 }
 

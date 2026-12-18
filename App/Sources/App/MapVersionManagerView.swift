@@ -342,12 +342,19 @@ public struct MapVersionManagerView: View {
 
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(plan.modulesToDownload) { mod in
-                            HStack {
+                            HStack(spacing: 6) {
                                 Image(systemName: "arrow.down.circle.fill")
                                     .font(.caption2)
                                     .foregroundStyle(.blue)
                                 Text(mod.displayNameZh)
                                     .font(.caption)
+                                    .lineLimit(1)
+                                Text(mod.modeBadgeZh)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(Color.blue.opacity(0.16), in: Capsule())
+                                    .foregroundStyle(.blue)
                                 Spacer()
                                 Text(ByteCountFormatter.string(fromByteCount: Int64(mod.sizeBytes), countStyle: .file))
                                     .font(.caption2.monospacedDigit())
@@ -358,15 +365,15 @@ public struct MapVersionManagerView: View {
                     .padding(8)
                     .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-                    if !plan.modulesReused.isEmpty {
+                    if plan.savedBytes > 0 {
                         HStack(spacing: 6) {
                             Image(systemName: "bolt.shield.fill")
                                 .font(.caption)
                                 .foregroundStyle(.green)
                             Text(theme.tr(
-                                "已略過 \(plan.modulesReused.count) 個未變動模組，省去 \(ByteCountFormatter.string(fromByteCount: Int64(plan.savedBytes), countStyle: .file)) 下載流量",
-                                "Skipping \(plan.modulesReused.count) unchanged modules (saving \(ByteCountFormatter.string(fromByteCount: Int64(plan.savedBytes), countStyle: .file)))",
-                                "変更なし \(plan.modulesReused.count) モジュールを省略（\(ByteCountFormatter.string(fromByteCount: Int64(plan.savedBytes), countStyle: .file)) 節約）"
+                                "微增量同步已省去 \(ByteCountFormatter.string(fromByteCount: Int64(plan.savedBytes), countStyle: .file)) 下載流量",
+                                "Micro-delta sync saves \(ByteCountFormatter.string(fromByteCount: Int64(plan.savedBytes), countStyle: .file))",
+                                "マイクロ差分同期により \(ByteCountFormatter.string(fromByteCount: Int64(plan.savedBytes), countStyle: .file)) 節約"
                             ))
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.green)
@@ -449,12 +456,49 @@ public struct MapVersionManagerView: View {
                 .padding(.vertical, 2)
             }
 
+            Toggle(
+                theme.tr("啟動時自動極速更新（≤ \(vault.autoSilentUpdateMaxMB) MB）", "Auto-Update on Launch (≤ \(vault.autoSilentUpdateMaxMB) MB)", "起動時に自動高速更新（≤ \(vault.autoSilentUpdateMaxMB) MB）"),
+                isOn: Binding(
+                    get: { vault.autoSilentUpdateEnabled },
+                    set: { vault.autoSilentUpdateEnabled = $0 }
+                )
+            )
+            .font(.caption)
+
+            if vault.autoSilentUpdateEnabled {
+                HStack {
+                    Text(theme.tr("靜默更新流量上限", "Auto-Update Limit", "自動更新サイズ上限"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { vault.autoSilentUpdateMaxMB },
+                        set: { vault.autoSilentUpdateMaxMB = $0 }
+                    )) {
+                        Text("10 MB").tag(10)
+                        Text("25 MB").tag(25)
+                        Text("50 MB").tag(50)
+                        Text("100 MB").tag(100)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 230)
+                }
+            }
+
             DisclosureGroup(
                 isExpanded: $showingFeedURLConfig,
                 content: {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(theme.tr(
+                            "私有來源位址（支援 github://帳號/私有倉庫/tag 或私有 https://.../manifest.json）",
+                            "Private Feed URL (github://owner/private-repo/tag or private https://.../manifest.json)",
+                            "プライベート更新URL（github://owner/repo/tag または https://.../manifest.json）"
+                        ))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+
                         TextField(
-                            "https://.../manifest.json",
+                            "github://Weiga666/Shiori-MapData/map-latest",
                             text: Binding(
                                 get: { vault.mapUpdateFeedURLString },
                                 set: { vault.mapUpdateFeedURLString = $0 }
@@ -465,14 +509,25 @@ public struct MapVersionManagerView: View {
                         .autocorrectionDisabled(true)
                         .keyboardType(.URL)
 
+                        SecureField(
+                            theme.tr("私有存取金鑰（Access Token，存於 iOS Keychain）", "Private Access Token (stored in Keychain)", "アクセストークン（Keychain保存）"),
+                            text: Binding(
+                                get: { vault.mapFeedAccessToken },
+                                set: { vault.mapFeedAccessToken = $0 }
+                            )
+                        )
+                        .font(.caption.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+
                         HStack {
-                            Button(theme.tr("還原預設來源", "Reset Default", "デフォルトに戻す")) {
-                                vault.resetUpdateFeedURLToDefault()
+                            Button(theme.tr("清除來源設定", "Clear", "クリア"), role: .destructive) {
+                                vault.clearPrivateFeedConfiguration()
                             }
                             .font(.caption)
                             Spacer()
-                            Button(theme.tr("測試此來源", "Check Now", "接続確認")) {
-                                Task { await vault.checkForOnlineMapUpdate(silent: false) }
+                            Button(theme.tr("測試連線並檢查", "Test & Check", "接続確認")) {
+                                Task { await vault.checkForOnlineMapUpdate(silent: false, autoInstallIfSmall: false) }
                             }
                             .font(.caption.bold())
                         }
@@ -480,21 +535,26 @@ public struct MapVersionManagerView: View {
                     .padding(.vertical, 4)
                 },
                 label: {
-                    Label(
-                        theme.tr("更新來源網址（預設 GitHub Releases）", "Update Feed URL (Default: GitHub)", "更新ソースURL設定"),
-                        systemImage: "link"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Image(systemName: vault.hasConfiguredPrivateFeed ? "lock.shield.fill" : "lock.slash")
+                            .foregroundStyle(vault.hasConfiguredPrivateFeed ? .green : .orange)
+                        Text(
+                            vault.hasConfiguredPrivateFeed
+                                ? theme.tr("私有更新來源（已透過 Keychain 加密設定）", "Private Update Feed (Configured)", "プライベート更新源（設定済み）")
+                                : theme.tr("設定私有圖資更新來源與金鑰", "Configure Private Map Feed & Token", "プライベート更新源を設定")
+                        )
+                        .font(.caption)
+                        .foregroundStyle(vault.hasConfiguredPrivateFeed ? .secondary : .orange)
+                    }
                 }
             )
         } header: {
-            Text(theme.tr("線上差異直連更新（免手動抓整包）", "Direct Online Delta Update", "オンライン差分ダイレクト更新"))
+            Text(theme.tr("極速微增量更新（瓦片疊加／64KB 區塊補丁）", "Fast Micro-Delta Sync (Tile Overlay / Block Patch)", "高速マイクロ差分同期"))
         } footer: {
             Text(theme.tr(
-                "App 會自動比對各模組 SHA-256，只下載有變動的檔案（例如僅更新底圖或測速），未變動的門牌與路網直接沿用本機零空間複本，完成後即時熱切換免重開。",
-                "Shiori compares per-module SHA-256 hashes and downloads ONLY changed modules, reusing unchanged local files via zero-copy cloning and hot-swapping live.",
-                "モジュールごとのSHA-256を比較し、変更されたファイルのみをダウンロードして即時適用します。"
+                "開啟 App 時自動比對私有圖資清單；日常路網／測速／底圖微調僅下載數百 KB 至數 MB 差異補丁，5 秒內即可完成零空間熱切換，無需公開裸露圖資。",
+                "Checks your private authenticated feed on launch; incremental tile overlays, 64KB block patches, and gzip alerts apply in seconds via zero-copy APFS swap.",
+                "起動時にプライベート更新源を確認し、数秒で差分パッチを自動適用します。"
             ))
         }
     }

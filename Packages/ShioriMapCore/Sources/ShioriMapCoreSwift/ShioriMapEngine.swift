@@ -466,9 +466,10 @@ public struct SHJunctionLocalGeometry: Sendable, Equatable {
     }
 }
 
-/// Explicit module URLs for atomic RCU bundle mounting (supports multi-version releases + single-module overrides).
+/// Explicit module URLs for atomic RCU bundle mounting (supports multi-version releases, stacked tile deltas & overrides).
 public struct SHMapBundlePaths: Sendable, Equatable {
     public let basemapPMTiles: URL
+    public let basemapDeltaPMTiles: [URL]
     public let routingSnet: URL
     public let searchSqlite: URL
     public let alertsSqlite: URL
@@ -476,12 +477,14 @@ public struct SHMapBundlePaths: Sendable, Equatable {
 
     public init(
         basemapPMTiles: URL,
+        basemapDeltaPMTiles: [URL] = [],
         routingSnet: URL,
         searchSqlite: URL,
         alertsSqlite: URL,
         junctionsSpack: URL? = nil
     ) {
         self.basemapPMTiles = basemapPMTiles
+        self.basemapDeltaPMTiles = basemapDeltaPMTiles
         self.routingSnet = routingSnet
         self.searchSqlite = searchSqlite
         self.alertsSqlite = alertsSqlite
@@ -1219,6 +1222,9 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
         await runOnEngineQueue { [self] () -> Bool in
             var cxxPaths = shiori.MapBundlePaths()
             cxxPaths.basemap_pmtiles = std.string(paths.basemapPMTiles.path(percentEncoded: false))
+            for deltaURL in paths.basemapDeltaPMTiles {
+                cxxPaths.addBasemapDelta(std.string(deltaURL.path(percentEncoded: false)))
+            }
             cxxPaths.routing_snet = std.string(paths.routingSnet.path(percentEncoded: false))
             cxxPaths.search_sqlite = std.string(paths.searchSqlite.path(percentEncoded: false))
             cxxPaths.alerts_sqlite = std.string(paths.alertsSqlite.path(percentEncoded: false))
