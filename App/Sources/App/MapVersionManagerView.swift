@@ -544,7 +544,7 @@ public struct MapVersionManagerView: View {
                                 : theme.tr("設定私有圖資更新來源與金鑰", "Configure Private Map Feed & Token", "プライベート更新源を設定")
                         )
                         .font(.caption)
-                        .foregroundStyle(vault.hasConfiguredPrivateFeed ? .secondary : .orange)
+                        .foregroundStyle(vault.hasConfiguredPrivateFeed ? Color.secondary : Color.orange)
                     }
                 }
             )
