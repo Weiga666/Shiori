@@ -51,16 +51,21 @@ const cipher = crypto.createCipheriv("aes-256-gcm", key, nonce);
 const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
 const tag = cipher.getAuthTag();
 
-const envelope = Buffer.concat([Buffer.from("SHKEY001", "ascii"), nonce, ciphertext, tag]);
+// Format v2: pure ASCII Base64 envelope `SHKEY002.<base64(12B nonce | ciphertext | 16B tag)>`
+// Immune to UTF-8 text sniffers, Drive/Safari downloads, and trailing newlines!
+const combined = Buffer.concat([nonce, ciphertext, tag]);
+const armored = `SHKEY002.${combined.toString("base64")}\n`;
 fs.mkdirSync(path.dirname(outPath), { recursive: true });
-fs.writeFileSync(outPath, envelope);
+fs.writeFileSync(outPath, armored, "utf8");
 
 // Immediate self-verification round-trip
-const verifyBuf = fs.readFileSync(outPath);
-const decipher = crypto.createDecipheriv("aes-256-gcm", key, verifyBuf.subarray(8, 20));
+const verifyText = fs.readFileSync(outPath, "utf8").trim();
+if (!verifyText.startsWith("SHKEY002.")) throw new Error("Bad prefix");
+const verifyBuf = Buffer.from(verifyText.slice("SHKEY002.".length), "base64");
+const decipher = crypto.createDecipheriv("aes-256-gcm", key, verifyBuf.subarray(0, 12));
 decipher.setAuthTag(verifyBuf.subarray(verifyBuf.length - 16));
-const dec = JSON.parse(Buffer.concat([decipher.update(verifyBuf.subarray(20, verifyBuf.length - 16)), decipher.final()]).toString("utf8"));
+const dec = JSON.parse(Buffer.concat([decipher.update(verifyBuf.subarray(12, verifyBuf.length - 16)), decipher.final()]).toString("utf8"));
 if (dec.url !== manifestUrl || dec.token !== token) {
   throw new Error("Round-trip verification failed!");
 }
-console.log(`[OK] Wrote encrypted credential -> ${outPath} (${envelope.length} bytes, AES-256-GCM verified)`);
+console.log(`[OK] Wrote ASCII-armored encrypted credential -> ${outPath} (${armored.length} bytes, AES-256-GCM verified)`);

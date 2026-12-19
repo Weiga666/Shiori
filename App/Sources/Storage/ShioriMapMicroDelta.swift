@@ -54,7 +54,8 @@ public struct SHDecryptedFeedCredential: Codable, Sendable, Equatable {
 }
 
 public enum SHMapFeedCrypto {
-    private static let magic: [UInt8] = Array("SHKEY001".utf8)
+    private static let binaryMagic: [UInt8] = Array("SHKEY001".utf8)
+    private static let armoredPrefix = "SHKEY002."
 
     private static func deriveKey() -> SymmetricKey {
         // Split app-internal key seed (keeps raw endpoint/token exclusively inside encrypted .skey)
@@ -66,28 +67,42 @@ public enum SHMapFeedCrypto {
         seed.append(contentsOf: p2)
         seed.append(contentsOf: p3)
         let digest = SHA256.hash(data: seed)
-        return SymmetricKey(data: digest)
+        return SymmetricKey(data: Data(digest))
     }
 
-    /// Decrypts a `SHKEY001` `.skey` binary credential envelope (`8B magic | 12B nonce | ciphertext | 16B GCM tag`).
+    /// Decrypts either ASCII-armored `SHKEY002.<base64>` (transport-safe) or legacy binary `SHKEY001` `.skey` file.
     public static func decryptKeyFile(data: Data) throws -> SHDecryptedFeedCredential {
-        guard data.count >= 8 + 12 + 16 + 2 else {
-            throw NSError(domain: "SHMapFeedCrypto", code: -1, userInfo: [
-                NSLocalizedDescriptionKey: "憑證檔案格式無效。"
-            ])
-        }
-        guard Array(data.prefix(8)) == magic else {
-            throw NSError(domain: "SHMapFeedCrypto", code: -2, userInfo: [
-                NSLocalizedDescriptionKey: "這不是有效的 Shiori 加密憑證（.skey）。"
-            ])
-        }
-        let nonceData = data.subdata(in: 8..<20)
-        let tagStart = data.count - 16
-        let ciphertext = data.subdata(in: 20..<tagStart)
-        let tag = data.subdata(in: tagStart..<data.count)
+        let combined: Data
 
-        let nonce = try AES.GCM.Nonce(data: nonceData)
-        let sealedBox = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
+        // Format v2 (preferred): pure ASCII Base64 `SHKEY002.<base64(nonce|ciphertext|tag)>` (immune to UTF-8/CRLF mangling)
+        if let text = String(data: data, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           text.hasPrefix(armoredPrefix) {
+            let b64 = String(text.dropFirst(armoredPrefix.count))
+                .components(separatedBy: .whitespacesAndNewlines)
+                .joined()
+            guard let decoded = Data(base64Encoded: b64), decoded.count >= 12 + 16 + 2 else {
+                throw NSError(domain: "SHMapFeedCrypto", code: -1, userInfo: [
+                    NSLocalizedDescriptionKey: "憑證檔案內容不完整（長度 \(data.count) B）。"
+                ])
+            }
+            combined = decoded
+        } else {
+            // Format v1 fallback: raw binary `SHKEY001` + 12B nonce + ciphertext + 16B tag
+            guard data.count >= 8 + 12 + 16 + 2 else {
+                throw NSError(domain: "SHMapFeedCrypto", code: -1, userInfo: [
+                    NSLocalizedDescriptionKey: "憑證檔案格式無效（長度 \(data.count) B）。"
+                ])
+            }
+            guard Array(data.prefix(8)) == binaryMagic else {
+                throw NSError(domain: "SHMapFeedCrypto", code: -2, userInfo: [
+                    NSLocalizedDescriptionKey: "這不是有效的 Shiori 加密憑證（.skey）。"
+                ])
+            }
+            combined = data.subdata(in: 8..<data.count)
+        }
+
+        let sealedBox = try AES.GCM.SealedBox(combined: combined)
         let plaintext = try AES.GCM.open(sealedBox, using: deriveKey())
         let cred = try JSONDecoder().decode(SHDecryptedFeedCredential.self, from: plaintext)
         let cleanURL = cred.url.trimmingCharacters(in: .whitespacesAndNewlines)

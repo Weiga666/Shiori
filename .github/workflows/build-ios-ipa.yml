@@ -21,6 +21,35 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Verify .skey AES-256-GCM Interop (Node -> Apple CryptoKit)
+        run: |
+          set -euo pipefail
+          cat > /tmp/test.env.r2 << 'EOF'
+          SHIORI_WORKER_URL=https://example.invalid
+          SHIORI_MAP_ACCESS_TOKEN=test-token-123456
+          EOF
+          node Tools/CloudflareMapHost/make_skey.mjs --env /tmp/test.env.r2 --out /tmp/test.skey
+          swift -e '
+          import Foundation
+          import CryptoKit
+          let raw = try Data(contentsOf: URL(fileURLWithPath: "/tmp/test.skey"))
+          let text = String(data: raw, encoding: .utf8)!.trimmingCharacters(in: .whitespacesAndNewlines)
+          precondition(text.hasPrefix("SHKEY002."))
+          let combined = Data(base64Encoded: String(text.dropFirst("SHKEY002.".count)))!
+          let p1: [UInt8] = [0x53, 0x68, 0x69, 0x6F, 0x72, 0x69, 0x2D, 0x4D, 0x61, 0x70, 0x4B, 0x65, 0x79]
+          let p2: [UInt8] = [0x2D, 0x76, 0x31, 0x2D, 0x39, 0x46, 0x37, 0x41, 0x32, 0x43, 0x38, 0x45]
+          let p3: [UInt8] = [0x2D, 0x54, 0x57, 0x2D, 0x52, 0x32, 0x2D, 0x53, 0x65, 0x61, 0x6C, 0x32, 0x30, 0x32, 0x36]
+          var seed = Data(); seed.append(contentsOf: p1); seed.append(contentsOf: p2); seed.append(contentsOf: p3)
+          let key = SymmetricKey(data: Data(SHA256.hash(data: seed)))
+          let box = try AES.GCM.SealedBox(combined: combined)
+          let plain = try AES.GCM.open(box, using: key)
+          let json = try JSONSerialization.jsonObject(with: plain) as! [String: String]
+          precondition(json["url"] == "https://example.invalid/manifest.json")
+          precondition(json["token"] == "test-token-123456")
+          print("[PASS] Apple CryptoKit decrypted Node SHKEY002 .skey OK!")
+          '
+          rm -f /tmp/test.env.r2 /tmp/test.skey
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
