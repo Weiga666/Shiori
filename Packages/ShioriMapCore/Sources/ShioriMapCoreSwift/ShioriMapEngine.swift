@@ -522,6 +522,22 @@ public struct SHAddressItem: Identifiable, Sendable {
     public let road: String
     public let doorplate: String
     public let coordinate: CLLocationCoordinate2D
+
+    public init(
+        fullAddress: String,
+        county: String,
+        town: String,
+        road: String,
+        doorplate: String,
+        coordinate: CLLocationCoordinate2D
+    ) {
+        self.fullAddress = fullAddress
+        self.county = county
+        self.town = town
+        self.road = road
+        self.doorplate = doorplate
+        self.coordinate = coordinate
+    }
 }
 
 public struct SHPoiItem: Identifiable, Sendable {
@@ -532,6 +548,24 @@ public struct SHPoiItem: Identifiable, Sendable {
     public let phone: String
     public let distanceMeters: Double
     public let coordinate: CLLocationCoordinate2D
+
+    public init(
+        id: UInt32,
+        name: String,
+        branchName: String,
+        address: String,
+        phone: String,
+        distanceMeters: Double,
+        coordinate: CLLocationCoordinate2D
+    ) {
+        self.id = id
+        self.name = name
+        self.branchName = branchName
+        self.address = address
+        self.phone = phone
+        self.distanceMeters = distanceMeters
+        self.coordinate = coordinate
+    }
 }
 
 public struct SHIntersectionItem: Identifiable, Sendable {
@@ -540,6 +574,18 @@ public struct SHIntersectionItem: Identifiable, Sendable {
     public let roadA: String
     public let roadB: String
     public let coordinate: CLLocationCoordinate2D
+
+    public init(
+        description: String,
+        roadA: String,
+        roadB: String,
+        coordinate: CLLocationCoordinate2D
+    ) {
+        self.description = description
+        self.roadA = roadA
+        self.roadB = roadB
+        self.coordinate = coordinate
+    }
 }
 
 /// Enforcement camera type (alerts.sqlite `camera_type`). Raw values mirror `shiori::CameraType`.

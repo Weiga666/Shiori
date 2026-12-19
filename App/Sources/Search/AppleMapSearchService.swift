@@ -11,7 +11,7 @@ public enum SHAppleMapSearchService {
     private static let defaultTaiwanCenter = CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468)
 
     private static func effectiveCenter(_ center: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
-        if abs(center.latitude) < 1.0 && abs(center.longitude) < 1.0 {
+        if Swift.abs(center.latitude) < 1.0 && Swift.abs(center.longitude) < 1.0 {
             return defaultTaiwanCenter
         }
         return center

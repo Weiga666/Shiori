@@ -617,8 +617,8 @@ private struct ShioriAppleMapRepresentable: UIViewRepresentable {
         func updatePuck(on mapView: MKMapView) {
             guard let puck = puckAnnotation else { return }
             let newCoord = parent.userCoordinate
-            if abs(puck.coordinate.latitude - newCoord.latitude) > 1e-7 ||
-               abs(puck.coordinate.longitude - newCoord.longitude) > 1e-7 {
+            if Swift.abs(puck.coordinate.latitude - newCoord.latitude) > 1e-7 ||
+               Swift.abs(puck.coordinate.longitude - newCoord.longitude) > 1e-7 {
                 UIView.animate(withDuration: 0.24, delay: 0, options: [.curveLinear, .allowUserInteraction]) {
                     puck.coordinate = newCoord
                 }
@@ -647,7 +647,7 @@ private struct ShioriAppleMapRepresentable: UIViewRepresentable {
             let segIdx = parent.activeRouteSegmentIndex
             let shouldSplitTrim: Bool = {
                 guard !parent.isRoutePreviewMode, routeCoords.count >= 2, segIdx > 0 else { return false }
-                let idxDelta = abs(segIdx - lastSegmentSplitIndex)
+                let idxDelta = Swift.abs(segIdx - lastSegmentSplitIndex)
                 return idxDelta >= 3 || (idxDelta >= 1 && (now - lastSegmentSplitTime) >= 1.2)
             }()
 
@@ -759,7 +759,7 @@ private struct ShioriAppleMapRepresentable: UIViewRepresentable {
             if let focus = parent.previewFocusCoordinate {
                 let changed: Bool = {
                     guard let prev = lastPreviewFocusCoord else { return true }
-                    return abs(prev.latitude - focus.latitude) > 1e-6 || abs(prev.longitude - focus.longitude) > 1e-6
+                    return Swift.abs(prev.latitude - focus.latitude) > 1e-6 || Swift.abs(prev.longitude - focus.longitude) > 1e-6
                 }()
                 if changed {
                     lastPreviewFocusCoord = focus
@@ -793,13 +793,13 @@ private struct ShioriAppleMapRepresentable: UIViewRepresentable {
             let northChanged = (parent.isNorthUp != lastCameraNorthUp)
             let movedEnough: Bool = {
                 guard let prev = lastCameraCoord else { return true }
-                let dLat = abs(prev.latitude - parent.userCoordinate.latitude)
-                let dLon = abs(prev.longitude - parent.userCoordinate.longitude)
+                let dLat = Swift.abs(prev.latitude - parent.userCoordinate.latitude)
+                let dLon = Swift.abs(prev.longitude - parent.userCoordinate.longitude)
                 return dLat > 0.000008 || dLon > 0.000008
             }()
             let hdgDelta = shortestAngleDelta(from: lastCameraHeading, to: parent.userHeading)
 
-            if northChanged || ((movedEnough || abs(hdgDelta) >= 2.2) && (now - lastCameraUpdateTime) >= 0.22) {
+            if northChanged || ((movedEnough || Swift.abs(hdgDelta) >= 2.2) && (now - lastCameraUpdateTime) >= 0.22) {
                 lastCameraUpdateTime = now
                 lastCameraCoord = parent.userCoordinate
                 lastCameraHeading = parent.userHeading
@@ -1004,55 +1004,56 @@ private struct ShioriAppleMapRepresentable: UIViewRepresentable {
         // MARK: MKMapViewDelegate (nonisolated entrypoints + MainActor.assumeIsolated for Swift 6 strict safety)
 
         nonisolated func mapView(_ mapView: MKMapView, rendererFor overlay: any MKOverlay) -> MKOverlayRenderer {
-            MainActor.assumeIsolated {
-                if let alt = overlay as? SHAlternativeRoutePolyline {
-                    let r = MKPolylineRenderer(polyline: alt)
-                    r.strokeColor = parent.isDarkMap
-                        ? UIColor(red: 0.45, green: 0.55, blue: 0.72, alpha: 0.55)
-                        : UIColor(red: 0.36, green: 0.44, blue: 0.56, alpha: 0.52)
-                    r.lineWidth = 6.5
-                    r.lineCap = .round
-                    r.lineJoin = .round
-                    return r
-                }
-                if let traveled = overlay as? SHTraveledRoutePolyline {
-                    let r = MKPolylineRenderer(polyline: traveled)
-                    r.strokeColor = UIColor(shHex: parent.routeGlowHex).withAlphaComponent(0.28)
-                    r.lineWidth = 6.0
-                    r.lineCap = .round
-                    r.lineJoin = .round
-                    return r
-                }
-                if let casing = overlay as? SHActiveRouteCasingPolyline {
-                    let r = MKPolylineRenderer(polyline: casing)
-                    r.strokeColor = parent.isDarkMap
-                        ? UIColor(red: 0.04, green: 0.08, blue: 0.16, alpha: 0.90)
-                        : UIColor.white.withAlphaComponent(0.95)
-                    r.lineWidth = 12.5
-                    r.lineCap = .round
-                    r.lineJoin = .round
-                    return r
-                }
-                if let core = overlay as? SHActiveRouteCorePolyline {
-                    let r = MKPolylineRenderer(polyline: core)
-                    r.strokeColor = UIColor(shHex: parent.routeGlowHex)
-                    r.lineWidth = 7.8
-                    r.lineCap = .round
-                    r.lineJoin = .round
-                    return r
-                }
-                if let section = overlay as? SHSectionCorridorPolyline {
-                    let r = MKPolylineRenderer(polyline: section)
-                    r.strokeColor = section.isActiveZone
-                        ? UIColor(red: 0.77, green: 0.71, blue: 0.99, alpha: 0.82)
-                        : UIColor(red: 0.77, green: 0.71, blue: 0.99, alpha: 0.45)
-                    r.lineWidth = section.isActiveZone ? 11.5 : 8.5
-                    r.lineCap = .round
-                    r.lineJoin = .round
-                    return r
-                }
-                return MKOverlayRenderer(overlay: overlay)
+            let (isDarkMap, routeGlowHex): (Bool, String) = MainActor.assumeIsolated {
+                (self.parent.isDarkMap, self.parent.routeGlowHex)
             }
+            if let alt = overlay as? SHAlternativeRoutePolyline {
+                let r = MKPolylineRenderer(polyline: alt)
+                r.strokeColor = isDarkMap
+                    ? UIColor(red: 0.45, green: 0.55, blue: 0.72, alpha: 0.55)
+                    : UIColor(red: 0.36, green: 0.44, blue: 0.56, alpha: 0.52)
+                r.lineWidth = 6.5
+                r.lineCap = .round
+                r.lineJoin = .round
+                return r
+            }
+            if let traveled = overlay as? SHTraveledRoutePolyline {
+                let r = MKPolylineRenderer(polyline: traveled)
+                r.strokeColor = UIColor(shHex: routeGlowHex).withAlphaComponent(0.28)
+                r.lineWidth = 6.0
+                r.lineCap = .round
+                r.lineJoin = .round
+                return r
+            }
+            if let casing = overlay as? SHActiveRouteCasingPolyline {
+                let r = MKPolylineRenderer(polyline: casing)
+                r.strokeColor = isDarkMap
+                    ? UIColor(red: 0.04, green: 0.08, blue: 0.16, alpha: 0.90)
+                    : UIColor.white.withAlphaComponent(0.95)
+                r.lineWidth = 12.5
+                r.lineCap = .round
+                r.lineJoin = .round
+                return r
+            }
+            if let core = overlay as? SHActiveRouteCorePolyline {
+                let r = MKPolylineRenderer(polyline: core)
+                r.strokeColor = UIColor(shHex: routeGlowHex)
+                r.lineWidth = 7.8
+                r.lineCap = .round
+                r.lineJoin = .round
+                return r
+            }
+            if let section = overlay as? SHSectionCorridorPolyline {
+                let r = MKPolylineRenderer(polyline: section)
+                r.strokeColor = section.isActiveZone
+                    ? UIColor(red: 0.77, green: 0.71, blue: 0.99, alpha: 0.82)
+                    : UIColor(red: 0.77, green: 0.71, blue: 0.99, alpha: 0.45)
+                r.lineWidth = section.isActiveZone ? 11.5 : 8.5
+                r.lineCap = .round
+                r.lineJoin = .round
+                return r
+            }
+            return MKOverlayRenderer(overlay: overlay)
         }
 
         nonisolated func mapView(_ mapView: MKMapView, viewFor annotation: any MKAnnotation) -> MKAnnotationView? {
