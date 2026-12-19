@@ -1118,7 +1118,7 @@ private struct MapAndBackupSubView: View {
                     Text(err).font(.caption).foregroundStyle(.red)
                 }
 
-                // Quick Online Direct Map Update entry
+                // Online update status (checked automatically on app launch)
                 switch mapManager.onlineUpdateState {
                 case .available(let plan):
                     Button {
@@ -1129,31 +1129,23 @@ private struct MapAndBackupSubView: View {
                                 .foregroundStyle(.blue)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(theme.tr(
-                                    "一鍵線上更新圖資：\(plan.targetVersion)",
-                                    "Update Map Online: \(plan.targetVersion)",
-                                    "オンライン地図更新：\(plan.targetVersion)"
+                                    "下載圖資更新：\(plan.targetVersion)",
+                                    "Download Map Update: \(plan.targetVersion)",
+                                    "地図更新をダウンロード：\(plan.targetVersion)"
                                 ))
                                 .font(.subheadline.bold())
                                 .foregroundStyle(.blue)
-                                Text(theme.tr(
-                                    "僅需下載 \(ByteCountFormatter.string(fromByteCount: Int64(plan.totalDownloadBytes), countStyle: .file))（共 \(plan.modulesToDownload.count) 個更新模組）",
-                                    "Only \(ByteCountFormatter.string(fromByteCount: Int64(plan.totalDownloadBytes), countStyle: .file)) (\(plan.modulesToDownload.count) changed modules)",
-                                    "ダウンロード \(ByteCountFormatter.string(fromByteCount: Int64(plan.totalDownloadBytes), countStyle: .file))（\(plan.modulesToDownload.count) モジュール）"
-                                ))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                Text(ByteCountFormatter.string(fromByteCount: Int64(plan.totalDownloadBytes), countStyle: .file))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
                             }
                         }
                     }
                 case .downloading(let progress, let mod, let dl, let tot):
                     VStack(alignment: .leading, spacing: 6) {
                         ProgressView(value: progress) {
-                            Text(theme.tr(
-                                "線上更新中 (\(Int((progress * 100).rounded()))%)：\(mod)",
-                                "Updating (\(Int((progress * 100).rounded()))%): \(mod)",
-                                "更新中 (\(Int((progress * 100).rounded()))%)：\(mod)"
-                            ))
-                            .font(.caption)
+                            Text("\(Int((progress * 100).rounded()))% • \(mod)")
+                                .font(.caption)
                         }
                         HStack {
                             Text("\(ByteCountFormatter.string(fromByteCount: dl, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: tot, countStyle: .file))")
@@ -1174,21 +1166,12 @@ private struct MapAndBackupSubView: View {
                 case .checking:
                     HStack(spacing: 8) {
                         ProgressView()
-                        Text(theme.tr("正在檢查線上圖資更新...", "Checking for map updates...", "地図更新を確認中..."))
+                        Text(theme.tr("檢查更新中...", "Checking...", "確認中..."))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 default:
-                    Button {
-                        Task { await mapManager.checkForOnlineMapUpdate(silent: false) }
-                    } label: {
-                        Label(
-                            theme.tr("檢查線上圖資更新（僅下載差異模組）", "Check for Online Map Updates", "オンライン地図更新を確認"),
-                            systemImage: "arrow.triangle.2.circlepath.circle.fill"
-                        )
-                        .font(.subheadline.bold())
-                        .foregroundStyle(.blue)
-                    }
+                    EmptyView()
                 }
 
                 NavigationLink {

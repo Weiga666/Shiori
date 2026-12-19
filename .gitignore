@@ -24,6 +24,7 @@ App/Resources/open_jtalk_dic_utf_8-1.11/
 *.vvm
 *.svoice
 *.sbak
+*.skey
 
 # Python caches & local secrets
 __pycache__/

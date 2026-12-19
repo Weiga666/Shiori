@@ -287,24 +287,23 @@ public final class ShioriMapVault {
         onlineUpdateState = .idle
     }
 
-    /// 1-tap private setup link: `shiori://map-feed?url=<encoded>&token=<encoded>`
-    public func applyFeedSetupURL(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "shiori",
-              url.host?.lowercased() == "map-feed",
-              let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+    /// Decrypts and imports a `.skey` AES-256-GCM credential file into Keychain, then runs one launch-style update check.
+    @discardableResult
+    public func importEncryptedFeedKey(from securityScopedURL: URL) async -> Bool {
+        let accessed = securityScopedURL.startAccessingSecurityScopedResource()
+        defer { if accessed { securityScopedURL.stopAccessingSecurityScopedResource() } }
+        do {
+            let raw = try Data(contentsOf: securityScopedURL)
+            let cred = try SHMapFeedCrypto.decryptKeyFile(data: raw)
+            mapUpdateFeedURLString = cred.url
+            mapFeedAccessToken = cred.token
+            onlineUpdateState = .idle
+            await checkForOnlineMapUpdate(silent: false, autoInstallIfSmall: true)
+            return true
+        } catch {
+            onlineUpdateState = .failed("匯入憑證失敗：\(error.localizedDescription)")
             return false
         }
-        let items = comps.queryItems ?? []
-        guard let feedURL = items.first(where: { $0.name == "url" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !feedURL.isEmpty else {
-            return false
-        }
-        mapUpdateFeedURLString = feedURL
-        if let tok = items.first(where: { $0.name == "token" })?.value {
-            mapFeedAccessToken = tok
-        }
-        onlineUpdateState = .idle
-        return true
     }
 
     /// Scans `Documents/ShioriMaps/` (including Finder-dropped raw release folders & `.smap` archives) and mounts active pack.
@@ -354,7 +353,7 @@ public final class ShioriMapVault {
             for u in items {
                 let ext = u.pathExtension.lowercased()
                 let lower = u.lastPathComponent.lowercased()
-                if ext == "smap" || ext == "spack" || ext == "pmtiles" || ext == "snet"
+                if ext == "smap" || ext == "spack" || ext == "pmtiles" || ext == "snet" || ext == "skey"
                     || (ext == "sqlite" && (lower.contains("alert") || lower.contains("search"))) {
                     found.append(u)
                 }
@@ -819,7 +818,9 @@ public final class ShioriMapVault {
     public func importFile(from incomingURL: URL) async {
         let ext = incomingURL.pathExtension.lowercased()
         let lower = incomingURL.lastPathComponent.lowercased()
-        if ext == "spack" {
+        if ext == "skey" {
+            _ = await importEncryptedFeedKey(from: incomingURL)
+        } else if ext == "spack" {
             await importJunctionPack(from: incomingURL)
         } else if ext == "sqlite" {
             if lower.contains("search") {

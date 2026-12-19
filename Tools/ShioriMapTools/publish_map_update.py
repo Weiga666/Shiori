@@ -766,15 +766,6 @@ def publish_to_r2(release_dir: str, stage_dir: str, manifest: dict, extra_artifa
     r2.put_file("manifest.json", os.path.join(stage_dir, "manifest.json"), content_type="application/json; charset=utf-8")
     print(f"[R2] Published version '{manifest.get('pack_version')}' to private bucket '{bucket}'!")
 
-    worker_url = cfg("SHIORI_WORKER_URL").rstrip("/")
-    map_token = cfg("SHIORI_MAP_ACCESS_TOKEN")
-    if worker_url:
-        manifest_url = f"{worker_url}/manifest.json"
-        setup_link = f"shiori://map-feed?url={urllib.parse.quote(manifest_url, safe='')}"
-        if map_token:
-            setup_link += f"&token={urllib.parse.quote(map_token, safe='')}"
-        print(f"\n[iPhone 1-Tap Setup Link]\n  {setup_link}\n")
-
 
 def main():
     default_env_file = os.path.abspath(

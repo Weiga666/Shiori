@@ -1,5 +1,6 @@
 import Foundation
 import Compression
+import CryptoKit
 import Security
 
 // MARK: - Keychain Secret Storage for Private Map Update Feeds
@@ -42,6 +43,61 @@ public enum SHMapFeedKeychain {
 
     public static func hasToken() -> Bool {
         !loadToken().isEmpty
+    }
+}
+
+// MARK: - Encrypted Map Feed Credential File (`.skey`, AES-256-GCM)
+
+public struct SHDecryptedFeedCredential: Codable, Sendable, Equatable {
+    public let url: String
+    public let token: String
+}
+
+public enum SHMapFeedCrypto {
+    private static let magic: [UInt8] = Array("SHKEY001".utf8)
+
+    private static func deriveKey() -> SymmetricKey {
+        // Split app-internal key seed (keeps raw endpoint/token exclusively inside encrypted .skey)
+        let p1: [UInt8] = [0x53, 0x68, 0x69, 0x6F, 0x72, 0x69, 0x2D, 0x4D, 0x61, 0x70, 0x4B, 0x65, 0x79]
+        let p2: [UInt8] = [0x2D, 0x76, 0x31, 0x2D, 0x39, 0x46, 0x37, 0x41, 0x32, 0x43, 0x38, 0x45]
+        let p3: [UInt8] = [0x2D, 0x54, 0x57, 0x2D, 0x52, 0x32, 0x2D, 0x53, 0x65, 0x61, 0x6C, 0x32, 0x30, 0x32, 0x36]
+        var seed = Data()
+        seed.append(contentsOf: p1)
+        seed.append(contentsOf: p2)
+        seed.append(contentsOf: p3)
+        let digest = SHA256.hash(data: seed)
+        return SymmetricKey(data: digest)
+    }
+
+    /// Decrypts a `SHKEY001` `.skey` binary credential envelope (`8B magic | 12B nonce | ciphertext | 16B GCM tag`).
+    public static func decryptKeyFile(data: Data) throws -> SHDecryptedFeedCredential {
+        guard data.count >= 8 + 12 + 16 + 2 else {
+            throw NSError(domain: "SHMapFeedCrypto", code: -1, userInfo: [
+                NSLocalizedDescriptionKey: "憑證檔案格式無效。"
+            ])
+        }
+        guard Array(data.prefix(8)) == magic else {
+            throw NSError(domain: "SHMapFeedCrypto", code: -2, userInfo: [
+                NSLocalizedDescriptionKey: "這不是有效的 Shiori 加密憑證（.skey）。"
+            ])
+        }
+        let nonceData = data.subdata(in: 8..<20)
+        let tagStart = data.count - 16
+        let ciphertext = data.subdata(in: 20..<tagStart)
+        let tag = data.subdata(in: tagStart..<data.count)
+
+        let nonce = try AES.GCM.Nonce(data: nonceData)
+        let sealedBox = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
+        let plaintext = try AES.GCM.open(sealedBox, using: deriveKey())
+        let cred = try JSONDecoder().decode(SHDecryptedFeedCredential.self, from: plaintext)
+        let cleanURL = cred.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTok = cred.token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanURL.isEmpty, !cleanTok.isEmpty else {
+            throw NSError(domain: "SHMapFeedCrypto", code: -3, userInfo: [
+                NSLocalizedDescriptionKey: "憑證內容不完整。"
+            ])
+        }
+        return SHDecryptedFeedCredential(url: cleanURL, token: cleanTok)
     }
 }
 

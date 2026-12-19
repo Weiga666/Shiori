@@ -1025,6 +1025,17 @@ public struct RootNavigationShellView: View {
     private func handleIncomingURL(_ url: URL) {
         let ext = url.pathExtension.lowercased()
         let lowerName = url.lastPathComponent.lowercased()
+        if ext == "skey" {
+            Task {
+                hasCompletedWelcomeIntro = true
+                let ok = await mapManager.importEncryptedFeedKey(from: url)
+                showTransientToast(ok
+                    ? theme.tr("已匯入圖資更新憑證", "Map credential imported", "更新証明書を読み込みました")
+                    : theme.tr("憑證匯入失敗", "Credential import failed", "証明書の読み込みに失敗しました")
+                )
+            }
+            return
+        }
         if ext == "smap" || ext == "spack" || ext == "pmtiles" || ext == "snet"
             || (ext == "sqlite" && (lowerName.contains("alert") || lowerName.contains("search"))) {
             Task {
@@ -1070,18 +1081,6 @@ public struct RootNavigationShellView: View {
             return
         }
         if url.scheme?.lowercased() == "shiori" {
-            if mapManager.applyFeedSetupURL(url) {
-                hasCompletedWelcomeIntro = true
-                showTransientToast(theme.tr(
-                    "已套用私有圖資更新來源，正在背景檢查更新...",
-                    "Private map feed configured. Checking updates...",
-                    "プライベート地図更新源を設定しました"
-                ))
-                Task {
-                    await mapManager.checkForOnlineMapUpdate(silent: false, autoInstallIfSmall: true)
-                }
-                return
-            }
             Task {
                 hasCompletedWelcomeIntro = true
                 if let resolved = await GoogleMapsLinkParser.resolveSharedInput(url.absoluteString) {

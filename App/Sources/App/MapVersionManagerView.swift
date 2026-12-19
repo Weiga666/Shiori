@@ -12,7 +12,7 @@ public struct MapVersionManagerView: View {
     @State private var showingMapImporter = false
     @State private var showingAlertsImporter = false
     @State private var showingJunctionsImporter = false
-    @State private var showingFeedURLConfig = false
+    @State private var showingKeyImporter = false
     @State private var statusMessage: String?
 
     public init(vault: ShioriMapVault, theme: ThemeManager) {
@@ -274,65 +274,88 @@ public struct MapVersionManagerView: View {
             }
             #endif
         }
+        .sheet(isPresented: $showingKeyImporter) {
+            #if canImport(UIKit)
+            SHDocumentPickerSheet(contentTypes: [.item, .data]) { url in
+                showingKeyImporter = false
+                Task {
+                    let ok = await vault.importEncryptedFeedKey(from: url)
+                    if ok {
+                        statusMessage = theme.tr("已匯入加密憑證", "Credential imported", "証明書を読み込みました")
+                    }
+                }
+            } onCancel: {
+                showingKeyImporter = false
+            }
+            #endif
+        }
     }
 
     @ViewBuilder
     private var onlineDirectUpdateSection: some View {
         Section {
+            HStack(spacing: 10) {
+                Image(systemName: vault.hasConfiguredPrivateFeed ? "lock.shield.fill" : "key.slash")
+                    .foregroundStyle(vault.hasConfiguredPrivateFeed ? Color.green : Color.orange)
+                Text(
+                    vault.hasConfiguredPrivateFeed
+                        ? theme.tr("已綁定加密更新憑證", "Encrypted Credential Active", "暗号化証明書を設定済み")
+                        : theme.tr("尚未匯入更新憑證 (.skey)", "No Credential Imported (.skey)", "証明書 (.skey) 未導入")
+                )
+                .font(.subheadline.bold())
+                Spacer()
+                if vault.hasConfiguredPrivateFeed {
+                    Button(theme.tr("移除", "Remove", "削除"), role: .destructive) {
+                        vault.clearPrivateFeedConfiguration()
+                    }
+                    .font(.caption.bold())
+                }
+            }
+
+            Button {
+                showingKeyImporter = true
+            } label: {
+                Label(
+                    theme.tr(
+                        vault.hasConfiguredPrivateFeed ? "更換加密憑證 (.skey)" : "匯入加密憑證 (.skey)",
+                        vault.hasConfiguredPrivateFeed ? "Replace Credential (.skey)" : "Import Credential (.skey)",
+                        vault.hasConfiguredPrivateFeed ? "証明書を変更 (.skey)" : "証明書を読み込む (.skey)"
+                    ),
+                    systemImage: "key.fill"
+                )
+                .font(.subheadline.bold())
+                .foregroundStyle(theme.routeGlowColor)
+            }
+
             switch vault.onlineUpdateState {
             case .idle:
-                Button {
-                    Task { await vault.checkForOnlineMapUpdate(silent: false) }
-                } label: {
-                    Label(
-                        theme.tr("檢查線上圖資更新", "Check for Online Map Updates", "オンライン地図更新を確認"),
-                        systemImage: "arrow.triangle.2.circlepath.circle.fill"
-                    )
-                    .font(.subheadline.bold())
-                    .foregroundStyle(theme.routeGlowColor)
-                }
+                EmptyView()
 
             case .checking:
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text(theme.tr("正在比對遠端圖資模組清單...", "Checking remote map modules...", "リモート地図モジュールを確認中..."))
-                        .font(.subheadline)
+                    Text(theme.tr("檢查更新中...", "Checking...", "確認中..."))
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
 
             case .upToDate(let ver):
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(.green)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(theme.tr("目前已是最新圖資", "Map Is Up to Date", "地図は最新です"))
-                            .font(.subheadline.bold())
-                        Text(ver)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button(theme.tr("重新檢查", "Recheck", "再確認")) {
-                        Task { await vault.checkForOnlineMapUpdate(silent: false) }
-                    }
-                    .font(.caption.bold())
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    Text(theme.tr("已是最新（\(ver)）", "Up to date (\(ver))", "最新（\(ver)）"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
             case .available(let plan):
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Label(
-                            plan.isInitialInstall
-                                ? theme.tr("線上直接安裝：\(plan.targetVersion)", "Install Online: \(plan.targetVersion)", "オンライン導入：\(plan.targetVersion)")
-                                : theme.tr("發現新圖資：\(plan.targetVersion)", "Update Available: \(plan.targetVersion)", "新しい地図：\(plan.targetVersion)"),
-                            systemImage: "icloud.and.arrow.down.fill"
-                        )
-                        .font(.subheadline.bold())
-                        .foregroundStyle(.blue)
-                        Spacer()
-                    }
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(
+                        theme.tr("可更新：\(plan.targetVersion)", "Update: \(plan.targetVersion)", "更新あり：\(plan.targetVersion)"),
+                        systemImage: "icloud.and.arrow.down.fill"
+                    )
+                    .font(.subheadline.bold())
+                    .foregroundStyle(.blue)
 
                     if let notes = plan.releaseNotes, !notes.isEmpty {
                         Text(notes)
@@ -343,9 +366,6 @@ public struct MapVersionManagerView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(plan.modulesToDownload) { mod in
                             HStack(spacing: 6) {
-                                Image(systemName: "arrow.down.circle.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(.blue)
                                 Text(mod.displayNameZh)
                                     .font(.caption)
                                     .lineLimit(1)
@@ -365,52 +385,28 @@ public struct MapVersionManagerView: View {
                     .padding(8)
                     .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-                    if plan.savedBytes > 0 {
-                        HStack(spacing: 6) {
-                            Image(systemName: "bolt.shield.fill")
-                                .font(.caption)
-                                .foregroundStyle(.green)
-                            Text(theme.tr(
-                                "微增量同步已省去 \(ByteCountFormatter.string(fromByteCount: Int64(plan.savedBytes), countStyle: .file)) 下載流量",
-                                "Micro-delta sync saves \(ByteCountFormatter.string(fromByteCount: Int64(plan.savedBytes), countStyle: .file))",
-                                "マイクロ差分同期により \(ByteCountFormatter.string(fromByteCount: Int64(plan.savedBytes), countStyle: .file)) 節約"
-                            ))
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.green)
-                        }
+                    Button {
+                        Task { await vault.installOnlineMapUpdate() }
+                    } label: {
+                        Label(
+                            theme.tr(
+                                "立即下載更新（\(ByteCountFormatter.string(fromByteCount: Int64(plan.totalDownloadBytes), countStyle: .file))）",
+                                "Download Update (\(ByteCountFormatter.string(fromByteCount: Int64(plan.totalDownloadBytes), countStyle: .file)))",
+                                "今すぐ更新（\(ByteCountFormatter.string(fromByteCount: Int64(plan.totalDownloadBytes), countStyle: .file))）"
+                            ),
+                            systemImage: "arrow.down.to.line.compact"
+                        )
+                        .font(.subheadline.bold())
+                        .frame(maxWidth: .infinity)
                     }
-
-                    HStack(spacing: 10) {
-                        Button {
-                            Task { await vault.installOnlineMapUpdate() }
-                        } label: {
-                            Label(
-                                theme.tr(
-                                    "立即下載更新（\(ByteCountFormatter.string(fromByteCount: Int64(plan.totalDownloadBytes), countStyle: .file))）",
-                                    "Download Update (\(ByteCountFormatter.string(fromByteCount: Int64(plan.totalDownloadBytes), countStyle: .file)))",
-                                    "今すぐ更新（\(ByteCountFormatter.string(fromByteCount: Int64(plan.totalDownloadBytes), countStyle: .file))）"
-                                ),
-                                systemImage: "arrow.down.to.line.compact"
-                            )
-                            .font(.subheadline.bold())
-                            .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-
-                        Button {
-                            Task { await vault.checkForOnlineMapUpdate(silent: false) }
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                        .buttonStyle(.bordered)
-                    }
+                    .buttonStyle(.borderedProminent)
                 }
                 .padding(.vertical, 4)
 
             case .downloading(let progress, let currentModule, let dlBytes, let totalBytes):
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text(theme.tr("正在下載：\(currentModule)", "Downloading: \(currentModule)", "ダウンロード中：\(currentModule)"))
+                        Text(currentModule)
                             .font(.caption.bold())
                             .lineLimit(1)
                         Spacer()
@@ -436,126 +432,48 @@ public struct MapVersionManagerView: View {
                 HStack(spacing: 10) {
                     ProgressView()
                     Text(detail)
-                        .font(.subheadline)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
 
             case .failed(let msg):
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(msg)
-                        .font(.caption.bold())
-                        .foregroundStyle(.red)
-                    Button {
-                        Task { await vault.checkForOnlineMapUpdate(silent: false) }
-                    } label: {
-                        Label(theme.tr("重新檢查更新", "Retry Check", "再試行"), systemImage: "arrow.clockwise")
-                            .font(.caption.bold())
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .padding(.vertical, 2)
+                Text(msg)
+                    .font(.caption.bold())
+                    .foregroundStyle(.red)
             }
 
-            Toggle(
-                theme.tr("啟動時自動極速更新（≤ \(vault.autoSilentUpdateMaxMB) MB）", "Auto-Update on Launch (≤ \(vault.autoSilentUpdateMaxMB) MB)", "起動時に自動高速更新（≤ \(vault.autoSilentUpdateMaxMB) MB）"),
-                isOn: Binding(
-                    get: { vault.autoSilentUpdateEnabled },
-                    set: { vault.autoSilentUpdateEnabled = $0 }
+            if vault.hasConfiguredPrivateFeed {
+                Toggle(
+                    theme.tr("開啟時自動更新（≤ \(vault.autoSilentUpdateMaxMB) MB）", "Auto-Update on Launch (≤ \(vault.autoSilentUpdateMaxMB) MB)", "起動時に自動更新（≤ \(vault.autoSilentUpdateMaxMB) MB）"),
+                    isOn: Binding(
+                        get: { vault.autoSilentUpdateEnabled },
+                        set: { vault.autoSilentUpdateEnabled = $0 }
+                    )
                 )
-            )
-            .font(.caption)
+                .font(.caption)
 
-            if vault.autoSilentUpdateEnabled {
-                HStack {
-                    Text(theme.tr("靜默更新流量上限", "Auto-Update Limit", "自動更新サイズ上限"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Picker("", selection: Binding(
-                        get: { vault.autoSilentUpdateMaxMB },
-                        set: { vault.autoSilentUpdateMaxMB = $0 }
-                    )) {
-                        Text("10 MB").tag(10)
-                        Text("25 MB").tag(25)
-                        Text("50 MB").tag(50)
-                        Text("100 MB").tag(100)
+                if vault.autoSilentUpdateEnabled {
+                    HStack {
+                        Text(theme.tr("自動更新上限", "Auto Limit", "自動上限"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { vault.autoSilentUpdateMaxMB },
+                            set: { vault.autoSilentUpdateMaxMB = $0 }
+                        )) {
+                            Text("10 MB").tag(10)
+                            Text("25 MB").tag(25)
+                            Text("50 MB").tag(50)
+                            Text("100 MB").tag(100)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 230)
                     }
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 230)
                 }
             }
-
-            DisclosureGroup(
-                isExpanded: $showingFeedURLConfig,
-                content: {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(theme.tr(
-                            "私有來源位址（支援 github://帳號/私有倉庫/tag 或私有 https://.../manifest.json）",
-                            "Private Feed URL (github://owner/private-repo/tag or private https://.../manifest.json)",
-                            "プライベート更新URL（github://owner/repo/tag または https://.../manifest.json）"
-                        ))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-
-                        TextField(
-                            "github://Weiga666/Shiori-MapData/map-latest",
-                            text: Binding(
-                                get: { vault.mapUpdateFeedURLString },
-                                set: { vault.mapUpdateFeedURLString = $0 }
-                            )
-                        )
-                        .font(.caption.monospaced())
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled(true)
-                        .keyboardType(.URL)
-
-                        SecureField(
-                            theme.tr("私有存取金鑰（Access Token，存於 iOS Keychain）", "Private Access Token (stored in Keychain)", "アクセストークン（Keychain保存）"),
-                            text: Binding(
-                                get: { vault.mapFeedAccessToken },
-                                set: { vault.mapFeedAccessToken = $0 }
-                            )
-                        )
-                        .font(.caption.monospaced())
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled(true)
-
-                        HStack {
-                            Button(theme.tr("清除來源設定", "Clear", "クリア"), role: .destructive) {
-                                vault.clearPrivateFeedConfiguration()
-                            }
-                            .font(.caption)
-                            Spacer()
-                            Button(theme.tr("測試連線並檢查", "Test & Check", "接続確認")) {
-                                Task { await vault.checkForOnlineMapUpdate(silent: false, autoInstallIfSmall: false) }
-                            }
-                            .font(.caption.bold())
-                        }
-                    }
-                    .padding(.vertical, 4)
-                },
-                label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: vault.hasConfiguredPrivateFeed ? "lock.shield.fill" : "lock.slash")
-                            .foregroundStyle(vault.hasConfiguredPrivateFeed ? .green : .orange)
-                        Text(
-                            vault.hasConfiguredPrivateFeed
-                                ? theme.tr("私有更新來源（已透過 Keychain 加密設定）", "Private Update Feed (Configured)", "プライベート更新源（設定済み）")
-                                : theme.tr("設定私有圖資更新來源與金鑰", "Configure Private Map Feed & Token", "プライベート更新源を設定")
-                        )
-                        .font(.caption)
-                        .foregroundStyle(vault.hasConfiguredPrivateFeed ? Color.secondary : Color.orange)
-                    }
-                }
-            )
         } header: {
-            Text(theme.tr("極速微增量更新（瓦片疊加／64KB 區塊補丁）", "Fast Micro-Delta Sync (Tile Overlay / Block Patch)", "高速マイクロ差分同期"))
-        } footer: {
-            Text(theme.tr(
-                "開啟 App 時自動比對私有圖資清單；日常路網／測速／底圖微調僅下載數百 KB 至數 MB 差異補丁，5 秒內即可完成零空間熱切換，無需公開裸露圖資。",
-                "Checks your private authenticated feed on launch; incremental tile overlays, 64KB block patches, and gzip alerts apply in seconds via zero-copy APFS swap.",
-                "起動時にプライベート更新源を確認し、数秒で差分パッチを自動適用します。"
-            ))
+            Text(theme.tr("線上自動更新", "Online Auto-Update", "オンライン自動更新"))
         }
     }
 }

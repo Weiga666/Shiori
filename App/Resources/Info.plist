@@ -126,6 +126,18 @@
         </dict>
         <dict>
             <key>CFBundleTypeName</key>
+            <string>Shiori 加密圖資憑證 (.skey)</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Owner</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.personal.shiori.mapkey</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
             <string>Shiori 圖資、測速與語音檔案</string>
             <key>CFBundleTypeRole</key>
             <string>Viewer</string>
@@ -239,6 +251,25 @@
                 <key>public.filename-extension</key>
                 <array>
                     <string>sbak</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+                <string>public.content</string>
+                <string>public.item</string>
+            </array>
+            <key>UTTypeDescription</key>
+            <string>Shiori Encrypted Map Credential</string>
+            <key>UTTypeIdentifier</key>
+            <string>com.personal.shiori.mapkey</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>skey</string>
                 </array>
             </dict>
         </dict>
