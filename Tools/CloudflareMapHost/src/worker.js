@@ -83,8 +83,9 @@ export default {
       return new Response(null, { status: 200, headers });
     }
 
+    const hasRangeHeader = request.headers.has("range");
     const object = await env.MAP_BUCKET.get(key, {
-      range: request.headers,
+      range: hasRangeHeader ? request.headers : undefined,
       onlyIf: request.headers,
     });
     if (!object) {
@@ -103,8 +104,8 @@ export default {
       return new Response(null, { status: 304, headers });
     }
 
-    // Handle 206 Partial Content for HTTP Range requests
-    if (object.range && typeof object.range.offset === "number") {
+    // Handle 206 Partial Content ONLY when the client explicitly sent a Range header
+    if (hasRangeHeader && object.range && typeof object.range.offset === "number") {
       const start = object.range.offset;
       const length = object.range.length ?? (object.size - start);
       const end = start + length - 1;
