@@ -295,7 +295,7 @@ public enum MapStyleGenerator {
                 "paint": [
                     "line-color": roadExpressCasing,
                     "line-opacity": ["interpolate", ["linear"], ["zoom"], 5.6, 0.0, 7.2, 1.0],
-                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 5, 1.3, 6, 1.6, 9, 2.8, 12, 5.2, 14, 8.6, 15, 11.4, 16, 15.2, 17, 20.4, 18, 27.0]
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 5, 1.1, 8, 1.8, 10, 2.3, 12, 3.2, 14, 5.8, 15, 8.2, 16, 11.8, 17, 16.8, 18, 23.0]
                 ]
             ],
             [
@@ -309,7 +309,8 @@ public enum MapStyleGenerator {
                 "paint": [
                     "line-color": roadFreewayCasing,
                     "line-opacity": ["interpolate", ["linear"], ["zoom"], 5.0, 0.40, 6.4, 1.0],
-                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 5, 1.9, 8, 3.2, 11, 5.4, 14, 9.8, 15, 12.8, 16, 17.0, 17, 22.8, 18, 30.0]
+                    // Slimmer far/mid-zoom widths so dual-carriageway Taiwan freeways stay crisp and never blur together
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 5, 1.3, 8, 2.0, 10, 2.6, 12, 3.4, 13, 4.4, 14, 6.0, 15, 8.6, 16, 12.4, 17, 17.6, 18, 24.5]
                 ]
             ],
 
@@ -410,7 +411,7 @@ public enum MapStyleGenerator {
                 "paint": [
                     "line-color": roadExpress,
                     "line-opacity": ["interpolate", ["linear"], ["zoom"], 5.6, 0.0, 7.2, 1.0],
-                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 5, 0.8, 6, 1.1, 9, 2.0, 12, 3.8, 14, 6.6, 15, 9.0, 16, 12.4, 17, 17.0, 18, 23.0]
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 5, 0.75, 8, 1.25, 10, 1.65, 12, 2.35, 14, 4.4, 15, 6.5, 16, 9.6, 17, 14.0, 18, 19.6]
                 ]
             ],
             [
@@ -424,7 +425,7 @@ public enum MapStyleGenerator {
                 "paint": [
                     "line-color": roadFreeway,
                     "line-opacity": ["interpolate", ["linear"], ["zoom"], 5.0, 0.45, 6.4, 1.0],
-                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 5, 1.3, 8, 2.3, 11, 4.0, 14, 7.6, 15, 10.2, 16, 14.0, 17, 19.0, 18, 25.5]
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 5, 0.9, 8, 1.4, 10, 1.9, 12, 2.5, 13, 3.3, 14, 4.6, 15, 6.8, 16, 10.2, 17, 14.8, 18, 21.0]
                 ]
             ],
 
@@ -470,7 +471,7 @@ public enum MapStyleGenerator {
                 ]
             ],
 
-            // Section Speed Enforcement Corridors (`shiori-live`, light purple)
+            // Section Speed Enforcement Corridors (`shiori-live`, semi-transparent light purple with start/end fade-in & fade-out)
             [
                 "id": "section-zones-road-casing",
                 "type": "line",
@@ -480,7 +481,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "butt", "line-join": "round"],
                 "paint": [
                     "line-color": sectionZoneCasing,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 11.5, 0.0, 12.8, 0.95],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 11.5, 0.0, 12.8, ["*", isDark ? 0.36 : 0.32, edgeAlpha]],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 11, 3.8, 14, 7.6, 16, 12.2, 17, 16.2]
                 ]
             ],
@@ -493,7 +494,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "butt", "line-join": "round"],
                 "paint": [
                     "line-color": sectionZoneTint,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 11.5, 0.0, 12.8, 0.95],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 11.5, 0.0, 12.8, ["*", isDark ? 0.54 : 0.48, edgeAlpha]],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 11, 2.6, 14, 5.8, 16, 9.8, 17, 13.4]
                 ]
             ],

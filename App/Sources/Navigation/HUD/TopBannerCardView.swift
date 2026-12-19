@@ -267,7 +267,9 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: activeSectionZone?.startCameraID)
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: nav.driveMode)
         } else {
-            // BROWSE / CRUISE MODE — Compact Floating Smoked Glass Speed, Cruise Lane & Enforcement Cluster
+            // BROWSE / CRUISE MODE — Floating Smoked Glass Speed, Cruise Lane & Enforcement Cluster
+            // When any info appears to the left of the speed/limit cluster (camera, section timer, or free-drive lanes),
+            // expand full width and pin left content flush-left while keeping speed/limit flush-right!
             let cruiseRadius: CGFloat = compact ? 20 : 24
             let cruiseLaneArrows = nav.currentFreeDriveLaneArrows
             let hasCruiseLeftContent = activeCam != nil || activeSectionZone != nil || !cruiseLaneArrows.isEmpty
@@ -280,7 +282,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                                 theme: theme,
                                 cam: cam,
                                 btnScale: btnScale,
-                                maxMarqueeWidth: compact ? 150 : 190,
+                                maxMarqueeWidth: compact ? 165 : 210,
                                 onInspectEnforcement: onInspectEnforcement
                             )
                             .transition(.opacity)
@@ -303,6 +305,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                             .transition(.opacity)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     let leftRowCount = (activeCam != nil ? 1 : 0) + (activeSectionZone != nil ? 1 : 0) + (!cruiseLaneArrows.isEmpty ? 1 : 0)
                     Rectangle()
@@ -319,6 +322,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                     onLongPressSpeedometer: onLongPressSpeedometer
                 )
             }
+            .frame(maxWidth: hasCruiseLeftContent ? .infinity : nil, alignment: .trailing)
             .padding(.horizontal, compact ? 12 : 15)
             .padding(.vertical, compact ? 9 : 11)
             .background {

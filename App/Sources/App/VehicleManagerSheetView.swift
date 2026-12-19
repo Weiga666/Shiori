@@ -108,6 +108,7 @@ public struct VehicleManagerSheetView: View {
     #if canImport(SceneKit) && canImport(UIKit)
     @State private var showcaseScene: SCNScene? = nil
     @State private var showcaseCacheKey: String = ""
+    @State private var isPresentingFullScreen3D: Bool = false
     #endif
 
     private static let storageKey = "shiori.vehicles.garage.v1"
@@ -169,7 +170,8 @@ public struct VehicleManagerSheetView: View {
                                 SHVehicle3DPreviewView(
                                     scene: scene,
                                     yawOffsetDeg: current.modelFileName != nil ? current.modelYawOffsetDeg : 0,
-                                    isDark: theme.effectiveDarkMapMode
+                                    isDark: theme.effectiveDarkMapMode,
+                                    interactionStyle: .horizontalOnly
                                 )
                             } else {
                                 ProgressView()
@@ -228,15 +230,31 @@ public struct VehicleManagerSheetView: View {
 
                                 HStack {
                                     Label(
-                                        theme.tr("拖曳 360° 旋轉 • 雙指縮放", "Drag 360° • Pinch Zoom", "ドラッグで360°回転"),
-                                        systemImage: "rotate.3d"
+                                        theme.tr("左右滑動旋轉", "Swipe Left / Right", "左右スワイプで回転"),
+                                        systemImage: "arrow.left.and.right"
                                     )
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.white.opacity(0.9))
                                     .padding(.horizontal, 9)
                                     .padding(.vertical, 4)
                                     .background(.black.opacity(0.48), in: Capsule())
+
                                     Spacer()
+
+                                    Button {
+                                        isPresentingFullScreen3D = true
+                                    } label: {
+                                        Label(
+                                            theme.tr("全螢幕", "Full Screen", "全画面"),
+                                            systemImage: "arrow.up.left.and.arrow.down.right"
+                                        )
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(.black.opacity(0.56), in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
                             .padding(10)
@@ -541,6 +559,19 @@ public struct VehicleManagerSheetView: View {
                     upsertProfile(saved)
                 }
             }
+            #if canImport(SceneKit) && canImport(UIKit)
+            .fullScreenCover(isPresented: $isPresentingFullScreen3D) {
+                if let current = selectedProfile, let scene = showcaseScene {
+                    SHVehicleFullScreen3DInspectorView(
+                        title: current.name,
+                        subtitle: current.licensePlate,
+                        scene: scene,
+                        yawOffsetDeg: current.modelFileName != nil ? current.modelYawOffsetDeg : 0,
+                        theme: theme
+                    )
+                }
+            }
+            #endif
         }
     }
 
@@ -669,6 +700,7 @@ private struct VehicleProfileEditorSheet: View {
     #if canImport(SceneKit) && canImport(UIKit)
     @State private var loadedScene: SCNScene? = nil
     @State private var topDownPreviewImage: UIImage? = nil
+    @State private var isPresentingFullScreen3D: Bool = false
     #endif
 
     init(
@@ -725,24 +757,44 @@ private struct VehicleProfileEditorSheet: View {
                 Section {
                     if let scene = loadedScene {
                         VStack(spacing: 10) {
-                            ZStack(alignment: .bottomLeading) {
+                            ZStack(alignment: .bottom) {
                                 SHVehicle3DPreviewView(
                                     scene: scene,
                                     yawOffsetDeg: modelYawOffsetDeg,
-                                    isDark: theme.effectiveDarkMapMode
+                                    isDark: theme.effectiveDarkMapMode,
+                                    interactionStyle: .horizontalOnly
                                 )
                                 .frame(height: 230)
                                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-                                Label(
-                                    theme.tr("拖曳可 360° 旋轉 • 雙指可縮放", "Drag to rotate 360° • Pinch to zoom", "ドラッグで360°回転・ピンチで拡大"),
-                                    systemImage: "rotate.3d"
-                                )
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(.black.opacity(0.55), in: Capsule())
+                                HStack {
+                                    Label(
+                                        theme.tr("左右滑動旋轉", "Swipe Left / Right", "左右スワイプで回転"),
+                                        systemImage: "arrow.left.and.right"
+                                    )
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(.black.opacity(0.55), in: Capsule())
+
+                                    Spacer()
+
+                                    Button {
+                                        isPresentingFullScreen3D = true
+                                    } label: {
+                                        Label(
+                                            theme.tr("全螢幕", "Full Screen", "全画面"),
+                                            systemImage: "arrow.up.left.and.arrow.down.right"
+                                        )
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(.black.opacity(0.58), in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                                 .padding(10)
                             }
 
@@ -904,6 +956,17 @@ private struct VehicleProfileEditorSheet: View {
                     }
                 )
             }
+            .fullScreenCover(isPresented: $isPresentingFullScreen3D) {
+                if let scene = loadedScene {
+                    SHVehicleFullScreen3DInspectorView(
+                        title: name.isEmpty ? theme.tr("3D 模型檢視", "3D Model Viewer", "3Dモデル表示") : name,
+                        subtitle: licensePlate,
+                        scene: scene,
+                        yawOffsetDeg: modelYawOffsetDeg,
+                        theme: theme
+                    )
+                }
+            }
             #endif
         }
     }
@@ -968,3 +1031,89 @@ private struct VehicleProfileEditorSheet: View {
     }
     #endif
 }
+
+#if canImport(SceneKit) && canImport(UIKit)
+/// Full-screen interactive 3D inspector unlocking unrestricted 360° orbit, pinch zoom, and two-finger pan/move.
+private struct SHVehicleFullScreen3DInspectorView: View {
+    let title: String
+    let subtitle: String
+    let scene: SCNScene
+    let yawOffsetDeg: Int
+    let theme: ThemeManager
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var cameraResetToken: Int = 0
+
+    var body: some View {
+        ZStack {
+            SHVehicle3DPreviewView(
+                scene: scene,
+                yawOffsetDeg: yawOffsetDeg,
+                isDark: theme.effectiveDarkMapMode,
+                interactionStyle: .fullFree3D,
+                cameraResetToken: cameraResetToken
+            )
+            .ignoresSafeArea()
+
+            VStack {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.headline.weight(.bold))
+                            .foregroundStyle(.white)
+                        if !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.caption.weight(.semibold).monospaced())
+                                .foregroundStyle(.white.opacity(0.85))
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    Spacer()
+
+                    Button {
+                        cameraResetToken &+= 1
+                    } label: {
+                        Label(theme.tr("重設視角", "Reset", "リセット"), systemImage: "arrow.counterclockwise")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(.black.opacity(0.58), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(.black.opacity(0.62), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+
+                Spacer()
+
+                Label(
+                    theme.tr("單指 360° 自由旋轉 • 雙指縮放與移動", "Drag 360° • Pinch Zoom • Two-Finger Pan", "1本指で360°回転・2本指で拡大/移動"),
+                    systemImage: "rotate.3d"
+                )
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.92))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.black.opacity(0.55), in: Capsule())
+                .padding(.bottom, 18)
+            }
+        }
+        .statusBarHidden(false)
+    }
+}
+#endif

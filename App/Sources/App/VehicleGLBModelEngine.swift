@@ -876,17 +876,38 @@ public enum SHVehicleTopDownPuckRenderer {
     }
 }
 
-// MARK: - Interactive 360° Orbit SceneKit Vehicle Preview View
+// MARK: - Interactive SceneKit Vehicle Preview View (Horizontal-Only Turntable vs Full-Screen 360° Free Orbit/Zoom/Pan)
 
 public struct SHVehicle3DPreviewView: UIViewRepresentable {
+    public enum InteractionStyle: Equatable, Sendable {
+        /// Horizontal-only left/right turntable spin (preserves vertical List scrolling, disables zoom/pan/pitch).
+        case horizontalOnly
+        /// Full-screen 360° free orbit + pinch zoom + two-finger pan.
+        case fullFree3D
+    }
+
     public let scene: SCNScene
     public let yawOffsetDeg: Int
     public let isDark: Bool
+    public let interactionStyle: InteractionStyle
+    public let cameraResetToken: Int
 
-    public init(scene: SCNScene, yawOffsetDeg: Int, isDark: Bool) {
+    public init(
+        scene: SCNScene,
+        yawOffsetDeg: Int,
+        isDark: Bool,
+        interactionStyle: InteractionStyle = .horizontalOnly,
+        cameraResetToken: Int = 0
+    ) {
         self.scene = scene
         self.yawOffsetDeg = yawOffsetDeg
         self.isDark = isDark
+        self.interactionStyle = interactionStyle
+        self.cameraResetToken = cameraResetToken
+    }
+
+    public func makeCoordinator() -> Coordinator {
+        Coordinator()
     }
 
     public func makeUIView(context: Context) -> SCNView {
@@ -896,27 +917,68 @@ public struct SHVehicle3DPreviewView: UIViewRepresentable {
             ? UIColor(red: 0.08, green: 0.12, blue: 0.19, alpha: 1.0)
             : UIColor(red: 0.92, green: 0.95, blue: 0.98, alpha: 1.0)
         scnView.antialiasingMode = .multisampling4X
-        scnView.allowsCameraControl = true
         scnView.autoenablesDefaultLighting = false
-        scnView.defaultCameraController.interactionMode = .orbitTurntable
-        scnView.defaultCameraController.inertiaEnabled = true
-        scnView.defaultCameraController.minimumVerticalAngle = -85
-        scnView.defaultCameraController.maximumVerticalAngle = 85
 
         configureSceneRig(on: scnView, scene: scene)
-        applyYawOffset(to: scene, yawOffsetDeg: yawOffsetDeg)
+        applyInteractionStyle(on: scnView, coordinator: context.coordinator)
+        context.coordinator.baseYawOffsetDeg = yawOffsetDeg
+        context.coordinator.lastCameraResetToken = cameraResetToken
+        context.coordinator.applyCombinedYaw(to: scene)
         return scnView
     }
 
     public func updateUIView(_ scnView: SCNView, context: Context) {
-        if scnView.scene !== scene {
+        let sceneChanged = (scnView.scene !== scene)
+        if sceneChanged {
             scnView.scene = scene
+            context.coordinator.userSpinYawRad = 0
             configureSceneRig(on: scnView, scene: scene)
         }
         scnView.backgroundColor = isDark
             ? UIColor(red: 0.08, green: 0.12, blue: 0.19, alpha: 1.0)
             : UIColor(red: 0.92, green: 0.95, blue: 0.98, alpha: 1.0)
-        applyYawOffset(to: scene, yawOffsetDeg: yawOffsetDeg)
+        applyInteractionStyle(on: scnView, coordinator: context.coordinator)
+
+        if context.coordinator.lastCameraResetToken != cameraResetToken {
+            context.coordinator.lastCameraResetToken = cameraResetToken
+            context.coordinator.userSpinYawRad = 0
+            resetStudioCamera(on: scnView, scene: scene)
+        }
+        context.coordinator.baseYawOffsetDeg = yawOffsetDeg
+        context.coordinator.applyCombinedYaw(to: scene)
+    }
+
+    private func applyInteractionStyle(on scnView: SCNView, coordinator: Coordinator) {
+        coordinator.scnView = scnView
+        switch interactionStyle {
+        case .horizontalOnly:
+            scnView.allowsCameraControl = false
+            if coordinator.horizontalPan == nil {
+                let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleHorizontalPan(_:)))
+                pan.maximumNumberOfTouches = 1
+                pan.delegate = coordinator
+                scnView.addGestureRecognizer(pan)
+                coordinator.horizontalPan = pan
+            }
+            coordinator.horizontalPan?.isEnabled = true
+        case .fullFree3D:
+            coordinator.horizontalPan?.isEnabled = false
+            scnView.allowsCameraControl = true
+            scnView.defaultCameraController.interactionMode = .orbitTurntable
+            scnView.defaultCameraController.inertiaEnabled = true
+            scnView.defaultCameraController.minimumVerticalAngle = -88
+            scnView.defaultCameraController.maximumVerticalAngle = 88
+        }
+    }
+
+    private func resetStudioCamera(on scnView: SCNView, scene: SCNScene) {
+        if let camNode = scene.rootNode.childNode(withName: "ShioriStudioCamera", recursively: false) {
+            camNode.removeFromParentNode()
+        }
+        configureSceneRig(on: scnView, scene: scene)
+        if interactionStyle == .fullFree3D {
+            scnView.defaultCameraController.target = SCNVector3(0, 0.35, 0)
+        }
     }
 
     private func configureSceneRig(on scnView: SCNView, scene: SCNScene) {
@@ -958,10 +1020,50 @@ public struct SHVehicle3DPreviewView: UIViewRepresentable {
         }
     }
 
-    private func applyYawOffset(to scene: SCNScene, yawOffsetDeg: Int) {
-        guard let root = scene.rootNode.childNode(withName: SHVehicleGLBLoader.vehicleContainerNodeName, recursively: false) else { return }
-        let yawRad = Float(yawOffsetDeg) * Float.pi / 180.0
-        root.eulerAngles = SCNVector3(0, yawRad, 0)
+    @MainActor
+    public final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        weak var scnView: SCNView?
+        var horizontalPan: UIPanGestureRecognizer?
+        var baseYawOffsetDeg: Int = 0
+        var userSpinYawRad: Float = 0
+        var lastCameraResetToken: Int = 0
+        private var panStartYawRad: Float = 0
+
+        func applyCombinedYaw(to scene: SCNScene?) {
+            guard let root = scene?.rootNode.childNode(withName: SHVehicleGLBLoader.vehicleContainerNodeName, recursively: false) else { return }
+            let baseRad = Float(baseYawOffsetDeg) * Float.pi / 180.0
+            root.eulerAngles = SCNVector3(0, baseRad + userSpinYawRad, 0)
+        }
+
+        public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else { return true }
+            let vel = pan.velocity(in: view)
+            // Only claim predominantly horizontal swipes so vertical List scrolling works effortlessly!
+            return abs(vel.x) >= abs(vel.y) * 1.1
+        }
+
+        @objc func handleHorizontalPan(_ pan: UIPanGestureRecognizer) {
+            guard let view = pan.view else { return }
+            switch pan.state {
+            case .began:
+                panStartYawRad = userSpinYawRad
+            case .changed:
+                let tx = pan.translation(in: view).x
+                userSpinYawRad = panStartYawRad + Float(tx) * 0.012
+                applyCombinedYaw(to: scnView?.scene)
+            case .ended:
+                let vx = pan.velocity(in: view).x
+                let inertiaRad = max(-1.2, min(1.2, Float(vx) * 0.00045))
+                userSpinYawRad += inertiaRad
+                SCNTransaction.begin()
+                SCNTransaction.animationDuration = 0.28
+                SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeOut)
+                applyCombinedYaw(to: scnView?.scene)
+                SCNTransaction.commit()
+            default:
+                break
+            }
+        }
     }
 }
 #endif

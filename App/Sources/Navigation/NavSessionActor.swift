@@ -624,10 +624,11 @@ public final class NavSessionController {
             }
             combinedTokens.append(contentsOf: initialEmission.tokens)
             if voiceGuidanceEngine.state == .arrived {
-                guard !hasCompletedArrivalForActiveRoute else { return }
-                hasCompletedArrivalForActiveRoute = true
-                audioManager.enqueueNavigationTokens(combinedTokens, priority: initialEmission.priority)
-                audioManager.enqueueEasterEggPrompt(slotID: "egg_arrived", cooldownSeconds: 60.0, allowQueueIfBusy: true)
+                enqueueFinalArrivalVoiceOnce(
+                    defaultTokens: combinedTokens,
+                    fallbackSide: voiceGuidanceEngine.steps.last(where: \.isDestination)?.destinationSide ?? .ahead,
+                    includeSide: true
+                )
                 completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: false)
                 return
             }
@@ -757,25 +758,50 @@ public final class NavSessionController {
 
     // Waypoints management & multi-leg chaining extracted to `NavSession+Waypoints.swift` (Audit #9, v1.0.25)
 
-    /// Bug #130 (v1.0.58): Immediately ends active navigation upon arriving at the final destination
-    /// while preserving the queued P1 arrival speech (and optional celebration Easter egg) so it plays ONCE and never loops!
-    func completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: Bool = false) {
-        guard driveMode == .activeNavigation else { return }
-        let alreadyHandledArrival = hasCompletedArrivalForActiveRoute
+    /// Speaks the final arrival announcement STRICTLY ONCE per active route:
+    /// - If custom voice pack / VOICEVOX has `egg_arrived`, plays `egg_arrived` INSTEAD OF stacking `arrived` + `egg_arrived`!
+    /// - Otherwise plays standard `arrived` (without repeating left/right side if already announced moments earlier).
+    private func enqueueFinalArrivalVoiceOnce(
+        defaultTokens: [SHVoiceToken]?,
+        fallbackSide: SHDestinationSide,
+        includeSide: Bool
+    ) {
+        guard !hasCompletedArrivalForActiveRoute else { return }
         hasCompletedArrivalForActiveRoute = true
-        let destSide: SHDestinationSide = voiceGuidanceEngine.steps.last(where: \.isDestination)?.destinationSide ?? .ahead
-        let wasSimulating = isSimulating
-        if emitFallbackVoiceIfNotSpoken && !alreadyHandledArrival && themeManager.enableVoiceGuidance {
-            let arrivalTokens = NavVoiceGuidanceEngine.buildArrivalAnnouncement(
-                side: destSide,
+        guard themeManager.enableVoiceGuidance else { return }
+        if audioManager.canPlayEasterEggVoice(for: "egg_arrived") {
+            let vLang = audioManager.voiceLanguage
+            let eggTok = SHVoiceToken(
+                slotID: "egg_arrived",
+                text: SHVoiceSlotCatalog.defaultText(for: "egg_arrived", language: vLang),
+                pauseAfter: false
+            )
+            audioManager.enqueueNavigationTokens([eggTok], priority: .p1Arrival, allowSoftYield: false)
+        } else {
+            let tokens = defaultTokens ?? NavVoiceGuidanceEngine.buildArrivalAnnouncement(
+                side: fallbackSide,
+                includeSide: includeSide,
                 language: audioManager.voiceLanguage
             )
-            audioManager.enqueueNavigationTokens(
-                arrivalTokens,
-                priority: .p1Arrival,
-                allowSoftYield: false
+            audioManager.enqueueNavigationTokens(tokens, priority: .p1Arrival, allowSoftYield: false)
+        }
+    }
+
+    /// Bug #130 (v1.0.58): Immediately ends active navigation upon arriving at the final destination
+    /// while preserving the queued P1 arrival speech so it plays STRICTLY ONCE and never loops!
+    func completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: Bool = false) {
+        guard driveMode == .activeNavigation else { return }
+        let destSide: SHDestinationSide = voiceGuidanceEngine.steps.last(where: \.isDestination)?.destinationSide ?? .ahead
+        let alreadySpokeApproachSide = voiceGuidanceEngine.steps.last(where: \.isDestination)?.preAnnounced ?? false
+        let wasSimulating = isSimulating
+        if emitFallbackVoiceIfNotSpoken {
+            enqueueFinalArrivalVoiceOnce(
+                defaultTokens: nil,
+                fallbackSide: destSide,
+                includeSide: !alreadySpokeApproachSide
             )
-            audioManager.enqueueEasterEggPrompt(slotID: "egg_arrived", cooldownSeconds: 60.0, allowQueueIfBusy: true)
+        } else {
+            hasCompletedArrivalForActiveRoute = true
         }
         // Stop simulation WITHOUT killing audio so "已抵達目的地" finishes cleanly!
         stopSimulation(restoreRealLocation: wasSimulating, playEndPrompt: false, stopAudio: false)
@@ -1295,11 +1321,12 @@ public final class NavSessionController {
             }
         }
 
-        // 2. Bug #16 + Req #33 + v1.0.21 Earlier Speed-Formula Camera Alerts + Req #51 Predictive Scheduler!
-        // Formula: D_cam(v) = clamp(v_mps * 28, 350m, 900m); Section Speed Start Gate = min(1000m, max(500m, D_cam(v) + 100m)).
+        // 2. Speed-Formula Camera Alerts with ~3.5s Speech Lead-Time Compensation + Predictive Turn Collision Scheduler:
+        // At 40km/h -> ~395m, 60km/h -> ~590m, 80km/h -> ~790m, 100km/h -> ~985m, 110km/h -> ~1085m.
         let camSpeedMps = max(0.0, currentSpeedKmh / 3.6)
-        let dynamicCamDist = min(900.0, max(350.0, camSpeedMps * 28.0))
-        let sectionStartCamDist = min(1000.0, max(500.0, dynamicCamDist + 100.0))
+        let camSpeechLeadM = camSpeedMps * 3.5
+        let dynamicCamDist = min(1150.0, max(380.0, camSpeedMps * 32.0 + camSpeechLeadM))
+        let sectionStartCamDist = min(1250.0, max(500.0, dynamicCamDist + 100.0))
         // Req #51 Predictive Lookahead: Estimate Time-To-Trigger for the next P2 turn so camera alerts NEVER
         // collide with or get cut off mid-sentence by an imminent P2 navigation prompt!
         let predictedSecondsToNextP2: Double? = {
@@ -1493,9 +1520,10 @@ public final class NavSessionController {
                             case .traditionalChinese: return "限速 \(spd) 公里"
                             }
                         }
+                        let spokenCamDistM = max(50.0, nearestCam.distanceMeters - camSpeedMps * 2.5)
                         if nearestCam.cameraType == .sectionStart {
                             // Bug #53 Fix: Section Speed Start Gate approaching uses P2 protected so overspeed NEVER suppresses it!
-                            let distTok = NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true, language: vLang)
+                            let distTok = NavVoiceGuidanceEngine.distancePrefixToken(forMeters: spokenCamDistM, pauseAfter: true, language: vLang)
                             let sectionStartText: String = {
                                 switch vLang {
                                 case .english: return "average speed zone start ahead"
@@ -1524,8 +1552,8 @@ public final class NavSessionController {
                         } else if nearestCam.cameraType == .aiEnforcement {
                             // Bug #61 Fix: Speak exact official AI tech-enforcement violation item decoded from alerts.sqlite!
                             var tokens: [SHVoiceToken] = []
-                            if nearestCam.distanceMeters >= 70.0 {
-                                tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true, language: vLang))
+                            if spokenCamDistM >= 70.0 {
+                                tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: spokenCamDistM, pauseAfter: true, language: vLang))
                             }
                             if nearestCam.enforcementTagCount == 1 && !nearestCam.enforcementLabel.isEmpty {
                                 let aiPrefix: String = {
@@ -1572,8 +1600,8 @@ public final class NavSessionController {
                             }
 
                             var tokens: [SHVoiceToken] = []
-                            if nearestCam.distanceMeters >= 70.0 {
-                                tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true, language: vLang))
+                            if spokenCamDistM >= 70.0 {
+                                tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: spokenCamDistM, pauseAfter: true, language: vLang))
                             }
                             tokens.append(SHVoiceToken(
                                 slotID: camSlot,
@@ -1885,8 +1913,13 @@ public final class NavSessionController {
         let isHighwayStep = (step.roadFRC <= 1)
         let stopLineOffset: Double = (isHighwayStep || step.maneuver == .arrive) ? 0.0 : 14.0
         let hudLagPredictM: Double = (currentSpeedKmh >= 10.0 && !isSimulating) ? (speedMps * 0.55) : 0.0
-        let voiceLeadSec: Double = min(1.85, max(1.10, 1.15 + Double(audioManager.bluetoothLeadInSilenceMs) / 1000.0))
-        let voiceLagPredictM: Double = (currentSpeedKmh >= 10.0 && !isSimulating) ? (speedMps * voiceLeadSec) : 0.0
+        // Speech duration lead-time compensation: average navigation sentence takes ~2.5-3.2s (+ BT wake + 0.55s GNSS filter lag),
+        // so advancing trigger & spoken distance by ~3.1-3.5s ensures speech finishes BEFORE the driver reaches the maneuver point!
+        let btLeadSec = Double(audioManager.bluetoothLeadInSilenceMs) / 1000.0
+        let voiceLeadSec: Double = isSimulating
+            ? min(3.0, max(2.2, 2.35 + btLeadSec))
+            : min(4.0, max(3.0, 3.05 + btLeadSec))
+        let voiceLagPredictM: Double = (currentSpeedKmh >= 8.0) ? (speedMps * voiceLeadSec) : 0.0
         let distToStopLine = max(0.0, rawDistToTurn - stopLineOffset - hudLagPredictM)
         distanceToNextManeuverMeters = distToStopLine
 
@@ -1916,10 +1949,16 @@ public final class NavSessionController {
         ) {
             if themeManager.enableVoiceGuidance {
                 let isFinalArrivalEmission = (voiceEmission.priority == .p1Arrival && voiceGuidanceEngine.state == .arrived)
-                if !(isFinalArrivalEmission && hasCompletedArrivalForActiveRoute) {
-                    if isFinalArrivalEmission {
-                        hasCompletedArrivalForActiveRoute = true
-                    }
+                if isFinalArrivalEmission {
+                    let destSide = voiceGuidanceEngine.steps.last(where: \.isDestination)?.destinationSide ?? .ahead
+                    let alreadySpokeApproachSide = voiceGuidanceEngine.steps.last(where: \.isDestination)?.preAnnounced ?? false
+                    lastVoiceDebugSummary = "[P1] \(voiceEmission.renderedDefaultText)"
+                    enqueueFinalArrivalVoiceOnce(
+                        defaultTokens: voiceEmission.tokens,
+                        fallbackSide: destSide,
+                        includeSide: !alreadySpokeApproachSide
+                    )
+                } else {
                     let pTag: String
                     switch voiceEmission.priority {
                     case .p1Arrival: pTag = "P1"
@@ -1938,10 +1977,6 @@ public final class NavSessionController {
                         priority: voiceEmission.priority,
                         allowSoftYield: allowSoftYield
                     )
-                    // Req #76: Arrival Celebration Easter Egg (slot egg_arrived) right after reaching destination
-                    if isFinalArrivalEmission {
-                        audioManager.enqueueEasterEggPrompt(slotID: "egg_arrived", cooldownSeconds: 60.0, allowQueueIfBusy: true)
-                    }
                 }
             }
         }
@@ -2213,8 +2248,9 @@ public final class NavSessionController {
         )
     }
 
-    /// Bug #38 (2) + #53 Fix: Show enforcement visually early on HUD, but defer spoken warning until entering that
-    /// enforced corridor — while ALWAYS allowing verified Section Speed Start Gates (`section_start`) and intersection cameras!
+    /// Verifies enforcement camera eligibility before speaking.
+    /// `rawCams` is already matched strictly along our forward road/route topology (`approachingCamerasOnRoad`/`AlongRoute`),
+    /// so highways (where `roadName` can be "中山高速公路" vs "國道1號") and cameras lacking `roadName` are NEVER delayed to 250m!
     private static func shouldSpeakEnforcementAlert(for cam: SHSpeedCameraAlert, snap: SHRoadSnapInfo?) -> Bool {
         if cam.cameraType == .sectionStart || cam.cameraType.isIntersectionEnforcement {
             return true
@@ -2223,13 +2259,19 @@ public final class NavSessionController {
         if cam.globalLinkID != 0 && cam.globalLinkID == snap.globalLinkID {
             return true
         }
-        let camBase = normalizeRoadBaseName(cam.roadName)
-        let snapBase = normalizeRoadBaseName(snap.roadName)
-        if !camBase.isEmpty && !snapBase.isEmpty {
-            return camBase == snapBase || camBase.contains(snapBase) || snapBase.contains(camBase)
+        // Trust topological corridor matching directly on freeways/expressways (`routeNumber` present or speed limit >= 70)
+        if !snap.routeNumber.isEmpty || snap.speedLimitKmh >= 70 {
+            return true
         }
-        // Fallback when legacy camera record lacks road_name
-        return cam.distanceMeters <= 250.0
+        let camBase = normalizeRoadBaseName(cam.roadName)
+        if camBase.isEmpty {
+            return true
+        }
+        let snapBase = normalizeRoadBaseName(snap.roadName)
+        if snapBase.isEmpty {
+            return true
+        }
+        return camBase == snapBase || camBase.contains(snapBase) || snapBase.contains(camBase)
     }
 
     private static func normalizeRoadBaseName(_ raw: String) -> String {

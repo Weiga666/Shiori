@@ -300,8 +300,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             trafficLightsAheadCount: { _ in 0 }
         )
         XCTAssertEqual(emArrive?.priority, .p1Arrival)
-        XCTAssertEqual(emArrive?.renderedDefaultText, "已抵達目的地，目的地就在您的右側")
-        XCTAssertEqual(emArrive?.tokens.map(\.slotID), ["arrived", "dest_on_right"])
+        XCTAssertEqual(emArrive?.renderedDefaultText, "已抵達目的地")
+        XCTAssertEqual(emArrive?.tokens.map(\.slotID), ["arrived"])
         XCTAssertEqual(engine.state, .arrived)
 
         // Bug #130: Subsequent ticks after reaching ARRIVED must NEVER repeat the arrival announcement
@@ -1239,5 +1239,134 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         fusion.currentRoadIsTunnel = false
         fusion.clearUnderpassBarometerLatch()
         XCTAssertEqual(fusion.inferVerticalLayerHint(climbDelta12s: 0.0, deltaPitch: 0.0), 0)
+    }
+
+    /// Verifies tunnel announcement rule (v2.0.1):
+    /// - No P4 post-maneuver announcement before entering a tunnel
+    /// - No P3 preview announcement before entering a tunnel
+    /// - YES P2 pre-maneuver announcement when within D_pre
+    /// - No P4 post-maneuver announcement right after entering the tunnel
+    func testTunnelGuidanceSkipsPreviewAndPostButEmitsPreManeuver() {
+        let tunnelStep = SHVoiceGuidanceStep(
+            routeStepIndex: 1,
+            polylineVertexIndex: 10,
+            distanceFromPrevMeters: 1200,
+            category: .facilityOrSpecial,
+            isDestination: false,
+            destinationSide: .ahead,
+            atSignal: false,
+            isFirstIntersectionAfterSignal: false,
+            roundaboutExitNumber: 0,
+            isRoundaboutExit: false,
+            roadFRC: 1,
+            actionSlotID: "enter_tunnel",
+            actionText: "進入隧道",
+            laneSlotID: nil,
+            laneText: nil,
+            laneEntrySlotID: nil,
+            laneEntryText: nil
+        )
+        let afterTurnStep = SHVoiceGuidanceStep(
+            routeStepIndex: 2,
+            polylineVertexIndex: 20,
+            distanceFromPrevMeters: 1500,
+            category: .intersectionTurn,
+            isDestination: false,
+            destinationSide: .ahead,
+            atSignal: true,
+            isFirstIntersectionAfterSignal: false,
+            roundaboutExitNumber: 0,
+            isRoundaboutExit: false,
+            roadFRC: 3,
+            actionSlotID: "turn_right",
+            actionText: "右轉",
+            laneSlotID: nil,
+            laneText: nil,
+            laneEntrySlotID: nil,
+            laneEntryText: nil
+        )
+        var engine = NavVoiceGuidanceEngine()
+        engine.reset(steps: [tunnelStep, afterTurnStep], initialSpeedKmh: 60.0)
+
+        // 1. Far from tunnel (900m) -> NO P4 and NO P3
+        let farEmit = engine.evaluateWithCurrentSpeed(
+            remainingDistanceToStep: { _ in 900.0 },
+            currentRouteStepIndex: 1,
+            trafficLightsAheadCount: { _ in 0 }
+        )
+        XCTAssertNil(farEmit)
+
+        // 2. Preview distance (400m) -> still NO P3
+        let midEmit = engine.evaluateWithCurrentSpeed(
+            remainingDistanceToStep: { _ in 400.0 },
+            currentRouteStepIndex: 1,
+            trafficLightsAheadCount: { _ in 0 }
+        )
+        XCTAssertNil(midEmit)
+
+        // 3. Pre-maneuver distance (100m <= D_pre) -> YES P2 ("前方進入隧道")
+        let preEmit = engine.evaluateWithCurrentSpeed(
+            remainingDistanceToStep: { _ in 100.0 },
+            currentRouteStepIndex: 1,
+            trafficLightsAheadCount: { _ in 0 }
+        )
+        XCTAssertNotNil(preEmit)
+        XCTAssertEqual(preEmit?.priority, .p2PreManeuver)
+        XCTAssertTrue(preEmit?.tokens.contains(where: { $0.slotID == "enter_tunnel" }) ?? false)
+
+        // 4. After entering tunnel (step advances to afterTurnStep 1400m away) -> NO P4 post-maneuver!
+        let postTunnelEmit = engine.evaluateWithCurrentSpeed(
+            remainingDistanceToStep: { _ in 1400.0 },
+            currentRouteStepIndex: 2,
+            trafficLightsAheadCount: { _ in 1 }
+        )
+        XCTAssertNil(postTunnelEmit)
+        XCTAssertEqual(engine.activeIndex, 1)
+    }
+
+    /// Verifies arrival voice does NOT repeat side announcement when pre-maneuver approaching prompt already spoke it.
+    func testArrivalDoesNotRepeatDestinationSideAfterApproachingPrompt() {
+        let destStep = SHVoiceGuidanceStep(
+            routeStepIndex: 1,
+            polylineVertexIndex: 10,
+            distanceFromPrevMeters: 600,
+            category: .destination,
+            isDestination: true,
+            destinationSide: .right,
+            atSignal: false,
+            isFirstIntersectionAfterSignal: false,
+            roundaboutExitNumber: 0,
+            isRoundaboutExit: false,
+            roadFRC: 5,
+            actionSlotID: "arrive_action",
+            actionText: "抵達目的地",
+            laneSlotID: nil,
+            laneText: nil,
+            laneEntrySlotID: nil,
+            laneEntryText: nil
+        )
+        var engine = NavVoiceGuidanceEngine()
+        engine.reset(steps: [destStep], initialSpeedKmh: 36.0)
+        // Consume initCheck P4
+        _ = engine.evaluateWithCurrentSpeed(
+            remainingDistanceToStep: { _ in 600.0 },
+            currentRouteStepIndex: 1,
+            trafficLightsAheadCount: { _ in 0 }
+        )
+        // Approaching at 45m -> speaks dest_on_right
+        let approachEmit = engine.evaluateWithCurrentSpeed(
+            remainingDistanceToStep: { _ in 45.0 },
+            currentRouteStepIndex: 1,
+            trafficLightsAheadCount: { _ in 0 }
+        )
+        XCTAssertEqual(approachEmit?.tokens.map(\.slotID), ["dest_on_right"])
+
+        // Final arrival at 10m -> speaks ONLY ["arrived"] without duplicating dest_on_right!
+        let arrivalEmit = engine.evaluateWithCurrentSpeed(
+            remainingDistanceToStep: { _ in 10.0 },
+            currentRouteStepIndex: 1,
+            trafficLightsAheadCount: { _ in 0 }
+        )
+        XCTAssertEqual(arrivalEmit?.tokens.map(\.slotID), ["arrived"])
     }
 }

@@ -1933,9 +1933,9 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         allowSoftYield: Bool = true
     ) {
         guard canPlayNavigationAudioNow() else { return }
-        if tokens.contains(where: { $0.slotID == "arrived" }) {
+        if tokens.contains(where: { $0.slotID == "arrived" || $0.slotID == "egg_arrived" }) {
             let now = Date().timeIntervalSince1970
-            if (now - lastArrivedSpokenTimestamp) < 8.0 {
+            if (now - lastArrivedSpokenTimestamp) < 15.0 {
                 return
             }
             lastArrivedSpokenTimestamp = now

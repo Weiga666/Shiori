@@ -207,26 +207,83 @@ std::vector<uint8_t> LiveTileEncoder::encodeLiveTile(
     MiniMvtLayer section_layer("section_zones", extent);
     MiniMvtLayer cameras_layer("cameras", extent);
 
-    // 1. Section speed corridors (z >= 11)
+    // 1. Section speed corridors (z >= 11) with smooth transparent endpoint fade-in / fade-out (`alpha` in 0..100)
     if (alerts && alerts->isOpen()) {
         const uint32_t k_spd = section_layer.internKey("speed_limit");
         const uint32_t k_sid = section_layer.internKey("start_camera_id");
+        const uint32_t k_alpha = section_layer.internKey("alpha");
+        const int kSecSteps = (z >= 14) ? 6 : 4;
+
+        auto emitSectionSlice = [&](const std::vector<Twd97Coord>& poly, const std::vector<double>& cum,
+                                    double d0, double d1, uint8_t spd, int32_t sid, int64_t alpha_pct) {
+            if (d1 <= d0 + 0.5 || poly.size() < 2) return;
+            std::vector<std::pair<int32_t, int32_t>> px_pts;
+            px_pts.reserve(poly.size() + 2);
+            auto pushTwd = [&](double tx, double ty) {
+                const Wgs84Coord ll = GeoProjection::twd97ToWgs84(tx, ty);
+                int32_t px = 0, py = 0;
+                GeoProjection::wgs84ToTileLocal(ll.lon, ll.lat, z, tile_x, tile_y, extent, px, py);
+                if (px_pts.empty() || px_pts.back().first != px || px_pts.back().second != py) {
+                    px_pts.push_back({px, py});
+                }
+            };
+            auto interpAt = [&](double target_d) {
+                auto it = std::lower_bound(cum.begin(), cum.end(), target_d);
+                size_t idx = static_cast<size_t>(it - cum.begin());
+                if (idx == 0) { pushTwd(poly[0].x, poly[0].y); return; }
+                if (idx >= poly.size()) { pushTwd(poly.back().x, poly.back().y); return; }
+                const double seg = cum[idx] - cum[idx - 1];
+                const double t = (seg > 1e-6) ? std::clamp((target_d - cum[idx - 1]) / seg, 0.0, 1.0) : 0.0;
+                pushTwd(poly[idx - 1].x + (poly[idx].x - poly[idx - 1].x) * t,
+                        poly[idx - 1].y + (poly[idx].y - poly[idx - 1].y) * t);
+            };
+            interpAt(d0);
+            for (size_t i = 1; i + 1 < poly.size(); ++i) {
+                if (cum[i] > d0 + 0.1 && cum[i] < d1 - 0.1) {
+                    pushTwd(poly[i].x, poly[i].y);
+                }
+            }
+            interpAt(d1);
+            if (px_pts.size() < 2) return;
+            section_layer.addClippedLine(px_pts, cmin, cmax, {
+                k_spd, section_layer.internInt(spd),
+                k_sid, section_layer.internInt(sid),
+                k_alpha, section_layer.internInt(alpha_pct)
+            });
+        };
+
         for (const auto& corr : alerts->sectionCorridors()) {
             if (corr.max_x < qbox.min_x || corr.min_x > qbox.max_x ||
                 corr.max_y < qbox.min_y || corr.min_y > qbox.max_y) continue;
-            std::vector<std::pair<int32_t, int32_t>> pts;
-            pts.reserve(corr.polyline.size());
-            for (const auto& c : corr.polyline) {
-                const Wgs84Coord ll = GeoProjection::twd97ToWgs84(c.x, c.y);
-                int32_t px = 0, py = 0;
-                GeoProjection::wgs84ToTileLocal(ll.lon, ll.lat, z, tile_x, tile_y, extent, px, py);
-                pts.push_back({px, py});
+            const auto& poly = corr.polyline;
+            if (poly.size() < 2) continue;
+
+            std::vector<double> cum(poly.size(), 0.0);
+            for (size_t i = 1; i < poly.size(); ++i) {
+                cum[i] = cum[i - 1] + std::hypot(poly[i].x - poly[i - 1].x, poly[i].y - poly[i - 1].y);
             }
-            if (pts.size() >= 2) {
-                section_layer.addClippedLine(pts, cmin, cmax, {
-                    k_spd, section_layer.internInt(corr.speed_limit_kmh),
-                    k_sid, section_layer.internInt(corr.start_camera_id)
-                });
+            const double total_len = cum.back();
+            if (total_len < 2.0) continue;
+
+            const double fade_len = std::min(120.0, total_len * 0.22);
+            if (fade_len > 3.0) {
+                const double step = fade_len / static_cast<double>(kSecSteps);
+                for (int s = 0; s < kSecSteps; ++s) {
+                    const double t = (static_cast<double>(s) + 0.5) / static_cast<double>(kSecSteps);
+                    const int64_t a = std::clamp<int64_t>(static_cast<int64_t>(std::llround(t * 100.0)), 8, 96);
+                    emitSectionSlice(poly, cum, step * s, step * (s + 1), corr.speed_limit_kmh, corr.start_camera_id, a);
+                }
+                const double mid_end = total_len - fade_len;
+                if (mid_end > fade_len + 1.0) {
+                    emitSectionSlice(poly, cum, fade_len, mid_end, corr.speed_limit_kmh, corr.start_camera_id, 100);
+                }
+                for (int s = 0; s < kSecSteps; ++s) {
+                    const double t = (static_cast<double>(s) + 0.5) / static_cast<double>(kSecSteps);
+                    const int64_t a = std::clamp<int64_t>(static_cast<int64_t>(std::llround((1.0 - t) * 100.0)), 8, 96);
+                    emitSectionSlice(poly, cum, mid_end + step * s, mid_end + step * (s + 1), corr.speed_limit_kmh, corr.start_camera_id, a);
+                }
+            } else {
+                emitSectionSlice(poly, cum, 0.0, total_len, corr.speed_limit_kmh, corr.start_camera_id, 100);
             }
         }
     }

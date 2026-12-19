@@ -94,6 +94,11 @@ public struct SHVoiceGuidanceStep: Sendable, Equatable {
     /// Bug #94 (v1.0.30): Straight-through intersection where an excluded lane is turn-only (left/right trap lane).
     public let isStraightLaneKeep: Bool
 
+    /// Tunnel / underpass entry maneuver: skips P4 post-maneuver and P3 preview, speaking ONLY crisp P2 pre-maneuver.
+    public var isTunnelOrUnderpassEntry: Bool {
+        actionSlotID == "enter_tunnel" || actionSlotID == "enter_underpass"
+    }
+
     // Irreversible monotonic flags (only reset upon route creation / reroute)
     public var previewAnnounced: Bool = false
     public var dualSignalPreAnnounced: Bool = false
@@ -371,6 +376,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
             let activeStep = steps[activeIndex]
             let passedActive = !activeStep.isDestination && (currentRouteStepIndex > activeStep.routeStepIndex)
             if passedActive {
+                let completedWasTunnel = activeStep.isTunnelOrUnderpassEntry
                 steps[activeIndex].previewAnnounced = true
                 steps[activeIndex].preAnnounced = true
                 var nextIdx = activeIndex + 1
@@ -384,7 +390,26 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 }
                 if nextIdx < steps.count {
                     activeIndex = nextIdx
-                    state = .postManeuver
+                    if completedWasTunnel {
+                        // Tunnels/underpasses suppress P4 post-maneuver speech right upon entry unless the next turn is critically close.
+                        let nextRem = max(0.0, remainingDistanceToStep(steps[nextIdx]))
+                        if nextRem >= dPostCloseVal {
+                            steps[nextIdx].postAnnounced = true
+                            if steps[nextIdx].isTunnelOrUnderpassEntry || steps[nextIdx].isStraightLaneKeep {
+                                steps[nextIdx].previewAnnounced = true
+                                state = .preManeuver
+                            } else if nextRem >= dPreviewVal + Self.defaultBufferMeters {
+                                state = .preview
+                            } else {
+                                steps[nextIdx].previewAnnounced = true
+                                state = .preManeuver
+                            }
+                        } else {
+                            state = .postManeuver
+                        }
+                    } else {
+                        state = .postManeuver
+                    }
                 } else {
                     state = .arrived
                     return nil
@@ -404,8 +429,9 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
             switch state {
             case .initCheck:
-                // Bug #94 (v1.0.30): Straight lane-keep steps NEVER speak P4/P3; wait cleanly for a single crisp lane advisory!
-                if step.isStraightLaneKeep {
+                // Straight lane-keep and tunnel/underpass entries NEVER speak P4 or P3; wait cleanly for P2 pre-maneuver!
+                if step.isStraightLaneKeep || step.isTunnelOrUnderpassEntry {
+                    steps[activeIndex].postAnnounced = true
                     steps[activeIndex].previewAnnounced = true
                     state = .preManeuver
                     continue
@@ -429,7 +455,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 )
 
             case .preview:
-                if step.previewAnnounced || step.preAnnounced {
+                if step.previewAnnounced || step.preAnnounced || step.isTunnelOrUnderpassEntry {
+                    steps[activeIndex].previewAnnounced = true
                     state = .preManeuver
                     continue
                 }
@@ -595,9 +622,14 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 if step.isDestination && rem <= Self.arrivalTriggerRadiusMeters {
                     steps[activeIndex].postAnnounced = true
                     state = .arrived
+                    // Avoid repeating "目的地就在右側/左側" if approaching prompt (`preAnnounced`) already announced the side moments earlier!
                     return SHVoiceGuidanceEmission(
                         priority: .p1Arrival,
-                        tokens: Self.buildArrivalAnnouncement(side: step.destinationSide, language: language)
+                        tokens: Self.buildArrivalAnnouncement(
+                            side: step.destinationSide,
+                            includeSide: !step.preAnnounced,
+                            language: language
+                        )
                     )
                 }
                 return nil
@@ -624,9 +656,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 }
                 steps[activeIndex].postAnnounced = true
 
-                // Bug #94 (v1.0.30): Straight lane-keep steps skip P4 & P3 and wait silently in PRE_MANEUVER
-                // for ONE crisp lane-keep prompt (never saying "繼續行駛 500 公尺後，繼續行駛")!
-                if step.isStraightLaneKeep {
+                // Straight lane-keep and tunnel/underpass entries skip P4 & P3 and wait silently in PRE_MANEUVER for ONE crisp P2!
+                if step.isStraightLaneKeep || step.isTunnelOrUnderpassEntry {
                     steps[activeIndex].previewAnnounced = true
                     state = .preManeuver
                     continue
@@ -771,6 +802,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
     private static func canChainNextStep(from step: SHVoiceGuidanceStep, to next: SHVoiceGuidanceStep?, dCloseMeters: Double) -> Bool {
         guard let next else { return false }
         if step.isStraightLaneKeep || next.isStraightLaneKeep { return false } // Bug #94: Never chain straight lane-keep advisories
+        if step.isTunnelOrUnderpassEntry || next.isTunnelOrUnderpassEntry { return false } // Tunnels use standalone P2 only
         if step.actionSlotID == "turn_u" { return false } // Never chain after U-turn (Bug #66)
         if step.actionSlotID == "roundabout_enter" || next.isRoundaboutExit { return false } // Roundabout speaks exit number directly (Bug #69)
         guard next.polylineVertexIndex > step.polylineVertexIndex else { return false }
@@ -1111,9 +1143,13 @@ public struct NavVoiceGuidanceEngine: Sendable {
     /// instead of `slotID: nil` so custom `.svoice` voice packs NEVER fall back to System TTS upon arrival!
     public static func buildArrivalAnnouncement(
         side: SHDestinationSide,
+        includeSide: Bool = true,
         language: SHVoiceLanguage = .traditionalChinese
     ) -> [SHVoiceToken] {
         let arrivedTxt = localizedText(slotID: "arrived", fallbackZh: "已抵達目的地", language: language)
+        guard includeSide else {
+            return [SHVoiceToken(slotID: "arrived", text: arrivedTxt, pauseAfter: false)]
+        }
         switch side {
         case .left:
             return [
