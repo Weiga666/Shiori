@@ -548,6 +548,47 @@ class R2S3Client:
             return int(hdrs.get("content-length", -1))
         return None
 
+    def delete_object(self, key: str):
+        status, _, data = self._request("DELETE", key)
+        if status not in (200, 204, 404):
+            raise RuntimeError(f"R2 DELETE {key} failed: HTTP {status} {data[:300]!r}")
+
+    def list_objects(self, prefix: str = "") -> list[tuple[str, int]]:
+        """Lists (key, size_bytes) for all objects in the bucket via S3 ListObjectsV2."""
+        items: list[tuple[str, int]] = []
+        token: str | None = None
+        while True:
+            qp = {"list-type": "2"}
+            if prefix:
+                qp["prefix"] = prefix
+            if token:
+                qp["continuation-token"] = token
+            payload_hash = hashlib.sha256(b"").hexdigest()
+            path_q, headers = self._signed_headers("GET", f"/{self.bucket}", qp, payload_hash)
+            conn = http.client.HTTPSConnection(self.host, timeout=60)
+            try:
+                conn.request("GET", path_q, headers=headers)
+                resp = conn.getresponse()
+                data = resp.read()
+                if resp.status != 200:
+                    raise RuntimeError(f"R2 ListObjectsV2 failed: HTTP {resp.status} {data[:300]!r}")
+            finally:
+                conn.close()
+            root = ET.fromstring(data)
+            for c in root.iter():
+                if c.tag.endswith("Contents"):
+                    k = next((ch.text for ch in c if ch.tag.endswith("Key")), None)
+                    sz = next((int(ch.text or "0") for ch in c if ch.tag.endswith("Size")), 0)
+                    if k:
+                        items.append((k, sz))
+            is_trunc = next((el.text for el in root.iter() if el.tag.endswith("IsTruncated")), "false")
+            if is_trunc != "true":
+                break
+            token = next((el.text for el in root.iter() if el.tag.endswith("NextContinuationToken")), None)
+            if not token:
+                break
+        return items
+
     def put_file(self, key: str, local_path: str, content_type: str = "application/octet-stream"):
         file_size = os.path.getsize(local_path)
         t0 = time.time()
@@ -656,14 +697,49 @@ def publish_to_r2(release_dir: str, stage_dir: str, manifest: dict, extra_artifa
     else:
         print(f"[R2] Connected to private bucket '{bucket}' (initial publish)")
 
-    # Preserve recent delta entries from remote manifest (up to 4 prior bases) so skipped-version clients still get micro-deltas!
-    if remote_manifest:
-        for fname, entry in (manifest.get("files") or {}).items():
-            old_deltas = ((remote_manifest.get("files") or {}).get(fname) or {}).get("deltas") or []
-            cur_deltas = entry.get("deltas") or []
-            if old_deltas and cur_deltas:
-                # Only keep deltas targeting the SAME new sha (or freshly generated ones)
-                pass
+    # Free-tier hard storage guard (Cloudflare R2 Free Tier = 10 GB-month; enforce 8.5 GB strict ceiling!)
+    max_storage_bytes = int(float(cfg("R2_MAX_STORAGE_GB", "8.5")) * 1_073_741_824)
+    current_objects = dict(r2.list_objects())
+
+    # Collect keys that will be referenced by the new manifest
+    referenced_keys = {"manifest.json"}
+    for fname, entry in (manifest.get("files") or {}).items():
+        referenced_keys.add(fname)
+        if entry.get("gzip") and entry["gzip"].get("file"):
+            referenced_keys.add(entry["gzip"]["file"])
+        for d in (entry.get("deltas") or []):
+            if d.get("file"):
+                referenced_keys.add(d["file"])
+
+    # Auto-prune unreferenced old deltas/* so storage never accumulates toward 10 GB
+    pruned_bytes = 0
+    for old_key, old_sz in list(current_objects.items()):
+        if old_key.startswith("deltas/") and old_key not in referenced_keys:
+            r2.delete_object(old_key)
+            del current_objects[old_key]
+            pruned_bytes += old_sz
+            print(f"  [R2 Prune] Removed obsolete delta {old_key} ({old_sz / 1_048_576:.2f} MB)")
+
+    # Project post-upload bucket size BEFORE uploading a single byte
+    projected = dict(current_objects)
+    for rel, local_fp in extra_artifacts:
+        projected[rel] = os.path.getsize(local_fp)
+    for fname, entry in (manifest.get("files") or {}).items():
+        projected[fname] = int(entry["size"])
+    projected["manifest.json"] = os.path.getsize(os.path.join(stage_dir, "manifest.json"))
+    projected_total = sum(projected.values())
+    if projected_total > max_storage_bytes:
+        raise SystemExit(
+            f"[R2 Free-Tier Guard BLOCKED] Projected bucket size "
+            f"{projected_total / 1_073_741_824:.2f} GB exceeds hard cap "
+            f"{max_storage_bytes / 1_073_741_824:.2f} GB (Cloudflare R2 Free Tier = 10 GB). "
+            f"Upload aborted to prevent charges!"
+        )
+    print(
+        f"[R2 Free-Tier Guard] Projected storage: "
+        f"{projected_total / 1_073_741_824:.2f} GB / {max_storage_bytes / 1_073_741_824:.2f} GB cap "
+        f"(10.00 GB free tier, pruned {pruned_bytes / 1_048_576:.1f} MB) OK"
+    )
 
     # 1. Upload micro-deltas & gzip variants first
     for rel, local_fp in extra_artifacts:
