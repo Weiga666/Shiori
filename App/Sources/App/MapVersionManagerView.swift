@@ -299,7 +299,9 @@ public struct MapVersionManagerView: View {
                     .foregroundStyle(vault.hasConfiguredPrivateFeed ? Color.green : Color.orange)
                 Text(
                     vault.hasConfiguredPrivateFeed
-                        ? theme.tr("已綁定加密更新憑證", "Encrypted Credential Active", "暗号化証明書を設定済み")
+                        ? (vault.mapFeedCredentialLabel.isEmpty
+                           ? theme.tr("已綁定單機加密憑證", "Device-Bound Credential Active", "端末専用証明書を設定済み")
+                           : theme.tr("已綁定單機憑證（\(vault.mapFeedCredentialLabel)）", "Bound Credential (\(vault.mapFeedCredentialLabel))", "端末専用証明書（\(vault.mapFeedCredentialLabel)）"))
                         : theme.tr("尚未匯入更新憑證 (.skey)", "No Credential Imported (.skey)", "証明書 (.skey) 未導入")
                 )
                 .font(.subheadline.bold())

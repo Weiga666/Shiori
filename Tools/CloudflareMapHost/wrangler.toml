@@ -6,3 +6,8 @@ compatibility_date = "2025-12-01"
 [[r2_buckets]]
 binding = "MAP_BUCKET"
 bucket_name = "shiori-maps"
+
+# Single-device key binding & revocation registry (Cloudflare KV Free Tier)
+[[kv_namespaces]]
+binding = "KEY_STORE"
+id = "c7263d40320e4a9aa6b2489e17334b52"

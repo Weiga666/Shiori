@@ -7,9 +7,11 @@ import Security
 
 public enum SHMapFeedKeychain {
     private static let service = "com.personal.shiori.mapfeed"
-    private static let account = "access_token"
+    private static let tokenAccount = "access_token"
+    private static let keyIDAccount = "key_id"
+    private static let labelAccount = "key_label"
 
-    public static func loadToken() -> String {
+    private static func loadItem(account: String) -> String {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -20,14 +22,14 @@ public enum SHMapFeedKeychain {
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         guard status == errSecSuccess, let data = result as? Data,
-              let token = String(data: data, encoding: .utf8) else {
+              let value = String(data: data, encoding: .utf8) else {
             return ""
         }
-        return token
+        return value
     }
 
-    public static func saveToken(_ rawToken: String) {
-        let trimmed = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+    private static func saveItem(_ rawValue: String, account: String) {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -37,12 +39,81 @@ public enum SHMapFeedKeychain {
         guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { return }
         var attrs = query
         attrs[kSecValueData as String] = data
-        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         SecItemAdd(attrs as CFDictionary, nil)
     }
 
+    public static func loadToken() -> String { loadItem(account: tokenAccount) }
+    public static func saveToken(_ rawToken: String) { saveItem(rawToken, account: tokenAccount) }
+
+    public static func loadKeyID() -> String { loadItem(account: keyIDAccount) }
+    public static func saveKeyID(_ rawKeyID: String) { saveItem(rawKeyID, account: keyIDAccount) }
+
+    public static func loadLabel() -> String { loadItem(account: labelAccount) }
+    public static func saveLabel(_ rawLabel: String) { saveItem(rawLabel, account: labelAccount) }
+
     public static func hasToken() -> Bool {
         !loadToken().isEmpty
+    }
+}
+
+// MARK: - Per-Device Non-Exportable P-256 Identity Key (Locked to Single Physical iPhone via ThisDeviceOnly Keychain)
+
+public enum SHDeviceIdentityKeychain {
+    private static let service = "com.personal.shiori.devicekey"
+    private static let account = "p256_signing_v1"
+
+    public static func loadOrCreatePrivateKey() throws -> P256.Signing.PrivateKey {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+           let raw = result as? Data,
+           let existing = try? P256.Signing.PrivateKey(rawRepresentation: raw) {
+            return existing
+        }
+
+        let created = P256.Signing.PrivateKey()
+        let attrs: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: created.rawRepresentation,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        SecItemDelete(query as CFDictionary)
+        SecItemAdd(attrs as CFDictionary, nil)
+        return created
+    }
+
+    /// Produces ECDSA P-256 SHA-256 signed headers verified by Cloudflare Worker KV single-device binding.
+    public static func signedHeaders(method: String, url: URL, keyID: String) -> [String: String] {
+        let trimmedID = keyID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty,
+              let privKey = try? loadOrCreatePrivateKey() else {
+            return [:]
+        }
+        let ts = String(Int(Date().timeIntervalSince1970))
+        let path = url.path.isEmpty ? "/" : url.path
+        let canonical = "SHIORI1\n\(method.uppercased())\n\(path)\n\(trimmedID)\n\(ts)"
+        guard let msgData = canonical.data(using: .utf8),
+              let sig = try? privKey.signature(for: msgData) else {
+            return [:]
+        }
+        // x963Representation = 65B uncompressed SEC1 (0x04 || X || Y); sig.rawRepresentation = 64B IEEE P1363 (r || s)
+        let pubB64 = privKey.publicKey.x963Representation.base64EncodedString()
+        let sigB64 = sig.rawRepresentation.base64EncodedString()
+        return [
+            "X-Shiori-Key-Id": trimmedID,
+            "X-Shiori-Ts": ts,
+            "X-Shiori-PubKey": pubB64,
+            "X-Shiori-Sig": sigB64
+        ]
     }
 }
 
@@ -51,11 +122,13 @@ public enum SHMapFeedKeychain {
 public struct SHDecryptedFeedCredential: Codable, Sendable, Equatable {
     public let url: String
     public let token: String
+    public let keyId: String?
+    public let label: String?
 }
 
 public enum SHMapFeedCrypto {
     private static let binaryMagic: [UInt8] = Array("SHKEY001".utf8)
-    private static let armoredPrefix = "SHKEY002."
+    private static let armoredPrefixes = ["SHKEY003.", "SHKEY002."]
 
     private static func deriveKey() -> SymmetricKey {
         // Split app-internal key seed (keeps raw endpoint/token exclusively inside encrypted .skey)
@@ -70,15 +143,14 @@ public enum SHMapFeedCrypto {
         return SymmetricKey(data: Data(digest))
     }
 
-    /// Decrypts either ASCII-armored `SHKEY002.<base64>` (transport-safe) or legacy binary `SHKEY001` `.skey` file.
+    /// Decrypts ASCII-armored `SHKEY003.<base64>` (single-device bound) or `SHKEY002.<base64>` / `SHKEY001` `.skey` files.
     public static func decryptKeyFile(data: Data) throws -> SHDecryptedFeedCredential {
         let combined: Data
 
-        // Format v2 (preferred): pure ASCII Base64 `SHKEY002.<base64(nonce|ciphertext|tag)>` (immune to UTF-8/CRLF mangling)
         if let text = String(data: data, encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines),
-           text.hasPrefix(armoredPrefix) {
-            let b64 = String(text.dropFirst(armoredPrefix.count))
+           let matchedPrefix = armoredPrefixes.first(where: { text.hasPrefix($0) }) {
+            let b64 = String(text.dropFirst(matchedPrefix.count))
                 .components(separatedBy: .whitespacesAndNewlines)
                 .joined()
             guard let decoded = Data(base64Encoded: b64), decoded.count >= 12 + 16 + 2 else {
@@ -88,7 +160,6 @@ public enum SHMapFeedCrypto {
             }
             combined = decoded
         } else {
-            // Format v1 fallback: raw binary `SHKEY001` + 12B nonce + ciphertext + 16B tag
             guard data.count >= 8 + 12 + 16 + 2 else {
                 throw NSError(domain: "SHMapFeedCrypto", code: -1, userInfo: [
                     NSLocalizedDescriptionKey: "憑證檔案格式無效（長度 \(data.count) B）。"
@@ -107,12 +178,19 @@ public enum SHMapFeedCrypto {
         let cred = try JSONDecoder().decode(SHDecryptedFeedCredential.self, from: plaintext)
         let cleanURL = cred.url.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanTok = cred.token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanKeyID = cred.keyId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLabel = cred.label?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanURL.isEmpty, !cleanTok.isEmpty else {
             throw NSError(domain: "SHMapFeedCrypto", code: -3, userInfo: [
                 NSLocalizedDescriptionKey: "憑證內容不完整。"
             ])
         }
-        return SHDecryptedFeedCredential(url: cleanURL, token: cleanTok)
+        return SHDecryptedFeedCredential(
+            url: cleanURL,
+            token: cleanTok,
+            keyId: (cleanKeyID?.isEmpty == false) ? cleanKeyID : nil,
+            label: (cleanLabel?.isEmpty == false) ? cleanLabel : nil
+        )
     }
 }
 
@@ -174,9 +252,14 @@ public enum SHMapFeedResolver {
         return nil
     }
 
-    public static func fetchFeed(feedURLString: String, bearerToken: String) async throws -> SHResolvedRemoteFeed {
+    public static func fetchFeed(
+        feedURLString: String,
+        bearerToken: String,
+        keyID: String = ""
+    ) async throws -> SHResolvedRemoteFeed {
         let trimmed = feedURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         let token = bearerToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanKeyID = keyID.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // Mode A: Private (or Public) GitHub Repository Release API (`github://owner/repo/tag`)
         if let gh = parseGitHubReleaseTarget(trimmed) {
@@ -248,6 +331,7 @@ public enum SHMapFeedResolver {
         let manifestData = try await downloadSmallData(
             from: url,
             bearerToken: token,
+            keyID: cleanKeyID,
             acceptHeader: "application/json"
         )
         return SHResolvedRemoteFeed(
@@ -258,9 +342,15 @@ public enum SHMapFeedResolver {
         )
     }
 
+    private struct WorkerErrorBody: Decodable {
+        let error: String?
+        let message: String?
+    }
+
     private static func downloadSmallData(
         from url: URL,
         bearerToken: String,
+        keyID: String = "",
         acceptHeader: String
     ) async throws -> Data {
         let delegate = SHAuthStripRedirectDelegate(originalHost: url.host?.lowercased())
@@ -273,12 +363,23 @@ public enum SHMapFeedResolver {
         if !bearerToken.isEmpty {
             req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
         }
+        if !keyID.isEmpty {
+            for (hk, hv) in SHDeviceIdentityKeychain.signedHeaders(method: "GET", url: url, keyID: keyID) {
+                req.setValue(hv, forHTTPHeaderField: hk)
+            }
+        }
         let (data, resp) = try await session.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            if let errBody = try? JSONDecoder().decode(WorkerErrorBody.self, from: data),
+               let msg = errBody.message, !msg.isEmpty {
+                throw NSError(domain: "ShioriMapFeed", code: code, userInfo: [
+                    NSLocalizedDescriptionKey: "\(msg)（HTTP \(code)）"
+                ])
+            }
             if code == 401 || code == 403 {
                 throw NSError(domain: "ShioriMapFeed", code: code, userInfo: [
-                    NSLocalizedDescriptionKey: "私有更新源驗證失敗（HTTP \(code)），請確認存取金鑰。"
+                    NSLocalizedDescriptionKey: "憑證驗證失敗或已綁定其他裝置（HTTP \(code)）。"
                 ])
             }
             throw NSError(domain: "ShioriMapFeed", code: code, userInfo: [

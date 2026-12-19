@@ -206,6 +206,20 @@ public final class ShioriMapVault {
         }
     }
 
+    /// Single-device credential ID stored in iOS Keychain (bound to this iPhone's P-256 key on first use).
+    public var mapFeedKeyID: String {
+        didSet {
+            SHMapFeedKeychain.saveKeyID(mapFeedKeyID)
+        }
+    }
+
+    /// Optional display label for the imported single-device credential (e.g., "owner" or tester name).
+    public var mapFeedCredentialLabel: String {
+        didSet {
+            SHMapFeedKeychain.saveLabel(mapFeedCredentialLabel)
+        }
+    }
+
     /// When enabled, micro-delta updates (<= `autoSilentUpdateMaxMB`, typically 0.3–15 MB) auto-download & RCU hot-swap on launch in ~1–5s!
     public var autoSilentUpdateEnabled: Bool {
         didSet {
@@ -276,6 +290,8 @@ public final class ShioriMapVault {
             self.mapUpdateFeedURLString = saved ?? ""
         }
         self.mapFeedAccessToken = SHMapFeedKeychain.loadToken()
+        self.mapFeedKeyID = SHMapFeedKeychain.loadKeyID()
+        self.mapFeedCredentialLabel = SHMapFeedKeychain.loadLabel()
         self.autoSilentUpdateEnabled = UserDefaults.standard.object(forKey: Self.autoSilentUpdateKey) as? Bool ?? true
         let savedMax = UserDefaults.standard.integer(forKey: Self.autoSilentUpdateMaxMBKey)
         self.autoSilentUpdateMaxMB = (savedMax >= 5 && savedMax <= 500) ? savedMax : 25
@@ -284,10 +300,12 @@ public final class ShioriMapVault {
     public func clearPrivateFeedConfiguration() {
         mapUpdateFeedURLString = ""
         mapFeedAccessToken = ""
+        mapFeedKeyID = ""
+        mapFeedCredentialLabel = ""
         onlineUpdateState = .idle
     }
 
-    /// Decrypts and imports a `.skey` AES-256-GCM credential file into Keychain, then runs one launch-style update check.
+    /// Decrypts and imports a `.skey` AES-256-GCM single-device credential into Keychain, then runs one update check.
     @discardableResult
     public func importEncryptedFeedKey(from securityScopedURL: URL) async -> Bool {
         let accessed = securityScopedURL.startAccessingSecurityScopedResource()
@@ -297,6 +315,8 @@ public final class ShioriMapVault {
             let cred = try SHMapFeedCrypto.decryptKeyFile(data: raw)
             mapUpdateFeedURLString = cred.url
             mapFeedAccessToken = cred.token
+            mapFeedKeyID = cred.keyId ?? ""
+            mapFeedCredentialLabel = cred.label ?? ""
             onlineUpdateState = .idle
             await checkForOnlineMapUpdate(silent: false, autoInstallIfSmall: true)
             return true
@@ -435,7 +455,8 @@ public final class ShioriMapVault {
         do {
             let resolved = try await SHMapFeedResolver.fetchFeed(
                 feedURLString: trimmed,
-                bearerToken: mapFeedAccessToken
+                bearerToken: mapFeedAccessToken,
+                keyID: mapFeedKeyID
             )
 
             let remoteManifest = try JSONDecoder().decode(SHMapPackManifest.self, from: resolved.manifestData)
@@ -607,6 +628,7 @@ public final class ShioriMapVault {
         let activeDir = activeReleaseDirectory()
         let totalBytes = max(Int64(1), Int64(plan.totalDownloadBytes))
         let token = mapFeedAccessToken
+        let keyID = mapFeedKeyID
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -632,6 +654,7 @@ public final class ShioriMapVault {
                         from: mod.downloadURL,
                         to: dlTmpFile,
                         bearerToken: token,
+                        keyID: keyID,
                         acceptBinaryOctetStream: mod.requiresGitHubBinaryAccept
                     ) { written, _ in
                         let overall = min(totalBytes, priorCompleted + written)
@@ -1424,6 +1447,7 @@ private final class SHMapModuleDownloader: NSObject, URLSessionDownloadDelegate,
         from url: URL,
         to destinationURL: URL,
         bearerToken: String = "",
+        keyID: String = "",
         acceptBinaryOctetStream: Bool = false,
         onProgress: @escaping @Sendable (Int64, Int64) -> Void
     ) async throws {
@@ -1445,6 +1469,12 @@ private final class SHMapModuleDownloader: NSObject, URLSessionDownloadDelegate,
         let trimmedTok = bearerToken.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedTok.isEmpty {
             req.setValue("Bearer \(trimmedTok)", forHTTPHeaderField: "Authorization")
+        }
+        let trimmedKeyID = keyID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedKeyID.isEmpty {
+            for (hk, hv) in SHDeviceIdentityKeychain.signedHeaders(method: "GET", url: url, keyID: trimmedKeyID) {
+                req.setValue(hv, forHTTPHeaderField: hk)
+            }
         }
         let task = session.downloadTask(with: req)
 
