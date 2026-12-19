@@ -1234,8 +1234,21 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
     double x_m, double y_m, VehicleType vt, RoadLayerFilter layer_filter,
     double max_search_radius_m, std::optional<double> heading_deg, bool unlock_bigbike_freeway,
     std::optional<uint32_t> previous_link_id,
-    const std::unordered_set<uint32_t>* active_route_links) const {
+    const std::unordered_set<uint32_t>* active_route_links,
+    int8_t vertical_layer_hint,
+    double gps_accuracy_m) const {
     if (!isOpen()) return std::nullopt;
+
+    auto verticalTier = [](const SnetLink& l) noexcept -> int8_t {
+        if (l.isElevated()) return 1;
+        if (l.isTunnel() || l.isUnderpass() || l.isTrueTunnel()) return -1;
+        return 0;
+    };
+    // Adaptive GPS sigma scaling (Newson & Krumm / Kalman innovation):
+    // When GNSS accuracy degrades (>10m near underpass portals / urban canyons), down-weight noisy
+    // 2D distance so topological connectivity, gyro-stabilized heading, and barometer elevation dominate.
+    const double clamped_acc = std::clamp(gps_accuracy_m > 0.0 ? gps_accuracy_m : 10.0, 8.0, 35.0);
+    const double gps_sigma_scale = 10.0 / clamped_acc;
 
     bool prev_fwd_se = true;
     bool prev_dir_known = false;
@@ -1324,43 +1337,78 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
                 else { chosen_se = true; chosen_hdg = best_brg_se; }
                 heading_err = std::min(e_se, e_es);
                 if (heading_err > 100.0) { is_wrong = true; heading_pen = 160.0; }
-                else heading_pen = (heading_err / 90.0) * 14.0;
+                else heading_pen = (heading_err / 90.0) * 18.0;
             }
 
-            const double raw_score = dist + heading_pen;
+            const double raw_score = dist * gps_sigma_scale + heading_pen;
             double eff_score = raw_score;
             if (!is_wrong) {
+                const int8_t cand_tier = verticalTier(cl);
+                // 3D Barometric / IMU vertical emission weights (-1 = underpass/tunnel, +1 = elevated)
+                if (vertical_layer_hint < 0) {
+                    if (cand_tier < 0) {
+                        eff_score -= 12.0;
+                    } else if (cl.form() == SnetRoadForm::UnderpassSurface) {
+                        eff_score += 14.0;
+                    } else if (cand_tier > 0) {
+                        eff_score += 24.0;
+                    }
+                } else if (vertical_layer_hint > 0) {
+                    if (cand_tier > 0 || cl.isRamp()) {
+                        eff_score -= 10.0;
+                    } else if (cand_tier < 0) {
+                        eff_score += 24.0;
+                    }
+                }
+
                 bool fwd_conn = false, disc_grade = false, div_sib = false;
                 if (previous_link_id.has_value() && *previous_link_id < links_.size()) {
                     const auto& pcl = links_[*previous_link_id];
+                    const int8_t prev_tier = verticalTier(pcl);
                     if (gl_id == *previous_link_id) {
                         fwd_conn = true;
-                        if (dist <= 24.0 && heading_err <= 55.0)
-                            eff_score -= (dist <= 12.0) ? 5.5 : (5.5 * (24.0 - dist) / 12.0);
+                        if (prev_tier < 0) {
+                            if (dist <= 38.0 && heading_err <= 60.0)
+                                eff_score -= (dist <= 18.0) ? 11.5 : (11.5 * (38.0 - dist) / 20.0);
+                        } else if (dist <= 24.0 && heading_err <= 55.0) {
+                            eff_score -= (dist <= 12.0) ? 6.5 : (6.5 * (24.0 - dist) / 12.0);
+                        }
                     } else {
                         const bool fc = prev_dir_known
                             ? areLinksForwardConnected(*previous_link_id, prev_fwd_se, gl_id, chosen_se)
                             : areLinksTopologicallyConnected(*previous_link_id, gl_id);
                         if (fc) {
                             fwd_conn = true;
-                            if (dist <= 24.0 && heading_err <= 55.0) eff_score -= 4.5;
+                            if (prev_tier < 0) {
+                                if (dist <= 35.0 && heading_err <= 60.0) eff_score -= 9.5;
+                            } else if (dist <= 24.0 && heading_err <= 55.0) {
+                                eff_score -= 5.0;
+                            }
                         } else {
                             if (prev_dir_known) {
                                 const uint32_t pt = prev_fwd_se ? pcl.u_node : pcl.v_node;
                                 const uint32_t ct = chosen_se ? cl.u_node : cl.v_node;
                                 if (pt == ct) div_sib = true;
                             }
-                            if ((pcl.isElevated() || pcl.isRamp()) != (cl.isElevated() || cl.isRamp())) {
-                                disc_grade = true; eff_score += 7.5;
+                            if (prev_tier < 0 && cand_tier >= 0) {
+                                // Concrete-wall barrier: never teleport out of an underpass/tunnel onto a non-connected surface road!
+                                disc_grade = true;
+                                eff_score += 28.0;
+                            } else if (prev_tier >= 0 && cand_tier < 0) {
+                                disc_grade = true;
+                                eff_score += (vertical_layer_hint < 0) ? 6.0 : 18.0;
+                            } else if ((pcl.isElevated() || pcl.isRamp()) != (cl.isElevated() || cl.isRamp())) {
+                                disc_grade = true;
+                                eff_score += 14.0;
                             } else if (div_sib) {
-                                eff_score += 5.5;
+                                eff_score += 7.5;
                             }
                         }
                     }
                 }
                 if (!disc_grade && !div_sib && active_route_links != nullptr &&
-                    dist <= 14.0 && heading_err <= 45.0 && active_route_links->count(gl_id) > 0) {
-                    eff_score -= fwd_conn ? 3.0 : 1.0;
+                    dist <= 16.0 && heading_err <= 45.0 && active_route_links->count(gl_id) > 0) {
+                    eff_score -= fwd_conn ? 3.5 : 1.0;
                 }
             }
 

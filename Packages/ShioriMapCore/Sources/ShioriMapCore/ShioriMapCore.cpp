@@ -248,7 +248,8 @@ RoadSnapResult ShioriMapContext::snapLocation(
 RoadSnapResult ShioriMapContext::snapLocationWithToken(
     Wgs84Coord pos, VehicleType vehicle, RoadLayerFilter layer_filter,
     bool has_heading, double heading_deg, bool unlock_bigbike_freeway,
-    bool has_prev_link, uint32_t prev_link_id, uint64_t active_route_token) const {
+    bool has_prev_link, uint32_t prev_link_id, uint64_t active_route_token,
+    int8_t vertical_layer_hint, double gps_accuracy_m) const {
     RoadSnapResult empty{};
     empty.distance_m = -1.0;
     auto snap = impl_->loadSnapshot();
@@ -261,7 +262,8 @@ RoadSnapResult ShioriMapContext::snapLocationWithToken(
     const std::unordered_set<uint32_t>* route_set = route_rec ? &route_rec->link_set : nullptr;
 
     auto hit = snap->graph.snapToRoad(pt.x, pt.y, vehicle, layer_filter, 250.0, hdg_opt,
-                                      unlock_bigbike_freeway, prev_opt, route_set);
+                                      unlock_bigbike_freeway, prev_opt, route_set,
+                                      vertical_layer_hint, gps_accuracy_m);
     if (!hit.has_value()) return empty;
 
     RoadSnapResult res = *hit;
@@ -274,7 +276,7 @@ RoadSnapResult ShioriMapContext::snapLocationWithToken(
         res.speed_limit_kmh = dir_spd > 0 ? dir_spd : max_spd;
         res.is_elevated = lnk.isElevated();
         res.is_ramp = lnk.isRamp();
-        res.is_tunnel = lnk.isTunnel();
+        res.is_tunnel = lnk.isTunnel() || lnk.isUnderpass() || lnk.isTrueTunnel();
 
         if (lnk.isFastLane()) res.lane_label = "快車道";
         else if (lnk.isSlowLane()) res.lane_label = "慢車道";

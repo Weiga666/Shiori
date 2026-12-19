@@ -910,7 +910,9 @@ public protocol ShioriMapRoutingClient: Sendable {
         layerLock: SHRoadLayerLock,
         unlockBigBikeFreeway: Bool,
         previousLinkID: UInt32?,
-        activeRouteToken: UInt64
+        activeRouteToken: UInt64,
+        verticalLayerHint: Int8,
+        horizontalAccuracyMeters: Double
     ) async -> SHRoadSnapInfo?
 
     func areLinksConnected(_ linkA: UInt32, _ linkB: UInt32) async -> Bool
@@ -965,6 +967,28 @@ public protocol ShioriMapRoutingClient: Sendable {
 
     func junctionAssetData(named name: String) async -> Data?
 
+    func snapLocation(
+        _ coordinate: CLLocationCoordinate2D,
+        headingDegrees: Double? = nil,
+        vehicle: SHVehicleMode,
+        layerLock: SHRoadLayerLock,
+        unlockBigBikeFreeway: Bool = false,
+        previousLinkID: UInt32? = nil,
+        activeRouteToken: UInt64 = 0
+    ) async -> SHRoadSnapInfo? {
+        await snapLocation(
+            coordinate,
+            headingDegrees: headingDegrees,
+            vehicle: vehicle,
+            layerLock: layerLock,
+            unlockBigBikeFreeway: unlockBigBikeFreeway,
+            previousLinkID: previousLinkID,
+            activeRouteToken: activeRouteToken,
+            verticalLayerHint: 0,
+            horizontalAccuracyMeters: 10.0
+        )
+    }
+
     func junctionLocalGeometry(
         center: CLLocationCoordinate2D,
         approachHeadingDegrees: Double,
@@ -992,6 +1016,28 @@ public extension ShioriMapRoutingClient {
             strategyLabel: strategyLabel,
             isReroute: false,
             rerouteBufferMeters: 0.0
+        )
+    }
+
+    func snapLocation(
+        _ coordinate: CLLocationCoordinate2D,
+        headingDegrees: Double? = nil,
+        vehicle: SHVehicleMode,
+        layerLock: SHRoadLayerLock,
+        unlockBigBikeFreeway: Bool = false,
+        previousLinkID: UInt32? = nil,
+        activeRouteToken: UInt64 = 0
+    ) async -> SHRoadSnapInfo? {
+        await snapLocation(
+            coordinate,
+            headingDegrees: headingDegrees,
+            vehicle: vehicle,
+            layerLock: layerLock,
+            unlockBigBikeFreeway: unlockBigBikeFreeway,
+            previousLinkID: previousLinkID,
+            activeRouteToken: activeRouteToken,
+            verticalLayerHint: 0,
+            horizontalAccuracyMeters: 10.0
         )
     }
 
@@ -1100,7 +1146,9 @@ public struct SHPreviewMapRoutingClient: ShioriMapRoutingClient {
         layerLock: SHRoadLayerLock,
         unlockBigBikeFreeway: Bool,
         previousLinkID: UInt32?,
-        activeRouteToken: UInt64
+        activeRouteToken: UInt64,
+        verticalLayerHint: Int8,
+        horizontalAccuracyMeters: Double
     ) async -> SHRoadSnapInfo? {
         SHRoadSnapInfo(
             globalLinkID: 1,
@@ -1593,12 +1641,14 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
 
     public func snapLocation(
         _ coordinate: CLLocationCoordinate2D,
-        headingDegrees: Double? = nil,
+        headingDegrees: Double?,
         vehicle: SHVehicleMode,
         layerLock: SHRoadLayerLock,
-        unlockBigBikeFreeway: Bool = false,
-        previousLinkID: UInt32? = nil,
-        activeRouteToken: UInt64 = 0
+        unlockBigBikeFreeway: Bool,
+        previousLinkID: UInt32?,
+        activeRouteToken: UInt64,
+        verticalLayerHint: Int8,
+        horizontalAccuracyMeters: Double
     ) async -> SHRoadSnapInfo? {
         await runOnEngineQueue { [self] () -> SHRoadSnapInfo? in
             guard ctx.isOpen() else { return nil }
@@ -1613,7 +1663,9 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
                 unlockBigBikeFreeway,
                 previousLinkID != nil,
                 previousLinkID ?? 0,
-                activeRouteToken
+                activeRouteToken,
+                verticalLayerHint,
+                horizontalAccuracyMeters
             )
             guard snap.distance_m >= 0 else { return nil }
 

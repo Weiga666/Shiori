@@ -1217,4 +1217,27 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         fusion.clearElevatedBarometerLatch()
         XCTAssertEqual(fusion.inferEffectiveLayerLock(climbDelta8s: 0.0, deltaPitch: 0.0), .automatic)
     }
+
+    /// Verifies 3-state mount-independent Barometer + IMU Pitch underpass latch:
+    /// - Descending into an underpass latches `-1` regardless of pitch sign (upright vs flat car mounts)
+    /// - Stays latched at bottom of underpass (dh = 0) until climbing out (+1.8m) or explicit portal exit clear
+    @MainActor
+    func testSensorFusionUnderpassVerticalLayerLatchIsMountIndependent() {
+        let fusion = SensorFusionService()
+        XCTAssertEqual(fusion.inferVerticalLayerHint(climbDelta12s: 0.0, deltaPitch: 0.0), 0)
+
+        // Upright phone mount diving into an underpass (negative baro drop + positive deltaPitch on tilted mount)
+        XCTAssertEqual(fusion.inferVerticalLayerHint(climbDelta12s: -1.8, deltaPitch: +2.2), -1)
+        // Remains latched while driving level at bottom of underpass
+        XCTAssertEqual(fusion.inferVerticalLayerHint(climbDelta12s: 0.0, deltaPitch: 0.0), -1)
+        // Climbing out of exit portal (+1.9m) releases latch back to surface (0)
+        XCTAssertEqual(fusion.inferVerticalLayerHint(climbDelta12s: +1.9, deltaPitch: -1.8), 0)
+
+        // Re-latch via tunnel road state & clear on clean portal exit
+        fusion.currentRoadIsTunnel = true
+        XCTAssertEqual(fusion.inferVerticalLayerHint(climbDelta12s: 0.0, deltaPitch: 0.0), -1)
+        fusion.currentRoadIsTunnel = false
+        fusion.clearUnderpassBarometerLatch()
+        XCTAssertEqual(fusion.inferVerticalLayerHint(climbDelta12s: 0.0, deltaPitch: 0.0), 0)
+    }
 }

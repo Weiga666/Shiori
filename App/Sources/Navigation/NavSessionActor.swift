@@ -1039,7 +1039,7 @@ public final class NavSessionController {
             ? sample.headingDegrees
             : lastReliableTravelHeadingDeg
 
-        // 1. Curve, Heading, HMM-Hysteresis & Wrong-Way Guard (zero-copy activeRouteToken handle!)
+        // 1. Curve, Heading, 3D Barometric HMM-Hysteresis & Wrong-Way Guard (zero-copy activeRouteToken handle!)
         let routeTokenForAffinity: UInt64 = (driveMode == .activeNavigation) ? activeRouteToken : 0
         var rawMatchedSnap = await routingClient.snapLocation(
             sample.coordinate,
@@ -1048,7 +1048,9 @@ public final class NavSessionController {
             layerLock: sample.inferredLayerLock,
             unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
             previousLinkID: lastSnappedLinkID,
-            activeRouteToken: routeTokenForAffinity
+            activeRouteToken: routeTokenForAffinity,
+            verticalLayerHint: sample.verticalLayerHint,
+            horizontalAccuracyMeters: sample.horizontalAccuracyMeters
         )
         if sample.inferredLayerLock != .automatic && preferences.startLayer == .automatic {
             let needsAutomaticProbe = (rawMatchedSnap == nil) ||
@@ -1062,7 +1064,9 @@ public final class NavSessionController {
                     layerLock: .automatic,
                     unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
                     previousLinkID: lastSnappedLinkID,
-                    activeRouteToken: routeTokenForAffinity
+                    activeRouteToken: routeTokenForAffinity,
+                    verticalLayerHint: sample.verticalLayerHint,
+                    horizontalAccuracyMeters: sample.horizontalAccuracyMeters
                 ) {
                     let curDist = rawMatchedSnap?.distanceMeters ?? .greatestFiniteMagnitude
                     let autoIsClearlyBetter = (rawMatchedSnap == nil) ||
@@ -1077,7 +1081,11 @@ public final class NavSessionController {
                 }
             }
         }
-        if let curSnap = rawMatchedSnap,
+        let currentlyLockedInTunnel = (lastCommittedSnap?.isTunnel == true)
+        let allowStatelessFallback = !currentlyLockedInTunnel ||
+            (sample.horizontalAccuracyMeters <= 10.0 && sample.verticalLayerHint >= 0 && !sample.isDeadReckoningInTunnel)
+        if allowStatelessFallback,
+           let curSnap = rawMatchedSnap,
            (curSnap.isWrongWay || (preferences.startLayer == .automatic && curSnap.distanceMeters > 20.0)),
            (lastSnappedLinkID != nil || routeTokenForAffinity != 0) {
             let probeLock: SHRoadLayerLock = (preferences.startLayer == .automatic) ? .automatic : sample.inferredLayerLock
@@ -1088,7 +1096,9 @@ public final class NavSessionController {
                 layerLock: probeLock,
                 unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
                 previousLinkID: nil,
-                activeRouteToken: 0
+                activeRouteToken: 0,
+                verticalLayerHint: sample.verticalLayerHint,
+                horizontalAccuracyMeters: sample.horizontalAccuracyMeters
             ), !freshLegalSnap.isWrongWay {
                 if curSnap.isWrongWay || (freshLegalSnap.distanceMeters <= 14.0 && (freshLegalSnap.distanceMeters + 10.0) < curSnap.distanceMeters) {
                     rawMatchedSnap = freshLegalSnap
@@ -1144,11 +1154,18 @@ public final class NavSessionController {
                     to: candidate.globalLinkID,
                     nextForwardSE: candidate.snappedForwardSE
                 )
-                let prevGradeSeparated = prevSnap.isElevated || prevSnap.isRamp
-                let candGradeSeparated = candidate.isElevated || candidate.isRamp
-                let disconnectedLayerOrRampJump = !connected && (prevGradeSeparated != candGradeSeparated)
+                let prevTier: Int8 = prevSnap.isElevated ? 1 : (prevSnap.isTunnel ? -1 : 0)
+                let candTier: Int8 = candidate.isElevated ? 1 : (candidate.isTunnel ? -1 : 0)
+                let prevGradeSeparated = prevSnap.isElevated || prevSnap.isRamp || prevSnap.isTunnel
+                let candGradeSeparated = candidate.isElevated || candidate.isRamp || candidate.isTunnel
+                let disconnectedLayerOrRampJump = !connected && (prevTier != candTier || prevGradeSeparated != candGradeSeparated)
+                let exitingTunnelWithoutPortal = !connected && prevSnap.isTunnel && !candidate.isTunnel
                 let barometerMatchesCandidateLayer: Bool = {
-                    if candidate.isElevated { return sample.inferredLayerLock == .elevatedOnly }
+                    if candTier > 0 { return sample.verticalLayerHint > 0 || sample.inferredLayerLock == .elevatedOnly }
+                    if candTier < 0 { return sample.verticalLayerHint < 0 }
+                    if prevSnap.isTunnel {
+                        return sample.verticalLayerHint >= 0 && sample.relativeClimb8sMeters >= 1.5 && sample.horizontalAccuracyMeters <= 12.0
+                    }
                     return sample.inferredLayerLock == .surfaceOnly
                 }()
                 let pullingOffRouteBackToRoute: Bool = {
@@ -1156,7 +1173,7 @@ public final class NavSessionController {
                     return !r.linkIDs.contains(prevID) && r.linkIDs.contains(candidate.globalLinkID)
                 }()
                 let clearlyOffActiveRouteCand: Bool = {
-                    guard !disconnectedLayerOrRampJump else { return false }
+                    guard !disconnectedLayerOrRampJump && !exitingTunnelWithoutPortal else { return false }
                     guard driveMode == .activeNavigation, let r = activeRoute, !r.linkIDs.isEmpty else { return false }
                     let candOff = !r.linkIDs.contains(candidate.globalLinkID)
                     let headingDivergedFromPrev = effectiveHeadingHint.map {
@@ -1167,6 +1184,7 @@ public final class NavSessionController {
                 }()
                 let liveDistFromPrevSnap = Self.planarApproxDistanceMeters(sample.coordinate, prevSnap.snappedCoordinate)
                 let escapedDistantPrevSnap = !candidate.isWrongWay &&
+                    !exitingTunnelWithoutPortal &&
                     liveDistFromPrevSnap > 28.0 &&
                     candidate.distanceMeters <= 14.0
                 if connected || clearlyOffActiveRouteCand || escapedDistantPrevSnap ||
@@ -1175,12 +1193,23 @@ public final class NavSessionController {
                     pendingSwitchLinkID = nil
                     pendingSwitchCount = 0
                     effectiveSnap = candidate
+                    // Clean forward-connected exit out of tunnel/underpass with open-sky GPS clears underpass latch immediately
+                    if prevSnap.isTunnel && !candidate.isTunnel && sample.horizontalAccuracyMeters <= 12.0 {
+                        sensorFusion.clearUnderpassBarometerLatch()
+                    }
+                } else if exitingTunnelWithoutPortal &&
+                          (sample.isDeadReckoningInTunnel || sample.horizontalAccuracyMeters > 12.0 || sample.verticalLayerHint < 0) {
+                    // Concrete-wall protection: never allow degraded multipath GPS or DR inside an underpass
+                    // to teleport the vehicle sideways onto a non-connected surface street!
+                    pendingSwitchLinkID = nil
+                    pendingSwitchCount = 0
+                    effectiveSnap = prevSnap
                 } else if (disconnectedLayerOrRampJump || pullingOffRouteBackToRoute) &&
                           !barometerMatchesCandidateLayer &&
                           liveDistFromPrevSnap <= 22.0 &&
                           prevSnap.distanceMeters <= 15.0 &&
                           candidate.distanceMeters + 5.0 >= prevSnap.distanceMeters {
-                    // Reject spurious sideways/vertical jump (surface <-> ramp/viaduct or off-route -> route pull-back)
+                    // Reject spurious sideways/vertical jump (surface <-> ramp/viaduct/underpass or off-route -> route pull-back)
                     // while still tightly aligned with current committed branch!
                     pendingSwitchLinkID = nil
                     pendingSwitchCount = 0
@@ -1209,13 +1238,18 @@ public final class NavSessionController {
                         pendingSwitchLinkID = candidate.globalLinkID
                         pendingSwitchCount = 1
                     }
-                    let switchThreshold: Int = disconnectedLayerOrRampJump
-                        ? (barometerMatchesCandidateLayer ? 2 : 5)
-                        : (pullingOffRouteBackToRoute ? 4 : ((driveMode == .activeNavigation) ? 2 : 3))
+                    let switchThreshold: Int = exitingTunnelWithoutPortal
+                        ? (barometerMatchesCandidateLayer ? 3 : 5)
+                        : (disconnectedLayerOrRampJump
+                            ? (barometerMatchesCandidateLayer ? 2 : 5)
+                            : (pullingOffRouteBackToRoute ? 4 : ((driveMode == .activeNavigation) ? 2 : 3)))
                     if !sample.isPredictedSubTick && pendingSwitchCount >= switchThreshold {
                         pendingSwitchLinkID = nil
                         pendingSwitchCount = 0
                         effectiveSnap = candidate
+                        if prevSnap.isTunnel && !candidate.isTunnel {
+                            sensorFusion.clearUnderpassBarometerLatch()
+                        }
                     } else {
                         effectiveSnap = prevSnap
                     }

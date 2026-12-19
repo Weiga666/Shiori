@@ -19,6 +19,10 @@ public struct SHFusedTelemetrySample: Sendable {
     public let inferredLayerLock: SHRoadLayerLock
     /// Bug #131 (v1.0.60): True for 4 Hz intra-second surface forward-prediction ticks between 1 Hz GNSS fixes.
     public let isPredictedSubTick: Bool
+    /// 3D Barometric/IMU vertical hint for HMM map-matching: `-1` = underpass/tunnel descent, `0` = neutral, `+1` = elevated climb.
+    public let verticalLayerHint: Int8
+    /// Live GNSS horizontal accuracy in meters (drives adaptive sigma_z emission weight in C++ map-matcher).
+    public let horizontalAccuracyMeters: Double
 
     public init(
         timestamp: TimeInterval,
@@ -31,7 +35,9 @@ public struct SHFusedTelemetrySample: Sendable {
         hasReliableMovementHeading: Bool,
         isDeadReckoningInTunnel: Bool,
         inferredLayerLock: SHRoadLayerLock,
-        isPredictedSubTick: Bool = false
+        isPredictedSubTick: Bool = false,
+        verticalLayerHint: Int8 = 0,
+        horizontalAccuracyMeters: Double = 10.0
     ) {
         self.timestamp = timestamp
         self.coordinate = coordinate
@@ -44,6 +50,8 @@ public struct SHFusedTelemetrySample: Sendable {
         self.isDeadReckoningInTunnel = isDeadReckoningInTunnel
         self.inferredLayerLock = inferredLayerLock
         self.isPredictedSubTick = isPredictedSubTick
+        self.verticalLayerHint = verticalLayerHint
+        self.horizontalAccuracyMeters = horizontalAccuracyMeters
     }
 }
 
@@ -64,6 +72,8 @@ public protocol SHTelemetryProviding: AnyObject {
     func clearManualLayerLock()
     /// Bug #140 (v1.0.65): Clears any stale elevated barometer latch & climb window when confirmed on surface roads.
     func clearElevatedBarometerLatch()
+    /// Clears underpass/tunnel barometer latch once cleanly exited via a forward-connected surface link with open-sky GPS.
+    func clearUnderpassBarometerLatch()
 }
 
 /// Deterministic preview/unit-test telemetry mock (`#Preview` safe).
@@ -92,6 +102,7 @@ public final class SHPreviewTelemetryService: SHTelemetryProviding {
     public func notifyParallelOverlapState(_ hasParallelOverlap: Bool) {}
     public func clearManualLayerLock() { layerOverride = .automatic }
     public func clearElevatedBarometerLatch() {}
+    public func clearUnderpassBarometerLatch() {}
 }
 
 /// Fuses GPS (`CLLocationManager`), Compass (`CLHeading`), Barometer (`CMAltimeter`), and 6-axis IMU (`CMDeviceMotion`).
@@ -115,12 +126,16 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
     private struct MotionSnapshot: Sendable {
         var altitudeWindow: [(TimeInterval, Double)] = []
         var latestRelAltitude: Double = 0.0
+        var latestRelAltitudeTs: TimeInterval = 0.0
         var baselineMountPitchDeg: Double?
         var latestDeltaPitchDeg: Double = 0.0
         var latestWorldYawRateDegPerSec: Double = 0.0
+        var gyroYawBiasDegPerSec: Double = 0.0
         var latestHorizontalAccelMps2: Double = 0.0
+        var isVehicleStationary: Bool = true
 
-        var climbDelta8s: Double {
+        /// 12-second barometric altitude delta (captures both quick 4s urban underpass dives and gradual 12s viaduct ramps).
+        var climbDelta12s: Double {
             guard let oldest = altitudeWindow.first else { return 0.0 }
             return latestRelAltitude - oldest.1
         }
@@ -132,13 +147,16 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
     private var latestCompassHeadingDeg: Double?
     private var isCompassActive: Bool = false
 
-    // HMM vertical layer state + auto-releasing manual override
+    // HMM 3-state vertical layer state (`-1` underpass/tunnel, `0` surface, `+1` elevated) + auto-releasing manual override
     public var manualLayerOverride: SHRoadLayerLock = .automatic
     private var lastParallelOverlapTimestamp: TimeInterval = 0
     private var hmmLockedOnElevated: Bool = false
+    private var hmmLockedOnUnderpass: Bool = false
 
-    // Extended Kalman Filter (EKF) state for Tunnel Dead Reckoning & 4 Hz Surface Forward Prediction (Bug #131)
+    // Extended Kalman Filter (EKF) state for Tunnel/Underpass Dead Reckoning, Multipath Innovation Gating & 4 Hz Surface Prediction
     private var lastValidAltitudeMeters: Double = 0.0
+    private var lastHorizontalAccuracyMeters: Double = 10.0
+    private var consecutiveTunnelMultipathOutliers: Int = 0
     private var lastGPSTimestamp: TimeInterval = 0
     private var lastSurfaceEmitTimestamp: TimeInterval = 0
     private var lastTunnelStepTimestamp: TimeInterval = 0
@@ -253,9 +271,19 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
             let stateBox = motionState
             Self.attachAltimeter(altimeter, queue: queue) { rel, ts in
                 stateBox.mutex.withLock { st in
+                    // Reject cabin pressure spikes (door slam / AC gust / window opening: > 3.5 m/s vertical rate is non-physical on roads)
+                    if st.latestRelAltitudeTs > 0 {
+                        let dtAlt = max(0.08, ts - st.latestRelAltitudeTs)
+                        let rateMps = Swift.abs(rel - st.latestRelAltitude) / dtAlt
+                        if rateMps > 3.5 {
+                            st.latestRelAltitudeTs = ts
+                            return
+                        }
+                    }
                     st.latestRelAltitude = rel
+                    st.latestRelAltitudeTs = ts
                     st.altitudeWindow.append((ts, rel))
-                    st.altitudeWindow.removeAll { ts - $0.0 > 8.0 }
+                    st.altitudeWindow.removeAll { ts - $0.0 > 12.0 }
                 }
             }
         }
@@ -270,15 +298,21 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
             let stateBox = motionState
             Self.attachDeviceMotion(motionManager, queue: queue) { rawPitch, yawRate, signedAccel in
                 stateBox.mutex.withLock { st in
+                    // Auto-zero static MEMS gyroscope yaw bias while vehicle is stationary (prevents tunnel heading drift)
+                    if st.isVehicleStationary && Swift.abs(yawRate) < 1.5 {
+                        st.gyroYawBiasDegPerSec = st.gyroYawBiasDegPerSec * 0.98 + yawRate * 0.02
+                    }
+                    let debiasedYaw = yawRate - st.gyroYawBiasDegPerSec
+
                     if let base = st.baselineMountPitchDeg {
-                        if Swift.abs(st.climbDelta8s) < 1.2 {
-                            st.baselineMountPitchDeg = base * 0.995 + rawPitch * 0.005
+                        if Swift.abs(st.climbDelta12s) < 0.8 {
+                            st.baselineMountPitchDeg = base * 0.997 + rawPitch * 0.003
                         }
                     } else {
                         st.baselineMountPitchDeg = rawPitch
                     }
                     st.latestDeltaPitchDeg = rawPitch - (st.baselineMountPitchDeg ?? rawPitch)
-                    st.latestWorldYawRateDegPerSec = yawRate
+                    st.latestWorldYawRateDegPerSec = debiasedYaw
                     st.latestHorizontalAccelMps2 = signedAccel
                 }
             }
@@ -370,10 +404,12 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         lastParallelOverlapTimestamp = Date().timeIntervalSince1970
         if lock == .elevatedOnly {
             hmmLockedOnElevated = true
+            hmmLockedOnUnderpass = false
         } else {
             // Bug #140 (v1.0.65): Explicitly switching to .automatic ("智慧自動判別") OR any surface/lane mode
-            // MUST clear any stale elevated barometer latch & climb history so the next tick won't yank back to elevated!
+            // MUST clear any stale elevated/underpass barometer latch & climb history so the next tick won't yank back!
             hmmLockedOnElevated = false
+            hmmLockedOnUnderpass = false
             motionState.mutex.withLock { $0.altitudeWindow.removeAll() }
         }
     }
@@ -393,6 +429,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
     public func clearManualLayerLock() {
         manualLayerOverride = .automatic
         hmmLockedOnElevated = false
+        hmmLockedOnUnderpass = false
         motionState.mutex.withLock { $0.altitudeWindow.removeAll() }
     }
 
@@ -401,24 +438,65 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         motionState.mutex.withLock { $0.altitudeWindow.removeAll() }
     }
 
-    private func currentMotionMetrics() -> (climbDelta8s: Double, deltaPitch: Double, yawRate: Double, horizAccel: Double) {
+    public func clearUnderpassBarometerLatch() {
+        hmmLockedOnUnderpass = false
+        consecutiveTunnelMultipathOutliers = 0
+        motionState.mutex.withLock { $0.altitudeWindow.removeAll() }
+    }
+
+    private func currentMotionMetrics() -> (climbDelta12s: Double, deltaPitch: Double, yawRate: Double, horizAccel: Double) {
         motionState.mutex.withLock { st in
-            (st.climbDelta8s, st.latestDeltaPitchDeg, st.latestWorldYawRateDegPerSec, st.latestHorizontalAccelMps2)
+            (st.climbDelta12s, st.latestDeltaPitchDeg, st.latestWorldYawRateDegPerSec, st.latestHorizontalAccelMps2)
         }
+    }
+
+    /// 3-state mount-independent vertical layer HMM (`-1` underpass/tunnel, `0` neutral/surface, `+1` elevated).
+    /// Uses orientation-invariant barometer relative altitude (`CMAltimeter`) for sign + `abs(deltaPitch)` for ramp confirmation
+    /// so upright windshield/handlebar phone mounts never invert climb vs descent detection!
+    func inferVerticalLayerHint(climbDelta12s dh: Double, deltaPitch: Double, isMoving: Bool = true) -> Int8 {
+        if manualLayerOverride == .elevatedOnly { return 1 }
+        if manualLayerOverride == .surfaceOnly || manualLayerOverride == .fastLaneOnly || manualLayerOverride == .slowLaneOnly {
+            return 0
+        }
+
+        let pitchTiltMag = Swift.abs(deltaPitch)
+        if currentRoadIsTunnel {
+            hmmLockedOnUnderpass = true
+            hmmLockedOnElevated = false
+        }
+
+        if isMoving {
+            let wasUnderpass = hmmLockedOnUnderpass
+            let wasElevated = hmmLockedOnElevated
+
+            // 1. Entering/exiting underpass/tunnel (typical Taiwan underpass depth 4.5–6.5m; triggers cleanly at portal descent)
+            if !wasElevated && !wasUnderpass && (dh <= -2.2 || (dh <= -1.5 && pitchTiltMag >= 1.5)) {
+                hmmLockedOnUnderpass = true
+            } else if wasUnderpass && (dh >= 1.8 || (dh >= 1.2 && pitchTiltMag >= 1.5)) {
+                // Climbing back up out of underpass portal -> return cleanly to surface (0), never jump straight to elevated (+1)
+                hmmLockedOnUnderpass = false
+            }
+
+            // 2. Entering/exiting elevated viaduct/overpass
+            if !wasUnderpass && !wasElevated && (dh >= 3.5 || (dh >= 2.5 && pitchTiltMag >= 1.5)) {
+                hmmLockedOnElevated = true
+            } else if wasElevated && (dh <= -2.5 || (dh <= -1.8 && pitchTiltMag >= 1.5)) {
+                // Descending exit ramp -> return cleanly to surface (0), never jump straight to underpass (-1)
+                hmmLockedOnElevated = false
+            }
+        }
+
+        if hmmLockedOnUnderpass { return -1 }
+        if hmmLockedOnElevated { return 1 }
+        return 0
     }
 
     func inferEffectiveLayerLock(climbDelta8s dh: Double, deltaPitch: Double) -> SHRoadLayerLock {
         if manualLayerOverride != .automatic {
             return manualLayerOverride
         }
-        if dh >= 4.2 && deltaPitch >= 1.8 {
-            hmmLockedOnElevated = true
-        } else if dh <= -3.0 || (dh <= -2.0 && deltaPitch <= -1.2) {
-            // Bug #140 (v1.0.65): Gentle urban exit ramps (e.g. 敦化南路出口匝道) often descend slowly
-            // with shallow pitch; release elevated latch reliably on -3.0m drop (or -2.0m with downward pitch).
-            hmmLockedOnElevated = false
-        }
-        return hmmLockedOnElevated ? .elevatedOnly : .automatic
+        let hint = inferVerticalLayerHint(climbDelta12s: dh, deltaPitch: deltaPitch, isMoving: true)
+        return (hint > 0) ? .elevatedOnly : .automatic
     }
 
     // MARK: - Strict Swift 6 `nonisolated` CLLocationManagerDelegate Bridging (`CONC-01` Fix)
@@ -488,19 +566,52 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         timestamp: TimeInterval,
         fixAgeSeconds: TimeInterval
     ) {
-        if currentRoadIsTunnel && horizontalAccuracy > 28.0 {
-            // Bug #40 Fix: Even if tunnel GPS position accuracy degrades (>28m), still trust valid Doppler speed
-            // to prevent dead-reckoning speed from drifting high while moving slowly in tunnel traffic!
-            if speed >= 0.0 && speedAccuracy >= 0.0 && speedAccuracy <= 6.0 && horizontalAccuracy <= 55.0 {
+        let preMetrics = currentMotionMetrics()
+        let inUnderpassOrTunnel = currentRoadIsTunnel || hmmLockedOnUnderpass
+        if inUnderpassOrTunnel && horizontalAccuracy > 14.0 {
+            // Strict underpass/tunnel multipath rejection: discard degraded GPS positions (>14m accuracy)
+            // so concrete reflections cannot fling the vehicle onto surface lanes above, while keeping clean Doppler speed!
+            if speed >= 0.0 && speedAccuracy >= 0.0 && speedAccuracy <= 4.5 && horizontalAccuracy <= 50.0 {
                 let clampedSpeed = speed < 0.7 ? 0.0 : speed
                 ekfSpeedMps = ekfSpeedMps * 0.35 + clampedSpeed * 0.65
                 tunnelEntrySpeedMps = ekfSpeedMps
             }
             return
         }
+
+        // EKF Cross-Track (Lateral) Innovation Gate inside underpasses/tunnels:
+        // Even if iOS reports horizontalAccuracy <= 14m via Wi-Fi/cell fusion, reject sudden sideways multipath
+        // teleports onto the parallel surface street when gyroscope confirms straight travel!
+        let preDt = lastGPSTimestamp > 0 ? (timestamp - lastGPSTimestamp) : 0.0
+        if inUnderpassOrTunnel && preDt > 0.1 && preDt <= 4.5 && ekfSpeedMps >= 3.0 && lastCourseWasReliable {
+            let metersPerDegLat = 111_132.0
+            let metersPerDegLon = max(10_000.0, 111_320.0 * cos(ekfLat * .pi / 180.0))
+            let dNorth = (coordinate.latitude - ekfLat) * metersPerDegLat
+            let dEast = (coordinate.longitude - ekfLon) * metersPerDegLon
+            let hdgRad = ekfHeadingDeg * (.pi / 180.0)
+            // Cross-track (perpendicular) displacement from predicted straight trajectory
+            let crossTrackMeters = Swift.abs(dEast * cos(hdgRad) - dNorth * sin(hdgRad))
+            let totalJumpMeters = hypot(dNorth, dEast)
+            let maxPlausibleStep = max(22.0, ekfSpeedMps * preDt * 1.8 + 12.0)
+            let gyroGoingStraight = Swift.abs(preMetrics.yawRate) < 15.0
+
+            if (gyroGoingStraight && crossTrackMeters > 9.5) || totalJumpMeters > maxPlausibleStep {
+                consecutiveTunnelMultipathOutliers += 1
+                // Require 3 consecutive crisp open-sky fixes (<=10m) before overriding an underpass trajectory
+                if consecutiveTunnelMultipathOutliers < 3 || horizontalAccuracy > 10.0 {
+                    return
+                }
+            } else {
+                consecutiveTunnelMultipathOutliers = 0
+            }
+        } else {
+            consecutiveTunnelMultipathOutliers = 0
+        }
+
         if !currentRoadIsTunnel {
             tunnelEntrySpeedMps = nil
         }
+        lastHorizontalAccuracyMeters = horizontalAccuracy
 
         // Bug #12 Fix: Compute displacement-checked instantaneous speed & snap stationary jitter (< 2.5 km/h) cleanly to 0!
         let prevTimestamp = lastGPSTimestamp
@@ -542,6 +653,8 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         if currentRoadIsTunnel {
             tunnelEntrySpeedMps = ekfSpeedMps
         }
+        let stationaryNow = (ekfSpeedMps < 0.3)
+        motionState.mutex.withLock { $0.isVehicleStationary = stationaryNow }
 
         lastValidAltitudeMeters = altitude
         lastGPSTimestamp = timestamp
@@ -586,18 +699,25 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         ekfLon = compensatedCoord.longitude
 
         let metrics = currentMotionMetrics()
+        let isMovingEnoughForGrade = (ekfSpeedMps >= 2.8)
+        let vHint = inferVerticalLayerHint(climbDelta12s: metrics.climbDelta12s, deltaPitch: metrics.deltaPitch, isMoving: isMovingEnoughForGrade)
+        let effectiveLock: SHRoadLayerLock = (manualLayerOverride != .automatic)
+            ? manualLayerOverride
+            : (vHint > 0 ? .elevatedOnly : .automatic)
         let sample = SHFusedTelemetrySample(
             timestamp: timestamp,
             coordinate: compensatedCoord,
             altitudeMeters: altitude,
-            relativeClimb8sMeters: metrics.climbDelta8s,
+            relativeClimb8sMeters: metrics.climbDelta12s,
             deltaPitchDegrees: metrics.deltaPitch,
             speedKmh: ekfSpeedMps * 3.6,
             headingDegrees: ekfHeadingDeg,
             hasReliableMovementHeading: reliableCourse,
             isDeadReckoningInTunnel: false,
-            inferredLayerLock: inferEffectiveLayerLock(climbDelta8s: metrics.climbDelta8s, deltaPitch: metrics.deltaPitch),
-            isPredictedSubTick: false
+            inferredLayerLock: effectiveLock,
+            isPredictedSubTick: false,
+            verticalLayerHint: vHint,
+            horizontalAccuracyMeters: horizontalAccuracy
         )
         onTelemetryUpdate?(sample)
     }
@@ -627,18 +747,24 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
                 ekfLat += (stepMeters * cos(hdgRad)) / metersPerDegLat
                 ekfLon += (stepMeters * sin(hdgRad)) / metersPerDegLon
 
+                let vHint = inferVerticalLayerHint(climbDelta12s: metrics.climbDelta12s, deltaPitch: metrics.deltaPitch, isMoving: ekfSpeedMps >= 2.8)
+                let effectiveLock: SHRoadLayerLock = (manualLayerOverride != .automatic)
+                    ? manualLayerOverride
+                    : (vHint > 0 ? .elevatedOnly : .automatic)
                 let sample = SHFusedTelemetrySample(
                     timestamp: now,
                     coordinate: CLLocationCoordinate2D(latitude: ekfLat, longitude: ekfLon),
                     altitudeMeters: lastValidAltitudeMeters,
-                    relativeClimb8sMeters: metrics.climbDelta8s,
+                    relativeClimb8sMeters: metrics.climbDelta12s,
                     deltaPitchDegrees: metrics.deltaPitch,
                     speedKmh: ekfSpeedMps * 3.6,
                     headingDegrees: ekfHeadingDeg,
                     hasReliableMovementHeading: true,
                     isDeadReckoningInTunnel: false,
-                    inferredLayerLock: inferEffectiveLayerLock(climbDelta8s: metrics.climbDelta8s, deltaPitch: metrics.deltaPitch),
-                    isPredictedSubTick: true
+                    inferredLayerLock: effectiveLock,
+                    isPredictedSubTick: true,
+                    verticalLayerHint: vHint,
+                    horizontalAccuracyMeters: lastHorizontalAccuracyMeters
                 )
                 onTelemetryUpdate?(sample)
                 return
@@ -647,27 +773,34 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
             if silenceSec >= 1.8 && ekfSpeedMps > 0.0 {
                 ekfSpeedMps = silenceSec >= 3.0 ? 0.0 : (ekfSpeedMps * 0.4)
                 if ekfSpeedMps < 0.7 { ekfSpeedMps = 0.0 }
+                motionState.mutex.withLock { $0.isVehicleStationary = (ekfSpeedMps < 0.3) }
                 let metrics = currentMotionMetrics()
+                let vHint = inferVerticalLayerHint(climbDelta12s: metrics.climbDelta12s, deltaPitch: metrics.deltaPitch, isMoving: false)
+                let effectiveLock: SHRoadLayerLock = (manualLayerOverride != .automatic)
+                    ? manualLayerOverride
+                    : (vHint > 0 ? .elevatedOnly : .automatic)
                 let sample = SHFusedTelemetrySample(
                     timestamp: now,
                     coordinate: CLLocationCoordinate2D(latitude: ekfLat, longitude: ekfLon),
                     altitudeMeters: lastValidAltitudeMeters,
-                    relativeClimb8sMeters: metrics.climbDelta8s,
+                    relativeClimb8sMeters: metrics.climbDelta12s,
                     deltaPitchDegrees: metrics.deltaPitch,
                     speedKmh: ekfSpeedMps * 3.6,
                     headingDegrees: ekfHeadingDeg,
                     hasReliableMovementHeading: false,
                     isDeadReckoningInTunnel: false,
-                    inferredLayerLock: inferEffectiveLayerLock(climbDelta8s: metrics.climbDelta8s, deltaPitch: metrics.deltaPitch),
-                    isPredictedSubTick: false
+                    inferredLayerLock: effectiveLock,
+                    isPredictedSubTick: false,
+                    verticalLayerHint: vHint,
+                    horizontalAccuracyMeters: lastHorizontalAccuracyMeters
                 )
                 onTelemetryUpdate?(sample)
             }
             return
         }
 
-        // Strict Tunnel-Only Dead Reckoning
-        guard silenceSec >= 1.5,
+        // Tunnel / Underpass Dead Reckoning (0.65s handoff prevents portal freeze while multipath GPS is gated)
+        guard silenceSec >= 0.65,
               silenceSec <= 180.0,
               ekfSpeedMps >= 3.0 else {
             return
@@ -688,12 +821,14 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         let minBound = max(3.0, anchorSpeed * 0.70)
         let maxBound = min(anchorSpeed + (12.0 / 3.6), max(anchorSpeed * 1.25, 60.0 / 3.6))
         ekfSpeedMps = max(minBound, min(maxBound, reverted))
-        ekfHeadingDeg = fmod(ekfHeadingDeg + metrics.yawRate * dt + 360.0, 360.0)
+        if Swift.abs(metrics.yawRate) >= 1.2 && Swift.abs(metrics.yawRate) <= 65.0 {
+            ekfHeadingDeg = fmod(ekfHeadingDeg + metrics.yawRate * dt + 360.0, 360.0)
+        }
 
         if let refHdg = tunnelReferenceHeadingDeg {
             let err = fmod(refHdg - ekfHeadingDeg + 540.0, 360.0) - 180.0
-            if Swift.abs(err) < 60.0 {
-                ekfHeadingDeg = fmod(ekfHeadingDeg + err * 0.35 + 360.0, 360.0)
+            if Swift.abs(err) < 55.0 {
+                ekfHeadingDeg = fmod(ekfHeadingDeg + err * 0.42 + 360.0, 360.0)
             }
         }
 
@@ -707,17 +842,24 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         ekfLat += dNorth / metersPerDegLat
         ekfLon += dEast / metersPerDegLon
 
+        let vHint = inferVerticalLayerHint(climbDelta12s: metrics.climbDelta12s, deltaPitch: metrics.deltaPitch, isMoving: true)
+        let effectiveLock: SHRoadLayerLock = (manualLayerOverride != .automatic)
+            ? manualLayerOverride
+            : (vHint > 0 ? .elevatedOnly : .automatic)
         let sample = SHFusedTelemetrySample(
             timestamp: now,
             coordinate: CLLocationCoordinate2D(latitude: ekfLat, longitude: ekfLon),
             altitudeMeters: lastValidAltitudeMeters,
-            relativeClimb8sMeters: metrics.climbDelta8s,
+            relativeClimb8sMeters: metrics.climbDelta12s,
             deltaPitchDegrees: metrics.deltaPitch,
             speedKmh: ekfSpeedMps * 3.6,
             headingDegrees: ekfHeadingDeg,
             hasReliableMovementHeading: true,
             isDeadReckoningInTunnel: true,
-            inferredLayerLock: inferEffectiveLayerLock(climbDelta8s: metrics.climbDelta8s, deltaPitch: metrics.deltaPitch)
+            inferredLayerLock: effectiveLock,
+            isPredictedSubTick: false,
+            verticalLayerHint: min(-1, vHint),
+            horizontalAccuracyMeters: 25.0
         )
         onTelemetryUpdate?(sample)
     }

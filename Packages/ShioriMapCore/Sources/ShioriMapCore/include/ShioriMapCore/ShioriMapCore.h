@@ -94,7 +94,9 @@ public:
                                          bool unlock_bigbike_freeway,
                                          bool has_prev_link,
                                          uint32_t prev_link_id,
-                                         uint64_t active_route_token) const;
+                                         uint64_t active_route_token,
+                                         int8_t vertical_layer_hint = 0,
+                                         double gps_accuracy_m = 10.0) const;
 
     bool areLinksConnected(uint32_t link_a, uint32_t link_b) const noexcept;
     bool areLinksForwardConnected(uint32_t prev_link_id, bool prev_forward_se,

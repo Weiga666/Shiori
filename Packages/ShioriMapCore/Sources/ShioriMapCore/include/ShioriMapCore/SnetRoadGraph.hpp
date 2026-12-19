@@ -246,7 +246,9 @@ public:
                                              std::optional<double> heading_deg = std::nullopt,
                                              bool unlock_bigbike_freeway = false,
                                              std::optional<uint32_t> previous_link_id = std::nullopt,
-                                             const std::unordered_set<uint32_t>* active_route_links = nullptr) const;
+                                             const std::unordered_set<uint32_t>* active_route_links = nullptr,
+                                             int8_t vertical_layer_hint = 0,
+                                             double gps_accuracy_m = 10.0) const;
 
     std::vector<ParallelRoadOption> collectParallelRoadOptions(double x_m, double y_m,
                                                                VehicleType vt,
