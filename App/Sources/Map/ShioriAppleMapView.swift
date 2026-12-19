@@ -163,7 +163,7 @@ private final class SHSectionCorridorPolyline: MKPolyline {
     var isActiveZone: Bool = false
 }
 
-private final class SHVehiclePuckAnnotation: NSObject, MKAnnotation {
+private final class SHVehiclePuckAnnotation: NSObject, MKAnnotation, @unchecked Sendable {
     @objc dynamic var coordinate: CLLocationCoordinate2D
     var headingDegrees: Double = 0.0
 
@@ -174,7 +174,7 @@ private final class SHVehiclePuckAnnotation: NSObject, MKAnnotation {
     }
 }
 
-private final class SHDestinationAnnotation: NSObject, MKAnnotation {
+private final class SHDestinationAnnotation: NSObject, MKAnnotation, @unchecked Sendable {
     @objc dynamic var coordinate: CLLocationCoordinate2D
     var title: String?
 
@@ -185,7 +185,7 @@ private final class SHDestinationAnnotation: NSObject, MKAnnotation {
     }
 }
 
-private final class SHWaypointAnnotation: NSObject, MKAnnotation {
+private final class SHWaypointAnnotation: NSObject, MKAnnotation, @unchecked Sendable {
     @objc dynamic var coordinate: CLLocationCoordinate2D
     let index: Int
 
@@ -196,7 +196,7 @@ private final class SHWaypointAnnotation: NSObject, MKAnnotation {
     }
 }
 
-private final class SHEnforcementAnnotation: NSObject, MKAnnotation {
+private final class SHEnforcementAnnotation: NSObject, MKAnnotation, @unchecked Sendable {
     @objc dynamic var coordinate: CLLocationCoordinate2D
     let item: SHEnforcementDetailItem
     let isApproaching: Bool
@@ -1057,8 +1057,8 @@ private struct ShioriAppleMapRepresentable: UIViewRepresentable {
         }
 
         nonisolated func mapView(_ mapView: MKMapView, viewFor annotation: any MKAnnotation) -> MKAnnotationView? {
-            MainActor.assumeIsolated {
-                if let puck = annotation as? SHVehiclePuckAnnotation {
+            if let puck = annotation as? SHVehiclePuckAnnotation {
+                return MainActor.assumeIsolated {
                     let view = (mapView.dequeueReusableAnnotationView(withIdentifier: SHVehiclePuckAnnotationView.reuseID) as? SHVehiclePuckAnnotationView)
                         ?? SHVehiclePuckAnnotationView(annotation: puck, reuseIdentifier: SHVehiclePuckAnnotationView.reuseID)
                     view.annotation = puck
@@ -1071,8 +1071,10 @@ private struct ShioriAppleMapRepresentable: UIViewRepresentable {
                     )
                     return view
                 }
+            }
 
-                if let dest = annotation as? SHDestinationAnnotation {
+            if let dest = annotation as? SHDestinationAnnotation {
+                return MainActor.assumeIsolated {
                     let id = "SHDestinationPin"
                     let view = mapView.dequeueReusableAnnotationView(withIdentifier: id)
                         ?? MKAnnotationView(annotation: dest, reuseIdentifier: id)
@@ -1084,8 +1086,10 @@ private struct ShioriAppleMapRepresentable: UIViewRepresentable {
                     view.canShowCallout = false
                     return view
                 }
+            }
 
-                if let wp = annotation as? SHWaypointAnnotation {
+            if let wp = annotation as? SHWaypointAnnotation {
+                return MainActor.assumeIsolated {
                     let id = "SHWaypointPin"
                     let view = mapView.dequeueReusableAnnotationView(withIdentifier: id)
                         ?? MKAnnotationView(annotation: wp, reuseIdentifier: id)
@@ -1097,8 +1101,10 @@ private struct ShioriAppleMapRepresentable: UIViewRepresentable {
                     view.canShowCallout = false
                     return view
                 }
+            }
 
-                if let enf = annotation as? SHEnforcementAnnotation {
+            if let enf = annotation as? SHEnforcementAnnotation {
+                return MainActor.assumeIsolated {
                     let id = "SHEnforcementPin"
                     let view = mapView.dequeueReusableAnnotationView(withIdentifier: id)
                         ?? MKAnnotationView(annotation: enf, reuseIdentifier: id)
@@ -1110,9 +1116,9 @@ private struct ShioriAppleMapRepresentable: UIViewRepresentable {
                     view.canShowCallout = false
                     return view
                 }
-
-                return nil
             }
+
+            return nil
         }
 
         nonisolated func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
