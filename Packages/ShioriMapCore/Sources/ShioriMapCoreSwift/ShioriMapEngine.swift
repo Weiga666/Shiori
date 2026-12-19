@@ -967,28 +967,6 @@ public protocol ShioriMapRoutingClient: Sendable {
 
     func junctionAssetData(named name: String) async -> Data?
 
-    func snapLocation(
-        _ coordinate: CLLocationCoordinate2D,
-        headingDegrees: Double? = nil,
-        vehicle: SHVehicleMode,
-        layerLock: SHRoadLayerLock,
-        unlockBigBikeFreeway: Bool = false,
-        previousLinkID: UInt32? = nil,
-        activeRouteToken: UInt64 = 0
-    ) async -> SHRoadSnapInfo? {
-        await snapLocation(
-            coordinate,
-            headingDegrees: headingDegrees,
-            vehicle: vehicle,
-            layerLock: layerLock,
-            unlockBigBikeFreeway: unlockBigBikeFreeway,
-            previousLinkID: previousLinkID,
-            activeRouteToken: activeRouteToken,
-            verticalLayerHint: 0,
-            horizontalAccuracyMeters: 10.0
-        )
-    }
-
     func junctionLocalGeometry(
         center: CLLocationCoordinate2D,
         approachHeadingDegrees: Double,
