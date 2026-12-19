@@ -81,7 +81,6 @@ public struct ShioriApp: App {
     @State private var dependencies: SHAppDependencies
 
     public init() {
-        ShioriTileURLProtocol.registerProtocol()
         _dependencies = State(initialValue: SHAppDependencies(inMemoryPreview: false))
     }
 
@@ -908,11 +907,11 @@ public struct RootNavigationShellView: View {
                         .foregroundStyle(theme.routeGlowColor.gradient)
                         .shadow(color: theme.routeGlowColor.opacity(0.45), radius: 18, y: 6)
 
-                    Text(theme.tr("歡迎使用 Shiori", "Welcome to Shiori"))
+                    Text(theme.tr("歡迎使用 Shiori Map", "Welcome to Shiori Map"))
                         .font(.largeTitle.bold())
                         .foregroundStyle(.white)
 
-                    Text(theme.tr("專為台灣道路打造的三車種離線導航與測速守護", "Offline 3-Vehicle Taiwan Navigation & Speed Camera Guard"))
+                    Text(theme.tr("Apple 地圖 3D 底圖 × 台灣三車種精準路權與測速守護", "Apple Maps 3D × Taiwan 3-Vehicle Routing & Speed Camera Guard"))
                         .font(.subheadline)
                         .multilineTextAlignment(.center)
                         .foregroundStyle(Color.white.opacity(0.75))
@@ -935,8 +934,8 @@ public struct RootNavigationShellView: View {
                     introFeatureRow(
                         icon: "map.fill",
                         tint: .mint,
-                        title: theme.tr("全台離線 3D 地圖與 668 萬門牌", "Full Offline 3D Taiwan Map & 6.68M Addresses"),
-                        description: theme.tr("零網路也能秒速搜尋台灣門牌地址、交叉路口與常用收藏資料夾。", "Instant offline search for addresses, intersections & organized favorites.")
+                        title: theme.tr("Apple 擬真 3D 地圖與即時路況搜尋", "Apple 3D Maps, Live Traffic & Search"),
+                        description: theme.tr("整合 Apple 地圖 3D 建築與即時路況，並只需輕量下載路網與測速資料。", "Native Apple 3D buildings, live traffic & instant place search with compact routing data.")
                     )
                     introFeatureRow(
                         icon: "sparkles",
@@ -1081,7 +1080,7 @@ public struct RootNavigationShellView: View {
             }
             return
         }
-        if url.scheme?.lowercased() == "shiori" {
+        if let scheme = url.scheme?.lowercased(), scheme == "shiori-am" || scheme == "shiori" {
             Task {
                 hasCompletedWelcomeIntro = true
                 if let resolved = await GoogleMapsLinkParser.resolveSharedInput(url.absoluteString) {

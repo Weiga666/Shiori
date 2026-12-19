@@ -25,6 +25,7 @@ public enum GoogleMapsLinkParser {
                lower.contains("google.com/maps") ||
                lower.contains("google.com.tw/maps") ||
                lower.contains("maps.google.") ||
+               lower.contains("shiori-am://") ||
                lower.contains("shiori://")
     }
 
@@ -48,9 +49,10 @@ public enum GoogleMapsLinkParser {
             )
         }
 
-        // 1. Direct shiori:// deep link
+        // 1. Direct shiori-am:// or shiori:// deep link
         if let url = URL(string: trimmed),
-           url.scheme?.lowercased() == "shiori" {
+           let scheme = url.scheme?.lowercased(),
+           (scheme == "shiori-am" || scheme == "shiori") {
             let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
             let items = comps?.queryItems ?? []
             if let latStr = items.first(where: { $0.name == "lat" })?.value,
@@ -129,9 +131,22 @@ public enum GoogleMapsLinkParser {
                 return SHResolvedSharedDestination(title: firstPoi.name, coordinate: firstPoi.coordinate)
             }
 
-            // 7. Fallback B: Apple CLGeocoder online geocoding for brand-new stores / landmarks not yet in offline DB
-            if allowNetworkFetch, let geoCoord = await geocodeAddressOnline(titleHint) {
-                return SHResolvedSharedDestination(title: titleHint, coordinate: geoCoord)
+            // 7. Fallback B: Apple MapKit MKLocalSearch + CLGeocoder online lookup
+            if allowNetworkFetch {
+                let (mkAddrs, mkPois) = await SHAppleMapSearchService.searchPlacesAndAddresses(
+                    query: titleHint,
+                    near: CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468),
+                    maxResults: 1
+                )
+                if let firstPoi = mkPois.first {
+                    return SHResolvedSharedDestination(title: firstPoi.name, coordinate: firstPoi.coordinate)
+                }
+                if let firstAddr = mkAddrs.first {
+                    return SHResolvedSharedDestination(title: firstAddr.fullAddress, coordinate: firstAddr.coordinate)
+                }
+                if let geoCoord = await geocodeAddressOnline(titleHint) {
+                    return SHResolvedSharedDestination(title: titleHint, coordinate: geoCoord)
+                }
             }
         }
         return nil

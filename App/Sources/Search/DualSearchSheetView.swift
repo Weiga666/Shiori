@@ -9,7 +9,7 @@ import ShioriMapCoreSwift
 /// and Compact Minimized Link-Paste Action.
 public struct DualSearchSheetView: View {
     public enum SearchTab: String, CaseIterable, Identifiable {
-        case offlineTaiwan = "離線搜尋"
+        case offlineTaiwan = "Apple 搜尋"
         case embeddedGoogle = "Google 地圖"
         public var id: String { rawValue }
         public func localizedTitle(_ lang: SHAppLanguage) -> String {
@@ -17,12 +17,12 @@ public struct DualSearchSheetView: View {
             case .traditionalChinese: return rawValue
             case .english:
                 switch self {
-                case .offlineTaiwan: return "Offline"
+                case .offlineTaiwan: return "Apple Maps"
                 case .embeddedGoogle: return "Google Maps"
                 }
             case .japanese:
                 switch self {
-                case .offlineTaiwan: return "オフライン"
+                case .offlineTaiwan: return "Apple マップ"
                 case .embeddedGoogle: return "Google マップ"
                 }
             }
@@ -1311,30 +1311,15 @@ public struct DualSearchSheetView: View {
                 return
             }
             do {
-                try await Task.sleep(for: .milliseconds(140))
+                try await Task.sleep(for: .milliseconds(260))
             } catch {
                 return
             }
-            let addrRes: [SHAddressItem]
-            let poiRes: [SHPoiItem]
-            if trimmed.count >= 2 {
-                async let addrs = ShioriMapEngine.shared.searchAddress(trimmed, limit: 20)
-                async let pois = ShioriMapEngine.shared.searchPoi(
-                    keyword: trimmed,
-                    near: nav.currentCoordinate,
-                    radiusMeters: 45_000,
-                    limit: 25
-                )
-                (addrRes, poiRes) = await (addrs, pois)
-            } else {
-                addrRes = []
-                poiRes = await ShioriMapEngine.shared.searchPoi(
-                    keyword: trimmed,
-                    near: nav.currentCoordinate,
-                    radiusMeters: 45_000,
-                    limit: 25
-                )
-            }
+            let (addrRes, poiRes) = await SHAppleMapSearchService.searchPlacesAndAddresses(
+                query: trimmed,
+                near: nav.currentCoordinate,
+                maxResults: 22
+            )
             guard !Task.isCancelled else { return }
             addressResults = addrRes
             poiResults = poiRes
@@ -1345,13 +1330,14 @@ public struct DualSearchSheetView: View {
                 return
             }
             do {
-                try await Task.sleep(for: .milliseconds(180))
+                try await Task.sleep(for: .milliseconds(280))
             } catch {
                 return
             }
-            let results = await ShioriMapEngine.shared.searchIntersection(
+            let results = await SHAppleMapSearchService.searchIntersection(
                 roadA: trigger.crossRoadA,
-                roadB: trigger.crossRoadB
+                roadB: trigger.crossRoadB,
+                near: nav.currentCoordinate
             )
             guard !Task.isCancelled else { return }
             intersectionResults = results

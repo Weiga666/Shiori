@@ -149,6 +149,9 @@ public struct SHInstalledMapInfo: Sendable, Equatable {
 public final class ShioriMapVault {
     /// Map pack format 3 = normalized ShioriMaster schema v2 (SNET0002, readable camera types).
     nonisolated public static let minimumFormatVersion = 3
+    /// Apple Map Hybrid Mode skips `basemap.pmtiles` (310 MB) and `search.sqlite` (1.58 GB),
+    /// downloading only `routing.snet` + `alerts.sqlite` (+ optional `junctions.spack`) from the shared R2 feed!
+    nonisolated public static let skippedModulesInAppleMapMode: Set<String> = ["basemap.pmtiles", "search.sqlite"]
     /// Private by default: zero public map URLs are hardcoded in the open-source repository.
     nonisolated public static let defaultUpdateFeedURLString = ""
     nonisolated private static let updateFeedDefaultsKey = "shiori.map.updateFeedURL"
@@ -487,9 +490,10 @@ public final class ShioriMapVault {
             let localManifest = activeDir.flatMap { Self.readManifest(in: $0) }
             let isInitialInstall = (activeDir == nil)
 
-            let canonicalOrder = ["alerts.sqlite", "basemap.pmtiles", "routing.snet", "search.sqlite", "junctions.spack"]
-            let orderedNames = canonicalOrder.filter { remoteFiles[$0] != nil }
-                + remoteFiles.keys.filter { !canonicalOrder.contains($0) }.sorted()
+            let canonicalOrder = ["alerts.sqlite", "routing.snet", "junctions.spack"]
+            let orderedNames = (canonicalOrder.filter { remoteFiles[$0] != nil }
+                + remoteFiles.keys.filter { !canonicalOrder.contains($0) }.sorted())
+                .filter { !Self.skippedModulesInAppleMapMode.contains($0) }
 
             var toDownload: [SHMapModuleDelta] = []
             var reused: [String] = []
@@ -1020,7 +1024,7 @@ public final class ShioriMapVault {
                 validRoot = patchRoot
             } else {
                 try? FileManager.default.removeItem(at: stagingDir)
-                state = .failed("圖資包缺少必要檔案（routing.snet / basemap.pmtiles / search.sqlite / alerts.sqlite）。")
+                state = .failed("圖資包缺少必要檔案（routing.snet / alerts.sqlite）。")
                 return
             }
 
@@ -1176,11 +1180,13 @@ public final class ShioriMapVault {
                 .sorted { $0.lastPathComponent < $1.lastPathComponent }
         }()
 
+        let basemapFile = baseDir.appendingPathComponent("basemap.pmtiles")
+        let searchFile = baseDir.appendingPathComponent("search.sqlite")
         let bundle = SHMapBundlePaths(
-            basemapPMTiles: baseDir.appendingPathComponent("basemap.pmtiles"),
+            basemapPMTiles: fm.fileExists(atPath: basemapFile.path) ? basemapFile : nil,
             basemapDeltaPMTiles: basemapDeltas,
             routingSnet: baseDir.appendingPathComponent("routing.snet"),
-            searchSqlite: baseDir.appendingPathComponent("search.sqlite"),
+            searchSqlite: fm.fileExists(atPath: searchFile.path) ? searchFile : nil,
             alertsSqlite: alertsURL,
             junctionsSpack: junctionsURL
         )
@@ -1250,7 +1256,7 @@ public final class ShioriMapVault {
 
     nonisolated private static func isValidReleaseFolder(_ dir: URL) -> Bool {
         let fm = FileManager.default
-        let required = ["routing.snet", "basemap.pmtiles", "search.sqlite", "alerts.sqlite"]
+        let required = ["routing.snet", "alerts.sqlite"]
         return required.allSatisfy { fm.fileExists(atPath: dir.appendingPathComponent($0).path) }
     }
 
@@ -1292,7 +1298,7 @@ public final class ShioriMapVault {
         for (name, entry) in files {
             let fp = dir.appendingPathComponent(name)
             guard FileManager.default.fileExists(atPath: fp.path) else {
-                if name == "junctions.spack" { continue }
+                if name == "junctions.spack" || skippedModulesInAppleMapMode.contains(name) { continue }
                 return false
             }
             if let attrs = try? FileManager.default.attributesOfItem(atPath: fp.path),

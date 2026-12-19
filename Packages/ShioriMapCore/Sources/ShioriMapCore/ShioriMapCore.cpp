@@ -443,6 +443,75 @@ SpeedCameraRecord ShioriMapContext::getDisplayCameraById(int32_t camera_id) cons
     return {};
 }
 
+std::vector<SpeedCameraRecord> ShioriMapContext::getDisplayCamerasInBounds(
+    double min_lat, double min_lon, double max_lat, double max_lon, size_t max_results) const {
+    auto snap = impl_->loadSnapshot();
+    if (!snap || !snap->valid || max_results == 0) return {};
+    if (min_lat > max_lat) std::swap(min_lat, max_lat);
+    if (min_lon > max_lon) std::swap(min_lon, max_lon);
+
+    const Twd97Coord c0 = GeoProjection::wgs84ToTwd97(min_lon, min_lat);
+    const Twd97Coord c1 = GeoProjection::wgs84ToTwd97(max_lon, min_lat);
+    const Twd97Coord c2 = GeoProjection::wgs84ToTwd97(min_lon, max_lat);
+    const Twd97Coord c3 = GeoProjection::wgs84ToTwd97(max_lon, max_lat);
+    Twd97Box box{};
+    box.min_x = std::min({c0.x, c1.x, c2.x, c3.x});
+    box.max_x = std::max({c0.x, c1.x, c2.x, c3.x});
+    box.min_y = std::min({c0.y, c1.y, c2.y, c3.y});
+    box.max_y = std::max({c0.y, c1.y, c2.y, c3.y});
+
+    auto raw = snap->alerts.collectDisplayCamerasInTwd97Box(box);
+    std::vector<SpeedCameraRecord> out;
+    out.reserve(std::min(raw.size(), max_results));
+    for (auto& cam : raw) {
+        const Wgs84Coord anchor = (cam.display_wgs84.lat != 0.0 || cam.display_wgs84.lon != 0.0)
+            ? cam.display_wgs84
+            : cam.wgs84;
+        if (anchor.lat >= min_lat && anchor.lat <= max_lat &&
+            anchor.lon >= min_lon && anchor.lon <= max_lon) {
+            out.push_back(std::move(cam));
+            if (out.size() >= max_results) break;
+        }
+    }
+    return out;
+}
+
+std::vector<SectionCorridorWgs84> ShioriMapContext::getSectionCorridorsInBounds(
+    double min_lat, double min_lon, double max_lat, double max_lon) const {
+    auto snap = impl_->loadSnapshot();
+    if (!snap || !snap->valid) return {};
+    if (min_lat > max_lat) std::swap(min_lat, max_lat);
+    if (min_lon > max_lon) std::swap(min_lon, max_lon);
+
+    const Twd97Coord c0 = GeoProjection::wgs84ToTwd97(min_lon, min_lat);
+    const Twd97Coord c1 = GeoProjection::wgs84ToTwd97(max_lon, min_lat);
+    const Twd97Coord c2 = GeoProjection::wgs84ToTwd97(min_lon, max_lat);
+    const Twd97Coord c3 = GeoProjection::wgs84ToTwd97(max_lon, max_lat);
+    const double min_x = std::min({c0.x, c1.x, c2.x, c3.x});
+    const double max_x = std::max({c0.x, c1.x, c2.x, c3.x});
+    const double min_y = std::min({c0.y, c1.y, c2.y, c3.y});
+    const double max_y = std::max({c0.y, c1.y, c2.y, c3.y});
+
+    std::vector<SectionCorridorWgs84> out;
+    for (const auto& cor : snap->alerts.sectionCorridors()) {
+        if (cor.polyline.size() < 2) continue;
+        if (static_cast<double>(cor.max_x) < min_x || static_cast<double>(cor.min_x) > max_x ||
+            static_cast<double>(cor.max_y) < min_y || static_cast<double>(cor.min_y) > max_y) {
+            continue;
+        }
+        SectionCorridorWgs84 w{};
+        w.start_camera_id = cor.start_camera_id;
+        w.speed_limit_kmh = cor.speed_limit_kmh;
+        w.length_m = cor.length_m;
+        w.polyline.reserve(cor.polyline.size());
+        for (const auto& pt : cor.polyline) {
+            w.polyline.push_back(GeoProjection::twd97ToWgs84(pt.x, pt.y));
+        }
+        out.push_back(std::move(w));
+    }
+    return out;
+}
+
 std::vector<VirtualGatePassEvent> ShioriMapContext::evaluateVirtualGate(
     Wgs84Coord prev_pos, double prev_time_sec, double prev_speed_kmh,
     Wgs84Coord curr_pos, double curr_time_sec, double curr_speed_kmh) const {

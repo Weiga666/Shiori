@@ -467,19 +467,20 @@ public struct SHJunctionLocalGeometry: Sendable, Equatable {
 }
 
 /// Explicit module URLs for atomic RCU bundle mounting (supports multi-version releases, stacked tile deltas & overrides).
+/// In Apple Map hybrid mode, `basemapPMTiles` and `searchSqlite` are optional (nil when omitted).
 public struct SHMapBundlePaths: Sendable, Equatable {
-    public let basemapPMTiles: URL
+    public let basemapPMTiles: URL?
     public let basemapDeltaPMTiles: [URL]
     public let routingSnet: URL
-    public let searchSqlite: URL
+    public let searchSqlite: URL?
     public let alertsSqlite: URL
     public let junctionsSpack: URL?
 
     public init(
-        basemapPMTiles: URL,
+        basemapPMTiles: URL? = nil,
         basemapDeltaPMTiles: [URL] = [],
         routingSnet: URL,
-        searchSqlite: URL,
+        searchSqlite: URL? = nil,
         alertsSqlite: URL,
         junctionsSpack: URL? = nil
     ) {
@@ -489,6 +490,27 @@ public struct SHMapBundlePaths: Sendable, Equatable {
         self.searchSqlite = searchSqlite
         self.alertsSqlite = alertsSqlite
         self.junctionsSpack = junctionsSpack
+    }
+}
+
+public struct SHSectionCorridorOverlay: Identifiable, Sendable {
+    public let id: Int32
+    public let startCameraID: Int32
+    public let speedLimitKmh: Int
+    public let lengthMeters: Int
+    public let coordinates: [CLLocationCoordinate2D]
+
+    public init(
+        startCameraID: Int32,
+        speedLimitKmh: Int,
+        lengthMeters: Int,
+        coordinates: [CLLocationCoordinate2D]
+    ) {
+        self.id = startCameraID
+        self.startCameraID = startCameraID
+        self.speedLimitKmh = speedLimitKmh
+        self.lengthMeters = lengthMeters
+        self.coordinates = coordinates
     }
 }
 
@@ -1247,12 +1269,16 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
     public func openBundle(_ paths: SHMapBundlePaths, versionTag: String) async -> Bool {
         await runOnEngineQueue { [self] () -> Bool in
             var cxxPaths = shiori.MapBundlePaths()
-            cxxPaths.basemap_pmtiles = std.string(paths.basemapPMTiles.path(percentEncoded: false))
+            if let basemap = paths.basemapPMTiles {
+                cxxPaths.basemap_pmtiles = std.string(basemap.path(percentEncoded: false))
+            }
             for deltaURL in paths.basemapDeltaPMTiles {
                 cxxPaths.addBasemapDelta(std.string(deltaURL.path(percentEncoded: false)))
             }
             cxxPaths.routing_snet = std.string(paths.routingSnet.path(percentEncoded: false))
-            cxxPaths.search_sqlite = std.string(paths.searchSqlite.path(percentEncoded: false))
+            if let search = paths.searchSqlite {
+                cxxPaths.search_sqlite = std.string(search.path(percentEncoded: false))
+            }
             cxxPaths.alerts_sqlite = std.string(paths.alertsSqlite.path(percentEncoded: false))
             if let spack = paths.junctionsSpack {
                 cxxPaths.junctions_spack = std.string(spack.path(percentEncoded: false))
@@ -1271,13 +1297,16 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
     }
 
     public func openReleaseDirectory(at directoryURL: URL, versionTag: String) async -> Bool {
+        let fm = FileManager.default
+        let basemapURL = directoryURL.appendingPathComponent("basemap.pmtiles")
+        let searchURL = directoryURL.appendingPathComponent("search.sqlite")
         let spackURL = directoryURL.appendingPathComponent("junctions.spack")
         let paths = SHMapBundlePaths(
-            basemapPMTiles: directoryURL.appendingPathComponent("basemap.pmtiles"),
+            basemapPMTiles: fm.fileExists(atPath: basemapURL.path) ? basemapURL : nil,
             routingSnet: directoryURL.appendingPathComponent("routing.snet"),
-            searchSqlite: directoryURL.appendingPathComponent("search.sqlite"),
+            searchSqlite: fm.fileExists(atPath: searchURL.path) ? searchURL : nil,
             alertsSqlite: directoryURL.appendingPathComponent("alerts.sqlite"),
-            junctionsSpack: FileManager.default.fileExists(atPath: spackURL.path) ? spackURL : nil
+            junctionsSpack: fm.fileExists(atPath: spackURL.path) ? spackURL : nil
         )
         return await openBundle(paths, versionTag: versionTag)
     }
@@ -1861,6 +1890,74 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
                 enforcementTagCount: cam.enforcement_tag_count,
                 enforcementLabel: String(cam.enforcement_label)
             )
+        }
+    }
+
+    /// Queries merged display enforcement cameras within a WGS84 viewport bounding box for Apple MapKit annotations.
+    public func displayCameras(
+        minLat: Double,
+        minLon: Double,
+        maxLat: Double,
+        maxLon: Double,
+        limit: Int = 200
+    ) async -> [SHEnforcementDetailItem] {
+        await runOnEngineQueue { [self] () -> [SHEnforcementDetailItem] in
+            guard ctx.isOpen() else { return [] }
+            let vec = ctx.getDisplayCamerasInBounds(minLat, minLon, maxLat, maxLon, max(1, limit))
+            var out: [SHEnforcementDetailItem] = []
+            out.reserveCapacity(vec.size())
+            for i in 0..<vec.size() {
+                let cam = vec[i]
+                let anchorLat = (cam.display_wgs84.lat != 0.0 || cam.display_wgs84.lon != 0.0)
+                    ? cam.display_wgs84.lat : cam.wgs84.lat
+                let anchorLon = (cam.display_wgs84.lat != 0.0 || cam.display_wgs84.lon != 0.0)
+                    ? cam.display_wgs84.lon : cam.wgs84.lon
+                out.append(SHEnforcementDetailItem(
+                    cameraID: cam.camera_id,
+                    cameraType: SHCameraType(rawCode: cam.camera_type.rawValue),
+                    speedLimitKmh: Int(cam.speed_limit_kmh),
+                    sectionLengthMeters: Int(cam.section_length_m),
+                    roadName: String(cam.road_name),
+                    distanceMeters: nil,
+                    coordinate: CLLocationCoordinate2D(latitude: anchorLat, longitude: anchorLon),
+                    enforcementTags: cam.enforcement_tags,
+                    enforcementTagCount: cam.enforcement_tag_count,
+                    enforcementLabel: String(cam.enforcement_label)
+                ))
+            }
+            return out
+        }
+    }
+
+    /// Queries section-speed corridors intersecting a WGS84 viewport bounding box for Apple MapKit polyline overlays.
+    public func sectionCorridors(
+        minLat: Double,
+        minLon: Double,
+        maxLat: Double,
+        maxLon: Double
+    ) async -> [SHSectionCorridorOverlay] {
+        await runOnEngineQueue { [self] () -> [SHSectionCorridorOverlay] in
+            guard ctx.isOpen() else { return [] }
+            let vec = ctx.getSectionCorridorsInBounds(minLat, minLon, maxLat, maxLon)
+            var out: [SHSectionCorridorOverlay] = []
+            out.reserveCapacity(vec.size())
+            for i in 0..<vec.size() {
+                let cor = vec[i]
+                var coords: [CLLocationCoordinate2D] = []
+                coords.reserveCapacity(cor.polyline.size())
+                for j in 0..<cor.polyline.size() {
+                    let pt = cor.polyline[j]
+                    coords.append(CLLocationCoordinate2D(latitude: pt.lat, longitude: pt.lon))
+                }
+                guard coords.count >= 2 else { continue }
+                out.append(SHSectionCorridorOverlay(
+                    startCameraID: cor.start_camera_id,
+                    speedLimitKmh: Int(cor.speed_limit_kmh),
+                    lengthMeters: Int(cor.length_m),
+                    coordinates: coords
+                ))
+            }
+            return out
         }
     }
 

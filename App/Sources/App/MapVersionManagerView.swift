@@ -42,11 +42,19 @@ public struct MapVersionManagerView: View {
                                 .background(Color.green.opacity(0.16), in: Capsule())
                                 .foregroundStyle(Color.green)
                         }
-                        Text(theme.tr(
-                            "路網 \(info.roadLinks.formatted()) 條 • 門牌 \(info.doorplates.formatted()) • POI \(info.pois.formatted())",
-                            "\(info.roadLinks.formatted()) links • \(info.doorplates.formatted()) addresses • \(info.pois.formatted()) POIs",
-                            "道路 \(info.roadLinks.formatted()) • 住所 \(info.doorplates.formatted()) • POI \(info.pois.formatted())"
-                        ))
+                        Text(
+                            (info.doorplates > 0 || info.pois > 0)
+                            ? theme.tr(
+                                "路網 \(info.roadLinks.formatted()) 條 • 門牌 \(info.doorplates.formatted()) • POI \(info.pois.formatted())",
+                                "\(info.roadLinks.formatted()) links • \(info.doorplates.formatted()) addresses • \(info.pois.formatted()) POIs",
+                                "道路 \(info.roadLinks.formatted()) • 住所 \(info.doorplates.formatted()) • POI \(info.pois.formatted())"
+                            )
+                            : theme.tr(
+                                "路網 \(info.roadLinks.formatted()) 條 • Apple 3D 底圖與線上搜尋（輕量模式）",
+                                "\(info.roadLinks.formatted()) links • Apple 3D Map & Online Search (Lean)",
+                                "道路 \(info.roadLinks.formatted()) • Apple 3D 地図＆オンライン検索（軽量）"
+                            )
+                        )
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         Text(theme.tr(

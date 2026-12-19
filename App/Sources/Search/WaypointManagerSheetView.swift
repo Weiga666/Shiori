@@ -543,7 +543,7 @@ public struct AddRouteStopPickerSheet: View {
                     if isSearching {
                         HStack(spacing: 10) {
                             ProgressView()
-                            Text(theme.tr("搜尋離線圖資中...", "Searching offline map...", "オフライン地図を検索中..."))
+                            Text(theme.tr("搜尋 Apple 地圖中...", "Searching Apple Maps...", "Apple マップを検索中..."))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -682,12 +682,14 @@ public struct AddRouteStopPickerSheet: View {
             isSearching = false
             return
         }
-        try? await Task.sleep(for: .milliseconds(180))
+        try? await Task.sleep(for: .milliseconds(260))
         guard !Task.isCancelled else { return }
         isSearching = true
-        async let pois = ShioriMapEngine.shared.searchPoi(keyword: trimmed, near: searchCenter, radiusMeters: 15_000, limit: 15)
-        async let addrs = ShioriMapEngine.shared.searchAddress(trimmed, limit: 10)
-        let (pRes, aRes) = await (pois, addrs)
+        let (aRes, pRes) = await SHAppleMapSearchService.searchPlacesAndAddresses(
+            query: trimmed,
+            near: searchCenter,
+            maxResults: 20
+        )
         guard !Task.isCancelled else { return }
         poiResults = pRes
         addressResults = aRes

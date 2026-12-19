@@ -12,7 +12,7 @@ on:
           - macos-15
           - macos-15-intel
   push:
-    branches: [ main ]
+    branches: [ main, apple-map ]
 
 jobs:
   build-ipa:
@@ -83,7 +83,7 @@ jobs:
       - name: Generate Xcode Project
         run: xcodegen generate --spec project.yml
 
-      - name: Resolve Swift Package Dependencies (MapLibre Metal + ZIPFoundation + ShioriMapCore)
+      - name: Resolve Swift Package Dependencies (ZIPFoundation + ShioriMapCore)
         run: |
           xcodebuild -resolvePackageDependencies \
             -project Shiori.xcodeproj \
@@ -105,13 +105,7 @@ jobs:
       - name: Verify App Bundle (Info.plist + LC_RPATH + Embedded Frameworks)
         run: |
           APP="build/DerivedData/Build/Products/Release-iphoneos/Shiori.app"
-          if [ ! -d "$APP/Frameworks/MapLibre.framework" ]; then
-            mkdir -p "$APP/Frameworks"
-            MAPLIBRE_FW=$(find build/DerivedData -type d -path "*ios-arm64*/MapLibre.framework" | head -n 1)
-            if [ -n "$MAPLIBRE_FW" ]; then
-              cp -R "$MAPLIBRE_FW" "$APP/Frameworks/"
-            fi
-          fi
+          mkdir -p "$APP/Frameworks"
           if [ ! -d "$APP/Frameworks/voicevox_core.framework" ]; then
             cp -R ThirdParty/Voicevox/voicevox_core.xcframework/ios-arm64/voicevox_core.framework "$APP/Frameworks/"
           fi
@@ -123,23 +117,22 @@ jobs:
             cp -R App/Resources/open_jtalk_dic_utf_8-1.11 "$APP/"
           fi
           ls -la "$APP/Frameworks"
-          test -d "$APP/Frameworks/MapLibre.framework"
           test -d "$APP/Frameworks/voicevox_core.framework"
           test -d "$APP/Frameworks/voicevox_onnxruntime.framework"
           test -f "$APP/open_jtalk_dic_utf_8-1.11/sys.dic"
           test -d "$APP/PlugIns/ShioriLiveActivityExtension.appex"
           test -f "$APP/Assets.car"
-          plutil -p "$APP/Info.plist" | grep -E "CFBundleDisplayName|CFBundleIcon|UIBackgroundModes|NSLocationWhenInUseUsageDescription|UIFileSharingEnabled|UILaunchScreen"
+          plutil -p "$APP/Info.plist" | grep -E "CFBundleDisplayName|CFBundleIdentifier|CFBundleShortVersionString|UIBackgroundModes|NSLocationWhenInUseUsageDescription|UIFileSharingEnabled|UILaunchScreen"
           otool -l "$APP/Shiori" | grep -A 2 "LC_RPATH"
 
-      - name: Package Shiori-SideStore.ipa
+      - name: Package Shiori-AppleMap-SideStore.ipa
         run: |
           mkdir -p build/Payload
           cp -R build/DerivedData/Build/Products/Release-iphoneos/Shiori.app build/Payload/
-          cd build && zip -qry Shiori-SideStore.ipa Payload
+          cd build && zip -qry Shiori-AppleMap-SideStore.ipa Payload
 
       - name: Upload SideStore IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Shiori-SideStore-IPA
-          path: build/Shiori-SideStore.ipa
+          name: Shiori-AppleMap-SideStore-IPA
+          path: build/Shiori-AppleMap-SideStore.ipa

@@ -1,6 +1,6 @@
 name: Shiori
 options:
-  bundleIdPrefix: com.personal.shiori
+  bundleIdPrefix: com.personal.shiori.applemap
   deploymentTarget:
     iOS: "18.0" # Runs on iOS 18+ and unlocks native .glassEffect() Liquid Glass on iOS 26 SDK
   xcodeVersion: "16.0"
@@ -9,9 +9,6 @@ options:
 packages:
   ShioriMapCore:
     path: Packages/ShioriMapCore
-  MapLibreNative:
-    url: https://github.com/maplibre/maplibre-gl-native-distribution
-    from: 6.8.0
   ZIPFoundation:
     url: https://github.com/weichsel/ZIPFoundation
     from: 0.9.19
@@ -35,9 +32,9 @@ targets:
     settings:
       base:
         PRODUCT_NAME: Shiori
-        PRODUCT_BUNDLE_IDENTIFIER: com.personal.shiori.app
-        MARKETING_VERSION: 2.0.1
-        CURRENT_PROJECT_VERSION: 2
+        PRODUCT_BUNDLE_IDENTIFIER: com.personal.shiori.applemap.app
+        MARKETING_VERSION: 2.1.0
+        CURRENT_PROJECT_VERSION: 1
         INFOPLIST_FILE: App/Resources/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -56,8 +53,6 @@ targets:
         product: ShioriMapCoreSwift
       - package: ShioriMapCore
         product: ShioriLiveActivityShared
-      - package: MapLibreNative
-        product: MapLibre
       - package: ZIPFoundation
         product: ZIPFoundation
       - framework: ThirdParty/Voicevox/voicevox_core.xcframework
@@ -78,9 +73,9 @@ targets:
           - Info.plist
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.personal.shiori.app.liveactivity
-        MARKETING_VERSION: 2.0.1
-        CURRENT_PROJECT_VERSION: 2
+        PRODUCT_BUNDLE_IDENTIFIER: com.personal.shiori.applemap.app.liveactivity
+        MARKETING_VERSION: 2.1.0
+        CURRENT_PROJECT_VERSION: 1
         INFOPLIST_FILE: App/LiveActivityExtension/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         LD_RUNPATH_SEARCH_PATHS:
@@ -103,9 +98,9 @@ targets:
           - Info.plist
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.personal.shiori.app.share
-        MARKETING_VERSION: 2.0.1
-        CURRENT_PROJECT_VERSION: 2
+        PRODUCT_BUNDLE_IDENTIFIER: com.personal.shiori.applemap.app.share
+        MARKETING_VERSION: 2.1.0
+        CURRENT_PROJECT_VERSION: 1
         INFOPLIST_FILE: App/ShareExtension/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         LD_RUNPATH_SEARCH_PATHS:

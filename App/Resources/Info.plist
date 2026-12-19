@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDisplayName</key>
-    <string>Shiori</string>
+    <string>Shiori Map</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>
@@ -46,17 +46,17 @@
     <key>NSMicrophoneUsageDescription</key>
     <string>用於語音工坊錄製個人專屬導航提示音。</string>
 
-    <!-- Custom URL Scheme: shiori://route?lat=...&lon=...&name=... or shiori://share?text=... -->
+    <!-- Custom URL Scheme: shiori-am://route?lat=...&lon=...&name=... or shiori-am://share?text=... -->
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
             <key>CFBundleTypeRole</key>
             <string>Editor</string>
             <key>CFBundleURLName</key>
-            <string>com.personal.shiori.url</string>
+            <string>com.personal.shiori.applemap.url</string>
             <key>CFBundleURLSchemes</key>
             <array>
-                <string>shiori</string>
+                <string>shiori-am</string>
             </array>
         </dict>
     </array>
@@ -282,11 +282,6 @@
         <key>NSAllowsLocalNetworking</key>
         <true/>
     </dict>
-    <key>MLNIdeographicFontFamilyName</key>
-    <array>
-        <string>PingFang TC</string>
-        <string>Heiti TC</string>
-    </array>
     <key>UISupportedInterfaceOrientations</key>
     <array>
         <string>UIInterfaceOrientationPortrait</string>

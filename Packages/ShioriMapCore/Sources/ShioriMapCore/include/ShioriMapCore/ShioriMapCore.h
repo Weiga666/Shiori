@@ -42,6 +42,13 @@ struct MapBundlePaths {
     }
 };
 
+struct SectionCorridorWgs84 {
+    int32_t start_camera_id = 0;
+    uint8_t speed_limit_kmh = 0;
+    uint16_t length_m = 0;
+    std::vector<Wgs84Coord> polyline;
+};
+
 // Swift 6 C++ Interop facade backed by lock-free RCU immutable snapshot swapping (`std::shared_ptr<const Snapshot>`)
 // and zero-copy 4Hz active-route tracking handles (`uint64_t route_token`).
 class ShioriMapContext {
@@ -141,6 +148,10 @@ public:
                                                                         double lookahead_m = 850.0) const;
     SpeedCameraRecord getCameraById(int32_t camera_id) const;
     SpeedCameraRecord getDisplayCameraById(int32_t camera_id) const;
+    std::vector<SpeedCameraRecord> getDisplayCamerasInBounds(
+        double min_lat, double min_lon, double max_lat, double max_lon, size_t max_results = 240) const;
+    std::vector<SectionCorridorWgs84> getSectionCorridorsInBounds(
+        double min_lat, double min_lon, double max_lat, double max_lon) const;
     std::vector<VirtualGatePassEvent> evaluateVirtualGate(
         Wgs84Coord prev_pos, double prev_time_sec, double prev_speed_kmh,
         Wgs84Coord curr_pos, double curr_time_sec, double curr_speed_kmh) const;

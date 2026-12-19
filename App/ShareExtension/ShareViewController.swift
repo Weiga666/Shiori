@@ -51,7 +51,7 @@ public final class ShareViewController: UIViewController {
 
     private func openMainApp(withSharedText text: String) {
         var comps = URLComponents()
-        comps.scheme = "shiori"
+        comps.scheme = "shiori-am"
         comps.host = "share"
         comps.queryItems = [URLQueryItem(name: "text", value: text)]
         guard let deepURL = comps.url else {

@@ -991,7 +991,7 @@ private struct ThemeAppearanceSubView: View {
             }
 
             Section(theme.tr("顯示與操作", "Display & Controls")) {
-                Toggle(theme.tr("顯示離線歷史路況", "Show Offline Traffic"), isOn: $theme.showOfflineTrafficOverlay)
+                Toggle(theme.tr("顯示即時交通路況", "Show Live Traffic", "リアルタイム交通情報"), isOn: $theme.showOfflineTrafficOverlay)
                 Toggle(theme.tr("無觸控自動隱藏按鈕", "Auto-Hide HUD Buttons"), isOn: $theme.autoHideHudControls)
                 Toggle(theme.tr("依車種自動變換配色", "Auto-Switch Theme by Vehicle"), isOn: $theme.autoSwitchByVehicle)
                 Toggle(theme.tr("手套大按鈕模式", "Glove Large Button Mode"), isOn: $theme.isGloveLargeButtonMode)
