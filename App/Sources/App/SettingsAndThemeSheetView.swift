@@ -2,6 +2,9 @@ import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
 import ShioriMapCoreSwift
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// New Req #3: Shiori-style Categorized Settings Hub separating Navigation/Alerts,
 /// Voice Studio, Trip History (BlackBox), Liquid Glass Appearance, and Offline Map/Backup into distinct sub-pages.
@@ -275,12 +278,16 @@ public struct SettingsAndThemeSheetView: View {
 private struct LanguageSettingsSubView: View {
     @Bindable var theme: ThemeManager
     @Bindable var audio: AudioPromptManager
+    @State private var didChangeMapLanguage: Bool = false
 
     var body: some View {
         Form {
-            Section(theme.tr("介面語言", "App Language", "表示言語")) {
+            Section {
                 ForEach(SHAppLanguage.allCases) { item in
                     Button {
+                        if theme.appLanguage != item {
+                            didChangeMapLanguage = true
+                        }
                         theme.appLanguage = item
                     } label: {
                         HStack {
@@ -298,6 +305,37 @@ private struct LanguageSettingsSubView: View {
                     }
                     .buttonStyle(.plain)
                 }
+
+                #if canImport(UIKit)
+                Button {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                } label: {
+                    Label(
+                        theme.tr("前往 iOS 系統設定切換 App 語言", "Open iOS Settings for App Language", "iOS 設定でアプリ言語を変更"),
+                        systemImage: "gear"
+                    )
+                    .font(.subheadline)
+                    .foregroundStyle(.blue)
+                }
+                #endif
+            } header: {
+                Text(theme.tr("介面與地圖路名語言", "App & Map Label Language", "表示・地図ラベル言語"))
+            } footer: {
+                Text(
+                    didChangeMapLanguage
+                    ? theme.tr(
+                        "已更新地圖語言設定，請關閉並重新開啟 App 讓 Apple 地圖路名立即生效。",
+                        "Map language updated. Force-close and reopen the app to apply Apple Maps road labels.",
+                        "地図言語を更新しました。アプリを再起動すると Apple マップの道路名に反映されます。"
+                    )
+                    : theme.tr(
+                        "Apple 地圖路名會對齊此語言設定（切換後重新開啟 App 生效，亦可直接於 iOS 系統設定調整）。",
+                        "Apple Maps road labels follow this setting (reopen the app after switching, or change in iOS Settings).",
+                        "Apple マップの道路名はこの言語設定に連動します（切替後にアプリ再起動で反映）。"
+                    )
+                )
             }
 
             Section(theme.tr("播報語音語言", "Voice Language", "音声言語")) {
@@ -998,6 +1036,7 @@ private struct ThemeAppearanceSubView: View {
                 }
                 .pickerStyle(.segmented)
                 Toggle(theme.tr("顯示即時交通路況", "Show Live Traffic", "リアルタイム交通情報"), isOn: $theme.showOfflineTrafficOverlay)
+                Toggle(theme.tr("顯示 3D 建築與擬真地形", "Show 3D Buildings & Terrain", "3D 建物と地形を表示"), isOn: $theme.enable3DBuildings)
                 Toggle(theme.tr("無觸控自動隱藏按鈕", "Auto-Hide HUD Buttons"), isOn: $theme.autoHideHudControls)
                 Toggle(theme.tr("依車種自動變換配色", "Auto-Switch Theme by Vehicle"), isOn: $theme.autoSwitchByVehicle)
                 Toggle(theme.tr("手套大按鈕模式", "Glove Large Button Mode"), isOn: $theme.isGloveLargeButtonMode)

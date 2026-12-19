@@ -194,7 +194,36 @@ public final class ThemeManager {
     public var mapDisplayMode: SHAppleMapDisplayMode { didSet { persist() } } // Standard 3D vs Hybrid Satellite
     public var autoHideHudControls: Bool { didSet { persist() } }         // Req #65 (v1.0.29): Auto-hide non-essential HUD buttons
     /// Req #74 & #75 (v1.0.32–v1.0.33): Independent UI display language (`繁體中文` / `English` / `日本語`, decoupled from voice language!)
-    public var appLanguage: SHAppLanguage { didSet { persist() } }
+    public var appLanguage: SHAppLanguage {
+        didSet {
+            if !isReloadingFromDefaults {
+                Self.syncAppleMapLanguageDefaults(appLanguage)
+            }
+            persist()
+        }
+    }
+
+    public static func appleLanguageCode(for lang: SHAppLanguage) -> String {
+        switch lang {
+        case .traditionalChinese: return "zh-Hant-TW"
+        case .english: return "en"
+        case .japanese: return "ja"
+        }
+    }
+
+    public static func syncAppleMapLanguageDefaults(_ lang: SHAppLanguage) {
+        let code = appleLanguageCode(for: lang)
+        UserDefaults.standard.set([code], forKey: "AppleLanguages")
+        UserDefaults.standard.set(code, forKey: "shiori.ui.lastSyncedAppleLang")
+    }
+
+    private static func mapSystemLanguageTag(_ tag: String) -> SHAppLanguage? {
+        let lower = tag.lowercased()
+        if lower.hasPrefix("zh") { return .traditionalChinese }
+        if lower.hasPrefix("ja") { return .japanese }
+        if lower.hasPrefix("en") { return .english }
+        return nil
+    }
 
     // Shiori customizable alert & guidance toggles (persisted under "shiori.alert.*" -> auto-included in .sbak!)
     public var enableFixedCameraAlerts: Bool { didSet { persist() } }
@@ -298,8 +327,22 @@ public final class ThemeManager {
         self.mapDisplayMode = UserDefaults.standard.string(forKey: "shiori.map.displayMode")
             .flatMap(SHAppleMapDisplayMode.init(rawValue:)) ?? .standard3D
         self.autoHideHudControls = UserDefaults.standard.object(forKey: "shiori.ui.autoHideHud") as? Bool ?? true
-        self.appLanguage = UserDefaults.standard.string(forKey: "shiori.ui.language")
+        let savedUiLang = UserDefaults.standard.string(forKey: "shiori.ui.language")
             .flatMap(SHAppLanguage.init(rawValue:)) ?? .traditionalChinese
+        let currentAppleLang = (UserDefaults.standard.array(forKey: "AppleLanguages") as? [String])?.first ?? ""
+        let lastSyncedAppleLang = UserDefaults.standard.string(forKey: "shiori.ui.lastSyncedAppleLang") ?? ""
+        if !lastSyncedAppleLang.isEmpty,
+           !currentAppleLang.isEmpty,
+           currentAppleLang.lowercased() != lastSyncedAppleLang.lowercased(),
+           let iosPicked = Self.mapSystemLanguageTag(currentAppleLang) {
+            // User changed language in iOS Settings -> Shiori Map -> Preferred Language
+            self.appLanguage = iosPicked
+            UserDefaults.standard.set(iosPicked.rawValue, forKey: "shiori.ui.language")
+            UserDefaults.standard.set(currentAppleLang, forKey: "shiori.ui.lastSyncedAppleLang")
+        } else {
+            self.appLanguage = savedUiLang
+            Self.syncAppleMapLanguageDefaults(savedUiLang)
+        }
 
         self.enableFixedCameraAlerts = UserDefaults.standard.object(forKey: "shiori.alert.fixedCamera") as? Bool ?? true
         self.enableTechEnforcementAlerts = UserDefaults.standard.object(forKey: "shiori.alert.techEnforcement") as? Bool ?? true
@@ -353,8 +396,22 @@ public final class ThemeManager {
         self.mapDisplayMode = UserDefaults.standard.string(forKey: "shiori.map.displayMode")
             .flatMap(SHAppleMapDisplayMode.init(rawValue:)) ?? .standard3D
         self.autoHideHudControls = UserDefaults.standard.object(forKey: "shiori.ui.autoHideHud") as? Bool ?? true
-        self.appLanguage = UserDefaults.standard.string(forKey: "shiori.ui.language")
+        let savedUiLang = UserDefaults.standard.string(forKey: "shiori.ui.language")
             .flatMap(SHAppLanguage.init(rawValue:)) ?? .traditionalChinese
+        let currentAppleLang = (UserDefaults.standard.array(forKey: "AppleLanguages") as? [String])?.first ?? ""
+        let lastSyncedAppleLang = UserDefaults.standard.string(forKey: "shiori.ui.lastSyncedAppleLang") ?? ""
+        if !lastSyncedAppleLang.isEmpty,
+           !currentAppleLang.isEmpty,
+           currentAppleLang.lowercased() != lastSyncedAppleLang.lowercased(),
+           let iosPicked = Self.mapSystemLanguageTag(currentAppleLang) {
+            // User changed language in iOS Settings -> Shiori Map -> Preferred Language
+            self.appLanguage = iosPicked
+            UserDefaults.standard.set(iosPicked.rawValue, forKey: "shiori.ui.language")
+            UserDefaults.standard.set(currentAppleLang, forKey: "shiori.ui.lastSyncedAppleLang")
+        } else {
+            self.appLanguage = savedUiLang
+            Self.syncAppleMapLanguageDefaults(savedUiLang)
+        }
 
         self.enableFixedCameraAlerts = UserDefaults.standard.object(forKey: "shiori.alert.fixedCamera") as? Bool ?? true
         self.enableTechEnforcementAlerts = UserDefaults.standard.object(forKey: "shiori.alert.techEnforcement") as? Bool ?? true

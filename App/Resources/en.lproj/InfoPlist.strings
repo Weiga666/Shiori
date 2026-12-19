@@ -1,0 +1,5 @@
+"CFBundleDisplayName" = "Shiori Map";
+"NSLocationWhenInUseUsageDescription" = "Used for 3-vehicle Taiwan navigation, speed camera alerts, and trip recording.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Keeps voice guidance, Live Activities, and speed camera alerts active while locked or in the background.";
+"NSMotionUsageDescription" = "Reads barometer elevation changes and gyroscope attitude for viaduct/surface matching and tunnel dead reckoning.";
+"NSMicrophoneUsageDescription" = "Used to record custom voice prompts in Voice Studio.";

@@ -1,0 +1,5 @@
+"CFBundleDisplayName" = "Shiori Map";
+"NSLocationWhenInUseUsageDescription" = "用於三車種精準導航、巡航測速照相預警與行車軌跡紀錄。";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "讓導航語音播報、靈動島指引與測速紀錄在螢幕鎖定或背景切換時持續運作。";
+"NSMotionUsageDescription" = "讀取氣壓計高度變化與陀螺儀姿態，用於高架／平面道路精準判別及長隧道慣性推算。";
+"NSMicrophoneUsageDescription" = "用於語音工坊錄製個人專屬導航提示音。";

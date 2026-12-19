@@ -122,6 +122,9 @@ jobs:
           test -f "$APP/open_jtalk_dic_utf_8-1.11/sys.dic"
           test -d "$APP/PlugIns/ShioriLiveActivityExtension.appex"
           test -f "$APP/Assets.car"
+          test -d "$APP/zh-Hant.lproj"
+          test -d "$APP/en.lproj"
+          test -d "$APP/ja.lproj"
           plutil -p "$APP/Info.plist" | grep -E "CFBundleDisplayName|CFBundleIdentifier|CFBundleShortVersionString|UIBackgroundModes|NSLocationWhenInUseUsageDescription|UIFileSharingEnabled|UILaunchScreen"
           otool -l "$APP/Shiori" | grep -A 2 "LC_RPATH"
 

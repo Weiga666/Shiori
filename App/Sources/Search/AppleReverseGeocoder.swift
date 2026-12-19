@@ -75,15 +75,23 @@ public actor SHAppleReverseGeocoder {
         return await Self.performGeocode(at: coordinate, roadHint: roadHint)
     }
 
+    private nonisolated static func activeLocale() -> Locale {
+        let saved = UserDefaults.standard.string(forKey: "shiori.ui.language") ?? "繁體中文"
+        switch saved {
+        case "English": return Locale(identifier: "en_US")
+        case "日本語": return Locale(identifier: "ja_JP")
+        default: return Locale(identifier: "zh_TW")
+        }
+    }
+
     private nonisolated static func performGeocode(
         at coordinate: CLLocationCoordinate2D,
         roadHint: String
     ) async -> SHReverseGeocodeInfo? {
         let geocoder = CLGeocoder()
         let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-        let twLocale = Locale(identifier: "zh_TW")
         do {
-            let placemarks = try await geocoder.reverseGeocodeLocation(location, preferredLocale: twLocale)
+            let placemarks = try await geocoder.reverseGeocodeLocation(location, preferredLocale: activeLocale())
             guard let pm = placemarks.first else { return nil }
             return parseTaiwanPlacemark(pm, roadHint: roadHint)
         } catch {
