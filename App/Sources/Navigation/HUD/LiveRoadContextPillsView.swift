@@ -62,13 +62,19 @@ struct LiveRoadContextPillsView: View {
                 }
 
                 if hasHeight {
+                    let vehH = nav.activeVehicleHeightMeters
+                    let isHeightRisk = (vehH > 0 && vehH >= Double(nav.currentHeightLimitMeters) - 0.10)
                     HStack(spacing: 5) {
-                        Image(systemName: "arrow.up.and.down.square.fill")
+                        Image(systemName: isHeightRisk ? "exclamationmark.triangle.fill" : "arrow.up.and.down.square.fill")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.orange)
-                        Text(String(format: theme.tr("限高 %.1f m", "Height %.1f m"), nav.currentHeightLimitMeters))
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(isHeightRisk ? .red : .orange)
+                        Text(
+                            isHeightRisk
+                                ? String(format: theme.tr("限高 %.1f m（車高 %.1f m）", "Height %.1f m (Yours %.1f m)"), nav.currentHeightLimitMeters, vehH)
+                                : String(format: theme.tr("限高 %.1f m", "Height %.1f m"), nav.currentHeightLimitMeters)
+                        )
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(isHeightRisk ? .red : .primary)
                     }
                     .padding(.horizontal, 11)
                     .padding(.vertical, 6)

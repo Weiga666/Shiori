@@ -5,7 +5,7 @@ import SceneKit
 #endif
 import ShioriMapCoreSwift
 
-/// Saved vehicle entry for Shiori Vehicle Management (with optional 3D `.glb` model & top-down map puck).
+/// Saved vehicle entry for Shiori Vehicle Management (3D `.glb` model, maintenance, fuel/energy stats & routing rules).
 public struct SHManagedVehicleProfile: Identifiable, Codable, Sendable, Equatable {
     public var id: UUID = UUID()
     public var name: String
@@ -16,6 +16,12 @@ public struct SHManagedVehicleProfile: Identifiable, Codable, Sendable, Equatabl
     public var puckImageFileName: String?
     public var modelYawOffsetDeg: Int
     public var useTopDownModelAsMapPuck: Bool
+    public var odometerKm: Double
+    public var powertrain: SHVehiclePowertrain
+    public var maintenanceReminders: [SHVehicleMaintenanceItem]
+    public var maintenanceLogs: [SHVehicleServiceLog]
+    public var fuelLogs: [SHVehicleFuelLog]
+    public var routingRules: SHVehicleRoutingRuleSet
 
     public init(
         id: UUID = UUID(),
@@ -26,7 +32,13 @@ public struct SHManagedVehicleProfile: Identifiable, Codable, Sendable, Equatabl
         modelFileName: String? = nil,
         puckImageFileName: String? = nil,
         modelYawOffsetDeg: Int = 0,
-        useTopDownModelAsMapPuck: Bool = false
+        useTopDownModelAsMapPuck: Bool = false,
+        odometerKm: Double = 0,
+        powertrain: SHVehiclePowertrain = .gasoline,
+        maintenanceReminders: [SHVehicleMaintenanceItem]? = nil,
+        maintenanceLogs: [SHVehicleServiceLog] = [],
+        fuelLogs: [SHVehicleFuelLog] = [],
+        routingRules: SHVehicleRoutingRuleSet? = nil
     ) {
         self.id = id
         self.name = name
@@ -37,24 +49,49 @@ public struct SHManagedVehicleProfile: Identifiable, Codable, Sendable, Equatabl
         self.puckImageFileName = puckImageFileName
         self.modelYawOffsetDeg = modelYawOffsetDeg
         self.useTopDownModelAsMapPuck = useTopDownModelAsMapPuck
+        self.odometerKm = max(0, odometerKm)
+        self.powertrain = powertrain
+        self.maintenanceReminders = maintenanceReminders ?? SHVehicleMaintenanceItem.defaultPresets(for: vehicleMode, odometerKm: odometerKm)
+        self.maintenanceLogs = maintenanceLogs
+        self.fuelLogs = fuelLogs
+        self.routingRules = routingRules ?? SHVehicleRoutingRuleSet.defaultRules(for: vehicleMode)
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, vehicleMode, licensePlate, notes
         case modelFileName, puckImageFileName, modelYawOffsetDeg, useTopDownModelAsMapPuck
+        case odometerKm, powertrain, maintenanceReminders, maintenanceLogs, fuelLogs, routingRules
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         self.name = try c.decode(String.self, forKey: .name)
-        self.vehicleMode = try c.decode(SHVehicleMode.self, forKey: .vehicleMode)
+        let mode = try c.decode(SHVehicleMode.self, forKey: .vehicleMode)
+        self.vehicleMode = mode
         self.licensePlate = try c.decodeIfPresent(String.self, forKey: .licensePlate) ?? ""
         self.notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
         self.modelFileName = try c.decodeIfPresent(String.self, forKey: .modelFileName)
         self.puckImageFileName = try c.decodeIfPresent(String.self, forKey: .puckImageFileName)
         self.modelYawOffsetDeg = try c.decodeIfPresent(Int.self, forKey: .modelYawOffsetDeg) ?? 0
         self.useTopDownModelAsMapPuck = try c.decodeIfPresent(Bool.self, forKey: .useTopDownModelAsMapPuck) ?? false
+        let odo = try c.decodeIfPresent(Double.self, forKey: .odometerKm) ?? 0
+        self.odometerKm = odo
+        self.powertrain = try c.decodeIfPresent(SHVehiclePowertrain.self, forKey: .powertrain) ?? .gasoline
+        self.maintenanceReminders = try c.decodeIfPresent([SHVehicleMaintenanceItem].self, forKey: .maintenanceReminders)
+            ?? SHVehicleMaintenanceItem.defaultPresets(for: mode, odometerKm: odo)
+        self.maintenanceLogs = try c.decodeIfPresent([SHVehicleServiceLog].self, forKey: .maintenanceLogs) ?? []
+        self.fuelLogs = try c.decodeIfPresent([SHVehicleFuelLog].self, forKey: .fuelLogs) ?? []
+        self.routingRules = try c.decodeIfPresent(SHVehicleRoutingRuleSet.self, forKey: .routingRules)
+            ?? SHVehicleRoutingRuleSet.defaultRules(for: mode)
+    }
+
+    public var dueMaintenanceCount: Int {
+        maintenanceReminders.filter { $0.urgency(currentOdometerKm: odometerKm) >= .dueSoon }.count
+    }
+
+    public var highestMaintenanceUrgency: SHMaintenanceUrgency {
+        maintenanceReminders.map { $0.urgency(currentOdometerKm: odometerKm) }.max() ?? .ok
     }
 }
 
@@ -68,6 +105,10 @@ public struct VehicleManagerSheetView: View {
     @State private var activeProfileID: UUID? = nil
     @State private var isPresentingEditor: Bool = false
     @State private var editingProfile: SHManagedVehicleProfile? = nil
+    #if canImport(SceneKit) && canImport(UIKit)
+    @State private var showcaseScene: SCNScene? = nil
+    @State private var showcaseCacheKey: String = ""
+    #endif
 
     private static let storageKey = "shiori.vehicles.garage.v1"
     private static let activeIDKey = "shiori.vehicles.activeProfileID.v1"
@@ -101,9 +142,114 @@ public struct VehicleManagerSheetView: View {
         self.theme = theme
     }
 
+    private var selectedProfileIndex: Int? {
+        if let activeProfileID, let idx = profiles.firstIndex(where: { $0.id == activeProfileID }) {
+            return idx
+        }
+        if let idx = profiles.firstIndex(where: { $0.vehicleMode == nav.preferences.vehicle }) {
+            return idx
+        }
+        return profiles.isEmpty ? nil : 0
+    }
+
+    private var selectedProfile: SHManagedVehicleProfile? {
+        selectedProfileIndex.map { profiles[$0] }
+    }
+
     public var body: some View {
         NavigationStack {
             List {
+                // Direct 3D Vehicle Garage Showcase (displayed whenever >= 1 vehicle has been added;
+                // renders imported .glb or sleek default matte-black 3D template silhouette)
+                #if canImport(SceneKit) && canImport(UIKit)
+                if let current = selectedProfile {
+                    Section {
+                        ZStack {
+                            if let scene = showcaseScene {
+                                SHVehicle3DPreviewView(
+                                    scene: scene,
+                                    yawOffsetDeg: current.modelFileName != nil ? current.modelYawOffsetDeg : 0,
+                                    isDark: theme.effectiveDarkMapMode
+                                )
+                            } else {
+                                ProgressView()
+                            }
+
+                            VStack {
+                                HStack(alignment: .top) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(current.name)
+                                                .font(.headline.weight(.bold))
+                                                .foregroundStyle(.white)
+                                            if !current.licensePlate.isEmpty {
+                                                Text(current.licensePlate)
+                                                    .font(.caption2.weight(.bold).monospaced())
+                                                    .foregroundStyle(.white.opacity(0.92))
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(.white.opacity(0.18), in: Capsule())
+                                            }
+                                        }
+                                        HStack(spacing: 6) {
+                                            Text(current.modelFileName != nil
+                                                 ? theme.tr("自訂 3D 模型", "Custom 3D Model", "カスタム3Dモデル")
+                                                 : theme.tr("預設黑色模板", "Default Black Template", "標準ブラックモデル"))
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(.white.opacity(0.85))
+                                            if current.odometerKm > 0 {
+                                                Text("• \(Int(current.odometerKm).formatted()) km")
+                                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                                                    .foregroundStyle(.white.opacity(0.85))
+                                            }
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(.black.opacity(0.48), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                                    Spacer()
+
+                                    Button {
+                                        editingProfile = current
+                                        isPresentingEditor = true
+                                    } label: {
+                                        Label(theme.tr("編輯", "Edit", "編集"), systemImage: "pencil")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(.black.opacity(0.52), in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+
+                                Spacer()
+
+                                HStack {
+                                    Label(
+                                        theme.tr("拖曳 360° 旋轉 • 雙指縮放", "Drag 360° • Pinch Zoom", "ドラッグで360°回転"),
+                                        systemImage: "rotate.3d"
+                                    )
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.9))
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(.black.opacity(0.48), in: Capsule())
+                                    Spacer()
+                                }
+                            }
+                            .padding(10)
+                        }
+                        .frame(height: 225)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .listRowInsets(EdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10))
+                    } header: {
+                        Text(theme.tr("3D 車庫展台", "3D Garage Showcase", "3Dガレージ"))
+                    }
+                }
+                #endif
+
                 // Active driving mode quick selector
                 Section {
                     HStack(spacing: 12) {
@@ -133,11 +279,13 @@ public struct VehicleManagerSheetView: View {
                                 if let matched = profiles.first(where: { $0.id == activeProfileID && $0.vehicleMode == mode })
                                     ?? profiles.first(where: { $0.vehicleMode == mode }) {
                                     activeProfileID = matched.id
+                                    applyRoutingRules(for: matched)
                                 } else {
                                     activeProfileID = nil
                                 }
                                 saveProfiles()
                                 syncActivePuckForSelection()
+                                refreshShowcaseScene()
                             }
                         )
                     ) {
@@ -264,16 +412,100 @@ public struct VehicleManagerSheetView: View {
                     Text(theme.tr("我的車庫", "My Garage", "マイガレージ"))
                 }
 
-                // Planned expandable vehicle modules placeholder
+                // Advanced Vehicle Management Modules (Maintenance, Fuel/Energy Stats, Per-Vehicle Routing & Clearance)
                 Section {
-                    Label(theme.tr("保養里程與提醒（規劃中）", "Maintenance & Service Log (Planned)", "整備記録・リマインダー（予定）"), systemImage: "wrench.and.screwdriver")
+                    if let idx = selectedProfileIndex {
+                        let current = profiles[idx]
+                        let targetID = current.id
+                        let profileBinding = Binding<SHManagedVehicleProfile>(
+                            get: { profiles.first(where: { $0.id == targetID }) ?? current },
+                            set: { updated in
+                                if let i = profiles.firstIndex(where: { $0.id == targetID }) {
+                                    profiles[i] = updated
+                                }
+                            }
+                        )
+
+                        NavigationLink {
+                            VehicleMaintenanceView(profile: profileBinding, theme: theme) {
+                                saveProfiles()
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "wrench.and.screwdriver.fill")
+                                    .foregroundStyle(.orange)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(theme.tr("保養里程與提醒", "Maintenance & Reminders", "整備記録・リマインダー"))
+                                        .font(.subheadline.weight(.medium))
+                                    Text("\(Int(current.odometerKm).formatted()) km • \(current.maintenanceReminders.count) \(theme.tr("項週期", "items", "項目"))")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if current.dueMaintenanceCount > 0 {
+                                    let tint: Color = current.highestMaintenanceUrgency == .overdue ? .red : .orange
+                                    Text("\(current.dueMaintenanceCount)")
+                                        .font(.caption2.weight(.bold).monospacedDigit())
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(tint, in: Capsule())
+                                }
+                            }
+                        }
+
+                        NavigationLink {
+                            VehicleEnergyStatsView(profile: profileBinding, theme: theme) {
+                                saveProfiles()
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: current.powertrain == .electric ? "bolt.car.fill" : "fuelpump.fill")
+                                    .foregroundStyle(.green)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(theme.tr("油耗／電耗與行車統計", "Fuel / Energy & Trip Stats", "燃費・電費・走行統計"))
+                                        .font(.subheadline.weight(.medium))
+                                    Text("\(current.powertrain.localizedName(theme.appLanguage)) • \(current.fuelLogs.count) \(theme.tr("筆紀錄", "logs", "件"))")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+
+                        NavigationLink {
+                            VehicleRoutingRulesView(profile: profileBinding, theme: theme) {
+                                saveProfiles()
+                                if let updated = profiles.first(where: { $0.id == targetID }) {
+                                    applyRoutingRules(for: updated)
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "slider.horizontal.3")
+                                    .foregroundStyle(theme.routeGlowColor)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(theme.tr("各車獨立導航偏好與限高限重", "Per-Vehicle Routing & Clearance", "車両別ルート・高さ制限"))
+                                        .font(.subheadline.weight(.medium))
+                                    let hStr = String(format: "%.1f", current.routingRules.vehicleHeightMeters)
+                                    let wStr = String(format: "%.2f", current.routingRules.vehicleWeightTons)
+                                    let statusStr = current.routingRules.enabled ? theme.tr("自動套用", "Auto", "自動") : theme.tr("停用", "Off", "オフ")
+                                    Text(theme.tr("車高 \(hStr)m • 車重 \(wStr)t • \(statusStr)", "H \(hStr)m • W \(wStr)t • \(statusStr)", "車高 \(hStr)m • 車重 \(wStr)t • \(statusStr)"))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    } else {
+                        Text(theme.tr(
+                            "請先點選右上角「＋」新增車輛，即可使用 3D 展台、保養提醒、油耗統計與專屬導航規則。",
+                            "Tap \"+\" above to add a vehicle first to unlock the 3D showcase, maintenance, stats, and routing rules.",
+                            "右上の「＋」から車両を登録すると、3D表示や整備・燃費管理が使えます。"
+                        ))
+                        .font(.caption)
                         .foregroundStyle(.secondary)
-                    Label(theme.tr("油耗／電耗與行車統計（規劃中）", "Fuel / Energy Statistics (Planned)", "燃費・電費統計（予定）"), systemImage: "fuelpump")
-                        .foregroundStyle(.secondary)
-                    Label(theme.tr("各車獨立導航偏好與限高限重（規劃中）", "Per-Vehicle Routing & Clearance Rules (Planned)", "車両別ルート設定・高さ制限（予定）"), systemImage: "slider.horizontal.3")
-                        .foregroundStyle(.secondary)
+                    }
                 } header: {
-                    Text(theme.tr("進階管理模組", "Upcoming Modules", "拡張機能"))
+                    Text(theme.tr("車輛進階管理", "Vehicle Modules", "車両管理機能"))
                 }
             }
             .listStyle(.insetGrouped)
@@ -298,6 +530,7 @@ public struct VehicleManagerSheetView: View {
             }
             .onAppear {
                 loadProfiles()
+                refreshShowcaseScene()
             }
             .sheet(isPresented: $isPresentingEditor) {
                 VehicleProfileEditorSheet(
@@ -339,11 +572,48 @@ public struct VehicleManagerSheetView: View {
         }
     }
 
+    private func applyRoutingRules(for profile: SHManagedVehicleProfile) {
+        let r = profile.routingRules
+        guard r.enabled else { return }
+        var next = nav.preferences
+        next.vehicle = profile.vehicleMode
+        next.avoidTolls = r.avoidTolls
+        next.fewerTrafficLights = r.fewerTrafficLights
+        next.avoidNarrowAlleys = r.avoidNarrowAlleys
+        next.unlockBigBikeFreeway = (profile.vehicleMode == .bigBike) ? r.unlockBigBikeFreeway : false
+        next.useOfflineTraffic = r.useOfflineTraffic
+        nav.preferences = next
+        nav.applyVehicleClearance(heightMeters: r.vehicleHeightMeters, weightTons: r.vehicleWeightTons)
+    }
+
+    private func refreshShowcaseScene() {
+        #if canImport(SceneKit) && canImport(UIKit)
+        guard let current = selectedProfile else {
+            showcaseScene = nil
+            showcaseCacheKey = ""
+            return
+        }
+        let key = "\(current.id.uuidString)_\(current.modelFileName ?? "default")_\(current.vehicleMode.rawValue)"
+        guard key != showcaseCacheKey || showcaseScene == nil else { return }
+        showcaseCacheKey = key
+
+        if let modelName = current.modelFileName,
+           let url = SHVehicleModelStore.fileURL(for: modelName),
+           let loaded = try? SHVehicleGLBLoader.loadScene(fromURL: url) {
+            showcaseScene = loaded
+        } else {
+            showcaseScene = SHVehicleGLBLoader.makeDefaultBlackTemplateScene(for: current.vehicleMode)
+        }
+        #endif
+    }
+
     private func selectProfile(_ profile: SHManagedVehicleProfile) {
         activeProfileID = profile.id
         nav.setVehicleMode(profile.vehicleMode)
+        applyRoutingRules(for: profile)
         saveProfiles()
         syncActivePuckForSelection()
+        refreshShowcaseScene()
     }
 
     private func upsertProfile(_ profile: SHManagedVehicleProfile) {
@@ -354,8 +624,11 @@ public struct VehicleManagerSheetView: View {
         }
         activeProfileID = profile.id
         nav.setVehicleMode(profile.vehicleMode)
+        applyRoutingRules(for: profile)
         saveProfiles()
         syncActivePuckForSelection()
+        showcaseCacheKey = ""
+        refreshShowcaseScene()
     }
 
     private func deleteProfile(_ profile: SHManagedVehicleProfile) {
@@ -365,10 +638,12 @@ public struct VehicleManagerSheetView: View {
         )
         profiles.removeAll { $0.id == profile.id }
         if activeProfileID == profile.id {
-            activeProfileID = nil
+            activeProfileID = profiles.first?.id
         }
         saveProfiles()
         syncActivePuckForSelection()
+        showcaseCacheKey = ""
+        refreshShowcaseScene()
     }
 }
 
@@ -383,6 +658,8 @@ private struct VehicleProfileEditorSheet: View {
     @State private var vehicleMode: SHVehicleMode
     @State private var licensePlate: String
     @State private var notes: String
+    @State private var odometerText: String
+    @State private var powertrain: SHVehiclePowertrain
     @State private var modelFileName: String?
     @State private var puckImageFileName: String?
     @State private var modelYawOffsetDeg: Int
@@ -408,6 +685,9 @@ private struct VehicleProfileEditorSheet: View {
         self._vehicleMode = State(initialValue: existing?.vehicleMode ?? defaultMode)
         self._licensePlate = State(initialValue: existing?.licensePlate ?? "")
         self._notes = State(initialValue: existing?.notes ?? "")
+        let initOdo = existing?.odometerKm ?? 0
+        self._odometerText = State(initialValue: initOdo > 0 ? String(Int(initOdo.rounded())) : "")
+        self._powertrain = State(initialValue: existing?.powertrain ?? .gasoline)
         self._modelFileName = State(initialValue: existing?.modelFileName)
         self._puckImageFileName = State(initialValue: existing?.puckImageFileName)
         self._modelYawOffsetDeg = State(initialValue: existing?.modelYawOffsetDeg ?? 0)
@@ -423,6 +703,18 @@ private struct VehicleProfileEditorSheet: View {
                         ForEach(SHVehicleMode.allCases) { mode in
                             Label(mode.localizedName(theme.appLanguage), systemImage: mode.sfSymbolName).tag(mode)
                         }
+                    }
+                    Picker(theme.tr("動力類型", "Powertrain", "パワートレイン"), selection: $powertrain) {
+                        ForEach(SHVehiclePowertrain.allCases) { p in
+                            Text(p.localizedName(theme.appLanguage)).tag(p)
+                        }
+                    }
+                    HStack {
+                        Text(theme.tr("目前里程 (km)", "Odometer (km)", "走行距離 (km)"))
+                        Spacer()
+                        TextField("0", text: $odometerText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
                     }
                     TextField(theme.tr("車牌號碼（選填）", "License Plate (Optional)", "ナンバー（任意）"), text: $licensePlate)
                         .textInputAutocapitalization(.characters)
@@ -573,6 +865,7 @@ private struct VehicleProfileEditorSheet: View {
                     Button(theme.tr("儲存", "Save", "保存")) {
                         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
                         let finalName = trimmed.isEmpty ? vehicleMode.localizedName(theme.appLanguage) : trimmed
+                        let parsedOdo = Double(odometerText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? (existing?.odometerKm ?? 0)
                         let profile = SHManagedVehicleProfile(
                             id: profileID,
                             name: finalName,
@@ -582,7 +875,13 @@ private struct VehicleProfileEditorSheet: View {
                             modelFileName: modelFileName,
                             puckImageFileName: puckImageFileName,
                             modelYawOffsetDeg: modelYawOffsetDeg,
-                            useTopDownModelAsMapPuck: modelFileName != nil ? useTopDownModelAsMapPuck : false
+                            useTopDownModelAsMapPuck: modelFileName != nil ? useTopDownModelAsMapPuck : false,
+                            odometerKm: parsedOdo,
+                            powertrain: powertrain,
+                            maintenanceReminders: existing?.maintenanceReminders,
+                            maintenanceLogs: existing?.maintenanceLogs ?? [],
+                            fuelLogs: existing?.fuelLogs ?? [],
+                            routingRules: existing?.routingRules
                         )
                         onSave(profile)
                         dismiss()

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import ShioriMapCoreSwift
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -514,6 +515,167 @@ public enum SHVehicleGLBLoader {
         top.light?.color = UIColor(white: 1.0, alpha: 1.0)
         top.eulerAngles = SCNVector3(-Float.pi * 0.48, 0, 0)
         scene.rootNode.addChildNode(top)
+    }
+
+    /// Generates a sleek procedural matte-black 3D template silhouette (`Car` / `BigBike` / `Scooter`)
+    /// displayed in Vehicle Management whenever a saved vehicle has no custom `.glb` imported yet.
+    public static func makeDefaultBlackTemplateScene(for vehicleMode: SHVehicleMode) -> SCNScene {
+        let bodyMat = SCNMaterial()
+        bodyMat.lightingModel = .physicallyBased
+        bodyMat.diffuse.contents = UIColor(red: 0.11, green: 0.13, blue: 0.17, alpha: 1.0)
+        bodyMat.metalness.contents = NSNumber(value: 0.36)
+        bodyMat.roughness.contents = NSNumber(value: 0.42)
+
+        let glassMat = SCNMaterial()
+        glassMat.lightingModel = .physicallyBased
+        glassMat.diffuse.contents = UIColor(red: 0.05, green: 0.07, blue: 0.11, alpha: 1.0)
+        glassMat.metalness.contents = NSNumber(value: 0.80)
+        glassMat.roughness.contents = NSNumber(value: 0.12)
+
+        let tireMat = SCNMaterial()
+        tireMat.lightingModel = .physicallyBased
+        tireMat.diffuse.contents = UIColor(red: 0.06, green: 0.07, blue: 0.09, alpha: 1.0)
+        tireMat.metalness.contents = NSNumber(value: 0.08)
+        tireMat.roughness.contents = NSNumber(value: 0.86)
+
+        let rimMat = SCNMaterial()
+        rimMat.lightingModel = .physicallyBased
+        rimMat.diffuse.contents = UIColor(red: 0.28, green: 0.33, blue: 0.40, alpha: 1.0)
+        rimMat.metalness.contents = NSNumber(value: 0.78)
+        rimMat.roughness.contents = NSNumber(value: 0.28)
+
+        let headLightMat = SCNMaterial()
+        headLightMat.lightingModel = .physicallyBased
+        headLightMat.diffuse.contents = UIColor(red: 0.85, green: 0.94, blue: 1.0, alpha: 1.0)
+        headLightMat.emission.contents = UIColor(red: 0.72, green: 0.88, blue: 1.0, alpha: 1.0)
+
+        let tailLightMat = SCNMaterial()
+        tailLightMat.lightingModel = .physicallyBased
+        tailLightMat.diffuse.contents = UIColor(red: 0.85, green: 0.18, blue: 0.22, alpha: 1.0)
+        tailLightMat.emission.contents = UIColor(red: 0.80, green: 0.12, blue: 0.16, alpha: 1.0)
+
+        let contentRoot = SCNNode()
+
+        func addBox(w: CGFloat, h: CGFloat, l: CGFloat, chamfer: CGFloat, mat: SCNMaterial, pos: SCNVector3, rotX: Float = 0) {
+            let g = SCNBox(width: w, height: h, length: l, chamferRadius: chamfer)
+            g.materials = [mat]
+            let n = SCNNode(geometry: g)
+            n.position = pos
+            n.eulerAngles = SCNVector3(rotX, 0, 0)
+            contentRoot.addChildNode(n)
+        }
+
+        func addWheel(radius: CGFloat, width: CGFloat, pos: SCNVector3) {
+            let wheelGroup = SCNNode()
+            wheelGroup.position = pos
+            let tire = SCNCylinder(radius: radius, height: width)
+            tire.materials = [tireMat]
+            let tireNode = SCNNode(geometry: tire)
+            tireNode.eulerAngles = SCNVector3(0, 0, Float.pi * 0.5)
+            wheelGroup.addChildNode(tireNode)
+
+            let rim = SCNCylinder(radius: radius * 0.58, height: width + 0.014)
+            rim.materials = [rimMat]
+            let rimNode = SCNNode(geometry: rim)
+            rimNode.eulerAngles = SCNVector3(0, 0, Float.pi * 0.5)
+            wheelGroup.addChildNode(rimNode)
+            contentRoot.addChildNode(wheelGroup)
+        }
+
+        switch vehicleMode {
+        case .car:
+            // Sleek matte-black coupe/sedan silhouette (front towards -Z)
+            addBox(w: 1.08, h: 0.36, l: 2.38, chamfer: 0.11, mat: bodyMat, pos: SCNVector3(0, 0.36, 0))
+            addBox(w: 1.02, h: 0.16, l: 0.78, chamfer: 0.07, mat: bodyMat, pos: SCNVector3(0, 0.50, -0.70), rotX: 0.10)
+            addBox(w: 0.90, h: 0.34, l: 1.16, chamfer: 0.13, mat: glassMat, pos: SCNVector3(0, 0.67, 0.08))
+            addBox(w: 0.84, h: 0.07, l: 0.90, chamfer: 0.03, mat: bodyMat, pos: SCNVector3(0, 0.83, 0.08))
+            // Side mirrors
+            addBox(w: 0.16, h: 0.07, l: 0.10, chamfer: 0.02, mat: bodyMat, pos: SCNVector3(-0.56, 0.58, -0.30))
+            addBox(w: 0.16, h: 0.07, l: 0.10, chamfer: 0.02, mat: bodyMat, pos: SCNVector3(0.56, 0.58, -0.30))
+            // DRL & Tail light bars
+            addBox(w: 0.88, h: 0.045, l: 0.04, chamfer: 0.015, mat: headLightMat, pos: SCNVector3(0, 0.40, -1.18))
+            addBox(w: 0.92, h: 0.05, l: 0.04, chamfer: 0.015, mat: tailLightMat, pos: SCNVector3(0, 0.43, 1.18))
+            // Four wheels resting at Y = 0
+            addWheel(radius: 0.22, width: 0.16, pos: SCNVector3(-0.50, 0.22, -0.72))
+            addWheel(radius: 0.22, width: 0.16, pos: SCNVector3(0.50, 0.22, -0.72))
+            addWheel(radius: 0.22, width: 0.16, pos: SCNVector3(-0.50, 0.22, 0.72))
+            addWheel(radius: 0.22, width: 0.16, pos: SCNVector3(0.50, 0.22, 0.72))
+
+        case .bigBike:
+            // Sport / Naked superbike silhouette (front towards -Z)
+            addWheel(radius: 0.34, width: 0.16, pos: SCNVector3(0, 0.34, -0.76))
+            addWheel(radius: 0.34, width: 0.20, pos: SCNVector3(0, 0.34, 0.74))
+            // Engine & chassis core
+            addBox(w: 0.34, h: 0.42, l: 0.94, chamfer: 0.08, mat: bodyMat, pos: SCNVector3(0, 0.52, 0.02))
+            // Sculpted fuel tank
+            addBox(w: 0.38, h: 0.26, l: 0.62, chamfer: 0.11, mat: bodyMat, pos: SCNVector3(0, 0.86, -0.18), rotX: 0.14)
+            // Rider seat & upswept tail cowl
+            addBox(w: 0.28, h: 0.14, l: 0.72, chamfer: 0.06, mat: bodyMat, pos: SCNVector3(0, 0.82, 0.46), rotX: -0.20)
+            // Front forks & fairing cowl
+            for side: Float in [-0.11, 0.11] {
+                let fork = SCNCylinder(radius: 0.032, height: 0.78)
+                fork.materials = [rimMat]
+                let fNode = SCNNode(geometry: fork)
+                fNode.position = SCNVector3(side, 0.66, -0.60)
+                fNode.eulerAngles = SCNVector3(-0.42, 0, 0)
+                contentRoot.addChildNode(fNode)
+            }
+            addBox(w: 0.30, h: 0.30, l: 0.36, chamfer: 0.09, mat: bodyMat, pos: SCNVector3(0, 0.90, -0.58), rotX: 0.30)
+            addBox(w: 0.24, h: 0.20, l: 0.05, chamfer: 0.02, mat: glassMat, pos: SCNVector3(0, 1.07, -0.56), rotX: -0.55)
+            // Handlebars
+            let bar = SCNCylinder(radius: 0.024, height: 0.74)
+            bar.materials = [rimMat]
+            let barNode = SCNNode(geometry: bar)
+            barNode.position = SCNVector3(0, 0.99, -0.45)
+            barNode.eulerAngles = SCNVector3(0, 0, Float.pi * 0.5)
+            contentRoot.addChildNode(barNode)
+            // Headlight & tail LED
+            addBox(w: 0.18, h: 0.08, l: 0.04, chamfer: 0.02, mat: headLightMat, pos: SCNVector3(0, 0.88, -0.77))
+            addBox(w: 0.14, h: 0.05, l: 0.04, chamfer: 0.015, mat: tailLightMat, pos: SCNVector3(0, 0.90, 0.83))
+
+        case .scooter:
+            // Sleek urban Taiwan scooter silhouette (front towards -Z)
+            addWheel(radius: 0.24, width: 0.13, pos: SCNVector3(0, 0.24, -0.64))
+            addWheel(radius: 0.24, width: 0.15, pos: SCNVector3(0, 0.24, 0.62))
+            // Step-through floorboard
+            addBox(w: 0.44, h: 0.12, l: 1.06, chamfer: 0.04, mat: bodyMat, pos: SCNVector3(0, 0.28, -0.02))
+            // Front leg-shield apron
+            addBox(w: 0.46, h: 0.68, l: 0.32, chamfer: 0.09, mat: bodyMat, pos: SCNVector3(0, 0.64, -0.52), rotX: -0.22)
+            // Rear body & contoured seat
+            addBox(w: 0.44, h: 0.38, l: 0.88, chamfer: 0.10, mat: bodyMat, pos: SCNVector3(0, 0.56, 0.38))
+            addBox(w: 0.36, h: 0.13, l: 0.80, chamfer: 0.06, mat: glassMat, pos: SCNVector3(0, 0.78, 0.34))
+            // Handlebar cowl & bars
+            addBox(w: 0.36, h: 0.14, l: 0.20, chamfer: 0.05, mat: bodyMat, pos: SCNVector3(0, 1.00, -0.44))
+            let bar = SCNCylinder(radius: 0.022, height: 0.68)
+            bar.materials = [rimMat]
+            let barNode = SCNNode(geometry: bar)
+            barNode.position = SCNVector3(0, 1.00, -0.44)
+            barNode.eulerAngles = SCNVector3(0, 0, Float.pi * 0.5)
+            contentRoot.addChildNode(barNode)
+            // Headlight & tail light
+            addBox(w: 0.22, h: 0.10, l: 0.04, chamfer: 0.02, mat: headLightMat, pos: SCNVector3(0, 0.72, -0.70))
+            addBox(w: 0.24, h: 0.07, l: 0.04, chamfer: 0.02, mat: tailLightMat, pos: SCNVector3(0, 0.68, 0.83))
+        }
+
+        // Normalize identically to GLB models (center XZ at 0, bottom at Y = 0, maxDim = 2.4)
+        let (bMin, bMax) = contentRoot.boundingBox
+        let sizeX = max(1e-4, bMax.x - bMin.x)
+        let sizeY = max(1e-4, bMax.y - bMin.y)
+        let sizeZ = max(1e-4, bMax.z - bMin.z)
+        let scaleFactor: Float = 2.4 / max(sizeX, max(sizeY, sizeZ))
+        let cx = (bMin.x + bMax.x) * 0.5
+        let cz = (bMin.z + bMax.z) * 0.5
+        contentRoot.scale = SCNVector3(scaleFactor, scaleFactor, scaleFactor)
+        contentRoot.position = SCNVector3(-cx * scaleFactor, -bMin.y * scaleFactor, -cz * scaleFactor)
+
+        let modelPivot = SCNNode()
+        modelPivot.name = vehicleContainerNodeName
+        modelPivot.addChildNode(contentRoot)
+
+        let scene = SCNScene()
+        scene.rootNode.addChildNode(modelPivot)
+        installStudioLighting(in: scene)
+        return scene
     }
 
     // MARK: - Binary Buffer Readers

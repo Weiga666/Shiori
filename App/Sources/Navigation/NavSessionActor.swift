@@ -100,6 +100,15 @@ public final class NavSessionController {
     // v1.0.22 Integrated MAP datasets live telemetry
     public internal(set) var currentAdminDistrict: String = ""
     public internal(set) var currentHeightLimitMeters: Float = 0.0
+    public var activeVehicleHeightMeters: Double = UserDefaults.standard.double(forKey: "shiori.vehicle.activeHeightM")
+    public var activeVehicleWeightTons: Double = UserDefaults.standard.double(forKey: "shiori.vehicle.activeWeightT")
+
+    public func applyVehicleClearance(heightMeters: Double, weightTons: Double) {
+        activeVehicleHeightMeters = max(0, heightMeters)
+        activeVehicleWeightTons = max(0, weightTons)
+        UserDefaults.standard.set(activeVehicleHeightMeters, forKey: "shiori.vehicle.activeHeightM")
+        UserDefaults.standard.set(activeVehicleWeightTons, forKey: "shiori.vehicle.activeWeightT")
+    }
     public internal(set) var openShoulderActive: Bool = false
     public internal(set) var openShoulderSpeedKmh: Int = 0
     public internal(set) var openShoulderHours: String = ""

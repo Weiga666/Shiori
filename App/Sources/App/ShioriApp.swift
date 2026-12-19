@@ -481,6 +481,7 @@ public struct RootNavigationShellView: View {
                     )
                 case .vehicleManager:
                     VehicleManagerSheetView(nav: nav, theme: theme)
+                        .modelContainer(modelContainer)
                 case .waypoints:
                     WaypointManagerSheetView(nav: nav, theme: theme)
                 case .parkedFinder:
