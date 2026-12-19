@@ -153,7 +153,7 @@ public enum SHAppleMapSearchService {
     }
 
     #if canImport(MapKit)
-    private static func formatTaiwanAddress(from pm: MKPlacemark, fallbackName: String?) -> String {
+    public static func formatTaiwanAddress(from pm: MKPlacemark, fallbackName: String?) -> String {
         let parts = [
             pm.administrativeArea,
             pm.locality != pm.administrativeArea ? pm.locality : nil,
@@ -174,3 +174,114 @@ public enum SHAppleMapSearchService {
     }
     #endif
 }
+
+// MARK: - Zero-Quota As-You-Type Taiwan Autocomplete (`MKLocalSearchCompleter`)
+
+public struct SHSearchCompletionItem: Identifiable {
+    public let id: String
+    public let title: String
+    public let subtitle: String
+    #if canImport(MapKit)
+    public let completion: MKLocalSearchCompletion
+    #endif
+}
+
+@MainActor
+@Observable
+public final class SHAppleSearchCompleterModel: NSObject {
+    public private(set) var suggestions: [SHSearchCompletionItem] = []
+
+    #if canImport(MapKit)
+    @ObservationIgnored private let completer = MKLocalSearchCompleter()
+    #endif
+
+    public override init() {
+        super.init()
+        #if canImport(MapKit)
+        completer.delegate = self
+        completer.resultTypes = [.address, .pointOfInterest]
+        #endif
+    }
+
+    public func update(query: String, near center: CLLocationCoordinate2D) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !GoogleMapsLinkParser.containsGoogleMapsLink(trimmed),
+              !GoogleMapsLinkParser.looksLikeCoordinatePair(trimmed) else {
+            #if canImport(MapKit)
+            completer.queryFragment = ""
+            #endif
+            suggestions = []
+            return
+        }
+        #if canImport(MapKit)
+        let anchor = (Swift.abs(center.latitude) < 1.0 && Swift.abs(center.longitude) < 1.0)
+            ? CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468)
+            : center
+        completer.region = MKCoordinateRegion(
+            center: anchor,
+            span: MKCoordinateSpan(latitudeDelta: 0.45, longitudeDelta: 0.45)
+        )
+        completer.queryFragment = trimmed
+        #endif
+    }
+
+    public func clear() {
+        #if canImport(MapKit)
+        completer.queryFragment = ""
+        #endif
+        suggestions = []
+    }
+
+    public func resolve(_ item: SHSearchCompletionItem) async -> (title: String, address: String, coordinate: CLLocationCoordinate2D)? {
+        #if canImport(MapKit)
+        let req = MKLocalSearch.Request(completion: item.completion)
+        let search = MKLocalSearch(request: req)
+        let fallbackTitle = item.title
+        let fallbackSubtitle = item.subtitle
+        return await withCheckedContinuation { continuation in
+            search.start { response, _ in
+                guard let first = response?.mapItems.first else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let coord = first.placemark.coordinate
+                guard CLLocationCoordinate2DIsValid(coord) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let formatted = SHAppleMapSearchService.formatTaiwanAddress(from: first.placemark, fallbackName: first.name)
+                let name = first.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let finalTitle = (name?.isEmpty == false) ? name! : fallbackTitle
+                let finalAddr = formatted.isEmpty ? fallbackSubtitle : formatted
+                continuation.resume(returning: (finalTitle, finalAddr, coord))
+            }
+        }
+        #else
+        return nil
+        #endif
+    }
+}
+
+#if canImport(MapKit)
+extension SHAppleSearchCompleterModel: MKLocalSearchCompleterDelegate {
+    public nonisolated func completerDidUpdateResults(_ completer: MKLocalSearchCompleter) {
+        MainActor.assumeIsolated {
+            self.suggestions = self.completer.results.prefix(8).enumerated().map { idx, comp in
+                SHSearchCompletionItem(
+                    id: "\(idx)|\(comp.title)|\(comp.subtitle)",
+                    title: comp.title,
+                    subtitle: comp.subtitle,
+                    completion: comp
+                )
+            }
+        }
+    }
+
+    public nonisolated func completer(_ completer: MKLocalSearchCompleter, didFailWithError error: any Error) {
+        MainActor.assumeIsolated {
+            self.suggestions = []
+        }
+    }
+}
+#endif

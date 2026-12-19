@@ -179,6 +179,7 @@ public struct RootNavigationShellView: View {
         case emergencyCard
         case easterEggGuide
         case enforcementDetail(SHEnforcementDetailItem)
+        case lookAround(SHLookAroundTarget)
 
         var id: String {
             switch self {
@@ -193,6 +194,7 @@ public struct RootNavigationShellView: View {
             case .emergencyCard: return "emergencyCard"
             case .easterEggGuide: return "easterEggGuide"
             case .enforcementDetail(let item): return "enforcement-\(item.id)"
+            case .lookAround(let target): return "lookaround-\(target.id.uuidString)"
             }
         }
     }
@@ -423,6 +425,15 @@ public struct RootNavigationShellView: View {
                         ))
                     }
                 }
+                Button(theme.tr("查看實景街景 (Look Around)", "View Look Around", "Look Around を見る")) {
+                    let chosen = pin
+                    pendingLongPressPin = nil
+                    activeSheet = .lookAround(SHLookAroundTarget(
+                        title: chosen.title,
+                        subtitle: chosen.address,
+                        coordinate: chosen.coordinate
+                    ))
+                }
                 Button(theme.tr("取消", "Cancel"), role: .cancel) {
                     pendingLongPressPin = nil
                 }
@@ -518,6 +529,8 @@ public struct RootNavigationShellView: View {
                         activeSectionZone: nav.activeSectionSpeedZone,
                         theme: theme
                     )
+                case .lookAround(let target):
+                    AppleLookAroundSheetView(target: target, theme: theme)
                 }
             }
             .modelContainer(modelContainer)
@@ -548,16 +561,24 @@ public struct RootNavigationShellView: View {
                             // Bug #108 / Req #84 (v1.0.40): NEVER exit active navigation on map long-press!
                             // Resolve nearest road name and show Google Maps-style Add Stop / Extend Route / Replace options.
                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            let snap = await ShioriMapEngine.shared.snapLocation(
+                            async let snapTask = ShioriMapEngine.shared.snapLocation(
                                 coord,
                                 headingDegrees: nil,
                                 vehicle: nav.preferences.vehicle,
                                 layerLock: .automatic
                             )
+                            async let geoTask = SHAppleReverseGeocoder.shared.lookupExactAddress(at: coord)
+                            let (snap, geo) = await (snapTask, geoTask)
                             let fallbackCoord = String(format: "自選座標 (%.4f, %.4f)", coord.latitude, coord.longitude)
-                            let resolvedTitle = (snap?.roadName.isEmpty == false) ? snap!.roadName : fallbackCoord
+                            let resolvedTitle: String = {
+                                if let r = snap?.roadName, !r.isEmpty { return r }
+                                if let gRoad = geo?.roadName, !gRoad.isEmpty { return gRoad }
+                                return fallbackCoord
+                            }()
                             let resolvedAddr: String = {
-                                let parts = [snap?.adminDistrict ?? "", snap?.nearbyDoorplate ?? ""].filter { !$0.isEmpty }
+                                let district = (snap?.adminDistrict.isEmpty == false) ? snap!.adminDistrict : (geo?.adminDistrict ?? "")
+                                let doorplate = (snap?.nearbyDoorplate.isEmpty == false) ? snap!.nearbyDoorplate : (geo?.doorplate ?? "")
+                                let parts = [district, doorplate].filter { !$0.isEmpty }
                                 return parts.joined(separator: " ")
                             }()
                             pendingLongPressPin = PendingLongPressPin(
@@ -567,16 +588,24 @@ public struct RootNavigationShellView: View {
                             )
                         } else {
                             isFollowingMapCamera = false
-                            let snap = await ShioriMapEngine.shared.snapLocation(
+                            async let snapTask = ShioriMapEngine.shared.snapLocation(
                                 coord,
                                 headingDegrees: nil,
                                 vehicle: nav.preferences.vehicle,
                                 layerLock: .automatic
                             )
+                            async let geoTask = SHAppleReverseGeocoder.shared.lookupExactAddress(at: coord)
+                            let (snap, geo) = await (snapTask, geoTask)
                             let fallbackCoord = String(format: "自選座標 (%.4f, %.4f)", coord.latitude, coord.longitude)
-                            let resolvedTitle = (snap?.roadName.isEmpty == false) ? snap!.roadName : fallbackCoord
+                            let resolvedTitle: String = {
+                                if let r = snap?.roadName, !r.isEmpty { return r }
+                                if let gRoad = geo?.roadName, !gRoad.isEmpty { return gRoad }
+                                return fallbackCoord
+                            }()
                             let resolvedAddr: String = {
-                                let parts = [snap?.adminDistrict ?? "", snap?.nearbyDoorplate ?? ""].filter { !$0.isEmpty }
+                                let district = (snap?.adminDistrict.isEmpty == false) ? snap!.adminDistrict : (geo?.adminDistrict ?? "")
+                                let doorplate = (snap?.nearbyDoorplate.isEmpty == false) ? snap!.nearbyDoorplate : (geo?.doorplate ?? "")
+                                let parts = [district, doorplate].filter { !$0.isEmpty }
                                 return parts.joined(separator: " ")
                             }()
                             nav.enterRoutePreview(

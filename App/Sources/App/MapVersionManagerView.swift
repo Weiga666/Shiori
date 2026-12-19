@@ -130,7 +130,7 @@ public struct MapVersionManagerView: View {
                     showingMapImporter = true
                 } label: {
                     Label(
-                        theme.tr("匯入完整或差異更新包 (.smap / .pmtiles / .snet)", "Import Full or Delta Pack (.smap / .pmtiles / .snet)", "地図パック・差分パッチ読込 (.smap / .pmtiles)"),
+                        theme.tr("匯入圖資包或路網模組 (.smap / .snet)", "Import Map Pack or Routing (.smap / .snet)", "地図パック・道路網読込 (.smap / .snet)"),
                         systemImage: "map.fill"
                     )
                     .font(.subheadline.bold())
@@ -163,9 +163,9 @@ public struct MapVersionManagerView: View {
                 Text(theme.tr("離線手動匯入（支援差異包與單模組）", "Manual Offline Import (Delta & Single Module)", "オフライン手動インポート"))
             } footer: {
                 Text(theme.tr(
-                    "除了直接線上更新外，也支援匯入精簡差異包（如僅含 basemap.pmtiles 的 .smap）或單獨匯入 .pmtiles / .snet / .sqlite / .spack。",
-                    "In addition to direct online updates, you can import compact delta .smap patches or single .pmtiles / .snet / .sqlite / .spack modules.",
-                    "オンライン更新のほか、差分 .smap パッチや単体 .pmtiles / .snet / .sqlite / .spack の手動読み込みにも対応しています。"
+                    "除了直接線上更新外，也支援手動匯入 .smap、路網 (.snet)、測速 (.sqlite) 與自繪路口圖 (.spack)。",
+                    "In addition to direct online updates, you can manually import .smap, routing (.snet), alerts (.sqlite), or junction (.spack) files.",
+                    "オンライン更新のほか、.smap・道路網 (.snet)・オービス (.sqlite)・交差点図 (.spack) の手動読み込みにも対応しています。"
                 ))
             }
 

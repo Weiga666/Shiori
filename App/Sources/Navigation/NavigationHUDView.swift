@@ -608,7 +608,26 @@ private struct EdgeActionIconRailView: View {
                 }
             }
 
-            // 5. Compass (North-Up / Heading-Up toggle; long-press Parked Vehicle Finder)
+            // 5. Satellite / Standard 3D Map Mode quick orb
+            Button {
+                onHudInteraction()
+                collapseVehicleDrawerIfNeeded()
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                    theme.mapDisplayMode = (theme.mapDisplayMode == .standard3D) ? .hybridSatellite : .standard3D
+                }
+            } label: {
+                Image(systemName: theme.mapDisplayMode == .hybridSatellite ? "globe.asia.australia.fill" : "map.fill")
+                    .font(.system(size: 18 * btnScale, weight: .medium))
+                    .foregroundStyle(theme.mapDisplayMode == .hybridSatellite ? Color.cyan : Color.primary)
+                    .frame(width: orbSize, height: orbSize)
+                    .shAppleMapsOrbGlass(theme, highlightedTint: theme.mapDisplayMode == .hybridSatellite ? .cyan : nil)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(theme.mapDisplayMode == .hybridSatellite
+                ? theme.tr("切換為標準 3D 地圖", "Switch to Standard 3D Map", "標準3D地図に切替")
+                : theme.tr("切換為衛星混合地圖", "Switch to Satellite Map", "航空写真に切替"))
+
+            // 6. Compass (North-Up / Heading-Up toggle; long-press Parked Vehicle Finder)
             ZStack(alignment: .topTrailing) {
                 Image(systemName: isNorthUpCamera ? "location.north.fill" : "safari")
                     .font(.system(size: 20 * btnScale, weight: .medium))

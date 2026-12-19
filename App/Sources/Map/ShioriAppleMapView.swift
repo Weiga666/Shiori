@@ -131,6 +131,8 @@ public struct ShioriAppleMapView: View {
             routeGlowHex: theme.effectiveRouteHex,
             highContrast: theme.isSunlightHighContrast,
             showTrafficOverlay: theme.showOfflineTrafficOverlay,
+            mapDisplayMode: theme.mapDisplayMode,
+            enable3DBuildings: performanceSettings.enable3DBuildings,
             customPuckFileName: theme.activeCustomPuckFileName,
             customPuckVersion: theme.customPuckVersionStamp,
             mapVersionTag: mapVersionTag,
@@ -295,77 +297,235 @@ private enum SHAppleMapBadgeCache {
     private static let cache = NSCache<NSString, UIImage>()
 
     static func enforcementBadge(for item: SHEnforcementDetailItem, isApproaching: Bool) -> UIImage {
-        let key = "enf|\(item.cameraType.rawValue)|\(item.speedLimitKmh)|\(item.enforcementTagCount)|\(isApproaching ? 1 : 0)" as NSString
+        let key = "enfV2|\(item.cameraType.rawValue)|\(item.speedLimitKmh)|\(item.enforcementTagCount)|\(isApproaching ? 1 : 0)" as NSString
         if let hit = cache.object(forKey: key) {
             return hit
         }
 
-        let diameter: CGFloat = isApproaching ? 34 : 26
-        let canvasSide: CGFloat = isApproaching ? 44 : 32
+        let scale: CGFloat = isApproaching ? 1.24 : 1.0
+        let canvasSide: CGFloat = isApproaching ? 52 : 40
+        let center = CGPoint(x: canvasSide / 2, y: canvasSide / 2)
+
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: canvasSide, height: canvasSide))
         let img = renderer.image { ctx in
             let cg = ctx.cgContext
-            let center = CGPoint(x: canvasSide / 2, y: canvasSide / 2)
 
-            let bgColor: UIColor = {
-                switch item.cameraType {
-                case .fixedSpeed: return UIColor(red: 0.90, green: 0.16, blue: 0.22, alpha: 1.0)
-                case .mobileSpeed: return UIColor(red: 0.95, green: 0.56, blue: 0.08, alpha: 1.0)
-                case .redLight: return UIColor(red: 0.88, green: 0.25, blue: 0.12, alpha: 1.0)
-                case .redLightSpeed: return UIColor(red: 0.84, green: 0.12, blue: 0.28, alpha: 1.0)
-                case .sectionStart, .sectionEnd: return UIColor(red: 0.58, green: 0.36, blue: 0.94, alpha: 1.0)
-                case .aiEnforcement: return UIColor(red: 0.14, green: 0.48, blue: 0.92, alpha: 1.0)
-                }
-            }()
-
+            // Outer glowing radar halo when actively approaching
             if isApproaching {
-                let haloRect = CGRect(x: 2, y: 2, width: canvasSide - 4, height: canvasSide - 4)
-                bgColor.withAlphaComponent(0.32).setFill()
-                UIBezierPath(ovalIn: haloRect).fill()
-            }
-
-            cg.setShadow(offset: CGSize(width: 0, height: 1.5), blur: 3.5, color: UIColor.black.withAlphaComponent(0.38).cgColor)
-            let circleRect = CGRect(
-                x: center.x - diameter / 2,
-                y: center.y - diameter / 2,
-                width: diameter,
-                height: diameter
-            )
-            bgColor.setFill()
-            let circle = UIBezierPath(ovalIn: circleRect)
-            circle.fill()
-
-            UIColor.white.setStroke()
-            circle.lineWidth = isApproaching ? 2.4 : 1.8
-            circle.stroke()
-            cg.setShadow(offset: .zero, blur: 0, color: nil)
-
-            if (item.cameraType == .fixedSpeed || item.cameraType == .redLightSpeed || item.cameraType == .sectionStart) && item.speedLimitKmh > 0 {
-                let text = "\(item.speedLimitKmh)" as NSString
-                let fontSize: CGFloat = item.speedLimitKmh >= 100 ? (isApproaching ? 11.5 : 9.0) : (isApproaching ? 13.5 : 10.5)
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .heavy),
-                    .foregroundColor: UIColor.white
-                ]
-                let tSize = text.size(withAttributes: attrs)
-                text.draw(
-                    at: CGPoint(x: center.x - tSize.width / 2, y: center.y - tSize.height / 2),
-                    withAttributes: attrs
-                )
-            } else {
-                let symbolName: String = {
+                let haloColor: UIColor = {
                     switch item.cameraType {
-                    case .fixedSpeed, .mobileSpeed: return "camera.fill"
-                    case .redLight, .redLightSpeed: return "light.beacon.max.fill"
-                    case .sectionStart: return "gauge.with.dots.needle.67percent"
-                    case .sectionEnd: return "flag.checkered"
-                    case .aiEnforcement: return "eye.fill"
+                    case .aiEnforcement: return UIColor(red: 0.22, green: 0.56, blue: 1.0, alpha: 0.34)
+                    case .sectionStart, .sectionEnd: return UIColor(red: 0.65, green: 0.45, blue: 0.98, alpha: 0.34)
+                    case .mobileSpeed: return UIColor(red: 0.98, green: 0.62, blue: 0.10, alpha: 0.34)
+                    default: return UIColor(red: 0.96, green: 0.20, blue: 0.26, alpha: 0.34)
                     }
                 }()
-                let cfg = UIImage.SymbolConfiguration(pointSize: isApproaching ? 13 : 10.5, weight: .bold)
-                if let sym = UIImage(systemName: symbolName, withConfiguration: cfg)?.withTintColor(.white, renderingMode: .alwaysOriginal) {
-                    let sSize = sym.size
-                    sym.draw(in: CGRect(x: center.x - sSize.width / 2, y: center.y - sSize.height / 2, width: sSize.width, height: sSize.height))
+                haloColor.setFill()
+                UIBezierPath(ovalIn: CGRect(x: 2, y: 2, width: canvasSide - 4, height: canvasSide - 4)).fill()
+            }
+
+            switch item.cameraType {
+            case .aiEnforcement:
+                // Distinct sleek AI Tech Enforcement shield/squircle badge (indigo-cyan gradient + smart dome camera + multi-item count pip)
+                let boxSide: CGFloat = 28 * scale
+                let boxRect = CGRect(x: center.x - boxSide / 2, y: center.y - boxSide / 2, width: boxSide, height: boxSide)
+                let squircle = UIBezierPath(roundedRect: boxRect, cornerRadius: 8.5 * scale)
+
+                cg.saveGState()
+                cg.setShadow(offset: CGSize(width: 0, height: 1.8), blur: 4.0, color: UIColor.black.withAlphaComponent(0.42).cgColor)
+                UIColor(red: 0.14, green: 0.30, blue: 0.78, alpha: 1.0).setFill()
+                squircle.fill()
+                cg.restoreGState()
+
+                cg.saveGState()
+                squircle.addClip()
+                let colors = [
+                    UIColor(red: 0.05, green: 0.56, blue: 0.94, alpha: 1.0).cgColor,
+                    UIColor(red: 0.31, green: 0.24, blue: 0.85, alpha: 1.0).cgColor
+                ] as CFArray
+                if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0.0, 1.0]) {
+                    cg.drawLinearGradient(
+                        grad,
+                        start: CGPoint(x: boxRect.minX, y: boxRect.minY),
+                        end: CGPoint(x: boxRect.maxX, y: boxRect.maxY),
+                        options: []
+                    )
+                }
+                cg.restoreGState()
+
+                UIColor.white.setStroke()
+                squircle.lineWidth = isApproaching ? 2.3 : 1.9
+                squircle.stroke()
+
+                // Inner smart-camera viewfinder glyph
+                let symCfg = UIImage.SymbolConfiguration(pointSize: 12.5 * scale, weight: .bold)
+                if let sym = UIImage(systemName: "camera.viewfinder", withConfiguration: symCfg)?
+                    .withTintColor(.white, renderingMode: .alwaysOriginal) {
+                    let s = sym.size
+                    sym.draw(in: CGRect(x: center.x - s.width / 2, y: center.y - s.height / 2, width: s.width, height: s.height))
+                }
+
+                // Multi-violation count pip (e.g. 2 / 3 / 4) in top-right corner
+                if item.enforcementTagCount >= 2 {
+                    let pipD: CGFloat = 13.5 * scale
+                    let pipRect = CGRect(
+                        x: boxRect.maxX - pipD * 0.62,
+                        y: boxRect.minY - pipD * 0.32,
+                        width: pipD,
+                        height: pipD
+                    )
+                    UIColor(red: 1.0, green: 0.62, blue: 0.04, alpha: 1.0).setFill()
+                    let pipPath = UIBezierPath(ovalIn: pipRect)
+                    pipPath.fill()
+                    UIColor.white.setStroke()
+                    pipPath.lineWidth = 1.4
+                    pipPath.stroke()
+
+                    let cntText = "\(min(9, Int(item.enforcementTagCount)))" as NSString
+                    let cntAttrs: [NSAttributedString.Key: Any] = [
+                        .font: UIFont.monospacedDigitSystemFont(ofSize: 8.5 * scale, weight: .black),
+                        .foregroundColor: UIColor.white
+                    ]
+                    let cs = cntText.size(withAttributes: cntAttrs)
+                    cntText.draw(
+                        at: CGPoint(x: pipRect.midX - cs.width / 2, y: pipRect.midY - cs.height / 2),
+                        withAttributes: cntAttrs
+                    )
+                }
+
+            case .fixedSpeed:
+                let d: CGFloat = 28 * scale
+                let rect = CGRect(x: center.x - d / 2, y: center.y - d / 2, width: d, height: d)
+                let circle = UIBezierPath(ovalIn: rect)
+                if item.speedLimitKmh > 0 {
+                    // Classic high-contrast Taiwan red-ring speed sign
+                    cg.saveGState()
+                    cg.setShadow(offset: CGSize(width: 0, height: 1.8), blur: 3.8, color: UIColor.black.withAlphaComponent(0.40).cgColor)
+                    UIColor.white.setFill()
+                    circle.fill()
+                    cg.restoreGState()
+
+                    UIColor(red: 0.90, green: 0.14, blue: 0.20, alpha: 1.0).setStroke()
+                    circle.lineWidth = 3.2 * scale
+                    circle.stroke()
+
+                    let text = "\(item.speedLimitKmh)" as NSString
+                    let fontSize: CGFloat = (item.speedLimitKmh >= 100 ? 9.5 : 11.5) * scale
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .black),
+                        .foregroundColor: UIColor(red: 0.08, green: 0.10, blue: 0.14, alpha: 1.0)
+                    ]
+                    let ts = text.size(withAttributes: attrs)
+                    text.draw(at: CGPoint(x: center.x - ts.width / 2, y: center.y - ts.height / 2), withAttributes: attrs)
+                } else {
+                    cg.saveGState()
+                    cg.setShadow(offset: CGSize(width: 0, height: 1.6), blur: 3.5, color: UIColor.black.withAlphaComponent(0.38).cgColor)
+                    UIColor(red: 0.88, green: 0.16, blue: 0.22, alpha: 1.0).setFill()
+                    circle.fill()
+                    cg.restoreGState()
+                    UIColor.white.setStroke()
+                    circle.lineWidth = 1.9
+                    circle.stroke()
+                    let cfg = UIImage.SymbolConfiguration(pointSize: 11 * scale, weight: .bold)
+                    if let sym = UIImage(systemName: "camera.fill", withConfiguration: cfg)?.withTintColor(.white, renderingMode: .alwaysOriginal) {
+                        let s = sym.size
+                        sym.draw(in: CGRect(x: center.x - s.width / 2, y: center.y - s.height / 2, width: s.width, height: s.height))
+                    }
+                }
+
+            case .mobileSpeed:
+                let d: CGFloat = 27 * scale
+                let rect = CGRect(x: center.x - d / 2, y: center.y - d / 2, width: d, height: d)
+                let circle = UIBezierPath(ovalIn: rect)
+                cg.saveGState()
+                cg.setShadow(offset: CGSize(width: 0, height: 1.6), blur: 3.5, color: UIColor.black.withAlphaComponent(0.38).cgColor)
+                UIColor(red: 0.96, green: 0.54, blue: 0.06, alpha: 1.0).setFill()
+                circle.fill()
+                cg.restoreGState()
+                UIColor.white.setStroke()
+                circle.lineWidth = 1.9
+                circle.stroke()
+                let cfg = UIImage.SymbolConfiguration(pointSize: 11.5 * scale, weight: .bold)
+                if let sym = UIImage(systemName: "camera.fill", withConfiguration: cfg)?.withTintColor(.white, renderingMode: .alwaysOriginal) {
+                    let s = sym.size
+                    sym.draw(in: CGRect(x: center.x - s.width / 2, y: center.y - s.height / 2, width: s.width, height: s.height))
+                }
+
+            case .redLight, .redLightSpeed:
+                // Sleek traffic-light housing with glowing R/Y/G dots (+ speed pill if redLightSpeed)
+                let w: CGFloat = 20 * scale
+                let h: CGFloat = 29 * scale
+                let pillRect = CGRect(x: center.x - w / 2, y: center.y - h / 2, width: w, height: h)
+                let pill = UIBezierPath(roundedRect: pillRect, cornerRadius: w * 0.45)
+                cg.saveGState()
+                cg.setShadow(offset: CGSize(width: 0, height: 1.6), blur: 3.6, color: UIColor.black.withAlphaComponent(0.42).cgColor)
+                UIColor(red: 0.11, green: 0.13, blue: 0.18, alpha: 1.0).setFill()
+                pill.fill()
+                cg.restoreGState()
+
+                UIColor(red: 0.96, green: 0.28, blue: 0.16, alpha: 1.0).setStroke()
+                pill.lineWidth = 2.0 * scale
+                pill.stroke()
+
+                let dotD: CGFloat = 5.4 * scale
+                let lights: [(CGFloat, UIColor)] = [
+                    (pillRect.minY + h * 0.24, UIColor(red: 1.0, green: 0.24, blue: 0.22, alpha: 1.0)),
+                    (pillRect.midY, UIColor(red: 1.0, green: 0.78, blue: 0.14, alpha: 1.0)),
+                    (pillRect.maxY - h * 0.24, UIColor(red: 0.18, green: 0.86, blue: 0.46, alpha: 1.0))
+                ]
+                for (cy, col) in lights {
+                    col.setFill()
+                    UIBezierPath(ovalIn: CGRect(x: center.x - dotD / 2, y: cy - dotD / 2, width: dotD, height: dotD)).fill()
+                }
+
+                if item.cameraType == .redLightSpeed && item.speedLimitKmh > 0 {
+                    let badgeW: CGFloat = 22 * scale
+                    let badgeH: CGFloat = 12 * scale
+                    let bRect = CGRect(x: center.x - badgeW / 2, y: pillRect.maxY - badgeH * 0.42, width: badgeW, height: badgeH)
+                    let bPath = UIBezierPath(roundedRect: bRect, cornerRadius: badgeH / 2)
+                    UIColor(red: 0.88, green: 0.14, blue: 0.22, alpha: 1.0).setFill()
+                    bPath.fill()
+                    UIColor.white.setStroke()
+                    bPath.lineWidth = 1.2
+                    bPath.stroke()
+                    let t = "\(item.speedLimitKmh)" as NSString
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: UIFont.monospacedDigitSystemFont(ofSize: 8.0 * scale, weight: .black),
+                        .foregroundColor: UIColor.white
+                    ]
+                    let ts = t.size(withAttributes: attrs)
+                    t.draw(at: CGPoint(x: bRect.midX - ts.width / 2, y: bRect.midY - ts.height / 2), withAttributes: attrs)
+                }
+
+            case .sectionStart, .sectionEnd:
+                let d: CGFloat = 28 * scale
+                let rect = CGRect(x: center.x - d / 2, y: center.y - d / 2, width: d, height: d)
+                let circle = UIBezierPath(ovalIn: rect)
+                cg.saveGState()
+                cg.setShadow(offset: CGSize(width: 0, height: 1.6), blur: 3.6, color: UIColor.black.withAlphaComponent(0.38).cgColor)
+                UIColor(red: 0.56, green: 0.34, blue: 0.94, alpha: 1.0).setFill()
+                circle.fill()
+                cg.restoreGState()
+                UIColor.white.setStroke()
+                circle.lineWidth = 2.0
+                circle.stroke()
+
+                if item.cameraType == .sectionStart && item.speedLimitKmh > 0 {
+                    let t = "\(item.speedLimitKmh)" as NSString
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: UIFont.monospacedDigitSystemFont(ofSize: (item.speedLimitKmh >= 100 ? 9.2 : 11.0) * scale, weight: .black),
+                        .foregroundColor: UIColor.white
+                    ]
+                    let ts = t.size(withAttributes: attrs)
+                    t.draw(at: CGPoint(x: center.x - ts.width / 2, y: center.y - ts.height / 2), withAttributes: attrs)
+                } else {
+                    let lbl = (item.cameraType == .sectionStart ? "起" : "終") as NSString
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: UIFont.systemFont(ofSize: 11.5 * scale, weight: .black),
+                        .foregroundColor: UIColor.white
+                    ]
+                    let ts = lbl.size(withAttributes: attrs)
+                    lbl.draw(at: CGPoint(x: center.x - ts.width / 2, y: center.y - ts.height / 2), withAttributes: attrs)
                 }
             }
         }
@@ -466,6 +626,8 @@ private struct ShioriAppleMapRepresentable: UIViewRepresentable {
     let routeGlowHex: String
     let highContrast: Bool
     let showTrafficOverlay: Bool
+    let mapDisplayMode: SHAppleMapDisplayMode
+    let enable3DBuildings: Bool
     let customPuckFileName: String?
     let customPuckVersion: Int
     let mapVersionTag: String
@@ -493,6 +655,8 @@ private struct ShioriAppleMapRepresentable: UIViewRepresentable {
             to: mapView,
             isDark: isDarkMap,
             showTraffic: showTrafficOverlay,
+            displayMode: mapDisplayMode,
+            enable3DBuildings: enable3DBuildings,
             force: true
         )
 
@@ -530,6 +694,8 @@ private struct ShioriAppleMapRepresentable: UIViewRepresentable {
             to: mapView,
             isDark: isDarkMap,
             showTraffic: showTrafficOverlay,
+            displayMode: mapDisplayMode,
+            enable3DBuildings: enable3DBuildings,
             force: false
         )
         coord.updatePuck(on: mapView)
@@ -560,6 +726,8 @@ private struct ShioriAppleMapRepresentable: UIViewRepresentable {
 
         private var lastDarkMode: Bool?
         private var lastShowTraffic: Bool?
+        private var lastDisplayMode: SHAppleMapDisplayMode?
+        private var lastEnable3DBuildings: Bool?
         private var lastRouteAccentHex: String = ""
         private var lastRouteFingerprint: String = ""
         private var lastSegmentSplitIndex: Int = -1
@@ -598,17 +766,35 @@ private struct ShioriAppleMapRepresentable: UIViewRepresentable {
 
         // MARK: Style & Traffic
 
-        func applyMapStyle(to mapView: MKMapView, isDark: Bool, showTraffic: Bool, force: Bool) {
+        func applyMapStyle(
+            to mapView: MKMapView,
+            isDark: Bool,
+            showTraffic: Bool,
+            displayMode: SHAppleMapDisplayMode,
+            enable3DBuildings: Bool,
+            force: Bool
+        ) {
             if force || lastDarkMode != isDark {
                 lastDarkMode = isDark
                 mapView.overrideUserInterfaceStyle = isDark ? .dark : .light
             }
-            if force || lastShowTraffic != showTraffic {
+            if force || lastShowTraffic != showTraffic || lastDisplayMode != displayMode || lastEnable3DBuildings != enable3DBuildings {
                 lastShowTraffic = showTraffic
-                let config = MKStandardMapConfiguration(elevationStyle: .realistic, emphasisStyle: .default)
-                config.showsTraffic = showTraffic
-                config.pointOfInterestFilter = .includingAll
-                mapView.preferredConfiguration = config
+                lastDisplayMode = displayMode
+                lastEnable3DBuildings = enable3DBuildings
+                let elevation: MKMapConfiguration.ElevationStyle = enable3DBuildings ? .realistic : .flat
+                switch displayMode {
+                case .standard3D:
+                    let config = MKStandardMapConfiguration(elevationStyle: elevation, emphasisStyle: .default)
+                    config.showsTraffic = showTraffic
+                    config.pointOfInterestFilter = .excludingAll
+                    mapView.preferredConfiguration = config
+                case .hybridSatellite:
+                    let config = MKHybridMapConfiguration(elevationStyle: elevation)
+                    config.showsTraffic = showTraffic
+                    config.pointOfInterestFilter = .excludingAll
+                    mapView.preferredConfiguration = config
+                }
             }
         }
 

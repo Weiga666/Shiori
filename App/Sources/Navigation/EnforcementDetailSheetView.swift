@@ -10,6 +10,7 @@ public struct EnforcementDetailSheetView: View {
     public let theme: ThemeManager
 
     @Environment(\.dismiss) private var dismiss
+    @State private var lookAroundTarget: SHLookAroundTarget?
 
     public init(
         item: SHEnforcementDetailItem,
@@ -164,6 +165,30 @@ public struct EnforcementDetailSheetView: View {
                         .shLiquidGlass(theme, cornerRadius: 20, prominent: true)
                     }
 
+                    // Apple Look Around 360° street view right at the enforcement point
+                    Button {
+                        lookAroundTarget = SHLookAroundTarget(
+                            title: item.localizedTitle(theme.appLanguage),
+                            subtitle: item.roadName,
+                            coordinate: item.coordinate
+                        )
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "binoculars.fill")
+                                .font(.subheadline.bold())
+                            Text(theme.tr("查看路口 360° 實景街景 (Look Around)", "Inspect Intersection in Look Around", "交差点の Look Around を見る"))
+                                .font(.subheadline.bold())
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.bold())
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 13)
+                        .background(Color.blue.gradient, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
                     // Metadata Details
                     VStack(spacing: 10) {
                         if let dist = item.distanceMeters, dist > 0 {
@@ -196,6 +221,10 @@ public struct EnforcementDetailSheetView: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .sheet(item: $lookAroundTarget) { target in
+            AppleLookAroundSheetView(target: target, theme: theme)
+                .presentationDetents([.medium, .large])
+        }
     }
 
     private func detailRow(title: String, value: String) -> some View {

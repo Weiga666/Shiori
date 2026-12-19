@@ -228,6 +228,7 @@ public final class NavSessionController {
     var lastSpokenRouteStepIndex: Int?
     var hasCompletedArrivalForActiveRoute: Bool = false
     var isProcessingTelemetrySample: Bool = false
+    @ObservationIgnored var liveReverseGeocodeTask: Task<Void, Never>?
     /// Item #5 Spec Compliance: Monotonic set of already-announced camera IDs (mapped to pole coordinate so
     /// each enforcement camera is spoken STRICTLY ONCE; only pruned after traveling > 500m past it).
     var announcedCameraCoords: [Int32: CLLocationCoordinate2D] = [:]
@@ -1012,12 +1013,40 @@ public final class NavSessionController {
         if nextHighwayFacilityDistMeters != roundedFac {
             nextHighwayFacilityDistMeters = roundedFac
         }
-        // Req #15 Fix: Update nearby doorplate at most once every 1.0 second to avoid rapid churn
-        if lastDoorplateUpdateTimestamp == 0 || (sampleTimestamp - lastDoorplateUpdateTimestamp) >= 1.0 {
-            if currentNearbyDoorplate != snap.nearbyDoorplate {
-                currentNearbyDoorplate = snap.nearbyDoorplate
+        // Req #15 + Apple Map Lean Mode: Use offline doorplate if search.sqlite is installed;
+        // otherwise populate adminDistrict & doorplate via rate-limited Apple CLGeocoder!
+        if !snap.nearbyDoorplate.isEmpty {
+            if lastDoorplateUpdateTimestamp == 0 || (sampleTimestamp - lastDoorplateUpdateTimestamp) >= 1.0 {
+                if currentNearbyDoorplate != snap.nearbyDoorplate {
+                    currentNearbyDoorplate = snap.nearbyDoorplate
+                }
+                lastDoorplateUpdateTimestamp = sampleTimestamp
             }
-            lastDoorplateUpdateTimestamp = sampleTimestamp
+        }
+        if snap.nearbyDoorplate.isEmpty || snap.adminDistrict.isEmpty {
+            let coord = snap.snappedCoordinate
+            let roadHint = snap.roadName
+            let needsDistrict = snap.adminDistrict.isEmpty
+            let needsDoorplate = snap.nearbyDoorplate.isEmpty
+            let needsRoadName = snap.roadName.isEmpty
+            if liveReverseGeocodeTask == nil {
+                liveReverseGeocodeTask = Task { @MainActor [weak self] in
+                    defer { self?.liveReverseGeocodeTask = nil }
+                    guard let info = await SHAppleReverseGeocoder.shared.liveAddressIfNeeded(
+                        at: coord,
+                        currentRoadName: roadHint
+                    ), let self else { return }
+                    if needsDistrict && !info.adminDistrict.isEmpty && self.currentAdminDistrict != info.adminDistrict {
+                        self.currentAdminDistrict = info.adminDistrict
+                    }
+                    if needsRoadName && !info.roadName.isEmpty && self.currentRoadName != info.roadName {
+                        self.currentRoadName = info.roadName
+                    }
+                    if needsDoorplate && self.currentNearbyDoorplate != info.doorplate {
+                        self.currentNearbyDoorplate = info.doorplate
+                    }
+                }
+            }
         }
         if snap.speedLimitKmh > 0 && currentSpeedLimitKmh != snap.speedLimitKmh { currentSpeedLimitKmh = snap.speedLimitKmh }
         if currentFreeDriveLaneArrows != snap.upcomingLaneArrows {

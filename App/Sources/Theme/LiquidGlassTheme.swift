@@ -44,7 +44,26 @@ public enum SHThemePreset: String, CaseIterable, Codable, Sendable, Identifiable
     }
 }
 
-/// Req #60 (v1.0.27): Individual Map Rendering Frame-Rate Cap (independent of IMU / 3D / Sleep).
+/// Apple MapKit basemap display style (Standard 3D vs Hybrid Satellite).
+public enum SHAppleMapDisplayMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case standard3D = "standard"
+    case hybridSatellite = "hybrid"
+
+    public var id: String { rawValue }
+
+    public func localizedTitle(_ lang: SHAppLanguage) -> String {
+        switch lang {
+        case .traditionalChinese:
+            return self == .standard3D ? "標準 3D" : "衛星混合"
+        case .english:
+            return self == .standard3D ? "Standard 3D" : "Satellite"
+        case .japanese:
+            return self == .standard3D ? "標準 3D" : "航空写真"
+        }
+    }
+}
+
+/// Req #60 (v1.0.27): Individual Map Rendering Frame-Rate Cap (retained for .sbak backup compatibility).
 public enum ShioriMapFrameRateCap: Int, CaseIterable, Codable, Sendable, Identifiable {
     case fps30 = 30
     case fps60 = 60
@@ -171,7 +190,8 @@ public final class ThemeManager {
     public var isGloveLargeButtonMode: Bool { didSet { persist() } }
     public var autoRecenterMapAfterPan: Bool { didSet { persist() } }     // DEF-10a: 8s auto-recenter vs manual button only
     public var autoDetectClipboardLinks: Bool { didSet { persist() } }    // DEF-11b: Silent detectPatterns toggle
-    public var showOfflineTrafficOverlay: Bool { didSet { persist() } }   // Req #67 (v1.0.29): Tasteful offline traffic overlay
+    public var showOfflineTrafficOverlay: Bool { didSet { persist() } }   // Live Apple Traffic overlay
+    public var mapDisplayMode: SHAppleMapDisplayMode { didSet { persist() } } // Standard 3D vs Hybrid Satellite
     public var autoHideHudControls: Bool { didSet { persist() } }         // Req #65 (v1.0.29): Auto-hide non-essential HUD buttons
     /// Req #74 & #75 (v1.0.32–v1.0.33): Independent UI display language (`繁體中文` / `English` / `日本語`, decoupled from voice language!)
     public var appLanguage: SHAppLanguage { didSet { persist() } }
@@ -219,7 +239,7 @@ public final class ThemeManager {
             bld = enable3DBuildings ? "3D建物オン" : "3D建物オフ"
             awake = keepScreenAwakeWhileIdle ? "常時点灯" : "待機スリープ"
         }
-        return "\(mapFrameRateCap.displayLabel) • IMU \(imuSamplingRate.displayLabel) • \(bld) • \(awake)"
+        return "IMU \(imuSamplingRate.displayLabel) • \(bld) • \(awake)"
     }
 
     public func applyPerformancePreset(_ mode: SHPerformanceMode) {
@@ -275,6 +295,8 @@ public final class ThemeManager {
         self.autoRecenterMapAfterPan = UserDefaults.standard.object(forKey: "shiori.theme.autoRecenter") as? Bool ?? true
         self.autoDetectClipboardLinks = UserDefaults.standard.object(forKey: "shiori.theme.clipboardDetect") as? Bool ?? true
         self.showOfflineTrafficOverlay = UserDefaults.standard.object(forKey: "shiori.map.showOfflineTraffic") as? Bool ?? true
+        self.mapDisplayMode = UserDefaults.standard.string(forKey: "shiori.map.displayMode")
+            .flatMap(SHAppleMapDisplayMode.init(rawValue:)) ?? .standard3D
         self.autoHideHudControls = UserDefaults.standard.object(forKey: "shiori.ui.autoHideHud") as? Bool ?? true
         self.appLanguage = UserDefaults.standard.string(forKey: "shiori.ui.language")
             .flatMap(SHAppLanguage.init(rawValue:)) ?? .traditionalChinese
@@ -328,6 +350,8 @@ public final class ThemeManager {
         self.autoRecenterMapAfterPan = UserDefaults.standard.object(forKey: "shiori.theme.autoRecenter") as? Bool ?? true
         self.autoDetectClipboardLinks = UserDefaults.standard.object(forKey: "shiori.theme.clipboardDetect") as? Bool ?? true
         self.showOfflineTrafficOverlay = UserDefaults.standard.object(forKey: "shiori.map.showOfflineTraffic") as? Bool ?? true
+        self.mapDisplayMode = UserDefaults.standard.string(forKey: "shiori.map.displayMode")
+            .flatMap(SHAppleMapDisplayMode.init(rawValue:)) ?? .standard3D
         self.autoHideHudControls = UserDefaults.standard.object(forKey: "shiori.ui.autoHideHud") as? Bool ?? true
         self.appLanguage = UserDefaults.standard.string(forKey: "shiori.ui.language")
             .flatMap(SHAppLanguage.init(rawValue:)) ?? .traditionalChinese
@@ -418,6 +442,7 @@ public final class ThemeManager {
         UserDefaults.standard.set(autoRecenterMapAfterPan, forKey: "shiori.theme.autoRecenter")
         UserDefaults.standard.set(autoDetectClipboardLinks, forKey: "shiori.theme.clipboardDetect")
         UserDefaults.standard.set(showOfflineTrafficOverlay, forKey: "shiori.map.showOfflineTraffic")
+        UserDefaults.standard.set(mapDisplayMode.rawValue, forKey: "shiori.map.displayMode")
         UserDefaults.standard.set(autoHideHudControls, forKey: "shiori.ui.autoHideHud")
         UserDefaults.standard.set(appLanguage.rawValue, forKey: "shiori.ui.language")
         UserDefaults.standard.set(enableFixedCameraAlerts, forKey: "shiori.alert.fixedCamera")

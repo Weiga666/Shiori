@@ -197,12 +197,12 @@ public struct SettingsAndThemeSheetView: View {
                         }
                     } label: {
                         HStack {
-                            Text(theme.tr("Shiori 離線導航", "Shiori Offline Navigation"))
+                            Text(theme.tr("Shiori Map", "Shiori Map"))
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.65"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "67"
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.1"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "2"
                             Text(versionTapCount > 0
                                  ? theme.tr(
                                      "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
@@ -991,6 +991,12 @@ private struct ThemeAppearanceSubView: View {
             }
 
             Section(theme.tr("顯示與操作", "Display & Controls")) {
+                Picker(theme.tr("地圖圖層模式", "Map Style", "地図スタイル"), selection: $theme.mapDisplayMode) {
+                    ForEach(SHAppleMapDisplayMode.allCases) { mode in
+                        Text(mode.localizedTitle(theme.appLanguage)).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
                 Toggle(theme.tr("顯示即時交通路況", "Show Live Traffic", "リアルタイム交通情報"), isOn: $theme.showOfflineTrafficOverlay)
                 Toggle(theme.tr("無觸控自動隱藏按鈕", "Auto-Hide HUD Buttons"), isOn: $theme.autoHideHudControls)
                 Toggle(theme.tr("依車種自動變換配色", "Auto-Switch Theme by Vehicle"), isOn: $theme.autoSwitchByVehicle)
@@ -1015,22 +1021,8 @@ private struct PerformanceSettingsSubView: View {
 
     var body: some View {
         Form {
-            Section(theme.tr("畫面與渲染", "Rendering")) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(theme.tr("導航幀率上限", "Navigation Frame-Rate Cap"))
-                        .font(.subheadline)
-                    Picker(theme.tr("導航幀率上限", "Navigation Frame-Rate Cap"), selection: $theme.mapFrameRateCap) {
-                        ForEach(ShioriMapFrameRateCap.allCases) { cap in
-                            Text(cap.displayLabel).tag(cap)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                }
-                .padding(.vertical, 2)
-
-                Toggle(theme.tr("靜止時自動降為 30 FPS", "Drop to 30 FPS When Stationary"), isOn: $theme.enableStationaryFrameRateDrop)
-                Toggle(theme.tr("高溫自動降幀保護", "Thermal Auto-Throttle"), isOn: $theme.enableThermalFrameRateThrottle)
-                Toggle(theme.tr("顯示 3D 建築物", "Show 3D Buildings"), isOn: $theme.enable3DBuildings)
+            Section(theme.tr("地圖與立體顯示", "Map Rendering")) {
+                Toggle(theme.tr("顯示 3D 建築與擬真地形", "Show 3D Buildings & Terrain", "3D 建物と地形を表示"), isOn: $theme.enable3DBuildings)
             }
 
             Section(theme.tr("感測與螢幕", "Sensors & Screen")) {
@@ -1052,16 +1044,28 @@ private struct PerformanceSettingsSubView: View {
             Section(theme.tr("快速預設", "Presets")) {
                 HStack(spacing: 8) {
                     ForEach(SHPerformanceMode.allCases) { preset in
+                        let title: String = {
+                            if preset == .highRefresh {
+                                return theme.tr("高精準預設", "High Precision", "高精度")
+                            }
+                            return preset.localizedName(theme.appLanguage)
+                        }()
                         Button {
                             theme.applyPerformancePreset(preset)
                         } label: {
-                            Text(preset.localizedName(theme.appLanguage))
+                            Text(title)
                                 .font(.caption.bold())
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 8)
                         }
                         .buttonStyle(.bordered)
-                        .tint(theme.performanceSettings == preset.presetSettings ? theme.routeGlowColor : Color.secondary)
+                        .tint(
+                            theme.enable3DBuildings == preset.presetSettings.enable3DBuildings
+                            && theme.imuSamplingRate == preset.presetSettings.imuSamplingRate
+                            && theme.keepScreenAwakeWhileIdle == preset.presetSettings.keepScreenAwakeWhileIdle
+                                ? theme.routeGlowColor
+                                : Color.secondary
+                        )
                     }
                 }
             }
@@ -1096,8 +1100,12 @@ private struct MapAndBackupSubView: View {
                 case .ready(let info):
                     LabeledContent(theme.tr("圖資版本", "Map Version"), value: info.mapVersion)
                     LabeledContent(theme.tr("路網", "Road Links"), value: "\(info.roadLinks.formatted())")
-                    LabeledContent(theme.tr("門牌", "Doorplates"), value: "\(info.doorplates.formatted())")
-                    LabeledContent(theme.tr("地標", "POIs"), value: "\(info.pois.formatted())")
+                    if info.doorplates > 0 || info.pois > 0 {
+                        LabeledContent(theme.tr("門牌", "Doorplates"), value: "\(info.doorplates.formatted())")
+                        LabeledContent(theme.tr("地標", "POIs"), value: "\(info.pois.formatted())")
+                    } else {
+                        LabeledContent(theme.tr("底圖與搜尋", "Basemap & Search"), value: "Apple MapKit")
+                    }
                     LabeledContent(theme.tr("測速執法", "Speed Cameras"), value: "\(info.speedCameras.formatted())")
                 case .extracting(let prog, let entry):
                     ProgressView(value: prog) {
@@ -1187,7 +1195,7 @@ private struct MapAndBackupSubView: View {
                 Button {
                     showingMapZipImporter = true
                 } label: {
-                    Label(theme.tr("離線匯入圖資包 / 差異包 / 單模組 (.smap / .pmtiles / .sqlite / .spack)", "Import .smap / .pmtiles / .sqlite / .spack", ".smap / .pmtiles / .sqlite / .spack を読み込む"), systemImage: "doc.zipper")
+                    Label(theme.tr("離線匯入圖資包 / 路網 / 測速 / 路口圖 (.smap / .snet / .sqlite / .spack)", "Import .smap / .snet / .sqlite / .spack", ".smap / .snet / .sqlite / .spack を読み込む"), systemImage: "doc.zipper")
                 }
 
                 Button {

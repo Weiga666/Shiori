@@ -102,6 +102,8 @@ public struct DualSearchSheetView: View {
     @State private var addressResults: [SHAddressItem] = []
     @State private var poiResults: [SHPoiItem] = []
     @State private var intersectionResults: [SHIntersectionItem] = []
+    @State private var searchCompleter = SHAppleSearchCompleterModel()
+    @State private var lookAroundTarget: SHLookAroundTarget?
 
     // Favorites Folder & Rename State
     @State private var selectedFolderFilter: String = "全部"
@@ -364,6 +366,15 @@ public struct DualSearchSheetView: View {
                 saveFavoriteSheet
                     .presentationDetents([.height(380)])
             }
+            .sheet(item: $lookAroundTarget) { target in
+                AppleLookAroundSheetView(target: target, theme: theme)
+                    .presentationDetents([.medium, .large])
+            }
+            .onChange(of: queryText) { _, newValue in
+                if subMode == .all {
+                    searchCompleter.update(query: newValue, near: nav.currentCoordinate)
+                }
+            }
         }
         .background(Color.clear)
     }
@@ -553,6 +564,42 @@ public struct DualSearchSheetView: View {
                         }
                         recentSearchHistorySection
                     } else {
+                        if !searchCompleter.suggestions.isEmpty {
+                            Section(theme.tr("即時建議", "Suggestions", "検索候補")) {
+                                ForEach(searchCompleter.suggestions) { suggestion in
+                                    Button {
+                                        Task {
+                                            if let resolved = await searchCompleter.resolve(suggestion) {
+                                                await prepareRoutePreview(
+                                                    title: resolved.title,
+                                                    address: resolved.address,
+                                                    coordinate: resolved.coordinate
+                                                )
+                                            }
+                                        }
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: "magnifyingglass.circle.fill")
+                                                .font(.title3)
+                                                .foregroundStyle(.blue)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(suggestion.title)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(.primary)
+                                                    .lineLimit(1)
+                                                if !suggestion.subtitle.isEmpty {
+                                                    Text(suggestion.subtitle)
+                                                        .font(.caption)
+                                                        .foregroundStyle(.secondary)
+                                                        .lineLimit(1)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .listRowBackground(Color.clear)
+                                }
+                            }
+                        }
                         if !addressResults.isEmpty {
                             Section(theme.tr("門牌地址", "Addresses", "住所")) {
                                 ForEach(addressResults) { item in
@@ -1039,6 +1086,19 @@ public struct DualSearchSheetView: View {
                     .tint(.blue)
 
                     Button {
+                        lookAroundTarget = SHLookAroundTarget(
+                            title: title,
+                            subtitle: address,
+                            coordinate: destination
+                        )
+                    } label: {
+                        Image(systemName: "binoculars.fill")
+                            .font(.caption.bold())
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel(theme.tr("查看目的地實景街景", "Destination Look Around", "Look Around"))
+
+                    Button {
                         saveFavCustomName = title
                         saveFavTargetAddress = address.isEmpty ? title : address
                         saveFavTargetCoord = destination
@@ -1311,7 +1371,7 @@ public struct DualSearchSheetView: View {
                 return
             }
             do {
-                try await Task.sleep(for: .milliseconds(260))
+                try await Task.sleep(for: .milliseconds(550))
             } catch {
                 return
             }

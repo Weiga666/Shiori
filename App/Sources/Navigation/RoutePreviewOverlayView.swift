@@ -30,6 +30,7 @@ public struct RoutePreviewOverlayView: View {
     @State private var showSaveFavoriteSheet: Bool = false
     @State private var favoriteDraftName: String = ""
     @State private var favoriteDraftFolder: String = "預設收藏"
+    @State private var lookAroundTarget: SHLookAroundTarget?
 
     public init(
         nav: NavSessionController,
@@ -107,6 +108,10 @@ public struct RoutePreviewOverlayView: View {
             previewSaveFavoriteSheet
                 .presentationDetents([.height(380)])
         }
+        .sheet(item: $lookAroundTarget) { target in
+            AppleLookAroundSheetView(target: target, theme: theme)
+                .presentationDetents([.medium, .large])
+        }
     }
 
     // MARK: - Top Apple Maps Directions Header (1-Tap Opens Live Draggable Stop Editor!)
@@ -176,8 +181,26 @@ public struct RoutePreviewOverlayView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(theme.tr("編輯停靠點與順序", "Edit Stops & Order", "経由地を編集"))
 
-                // Crisp monochrome utility orbs
+                // Crisp monochrome utility orbs (Look Around 360°, Favorite, Fit Bounds)
                 HStack(spacing: 6) {
+                    if let destCoord = nav.destinationCoordinate {
+                        Button {
+                            lookAroundTarget = SHLookAroundTarget(
+                                title: nav.destinationName,
+                                subtitle: nav.previewDestinationAddress,
+                                coordinate: destCoord
+                            )
+                        } label: {
+                            Image(systemName: "binoculars.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 34, height: 34)
+                                .background(Color.primary.opacity(0.09), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(theme.tr("查看目的地實景街景", "Destination Look Around", "目的地のLook Around"))
+                    }
+
                     Button {
                         if let existing = existingFavoriteAtDestination {
                             favoriteDraftName = existing.title
