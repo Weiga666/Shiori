@@ -20,6 +20,12 @@ public struct SHLookAroundTarget: Identifiable, Sendable {
     }
 }
 
+#if canImport(MapKit)
+private struct SHSendableLookAroundScene: @unchecked Sendable {
+    let scene: MKLookAroundScene
+}
+#endif
+
 /// Interactive Apple Look Around (360° street-level imagery) preview sheet powered natively by MapKit.
 public struct AppleLookAroundSheetView: View {
     public let target: SHLookAroundTarget
@@ -27,7 +33,7 @@ public struct AppleLookAroundSheetView: View {
     @Environment(\.dismiss) private var dismiss
 
     #if canImport(MapKit)
-    @State private var scene: MKLookAroundScene?
+    @State private var sceneBox: SHSendableLookAroundScene?
     #endif
     @State private var isLoading: Bool = true
     @State private var unavailableMessage: String?
@@ -43,8 +49,8 @@ public struct AppleLookAroundSheetView: View {
                 Color.black.ignoresSafeArea()
 
                 #if canImport(MapKit) && canImport(UIKit)
-                if let scene {
-                    SHLookAroundRepresentable(scene: scene)
+                if let sceneBox {
+                    SHLookAroundRepresentable(scene: sceneBox.scene)
                         .ignoresSafeArea(edges: .bottom)
                 } else if isLoading {
                     VStack(spacing: 12) {
@@ -88,16 +94,23 @@ public struct AppleLookAroundSheetView: View {
         }
     }
 
+    #if canImport(MapKit)
+    private nonisolated static func loadSceneOffMain(at coordinate: CLLocationCoordinate2D) async throws -> SHSendableLookAroundScene? {
+        let request = MKLookAroundSceneRequest(coordinate: coordinate)
+        guard let fetched = try await request.scene else { return nil }
+        return SHSendableLookAroundScene(scene: fetched)
+    }
+    #endif
+
     private func fetchLookAroundScene() async {
         #if canImport(MapKit)
         isLoading = true
         unavailableMessage = nil
         do {
-            let request = MKLookAroundSceneRequest(coordinate: target.coordinate)
-            let fetched = try await request.scene
+            let fetchedBox = try await Self.loadSceneOffMain(at: target.coordinate)
             guard !Task.isCancelled else { return }
-            self.scene = fetched
-            if fetched == nil {
+            self.sceneBox = fetchedBox
+            if fetchedBox == nil {
                 self.unavailableMessage = theme.tr(
                     "Apple 地圖目前尚未收錄此位置的實景街景影像。",
                     "No Look Around street imagery is available at this coordinate."
