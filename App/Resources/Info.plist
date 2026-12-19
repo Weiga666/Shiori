@@ -23,7 +23,7 @@
     <key>NSSupportsLiveActivities</key>
     <true/>
 
-    <!-- Enable Finder USB File Sharing & iOS Files App direct access to Documents/ShioriMaps -->
+    <!-- Enable iOS Files App access for user VoicePacks & Backups (map data is stored privately in Library/Application Support) -->
     <key>UIFileSharingEnabled</key>
     <true/>
     <key>LSSupportsOpeningDocumentsInPlace</key>

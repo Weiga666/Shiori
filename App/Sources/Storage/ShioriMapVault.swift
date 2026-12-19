@@ -140,7 +140,8 @@ public struct SHInstalledMapInfo: Sendable, Equatable {
     public let activeJunctionsOverrideName: String?
 }
 
-/// Manages versioned Shiori offline map packs (`Documents/ShioriMaps/releases/<ver>/`),
+/// Manages versioned Shiori offline map packs inside the private, Files-app-hidden
+/// `Library/Application Support/ShioriMaps/releases/<ver>/` vault (excluded from iCloud/iTunes backup),
 /// cross-version hot-updatable modules (`overrides/alerts/` & `overrides/junctions/`),
 /// SHA-256 verification, atomic `active.json` rollback, and lock-free RCU hot-swapping.
 @MainActor
@@ -251,9 +252,22 @@ public final class ShioriMapVault {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
 
+    /// Legacy visible path (`Documents/ShioriMaps`) used only for one-time silent migration
+    /// into the private `Library/Application Support/ShioriMaps` vault.
+    nonisolated private static var legacyDocumentsVaultDirectory: URL {
+        documentsDirectory.appendingPathComponent("ShioriMaps", isDirectory: true)
+    }
+
+    /// Private map vault stored in `Library/Application Support/ShioriMaps`:
+    /// - Hidden from the iOS Files app and Finder/iTunes File Sharing
+    /// - Persistent across low-storage cleanups (unlike `Caches/` or `tmp/`)
+    /// - Excluded from iCloud / Finder / iTunes backups (`isExcludedFromBackup = true`)
     nonisolated public static var vaultRootDirectory: URL {
-        let u = documentsDirectory.appendingPathComponent("ShioriMaps", isDirectory: true)
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? documentsDirectory
+        let u = base.appendingPathComponent("ShioriMaps", isDirectory: true)
         try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        excludeFromCloudBackup(directoryURL: u)
         return u
     }
 
@@ -318,6 +332,7 @@ public final class ShioriMapVault {
             mapFeedKeyID = cred.keyId ?? ""
             mapFeedCredentialLabel = cred.label ?? ""
             onlineUpdateState = .idle
+            Self.cleanupInboxCopyIfNeeded(url: securityScopedURL)
             await checkForOnlineMapUpdate(silent: false, autoInstallIfSmall: true)
             return true
         } catch {
@@ -326,9 +341,11 @@ public final class ShioriMapVault {
         }
     }
 
-    /// Scans `Documents/ShioriMaps/` (including Finder-dropped raw release folders & `.smap` archives) and mounts active pack.
+    /// Migrates any legacy `Documents/ShioriMaps/` data into the private `Library/Application Support/ShioriMaps/` vault
+    /// via instant APFS move (0 extra disk space, 0 re-download), then mounts the active pack.
     public func checkAndMountExistingMap() async {
         Self.excludeFromCloudBackup(directoryURL: Self.vaultRootDirectory)
+        Self.migrateLegacyDocumentsVaultIfNeeded()
         await adoptDroppedFoldersIfPresent()
         refreshCatalog()
 
@@ -366,9 +383,13 @@ public final class ShioriMapVault {
         }
         installedReleases = releases.sorted { $0.version > $1.version }
 
-        // Detect dropped .smap / .spack / .pmtiles / .snet / *.sqlite in Documents root or Documents/ShioriMaps
+        // Detect dropped .smap / .spack / .pmtiles / .snet / *.sqlite in Documents root (never exposing private vault)
         var found: [URL] = []
-        for folder in [Self.documentsDirectory, Self.vaultRootDirectory] {
+        var scanFolders: [URL] = [Self.documentsDirectory]
+        if fm.fileExists(atPath: Self.legacyDocumentsVaultDirectory.path) {
+            scanFolders.append(Self.legacyDocumentsVaultDirectory)
+        }
+        for folder in scanFolders {
             guard let items = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { continue }
             for u in items {
                 let ext = u.pathExtension.lowercased()
@@ -933,6 +954,7 @@ public final class ShioriMapVault {
             ))
             refreshCatalog()
             await mountRelease(version: newVersion)
+            Self.cleanupInboxCopyIfNeeded(url: securityScopedURL)
         } catch {
             try? fm.removeItem(at: stagingDir)
             state = .failed("套用 \(moduleFileName) 更新失敗：\(error.localizedDescription)")
@@ -1053,6 +1075,7 @@ public final class ShioriMapVault {
             ))
             refreshCatalog()
             await mountRelease(version: manifest?.pack_version ?? safeVersion)
+            Self.cleanupInboxCopyIfNeeded(url: securityScopedURL)
         } catch {
             try? FileManager.default.removeItem(at: stagingDir)
             if Self.availableDiskBytes() < 512 * 1024 * 1024 || String(describing: error).contains("unwritable") {
@@ -1089,6 +1112,7 @@ public final class ShioriMapVault {
                 await mountRelease(version: v)
             }
             refreshCatalog()
+            Self.cleanupInboxCopyIfNeeded(url: securityScopedURL)
         } catch {
             state = .failed("匯入測速執法更新檔失敗：\(error.localizedDescription)")
         }
@@ -1119,6 +1143,7 @@ public final class ShioriMapVault {
                 await mountRelease(version: v)
             }
             refreshCatalog()
+            Self.cleanupInboxCopyIfNeeded(url: securityScopedURL)
         } catch {
             state = .failed("匯入路口圖包 (.spack) 失敗：\(error.localizedDescription)")
         }
@@ -1220,11 +1245,112 @@ public final class ShioriMapVault {
         }
     }
 
-    /// Auto-adopts any raw unzipped release folder placed directly in `Documents/ShioriMaps/` via USB Finder File Sharing.
+    /// One-time instant APFS migration from legacy visible `Documents/ShioriMaps/`
+    /// into private, Files-app-hidden `Library/Application Support/ShioriMaps/`.
+    nonisolated private static func migrateLegacyDocumentsVaultIfNeeded() {
+        let fm = FileManager.default
+        let legacyRoot = legacyDocumentsVaultDirectory
+        guard fm.fileExists(atPath: legacyRoot.path) else { return }
+
+        let targetRoot = vaultRootDirectory
+        guard legacyRoot.standardizedFileURL != targetRoot.standardizedFileURL else { return }
+
+        // 1. Move installed releases (`releases/<ver>`)
+        let legacyReleases = legacyRoot.appendingPathComponent("releases", isDirectory: true)
+        if let relItems = try? fm.contentsOfDirectory(
+            at: legacyReleases,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for item in relItems {
+                let dst = releasesDirectory.appendingPathComponent(item.lastPathComponent, isDirectory: true)
+                if fm.fileExists(atPath: dst.path) {
+                    try? fm.removeItem(at: item)
+                } else {
+                    try? fm.moveItem(at: item, to: dst)
+                }
+            }
+            try? fm.removeItem(at: legacyReleases)
+        }
+
+        // 2. Move cross-version overrides (`overrides/alerts`, `overrides/junctions`)
+        let legacyAlerts = legacyRoot.appendingPathComponent("overrides/alerts", isDirectory: true)
+        if let items = try? fm.contentsOfDirectory(at: legacyAlerts, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            for item in items {
+                let dst = alertsOverridesDirectory.appendingPathComponent(item.lastPathComponent)
+                if fm.fileExists(atPath: dst.path) {
+                    try? fm.removeItem(at: item)
+                } else {
+                    try? fm.moveItem(at: item, to: dst)
+                }
+            }
+        }
+        let legacyJunctions = legacyRoot.appendingPathComponent("overrides/junctions", isDirectory: true)
+        if let items = try? fm.contentsOfDirectory(at: legacyJunctions, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            for item in items {
+                let dst = junctionsOverridesDirectory.appendingPathComponent(item.lastPathComponent)
+                if fm.fileExists(atPath: dst.path) {
+                    try? fm.removeItem(at: item)
+                } else {
+                    try? fm.moveItem(at: item, to: dst)
+                }
+            }
+        }
+        try? fm.removeItem(at: legacyRoot.appendingPathComponent("overrides", isDirectory: true))
+
+        // 3. Move active.json pointer
+        let legacyActive = legacyRoot.appendingPathComponent("active.json")
+        if fm.fileExists(atPath: legacyActive.path) {
+            if fm.fileExists(atPath: activePointerURL.path) {
+                try? fm.removeItem(at: legacyActive)
+            } else {
+                try? fm.moveItem(at: legacyActive, to: activePointerURL)
+            }
+        }
+
+        // 4. Adopt any raw release folders & delete leftover staging folders inside legacy root
+        if let leftover = try? fm.contentsOfDirectory(at: legacyRoot, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+            for item in leftover {
+                let name = item.lastPathComponent
+                if name.hasPrefix("staging_") {
+                    try? fm.removeItem(at: item)
+                } else if isValidReleaseFolder(item) {
+                    let manifest = readManifest(in: item)
+                    let safeVer = sanitizeVersionFolderName(manifest?.pack_version ?? name)
+                    let dst = releasesDirectory.appendingPathComponent(safeVer, isDirectory: true)
+                    if fm.fileExists(atPath: dst.path) {
+                        try? fm.removeItem(at: item)
+                    } else {
+                        try? fm.moveItem(at: item, to: dst)
+                    }
+                }
+            }
+        }
+
+        // 5. Remove legacy Documents/ShioriMaps folder completely if no user import files remain
+        let remaining = (try? fm.contentsOfDirectory(at: legacyRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        if remaining.isEmpty {
+            try? fm.removeItem(at: legacyRoot)
+        }
+
+        excludeFromCloudBackup(directoryURL: targetRoot)
+    }
+
+    /// Removes temporary copies placed by iOS into `Documents/Inbox/` after Share Sheet open-in import.
+    nonisolated private static func cleanupInboxCopyIfNeeded(url: URL) {
+        let inboxPath = documentsDirectory.appendingPathComponent("Inbox", isDirectory: true).standardizedFileURL.path
+        let filePath = url.standardizedFileURL.path
+        guard filePath.hasPrefix(inboxPath + "/") else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    /// Auto-adopts any raw unzipped release folder placed in legacy `Documents/ShioriMaps/` into the private vault.
     private func adoptDroppedFoldersIfPresent() async {
         let fm = FileManager.default
+        let legacyRoot = Self.legacyDocumentsVaultDirectory
+        guard fm.fileExists(atPath: legacyRoot.path) else { return }
         guard let items = try? fm.contentsOfDirectory(
-            at: Self.vaultRootDirectory,
+            at: legacyRoot,
             includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) else { return }
@@ -1238,7 +1364,14 @@ public final class ShioriMapVault {
             let dst = Self.releasesDirectory.appendingPathComponent(safeVer, isDirectory: true)
             if !fm.fileExists(atPath: dst.path) {
                 try? fm.moveItem(at: item, to: dst)
+            } else {
+                try? fm.removeItem(at: item)
             }
+        }
+
+        let remaining = (try? fm.contentsOfDirectory(at: legacyRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        if remaining.isEmpty {
+            try? fm.removeItem(at: legacyRoot)
         }
     }
 
@@ -1345,7 +1478,7 @@ public final class ShioriMapVault {
         }
         #else
         throw NSError(domain: "ShioriMapVault", code: -1, userInfo: [
-            NSLocalizedDescriptionKey: "ZIPFoundation 未啟用，請透過 Finder 直接複製解壓後的版本資料夾至 Documents/ShioriMaps。"
+            NSLocalizedDescriptionKey: "ZIPFoundation 未啟用，請使用線上更新匯入圖資。"
         ])
         #endif
     }
