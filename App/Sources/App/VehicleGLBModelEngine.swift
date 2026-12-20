@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import simd
 import ShioriMapCoreSwift
 #if canImport(UIKit)
 import UIKit
@@ -465,13 +466,14 @@ public enum SHVehicleGLBLoader {
         }
         guard builtGeometryCount > 0 else { throw SHGLBLoaderError.noGeometryFound }
 
-        // Normalize: center XZ at 0, place bottom at Y = 0, scale longest dimension to 2.4 units
-        let (bMin, bMax) = contentRoot.boundingBox
+        // Compute exact world-space AABB across all geometry subnodes so nested GLB transforms
+        // never leave tires floating above the pedestal or clip off-center!
+        let (bMin, bMax) = computeExactWorldBounds(of: contentRoot)
         let sizeX = max(1e-4, bMax.x - bMin.x)
         let sizeY = max(1e-4, bMax.y - bMin.y)
         let sizeZ = max(1e-4, bMax.z - bMin.z)
         let maxDim = max(sizeX, max(sizeY, sizeZ))
-        let scaleFactor: Float = 2.4 / maxDim
+        let scaleFactor: Float = 2.15 / maxDim
         let cx = (bMin.x + bMax.x) * 0.5
         let cz = (bMin.z + bMax.z) * 0.5
 
@@ -483,6 +485,40 @@ public enum SHVehicleGLBLoader {
         scene.rootNode.addChildNode(modelPivot)
         installStudioLighting(in: scene)
         return scene
+    }
+
+    /// Computes accurate transformed AABB across all child geometry nodes in `root`'s coordinate space.
+    public static func computeExactWorldBounds(of root: SCNNode) -> (min: SCNVector3, max: SCNVector3) {
+        var minV = SIMD3<Float>(repeating: Float.greatestFiniteMagnitude)
+        var maxV = SIMD3<Float>(repeating: -Float.greatestFiniteMagnitude)
+        var found = false
+
+        func walk(_ node: SCNNode) {
+            if node.geometry != nil {
+                let (lMin, lMax) = node.boundingBox
+                let xs = [lMin.x, lMax.x]
+                let ys = [lMin.y, lMax.y]
+                let zs = [lMin.z, lMax.z]
+                for x in xs {
+                    for y in ys {
+                        for z in zs {
+                            let p = node.simdConvertPosition(SIMD3<Float>(x, y, z), to: root)
+                            minV = simd_min(minV, p)
+                            maxV = simd_max(maxV, p)
+                            found = true
+                        }
+                    }
+                }
+            }
+            for child in node.childNodes {
+                walk(child)
+            }
+        }
+        walk(root)
+        if !found {
+            return root.boundingBox
+        }
+        return (SCNVector3(minV.x, minV.y, minV.z), SCNVector3(maxV.x, maxV.y, maxV.z))
     }
 
     public static func installStudioLighting(in scene: SCNScene) {
@@ -686,12 +722,12 @@ public enum SHVehicleGLBLoader {
             addBox(w: 0.24, h: 0.07, l: 0.04, chamfer: 0.02, mat: tailLightMat, pos: SCNVector3(0, 0.68, 0.83))
         }
 
-        // Normalize identically to GLB models (center XZ at 0, bottom at Y = 0, maxDim = 2.4)
-        let (bMin, bMax) = contentRoot.boundingBox
+        // Normalize identically to GLB models (center XZ at 0, bottom at Y = 0, maxDim = 2.15)
+        let (bMin, bMax) = computeExactWorldBounds(of: contentRoot)
         let sizeX = max(1e-4, bMax.x - bMin.x)
         let sizeY = max(1e-4, bMax.y - bMin.y)
         let sizeZ = max(1e-4, bMax.z - bMin.z)
-        let scaleFactor: Float = 2.4 / max(sizeX, max(sizeY, sizeZ))
+        let scaleFactor: Float = 2.15 / max(sizeX, max(sizeY, sizeZ))
         let cx = (bMin.x + bMax.x) * 0.5
         let cz = (bMin.z + bMax.z) * 0.5
         contentRoot.scale = SCNVector3(scaleFactor, scaleFactor, scaleFactor)
@@ -1019,10 +1055,24 @@ public struct SHVehicle3DPreviewView: UIViewRepresentable {
         if let camNode = scene.rootNode.childNode(withName: "ShioriStudioCamera", recursively: false) {
             camNode.removeFromParentNode()
         }
+        if let tgtNode = scene.rootNode.childNode(withName: "ShioriStudioCameraTarget", recursively: false) {
+            tgtNode.removeFromParentNode()
+        }
         configureSceneRig(on: scnView, scene: scene)
         if interactionStyle == .fullFree3D {
-            scnView.defaultCameraController.target = SCNVector3(0, 0.35, 0)
+            let midY = computeCameraTargetY(in: scene)
+            scnView.defaultCameraController.target = SCNVector3(0, midY, 0)
         }
+    }
+
+    private func computeCameraTargetY(in scene: SCNScene) -> Float {
+        guard let pivot = scene.rootNode.childNode(withName: SHVehicleGLBLoader.vehicleContainerNodeName, recursively: false) else {
+            return 0.55
+        }
+        let (bMin, bMax) = SHVehicleGLBLoader.computeExactWorldBounds(of: pivot)
+        let h = max(0.3, bMax.y - bMin.y)
+        // Aim squarely at the vehicle's vertical center (shifted slightly up so top HUD labels never clip the roof/windshield)
+        return bMin.y + h * 0.54
     }
 
     private func updatePedestalTheme(in scene: SCNScene) {
@@ -1105,25 +1155,41 @@ public struct SHVehicle3DPreviewView: UIViewRepresentable {
             scene.rootNode.addChildNode(shadowNode)
         }
 
-        // Studio 3/4 hero camera framing the normalized vehicle
+        // Studio 3/4 hero camera dynamically framed to the vehicle's true vertical center so the ENTIRE
+        // vehicle (mirrors, windshield, wheels, and pedestal) sits comfortably inside the viewport with margins!
+        let targetY = computeCameraTargetY(in: scene)
+        let targetNode: SCNNode
+        if let existingTarget = scene.rootNode.childNode(withName: "ShioriStudioCameraTarget", recursively: false) {
+            existingTarget.position = SCNVector3(0, targetY, 0)
+            targetNode = existingTarget
+        } else {
+            let t = SCNNode()
+            t.name = "ShioriStudioCameraTarget"
+            t.position = SCNVector3(0, targetY, 0)
+            scene.rootNode.addChildNode(t)
+            targetNode = t
+        }
+
         if let existingCam = scene.rootNode.childNode(withName: "ShioriStudioCamera", recursively: false) {
             scnView.pointOfView = existingCam
         } else {
             let camNode = SCNNode()
             camNode.name = "ShioriStudioCamera"
             let cam = SCNCamera()
-            cam.fieldOfView = 34
+            cam.fieldOfView = 38
             cam.zNear = 0.05
             cam.zFar = 100
             camNode.camera = cam
-            camNode.position = SCNVector3(2.75, 1.65, 3.05)
-            if let targetNode = scene.rootNode.childNode(withName: SHVehicleGLBLoader.vehicleContainerNodeName, recursively: false) {
-                let look = SCNLookAtConstraint(target: targetNode)
-                look.isGimbalLockEnabled = true
-                camNode.constraints = [look]
-            }
+            // Pulled back cleanly so both long cars and tall motorcycles fit 100% inside the card & fullscreen view
+            camNode.position = SCNVector3(3.40, targetY + 1.12, 3.70)
+            let look = SCNLookAtConstraint(target: targetNode)
+            look.isGimbalLockEnabled = true
+            camNode.constraints = [look]
             scene.rootNode.addChildNode(camNode)
             scnView.pointOfView = camNode
+        }
+        if interactionStyle == .fullFree3D {
+            scnView.defaultCameraController.target = SCNVector3(0, targetY, 0)
         }
     }
 

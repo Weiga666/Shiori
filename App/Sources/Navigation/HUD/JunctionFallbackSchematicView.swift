@@ -232,12 +232,12 @@ public struct JunctionFallbackSchematicView: View {
         userCoordinate: CLLocationCoordinate2D?,
         userHeadingDegrees: Double
     ) {
-        let radius: Double = max(65.0, geom.radiusMeters)
-        // Frame junction slightly higher (0.38) so the approaching driver puck from 0-70m back
-        // moves smoothly inside the card instead of hugging the bottom edge.
-        let scale: CGFloat = min(size.width, size.height) / CGFloat(radius * 1.24)
+        let radius: Double = max(48.0, geom.radiusMeters)
+        // Tight tactical zoom (~2.5-3.6 pt/m) so parallel forks & slip ramps (5-7m apart)
+        // always render with a clear dark gap between roadways instead of merging into one bar!
+        let scale: CGFloat = min(size.width, size.height) / CGFloat(radius * 0.96)
         let centerX: CGFloat = size.width * 0.50
-        let centerY: CGFloat = size.height * 0.38
+        let centerY: CGFloat = size.height * 0.40
 
         func mapPt(_ pt: CGPoint) -> CGPoint {
             CGPoint(x: centerX + pt.x * scale, y: centerY - pt.y * scale)
@@ -293,17 +293,17 @@ public struct JunctionFallbackSchematicView: View {
         }
         var contextItems: [RoadStrokeItem] = []
         var competingItems: [RoadStrokeItem] = []
-        var activeMaxRoadW: CGFloat = 13.0
+        var activeMaxRoadW: CGFloat = 9.2
 
         for seg in geom.segments where !seg.isOtherVerticalLayer && seg.points.count >= 2 {
             let mapped = seg.points.map(mapPt)
             if seg.isOnActiveRoute {
                 activeMaxRoadW = max(activeMaxRoadW, roadWidth(frc: seg.frc, isRamp: seg.isRamp))
             } else if seg.isCompetingFork {
-                let w = max(11.0, roadWidth(frc: seg.frc, isRamp: seg.isRamp))
+                let w = max(8.2, roadWidth(frc: seg.frc, isRamp: seg.isRamp))
                 competingItems.append(RoadStrokeItem(mapped: mapped, path: polylinePath(mapped), width: w, seg: seg))
             } else {
-                let w = roadWidth(frc: seg.frc, isRamp: seg.isRamp) * 0.90
+                let w = roadWidth(frc: seg.frc, isRamp: seg.isRamp) * 0.86
                 contextItems.append(RoadStrokeItem(mapped: mapped, path: polylinePath(mapped), width: w, seg: seg))
             }
         }
@@ -328,13 +328,13 @@ public struct JunctionFallbackSchematicView: View {
         let primaryCasing = isDark ? Color(hex: "#040812").opacity(0.94) : Color.black.opacity(0.30)
 
         for item in contextItems {
-            ctx.stroke(item.path, with: .color(contextCasing), style: StrokeStyle(lineWidth: item.width + 2.6, lineCap: .round, lineJoin: .round))
+            ctx.stroke(item.path, with: .color(contextCasing), style: StrokeStyle(lineWidth: item.width + 2.0, lineCap: .round, lineJoin: .round))
         }
         for item in competingItems {
-            ctx.stroke(item.path, with: .color(primaryCasing), style: StrokeStyle(lineWidth: item.width + 3.0, lineCap: .round, lineJoin: .round))
+            ctx.stroke(item.path, with: .color(primaryCasing), style: StrokeStyle(lineWidth: item.width + 2.2, lineCap: .round, lineJoin: .round))
         }
         if let activePath = activeRouteFullPath {
-            ctx.stroke(activePath, with: .color(primaryCasing), style: StrokeStyle(lineWidth: activeMaxRoadW + 3.0, lineCap: .round, lineJoin: .round))
+            ctx.stroke(activePath, with: .color(primaryCasing), style: StrokeStyle(lineWidth: activeMaxRoadW + 2.2, lineCap: .round, lineJoin: .round))
         }
 
         // 2B. PASS B — ALL Same-Layer Road Asphalt Fills SECOND (fuses every link & intersection seamlessly!)
@@ -420,7 +420,7 @@ public struct JunctionFallbackSchematicView: View {
                 ctx.stroke(
                     passedPath,
                     with: .color(routeAccent.opacity(0.34)),
-                    style: StrokeStyle(lineWidth: 3.6, lineCap: .round, lineJoin: .round)
+                    style: StrokeStyle(lineWidth: 3.0, lineCap: .round, lineJoin: .round)
                 )
             }
 
@@ -434,13 +434,13 @@ public struct JunctionFallbackSchematicView: View {
                 Color(hex: "#38DFFF")
             ])
 
-            // Tight soft glow (stays inside road pavement) + slim dark separator + crisp 5.2pt core
-            ctx.stroke(forwardPath, with: .color(routeAccent.opacity(0.24)), style: StrokeStyle(lineWidth: 10.5, lineCap: .round, lineJoin: .round))
-            ctx.stroke(forwardPath, with: .color(Color.black.opacity(isDark ? 0.65 : 0.28)), style: StrokeStyle(lineWidth: 7.2, lineCap: .round, lineJoin: .round))
+            // Tight soft glow (stays inside road pavement) + slim dark separator + crisp 4.0pt core
+            ctx.stroke(forwardPath, with: .color(routeAccent.opacity(0.24)), style: StrokeStyle(lineWidth: 8.2, lineCap: .round, lineJoin: .round))
+            ctx.stroke(forwardPath, with: .color(Color.black.opacity(isDark ? 0.65 : 0.28)), style: StrokeStyle(lineWidth: 5.6, lineCap: .round, lineJoin: .round))
             ctx.stroke(
                 forwardPath,
                 with: .linearGradient(forwardGrad, startPoint: fwdStart, endPoint: fwdEnd),
-                style: StrokeStyle(lineWidth: 5.2, lineCap: .round, lineJoin: .round)
+                style: StrokeStyle(lineWidth: 4.0, lineCap: .round, lineJoin: .round)
             )
 
             // Collect ALL continuous visible runs inside padded viewport (never aborts on an intermediate dip!)
@@ -543,11 +543,11 @@ public struct JunctionFallbackSchematicView: View {
     // MARK: - Geometry & Drawing Helpers
 
     private static func roadWidth(frc: UInt8, isRamp: Bool) -> CGFloat {
-        if frc == 0 { return 16.5 }
-        if frc == 1 || isRamp { return 14.5 }
-        if frc <= 3 { return 13.5 }
-        if frc <= 5 { return 11.5 }
-        return 9.5
+        if frc == 0 { return 11.2 }
+        if frc == 1 || isRamp { return 10.0 }
+        if frc <= 3 { return 9.4 }
+        if frc <= 5 { return 8.4 }
+        return 7.4
     }
 
     private static func polylinePath(_ pts: [CGPoint]) -> Path {

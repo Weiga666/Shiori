@@ -297,6 +297,15 @@ public struct RootNavigationShellView: View {
                                 onOpenLiveStopEditor: {
                                     openLiveRouteStopsEditor()
                                 },
+                                onSelectPlaceDuringActiveNav: { title, address, coord in
+                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                        pendingLongPressPin = PendingLongPressPin(
+                                            coordinate: coord,
+                                            title: title,
+                                            address: address
+                                        )
+                                    }
+                                },
                                 onRequestDismiss: requestDismiss
                             )
                         case .cctvNearMe:
@@ -325,7 +334,20 @@ public struct RootNavigationShellView: View {
                 .id(drawer.id)
                 .zIndex(40)
             }
+            // Req #6 & #7 (v3.1.0): Unified Bottom Liquid Glass Place Action Card for Active Navigation
+            // triggered by BOTH long-pressing any map location AND picking any Search / Google Maps result!
+            if let pin = pendingLongPressPin, hasCompletedWelcomeIntro {
+                VStack {
+                    Spacer()
+                    activeNavPlaceActionCard(pin: pin)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 14)
+                }
+                .zIndex(35)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
+        .defersSystemGestures(on: .bottom)
         .task {
             nav.setSceneActive(scenePhase == .active)
             await mapManager.checkAndMountExistingMap()
@@ -391,50 +413,6 @@ public struct RootNavigationShellView: View {
                 onDismiss: { showWindshieldHud = false }
             )
         }
-        .confirmationDialog(
-            pendingLongPressPin?.title ?? theme.tr("地圖標記地點", "Pinned Map Location", "マップ上の地点"),
-            isPresented: Binding(
-                get: { pendingLongPressPin != nil },
-                set: { if !$0 { pendingLongPressPin = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if let pin = pendingLongPressPin {
-                Button(theme.tr("加入停靠點", "Add Stop", "経由地として追加")) {
-                    let chosen = pin
-                    pendingLongPressPin = nil
-                    Task {
-                        await nav.addWaypoint(title: chosen.title, address: chosen.address, coordinate: chosen.coordinate)
-                        showTransientToast(theme.tr(
-                            "已加入停靠點：\(chosen.title)",
-                            "Added stop: \(chosen.title)",
-                            "経由地を追加：\(chosen.title)"
-                        ))
-                    }
-                }
-                Button(theme.tr("改設為目的地", "Set as Destination", "目的地に変更")) {
-                    let chosen = pin
-                    pendingLongPressPin = nil
-                    Task {
-                        await nav.replaceDestination(title: chosen.title, address: chosen.address, coordinate: chosen.coordinate)
-                        showTransientToast(theme.tr(
-                            "已更新目的地：\(chosen.title)",
-                            "Destination updated: \(chosen.title)",
-                            "目的地を変更：\(chosen.title)"
-                        ))
-                    }
-                }
-                Button(theme.tr("取消", "Cancel"), role: .cancel) {
-                    pendingLongPressPin = nil
-                }
-            }
-        } message: {
-            if let pin = pendingLongPressPin {
-                Text(pin.address.isEmpty
-                     ? String(format: "%.5f, %.5f", pin.coordinate.latitude, pin.coordinate.longitude)
-                     : pin.address)
-            }
-        }
         .sheet(item: $activeSheet) { sheet in
             Group {
                 switch sheet {
@@ -445,6 +423,16 @@ public struct RootNavigationShellView: View {
                         backup: backup,
                         onOpenLiveStopEditor: {
                             openLiveRouteStopsEditor()
+                        },
+                        onSelectPlaceDuringActiveNav: { title, address, coord in
+                            activeSheet = nil
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                pendingLongPressPin = PendingLongPressPin(
+                                    coordinate: coord,
+                                    title: title,
+                                    address: address
+                                )
+                            }
                         }
                     )
                 case .voiceStudio:
@@ -561,11 +549,13 @@ public struct RootNavigationShellView: View {
                                 let parts = [snap?.adminDistrict ?? "", snap?.nearbyDoorplate ?? ""].filter { !$0.isEmpty }
                                 return parts.joined(separator: " ")
                             }()
-                            pendingLongPressPin = PendingLongPressPin(
-                                coordinate: coord,
-                                title: resolvedTitle,
-                                address: resolvedAddr
-                            )
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                pendingLongPressPin = PendingLongPressPin(
+                                    coordinate: coord,
+                                    title: resolvedTitle,
+                                    address: resolvedAddr
+                                )
+                            }
                         } else {
                             isFollowingMapCamera = false
                             let snap = await ShioriMapEngine.shared.snapLocation(
@@ -712,6 +702,155 @@ public struct RootNavigationShellView: View {
             // Subtle non-blocking top pill when map is still mounting / extracting / not yet configured
             mapStatusFloatingPill
         }
+    }
+
+    @ViewBuilder
+    private func activeNavPlaceActionCard(pin: PendingLongPressPin) -> some View {
+        let straightMeters = CLLocation(latitude: nav.currentCoordinate.latitude, longitude: nav.currentCoordinate.longitude)
+            .distance(from: CLLocation(latitude: pin.coordinate.latitude, longitude: pin.coordinate.longitude))
+        let distStr = straightMeters >= 1000
+            ? String(format: "%.1f km", straightMeters / 1000.0)
+            : "\(max(10, Int((straightMeters / 10.0).rounded() * 10))) m"
+        let subline = pin.address.isEmpty
+            ? String(format: "%.5f, %.5f", pin.coordinate.latitude, pin.coordinate.longitude)
+            : pin.address
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "mappin.circle.fill")
+                    .font(.title2)
+                    .foregroundStyle(.red)
+                    .padding(.top, 2)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(pin.title)
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                    HStack(spacing: 6) {
+                        Text(theme.tr("直線距離 \(distStr)", "\(distStr) away", "直線距離 \(distStr)"))
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(theme.routeGlowColor)
+                        Text("•")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                        Text(subline)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                        pendingLongPressPin = nil
+                    }
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(theme.tr("關閉", "Close", "閉じる"))
+            }
+
+            HStack(spacing: 8) {
+                // 1. Add as Intermediate Waypoint (go here first, then original destination)
+                Button {
+                    let chosen = pin
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                        pendingLongPressPin = nil
+                    }
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    Task {
+                        await nav.addWaypoint(title: chosen.title, address: chosen.address, coordinate: chosen.coordinate)
+                        showTransientToast(theme.tr(
+                            "已加入中途點：\(chosen.title)",
+                            "Added waypoint: \(chosen.title)",
+                            "経由地に追加：\(chosen.title)"
+                        ))
+                    }
+                } label: {
+                    VStack(spacing: 5) {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                        Text(theme.tr("中途點", "Add Stop", "経由地"))
+                            .font(.caption.weight(.bold))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background(Color.blue, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+
+                // 2. Extend Final Destination (go to original destination first, then continue here)
+                Button {
+                    let chosen = pin
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                        pendingLongPressPin = nil
+                    }
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    Task {
+                        await nav.extendRoute(to: chosen.title, address: chosen.address, coordinate: chosen.coordinate)
+                        showTransientToast(theme.tr(
+                            "已延長終點至：\(chosen.title)",
+                            "Extended destination: \(chosen.title)",
+                            "目的地を延長：\(chosen.title)"
+                        ))
+                    }
+                } label: {
+                    VStack(spacing: 5) {
+                        Image(systemName: "arrow.forward.to.line.circle.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                        Text(theme.tr("延長終點", "Extend", "終点延長"))
+                            .font(.caption.weight(.bold))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background(Color.teal, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+
+                // 3. Replace Destination (reroute directly here instead)
+                Button {
+                    let chosen = pin
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                        pendingLongPressPin = nil
+                    }
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    Task {
+                        await nav.replaceDestination(title: chosen.title, address: chosen.address, coordinate: chosen.coordinate, clearWaypoints: false)
+                        showTransientToast(theme.tr(
+                            "已取代目的地：\(chosen.title)",
+                            "Destination replaced: \(chosen.title)",
+                            "目的地を変更：\(chosen.title)"
+                        ))
+                    }
+                } label: {
+                    VStack(spacing: 5) {
+                        Image(systemName: "arrow.triangle.turn.up.right.circle.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                        Text(theme.tr("取代目的地", "Replace", "目的地変更"))
+                            .font(.caption.weight(.bold))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background(Color.orange, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 14)
+        .shAppleMapsSheetGlass(theme, cornerRadius: 26)
     }
 
     private func wakeHudControls() {

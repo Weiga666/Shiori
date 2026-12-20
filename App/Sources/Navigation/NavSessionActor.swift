@@ -2169,7 +2169,7 @@ public final class NavSessionController {
                                 ? await routingClient.junctionLocalGeometry(
                                     center: picked.step.coordinate,
                                     approachHeadingDegrees: approachHdg,
-                                    radiusMeters: picked.step.roadFRC <= 1 ? 145.0 : 95.0,
+                                    radiusMeters: picked.step.roadFRC <= 1 ? 84.0 : 56.0,
                                     activeRouteToken: activeRouteToken,
                                     centerRouteIndex: activeRouteLinkIndex
                                 )

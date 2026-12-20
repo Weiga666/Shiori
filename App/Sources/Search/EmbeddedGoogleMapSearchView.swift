@@ -15,6 +15,7 @@ import GooglePlaces
 public struct EmbeddedGoogleMapSearchView: View {
     public let initialCenter: CLLocationCoordinate2D
     public let theme: ThemeManager
+    public let confirmButtonTitle: String?
     public var onSelectDestination: @MainActor (String, CLLocationCoordinate2D) -> Void
 
     @State private var searchInput: String = ""
@@ -25,10 +26,12 @@ public struct EmbeddedGoogleMapSearchView: View {
     public init(
         initialCenter: CLLocationCoordinate2D,
         theme: ThemeManager,
+        confirmButtonTitle: String? = nil,
         onSelectDestination: @escaping @MainActor (String, CLLocationCoordinate2D) -> Void
     ) {
         self.initialCenter = initialCenter
         self.theme = theme
+        self.confirmButtonTitle = confirmButtonTitle
         self.onSelectDestination = onSelectDestination
     }
 
@@ -108,7 +111,10 @@ public struct EmbeddedGoogleMapSearchView: View {
                         Button {
                             onSelectDestination(effectiveTitle, coord)
                         } label: {
-                            Label(theme.tr("路線預覽", "Preview"), systemImage: "arrow.triangle.turn.up.right.circle.fill")
+                            Label(
+                                confirmButtonTitle ?? theme.tr("路線預覽", "Preview"),
+                                systemImage: "arrow.triangle.turn.up.right.circle.fill"
+                            )
                                 .font(.subheadline.bold())
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 10)

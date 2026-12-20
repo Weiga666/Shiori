@@ -9,9 +9,15 @@ import ShioriMapCoreSwift
 public struct SHManagedVehicleProfile: Identifiable, Codable, Sendable, Equatable {
     public var id: UUID = UUID()
     public var name: String
+    public var brand: String
+    public var modelName: String
     public var vehicleMode: SHVehicleMode
     public var licensePlate: String
     public var notes: String
+    public var displacementCC: Int
+    public var fuelTankLiters: Double
+    public var batteryKwh: Double
+    public var officialEfficiency: Double
     public var modelFileName: String?
     public var puckImageFileName: String?
     public var modelYawOffsetDeg: Int
@@ -26,9 +32,15 @@ public struct SHManagedVehicleProfile: Identifiable, Codable, Sendable, Equatabl
     public init(
         id: UUID = UUID(),
         name: String,
+        brand: String = "",
+        modelName: String = "",
         vehicleMode: SHVehicleMode,
         licensePlate: String = "",
         notes: String = "",
+        displacementCC: Int = 0,
+        fuelTankLiters: Double = 0,
+        batteryKwh: Double = 0,
+        officialEfficiency: Double = 0,
         modelFileName: String? = nil,
         puckImageFileName: String? = nil,
         modelYawOffsetDeg: Int = 0,
@@ -42,9 +54,15 @@ public struct SHManagedVehicleProfile: Identifiable, Codable, Sendable, Equatabl
     ) {
         self.id = id
         self.name = name
+        self.brand = brand
+        self.modelName = modelName
         self.vehicleMode = vehicleMode
         self.licensePlate = licensePlate
         self.notes = notes
+        self.displacementCC = max(0, displacementCC)
+        self.fuelTankLiters = max(0, fuelTankLiters)
+        self.batteryKwh = max(0, batteryKwh)
+        self.officialEfficiency = max(0, officialEfficiency)
         self.modelFileName = modelFileName
         self.puckImageFileName = puckImageFileName
         self.modelYawOffsetDeg = modelYawOffsetDeg
@@ -58,7 +76,8 @@ public struct SHManagedVehicleProfile: Identifiable, Codable, Sendable, Equatabl
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, vehicleMode, licensePlate, notes
+        case id, name, brand, modelName, vehicleMode, licensePlate, notes
+        case displacementCC, fuelTankLiters, batteryKwh, officialEfficiency
         case modelFileName, puckImageFileName, modelYawOffsetDeg, useTopDownModelAsMapPuck
         case odometerKm, powertrain, maintenanceReminders, maintenanceLogs, fuelLogs, routingRules
     }
@@ -67,10 +86,16 @@ public struct SHManagedVehicleProfile: Identifiable, Codable, Sendable, Equatabl
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         self.name = try c.decode(String.self, forKey: .name)
+        self.brand = try c.decodeIfPresent(String.self, forKey: .brand) ?? ""
+        self.modelName = try c.decodeIfPresent(String.self, forKey: .modelName) ?? ""
         let mode = try c.decode(SHVehicleMode.self, forKey: .vehicleMode)
         self.vehicleMode = mode
         self.licensePlate = try c.decodeIfPresent(String.self, forKey: .licensePlate) ?? ""
         self.notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        self.displacementCC = try c.decodeIfPresent(Int.self, forKey: .displacementCC) ?? 0
+        self.fuelTankLiters = try c.decodeIfPresent(Double.self, forKey: .fuelTankLiters) ?? 0
+        self.batteryKwh = try c.decodeIfPresent(Double.self, forKey: .batteryKwh) ?? 0
+        self.officialEfficiency = try c.decodeIfPresent(Double.self, forKey: .officialEfficiency) ?? 0
         self.modelFileName = try c.decodeIfPresent(String.self, forKey: .modelFileName)
         self.puckImageFileName = try c.decodeIfPresent(String.self, forKey: .puckImageFileName)
         self.modelYawOffsetDeg = try c.decodeIfPresent(Int.self, forKey: .modelYawOffsetDeg) ?? 0
@@ -753,11 +778,20 @@ private struct VehicleProfileEditorSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
+    @State private var brand: String
+    @State private var modelName: String
     @State private var vehicleMode: SHVehicleMode
     @State private var licensePlate: String
     @State private var notes: String
     @State private var odometerText: String
     @State private var powertrain: SHVehiclePowertrain
+    @State private var displacementCC: Int
+    @State private var fuelTankLiters: Double
+    @State private var batteryKwh: Double
+    @State private var officialEfficiency: Double
+    @State private var importedRoutingRules: SHVehicleRoutingRuleSet?
+    @State private var importedMaintenanceReminders: [SHVehicleMaintenanceItem]?
+    @State private var isShowingCatalogPicker: Bool = false
     @State private var modelFileName: String?
     @State private var puckImageFileName: String?
     @State private var modelYawOffsetDeg: Int
@@ -784,12 +818,20 @@ private struct VehicleProfileEditorSheet: View {
         self.onSave = onSave
         self.onDelete = onDelete
         self._name = State(initialValue: existing?.name ?? "")
+        self._brand = State(initialValue: existing?.brand ?? "")
+        self._modelName = State(initialValue: existing?.modelName ?? "")
         self._vehicleMode = State(initialValue: existing?.vehicleMode ?? defaultMode)
         self._licensePlate = State(initialValue: existing?.licensePlate ?? "")
         self._notes = State(initialValue: existing?.notes ?? "")
         let initOdo = existing?.odometerKm ?? 0
         self._odometerText = State(initialValue: initOdo > 0 ? String(Int(initOdo.rounded())) : "")
         self._powertrain = State(initialValue: existing?.powertrain ?? .gasoline)
+        self._displacementCC = State(initialValue: existing?.displacementCC ?? 0)
+        self._fuelTankLiters = State(initialValue: existing?.fuelTankLiters ?? 0)
+        self._batteryKwh = State(initialValue: existing?.batteryKwh ?? 0)
+        self._officialEfficiency = State(initialValue: existing?.officialEfficiency ?? 0)
+        self._importedRoutingRules = State(initialValue: existing?.routingRules)
+        self._importedMaintenanceReminders = State(initialValue: existing?.maintenanceReminders)
         self._modelFileName = State(initialValue: existing?.modelFileName)
         self._puckImageFileName = State(initialValue: existing?.puckImageFileName)
         self._modelYawOffsetDeg = State(initialValue: existing?.modelYawOffsetDeg ?? 0)
@@ -799,6 +841,84 @@ private struct VehicleProfileEditorSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Button {
+                        isShowingCatalogPicker = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "car.2.fill")
+                                .font(.title3)
+                                .foregroundStyle(Color.blue)
+                                .frame(width: 36, height: 36)
+                                .background(Color.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(brand.isEmpty
+                                     ? theme.tr("選擇廠牌與車型（自動帶入原廠數據）", "Select Brand & Model (Auto-Fill Specs)", "メーカー・車種から自動入力")
+                                     : "\(brand) \(modelName)")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text(theme.tr(
+                                    "自動導入排氣量、油箱/電池、車高限重、油耗與原廠保養週期",
+                                    "Auto-fills displacement, tank/battery, height/weight limits & service intervals",
+                                    "排気量・タンク/電池・車高/重量・整備周期を自動設定"
+                                ))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.vertical, 4)
+                    }
+
+                    if displacementCC > 0 || batteryKwh > 0 || officialEfficiency > 0 || importedRoutingRules != nil {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 12) {
+                                if powertrain == .electric && batteryKwh > 0 {
+                                    Label(String(format: "%.1f kWh", batteryKwh), systemImage: "bolt.batteryblock.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.green)
+                                } else if displacementCC > 0 {
+                                    Label("\(displacementCC) cc", systemImage: "engine.combustion.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.orange)
+                                }
+                                if fuelTankLiters > 0 {
+                                    Label(String(format: "油箱 %.1f L", fuelTankLiters), systemImage: "fuelpump.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.blue)
+                                }
+                                if officialEfficiency > 0 {
+                                    Label(
+                                        String(format: "%.1f %@", officialEfficiency, powertrain.efficiencyUnit),
+                                        systemImage: "gauge.with.dots.needle.50percent"
+                                    )
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.teal)
+                                }
+                            }
+                            if let rules = importedRoutingRules {
+                                HStack(spacing: 12) {
+                                    Label(String(format: "車高 %.2f m", rules.vehicleHeightMeters), systemImage: "arrow.up.and.down")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    let wtLabel = rules.vehicleWeightTons < 1.0
+                                        ? "車重 \(Int((rules.vehicleWeightTons * 1000).rounded())) kg"
+                                        : String(format: "車重 %.2f t", rules.vehicleWeightTons)
+                                    Label(wtLabel, systemImage: "scalemass")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                } header: {
+                    Text(theme.tr("廠牌車型資料庫", "Vehicle Spec Database", "車種スペックデータベース"))
+                }
+
                 Section(theme.tr("基本資料", "Basic Info", "基本情報")) {
                     TextField(theme.tr("車輛名稱（例如：通勤白牌、假日重機）", "Vehicle Name", "車両名"), text: $name)
                     Picker(theme.tr("車種", "Type", "車種"), selection: $vehicleMode) {
@@ -1022,24 +1142,39 @@ private struct VehicleProfileEditorSheet: View {
                         let profile = SHManagedVehicleProfile(
                             id: profileID,
                             name: finalName,
+                            brand: brand,
+                            modelName: modelName,
                             vehicleMode: vehicleMode,
                             licensePlate: licensePlate.trimmingCharacters(in: .whitespacesAndNewlines),
                             notes: notes.trimmingCharacters(in: .whitespacesAndNewlines),
+                            displacementCC: displacementCC,
+                            fuelTankLiters: fuelTankLiters,
+                            batteryKwh: batteryKwh,
+                            officialEfficiency: officialEfficiency,
                             modelFileName: modelFileName,
                             puckImageFileName: puckImageFileName,
                             modelYawOffsetDeg: modelYawOffsetDeg,
                             useTopDownModelAsMapPuck: modelFileName != nil ? useTopDownModelAsMapPuck : false,
                             odometerKm: parsedOdo,
                             powertrain: powertrain,
-                            maintenanceReminders: existing?.maintenanceReminders,
+                            maintenanceReminders: importedMaintenanceReminders ?? existing?.maintenanceReminders,
                             maintenanceLogs: existing?.maintenanceLogs ?? [],
                             fuelLogs: existing?.fuelLogs ?? [],
-                            routingRules: existing?.routingRules
+                            routingRules: importedRoutingRules ?? existing?.routingRules
                         )
                         onSave(profile)
                         dismiss()
                     }
                 }
+            }
+            .sheet(isPresented: $isShowingCatalogPicker) {
+                SHVehicleCatalogPickerSheet(
+                    theme: theme,
+                    initialMode: nil,
+                    onSelect: { entry in
+                        applyCatalogEntry(entry)
+                    }
+                )
             }
             #if canImport(SceneKit) && canImport(UIKit)
             .onAppear {
@@ -1069,6 +1204,26 @@ private struct VehicleProfileEditorSheet: View {
                 }
             }
             #endif
+        }
+    }
+
+    private func applyCatalogEntry(_ entry: SHVehicleCatalogEntry) {
+        let prevAuto = brand.isEmpty ? "" : "\(brand) \(modelName)"
+        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name == prevAuto || name == modelName {
+            name = entry.model
+        }
+        brand = entry.brand
+        modelName = entry.model
+        vehicleMode = entry.vehicleMode
+        powertrain = entry.powertrain
+        displacementCC = entry.displacementCC
+        fuelTankLiters = entry.fuelTankLiters
+        batteryKwh = entry.batteryKwh
+        officialEfficiency = entry.officialEfficiency
+        importedRoutingRules = entry.makeRoutingRules()
+        let parsedOdo = Double(odometerText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? (existing?.odometerKm ?? 0)
+        if existing == nil || (existing?.maintenanceLogs.isEmpty ?? true) {
+            importedMaintenanceReminders = entry.makeMaintenancePresets(odometerKm: parsedOdo)
         }
     }
 

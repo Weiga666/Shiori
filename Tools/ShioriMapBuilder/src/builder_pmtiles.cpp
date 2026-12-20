@@ -424,7 +424,7 @@ inline uint8_t minZoomForRank(uint8_t rank) noexcept {
         case 5: return 10;
         case 6: return 10;
         case 7: return 12;
-        default: return 14;
+        default: return 13;
     }
 }
 

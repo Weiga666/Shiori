@@ -65,6 +65,7 @@ public struct DualSearchSheetView: View {
     public let theme: ThemeManager
     public let backup: BackupManager
     public var onOpenLiveStopEditor: (() -> Void)?
+    public var onSelectPlaceDuringActiveNav: ((_ title: String, _ address: String, _ coordinate: CLLocationCoordinate2D) -> Void)?
     public var onRequestDismiss: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
@@ -133,12 +134,14 @@ public struct DualSearchSheetView: View {
         theme: ThemeManager,
         backup: BackupManager,
         onOpenLiveStopEditor: (() -> Void)? = nil,
+        onSelectPlaceDuringActiveNav: ((_ title: String, _ address: String, _ coordinate: CLLocationCoordinate2D) -> Void)? = nil,
         onRequestDismiss: (() -> Void)? = nil
     ) {
         self.nav = nav
         self.theme = theme
         self.backup = backup
         self.onOpenLiveStopEditor = onOpenLiveStopEditor
+        self.onSelectPlaceDuringActiveNav = onSelectPlaceDuringActiveNav
         self.onRequestDismiss = onRequestDismiss
     }
 
@@ -224,6 +227,9 @@ public struct DualSearchSheetView: View {
                         EmbeddedGoogleMapSearchView(
                             initialCenter: nav.currentCoordinate,
                             theme: theme,
+                            confirmButtonTitle: nav.driveMode == .activeNavigation
+                                ? theme.tr("選擇此地點", "Select Place", "この地点を選択")
+                                : nil,
                             onSelectDestination: { title, coord in
                                 Task {
                                     await prepareRoutePreview(
@@ -1368,6 +1374,17 @@ public struct DualSearchSheetView: View {
         recordHistory: Bool = true,
         preserveDraftWaypoints: Bool = false
     ) async {
+        // Req #7 (v3.1.0): When searching for a place during Active Navigation, dismiss Search and present
+        // the unified bottom Place Action Card (Add Waypoint / Extend Destination / Replace Destination)!
+        if nav.driveMode == .activeNavigation, let onSelectPlaceDuringActiveNav {
+            if recordHistory {
+                recordRecentSearch(title: title, address: address, coordinate: coordinate)
+            }
+            closeSheet()
+            onSelectPlaceDuringActiveNav(title, address, coordinate)
+            return
+        }
+
         selectedTitle = title
         selectedAddress = address
         selectedCoord = coordinate

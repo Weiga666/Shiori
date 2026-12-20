@@ -411,6 +411,23 @@ public struct AddRouteStopPickerSheet: View {
     )
     private var favoriteModels: [SHFavoritePlaceModel]
 
+    public enum StopSearchEngine: String, CaseIterable, Identifiable {
+        case offline = "離線搜尋"
+        case googleMaps = "Google 地圖"
+        public var id: String { rawValue }
+        public func localizedTitle(_ lang: SHAppLanguage) -> String {
+            switch (self, lang) {
+            case (.offline, .traditionalChinese): return "離線搜尋"
+            case (.offline, .english): return "Offline"
+            case (.offline, .japanese): return "オフライン"
+            case (.googleMaps, .traditionalChinese): return "Google 地圖"
+            case (.googleMaps, .english): return "Google Maps"
+            case (.googleMaps, .japanese): return "Google マップ"
+            }
+        }
+    }
+
+    @State private var searchEngine: StopSearchEngine = .offline
     @State private var queryText: String = ""
     @State private var selectedQuickCategory: String?
     @State private var addressResults: [SHAddressItem] = []
@@ -441,6 +458,26 @@ public struct AddRouteStopPickerSheet: View {
     public var body: some View {
         NavigationStack {
             VStack(spacing: 10) {
+                Picker(theme.tr("搜尋方式", "Search Engine", "検索方法"), selection: $searchEngine) {
+                    ForEach(StopSearchEngine.allCases) { eng in
+                        Text(eng.localizedTitle(theme.appLanguage)).tag(eng)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+
+                if searchEngine == .googleMaps {
+                    EmbeddedGoogleMapSearchView(
+                        initialCenter: searchCenter,
+                        theme: theme,
+                        confirmButtonTitle: theme.tr("加入停靠點", "Add Stop", "経由地に追加"),
+                        onSelectDestination: { title, coord in
+                            let addr = String(format: "%.5f, %.5f", coord.latitude, coord.longitude)
+                            onSelectStop(title, addr, coord)
+                        }
+                    )
+                    .padding(.horizontal, 12)
+                } else {
                 // Clean Apple Maps search field
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
@@ -596,6 +633,7 @@ public struct AddRouteStopPickerSheet: View {
                     }
                 }
                 .listStyle(.plain)
+                }
             }
             .padding(.top, 8)
             .navigationTitle(theme.tr("新增停靠點", "Add Stop", "経由地を追加"))
