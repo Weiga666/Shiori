@@ -282,7 +282,6 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                                 theme: theme,
                                 cam: cam,
                                 btnScale: btnScale,
-                                maxMarqueeWidth: compact ? 165 : 210,
                                 onInspectEnforcement: onInspectEnforcement
                             )
                             .transition(.opacity)
@@ -899,7 +898,6 @@ private struct TopCameraAlertRowView: View {
     let theme: ThemeManager
     let cam: SHSpeedCameraAlert
     let btnScale: CGFloat
-    var maxMarqueeWidth: CGFloat? = nil
     let onInspectEnforcement: ((SHEnforcementDetailItem) -> Void)?
 
     private func cameraSymbol(for type: SHCameraType) -> String {
@@ -916,14 +914,7 @@ private struct TopCameraAlertRowView: View {
             cam.cameraType != .sectionStart &&
             cam.speedLimitKmh > 0 &&
             roundedSpeed > (cam.speedLimitKmh + theme.overspeedToleranceKmh)
-        let multiEnforcementText: String? = {
-            guard cam.cameraType == .aiEnforcement else { return nil }
-            let items = cam.enforcementItems
-            guard items.count >= 2 else { return nil }
-            return items
-                .map { SHAppLocalizer.techViolation($0, lang: theme.appLanguage) }
-                .joined(separator: "  •  ")
-        }()
+        let aiViolationItems: [String] = (cam.cameraType == .aiEnforcement) ? cam.enforcementItems : []
 
         Button {
             let item = SHEnforcementDetailItem(
@@ -940,7 +931,7 @@ private struct TopCameraAlertRowView: View {
             )
             onInspectEnforcement?(item)
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
                     Image(systemName: cameraSymbol(for: cam.cameraType))
                         .font(.system(size: 14 * btnScale, weight: .semibold))
@@ -968,105 +959,18 @@ private struct TopCameraAlertRowView: View {
                     }
                 }
 
-                if let marqueeText = multiEnforcementText {
-                    TopEnforcementMarqueeRow(text: marqueeText, maxWidth: maxMarqueeWidth)
-                        .id("\(cam.id)-\(marqueeText)")
+                if !aiViolationItems.isEmpty {
+                    SHEnforcementViolationIconRow(
+                        items: aiViolationItems,
+                        size: 22 * btnScale,
+                        maxVisible: 6
+                    )
+                    .padding(.leading, 32 * btnScale)
                 }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-}
-
-/// Smooth horizontal marquee displaying all violation items when approaching multi-item AI enforcement.
-private struct TopEnforcementMarqueeRow: View {
-    let text: String
-    let maxWidth: CGFloat?
-
-    @State private var textWidth: CGFloat = 0
-    @State private var containerWidth: CGFloat = 0
-    @State private var animateScroll: Bool = false
-
-    private let gap: CGFloat = 28
-
-    private var needsScroll: Bool {
-        containerWidth > 0 && textWidth > containerWidth + 2
-    }
-
-    var body: some View {
-        let label = Text(text)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(Color.orange.opacity(0.95))
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                if needsScroll {
-                    HStack(spacing: gap) {
-                        label
-                        label
-                    }
-                    .offset(x: animateScroll ? -(textWidth + gap) : 0)
-                } else {
-                    label
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .onAppear {
-                containerWidth = geo.size.width
-                restartMarqueeIfNeeded()
-            }
-            .onChange(of: geo.size.width) { _, newWidth in
-                containerWidth = newWidth
-                restartMarqueeIfNeeded()
-            }
-        }
-        .frame(height: 16)
-        .frame(maxWidth: maxWidth ?? .infinity, alignment: .leading)
-        .background(
-            label
-                .hidden()
-                .background(
-                    GeometryReader { textGeo in
-                        Color.clear
-                            .onAppear {
-                                textWidth = textGeo.size.width
-                                restartMarqueeIfNeeded()
-                            }
-                            .onChange(of: textGeo.size.width) { _, newW in
-                                textWidth = newW
-                                restartMarqueeIfNeeded()
-                            }
-                    }
-                )
-        )
-        .clipped()
-        .mask(
-            LinearGradient(
-                stops: [
-                    .init(color: needsScroll ? .clear : .black, location: 0.0),
-                    .init(color: .black, location: 0.05),
-                    .init(color: .black, location: 0.94),
-                    .init(color: needsScroll ? .clear : .black, location: 1.0)
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-        )
-    }
-
-    private func restartMarqueeIfNeeded() {
-        animateScroll = false
-        guard needsScroll else { return }
-        let distance = textWidth + gap
-        let duration = max(4.2, Double(distance) / 34.0)
-        DispatchQueue.main.async {
-            withAnimation(.linear(duration: duration).repeatForever(autoreverses: false)) {
-                animateScroll = true
-            }
-        }
     }
 }
 

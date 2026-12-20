@@ -3,6 +3,7 @@ import SwiftUI
 import ShioriMapCoreSwift
 #if canImport(UIKit)
 import UIKit
+import QuartzCore
 #endif
 #if canImport(SceneKit)
 import SceneKit
@@ -485,36 +486,64 @@ public enum SHVehicleGLBLoader {
     }
 
     public static func installStudioLighting(in scene: SCNScene) {
+        // Soft studio IBL reflection map so metallic car paint & glass catch realistic showroom highlights
+        scene.lightingEnvironment.contents = makeStudioEnvironmentTexture()
+        scene.lightingEnvironment.intensity = 1.05
+
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
-        ambient.light?.intensity = 650
-        ambient.light?.color = UIColor(white: 0.95, alpha: 1.0)
+        ambient.light?.intensity = 520
+        ambient.light?.color = UIColor(red: 0.92, green: 0.95, blue: 1.0, alpha: 1.0)
         scene.rootNode.addChildNode(ambient)
 
+        // Warm showroom key light (front-right 3/4)
         let key = SCNNode()
         key.light = SCNLight()
         key.light?.type = .directional
-        key.light?.intensity = 1250
-        key.light?.color = UIColor(white: 1.0, alpha: 1.0)
-        key.eulerAngles = SCNVector3(-Float.pi * 0.34, Float.pi * 0.22, 0)
+        key.light?.intensity = 1380
+        key.light?.color = UIColor(red: 1.0, green: 0.98, blue: 0.95, alpha: 1.0)
+        key.eulerAngles = SCNVector3(-Float.pi * 0.32, Float.pi * 0.24, 0)
         scene.rootNode.addChildNode(key)
 
+        // Cool rim/backlight to sculpt body edges
         let fill = SCNNode()
         fill.light = SCNLight()
         fill.light?.type = .directional
-        fill.light?.intensity = 520
-        fill.light?.color = UIColor(red: 0.85, green: 0.92, blue: 1.0, alpha: 1.0)
-        fill.eulerAngles = SCNVector3(-Float.pi * 0.20, -Float.pi * 0.72, 0)
+        fill.light?.intensity = 680
+        fill.light?.color = UIColor(red: 0.72, green: 0.87, blue: 1.0, alpha: 1.0)
+        fill.eulerAngles = SCNVector3(-Float.pi * 0.18, -Float.pi * 0.76, 0)
         scene.rootNode.addChildNode(fill)
 
+        // Overhead showroom softbox
         let top = SCNNode()
         top.light = SCNLight()
         top.light?.type = .directional
-        top.light?.intensity = 450
+        top.light?.intensity = 520
         top.light?.color = UIColor(white: 1.0, alpha: 1.0)
         top.eulerAngles = SCNVector3(-Float.pi * 0.48, 0, 0)
         scene.rootNode.addChildNode(top)
+    }
+
+    private static func makeStudioEnvironmentTexture() -> UIImage {
+        let size = CGSize(width: 256, height: 128)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { ctx in
+            let cg = ctx.cgContext
+            let colors = [
+                UIColor(red: 0.95, green: 0.97, blue: 1.0, alpha: 1.0).cgColor,
+                UIColor(red: 0.36, green: 0.44, blue: 0.56, alpha: 1.0).cgColor,
+                UIColor(red: 0.16, green: 0.21, blue: 0.29, alpha: 1.0).cgColor,
+                UIColor(red: 0.08, green: 0.11, blue: 0.16, alpha: 1.0).cgColor
+            ] as CFArray
+            let locs: [CGFloat] = [0.0, 0.34, 0.54, 1.0]
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: locs) {
+                cg.drawLinearGradient(grad, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
+            }
+            // Overhead softbox reflection strip
+            cg.setFillColor(UIColor.white.withAlphaComponent(0.92).cgColor)
+            cg.fill(CGRect(x: 34, y: 12, width: 188, height: 14))
+        }
     }
 
     /// Generates a sleek procedural matte-black 3D template silhouette (`Car` / `BigBike` / `Scooter`)
@@ -914,8 +943,8 @@ public struct SHVehicle3DPreviewView: UIViewRepresentable {
         let scnView = SCNView(frame: .zero)
         scnView.scene = scene
         scnView.backgroundColor = isDark
-            ? UIColor(red: 0.08, green: 0.12, blue: 0.19, alpha: 1.0)
-            : UIColor(red: 0.92, green: 0.95, blue: 0.98, alpha: 1.0)
+            ? UIColor(red: 0.06, green: 0.09, blue: 0.15, alpha: 1.0)
+            : UIColor(red: 0.91, green: 0.94, blue: 0.97, alpha: 1.0)
         scnView.antialiasingMode = .multisampling4X
         scnView.autoenablesDefaultLighting = false
 
@@ -935,8 +964,9 @@ public struct SHVehicle3DPreviewView: UIViewRepresentable {
             configureSceneRig(on: scnView, scene: scene)
         }
         scnView.backgroundColor = isDark
-            ? UIColor(red: 0.08, green: 0.12, blue: 0.19, alpha: 1.0)
-            : UIColor(red: 0.92, green: 0.95, blue: 0.98, alpha: 1.0)
+            ? UIColor(red: 0.06, green: 0.09, blue: 0.15, alpha: 1.0)
+            : UIColor(red: 0.91, green: 0.94, blue: 0.97, alpha: 1.0)
+        updatePedestalTheme(in: scene)
         applyInteractionStyle(on: scnView, coordinator: context.coordinator)
 
         if context.coordinator.lastCameraResetToken != cameraResetToken {
@@ -946,6 +976,10 @@ public struct SHVehicle3DPreviewView: UIViewRepresentable {
         }
         context.coordinator.baseYawOffsetDeg = yawOffsetDeg
         context.coordinator.applyCombinedYaw(to: scene)
+    }
+
+    public static func dismantleUIView(_ uiView: SCNView, coordinator: Coordinator) {
+        coordinator.stopIdleSpin()
     }
 
     private func applyInteractionStyle(on scnView: SCNView, coordinator: Coordinator) {
@@ -960,9 +994,19 @@ public struct SHVehicle3DPreviewView: UIViewRepresentable {
                 scnView.addGestureRecognizer(pan)
                 coordinator.horizontalPan = pan
             }
+            if coordinator.doubleTapReset == nil {
+                let dbl = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleDoubleTapReset(_:)))
+                dbl.numberOfTapsRequired = 2
+                scnView.addGestureRecognizer(dbl)
+                coordinator.doubleTapReset = dbl
+            }
             coordinator.horizontalPan?.isEnabled = true
+            coordinator.doubleTapReset?.isEnabled = true
+            coordinator.startIdleSpinIfNeeded()
         case .fullFree3D:
+            coordinator.stopIdleSpin()
             coordinator.horizontalPan?.isEnabled = false
+            coordinator.doubleTapReset?.isEnabled = false
             scnView.allowsCameraControl = true
             scnView.defaultCameraController.interactionMode = .orbitTurntable
             scnView.defaultCameraController.inertiaEnabled = true
@@ -981,21 +1025,84 @@ public struct SHVehicle3DPreviewView: UIViewRepresentable {
         }
     }
 
+    private func updatePedestalTheme(in scene: SCNScene) {
+        if let discMat = scene.rootNode.childNode(withName: "ShioriStudioPedestal", recursively: false)?.geometry?.firstMaterial {
+            discMat.diffuse.contents = isDark
+                ? UIColor(red: 0.11, green: 0.15, blue: 0.23, alpha: 0.92)
+                : UIColor(red: 0.84, green: 0.88, blue: 0.93, alpha: 0.95)
+        }
+        if let ringMat = scene.rootNode.childNode(withName: "ShioriStudioPedestalRing", recursively: false)?.geometry?.firstMaterial {
+            let rimColor = isDark
+                ? UIColor(red: 0.28, green: 0.72, blue: 0.98, alpha: 0.72)
+                : UIColor(red: 0.18, green: 0.48, blue: 0.85, alpha: 0.55)
+            ringMat.diffuse.contents = rimColor
+            ringMat.emission.contents = rimColor
+        }
+    }
+
+    private static func makeRadialContactShadowTexture() -> UIImage {
+        let sz = CGSize(width: 128, height: 128)
+        let renderer = UIGraphicsImageRenderer(size: sz)
+        return renderer.image { ctx in
+            let cg = ctx.cgContext
+            let colors = [
+                UIColor.black.withAlphaComponent(0.55).cgColor,
+                UIColor.black.withAlphaComponent(0.24).cgColor,
+                UIColor.black.withAlphaComponent(0.0).cgColor
+            ] as CFArray
+            let locs: [CGFloat] = [0.0, 0.46, 1.0]
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: locs) {
+                let center = CGPoint(x: sz.width * 0.5, y: sz.height * 0.5)
+                cg.drawRadialGradient(grad, startCenter: center, startRadius: 2, endCenter: center, endRadius: sz.width * 0.5, options: [])
+            }
+        }
+    }
+
     private func configureSceneRig(on scnView: SCNView, scene: SCNScene) {
-        // Add subtle studio ground disc if not yet present
+        // Sleek showroom turntable disc + glowing accent ring + soft contact shadow beneath tires
         if scene.rootNode.childNode(withName: "ShioriStudioPedestal", recursively: false) == nil {
-            let disc = SCNCylinder(radius: 1.65, height: 0.02)
+            let disc = SCNCylinder(radius: 1.72, height: 0.032)
+            disc.radialSegmentCount = 64
             let mat = SCNMaterial()
             mat.lightingModel = .physicallyBased
             mat.diffuse.contents = isDark
-                ? UIColor(red: 0.15, green: 0.21, blue: 0.31, alpha: 0.75)
-                : UIColor(red: 0.80, green: 0.85, blue: 0.91, alpha: 0.75)
-            mat.roughness.contents = NSNumber(value: 0.75)
+                ? UIColor(red: 0.11, green: 0.15, blue: 0.23, alpha: 0.92)
+                : UIColor(red: 0.84, green: 0.88, blue: 0.93, alpha: 0.95)
+            mat.metalness.contents = NSNumber(value: 0.35)
+            mat.roughness.contents = NSNumber(value: 0.42)
             disc.materials = [mat]
             let discNode = SCNNode(geometry: disc)
             discNode.name = "ShioriStudioPedestal"
-            discNode.position = SCNVector3(0, -0.015, 0)
+            discNode.position = SCNVector3(0, -0.02, 0)
             scene.rootNode.addChildNode(discNode)
+
+            let ring = SCNTorus(ringRadius: 1.72, pipeRadius: 0.012)
+            ring.ringSegmentCount = 64
+            let ringMat = SCNMaterial()
+            ringMat.lightingModel = .constant
+            let rimColor = isDark
+                ? UIColor(red: 0.28, green: 0.72, blue: 0.98, alpha: 0.72)
+                : UIColor(red: 0.18, green: 0.48, blue: 0.85, alpha: 0.55)
+            ringMat.diffuse.contents = rimColor
+            ringMat.emission.contents = rimColor
+            ring.materials = [ringMat]
+            let ringNode = SCNNode(geometry: ring)
+            ringNode.name = "ShioriStudioPedestalRing"
+            ringNode.position = SCNVector3(0, -0.004, 0)
+            scene.rootNode.addChildNode(ringNode)
+
+            let shadowPlane = SCNPlane(width: 2.6, height: 2.6)
+            let shadowMat = SCNMaterial()
+            shadowMat.lightingModel = .constant
+            shadowMat.diffuse.contents = Self.makeRadialContactShadowTexture()
+            shadowMat.isDoubleSided = false
+            shadowMat.writesToDepthBuffer = false
+            shadowPlane.materials = [shadowMat]
+            let shadowNode = SCNNode(geometry: shadowPlane)
+            shadowNode.name = "ShioriStudioContactShadow"
+            shadowNode.eulerAngles = SCNVector3(-Float.pi * 0.5, 0, 0)
+            shadowNode.position = SCNVector3(0, 0.002, 0)
+            scene.rootNode.addChildNode(shadowNode)
         }
 
         // Studio 3/4 hero camera framing the normalized vehicle
@@ -1005,11 +1112,11 @@ public struct SHVehicle3DPreviewView: UIViewRepresentable {
             let camNode = SCNNode()
             camNode.name = "ShioriStudioCamera"
             let cam = SCNCamera()
-            cam.fieldOfView = 36
+            cam.fieldOfView = 34
             cam.zNear = 0.05
             cam.zFar = 100
             camNode.camera = cam
-            camNode.position = SCNVector3(2.8, 1.85, 3.1)
+            camNode.position = SCNVector3(2.75, 1.65, 3.05)
             if let targetNode = scene.rootNode.childNode(withName: SHVehicleGLBLoader.vehicleContainerNodeName, recursively: false) {
                 let look = SCNLookAtConstraint(target: targetNode)
                 look.isGimbalLockEnabled = true
@@ -1024,15 +1131,45 @@ public struct SHVehicle3DPreviewView: UIViewRepresentable {
     public final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         weak var scnView: SCNView?
         var horizontalPan: UIPanGestureRecognizer?
+        var doubleTapReset: UITapGestureRecognizer?
         var baseYawOffsetDeg: Int = 0
         var userSpinYawRad: Float = 0
         var lastCameraResetToken: Int = 0
         private var panStartYawRad: Float = 0
+        private var idleDisplayLink: CADisplayLink?
+        private var lastTickTime: CFTimeInterval = 0
+        private var idlePausedUntil: CFTimeInterval = 0
+        private var isDragging: Bool = false
 
         func applyCombinedYaw(to scene: SCNScene?) {
             guard let root = scene?.rootNode.childNode(withName: SHVehicleGLBLoader.vehicleContainerNodeName, recursively: false) else { return }
             let baseRad = Float(baseYawOffsetDeg) * Float.pi / 180.0
             root.eulerAngles = SCNVector3(0, baseRad + userSpinYawRad, 0)
+        }
+
+        func startIdleSpinIfNeeded() {
+            guard idleDisplayLink == nil else { return }
+            let link = CADisplayLink(target: self, selector: #selector(handleIdleSpinTick(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 60, preferred: 30)
+            link.add(to: .main, forMode: .common)
+            idleDisplayLink = link
+            lastTickTime = CACurrentMediaTime()
+        }
+
+        func stopIdleSpin() {
+            idleDisplayLink?.invalidate()
+            idleDisplayLink = nil
+        }
+
+        @objc private func handleIdleSpinTick(_ link: CADisplayLink) {
+            let now = CACurrentMediaTime()
+            let dt = (lastTickTime > 0) ? min(0.05, max(0.004, now - lastTickTime)) : 0.033
+            lastTickTime = now
+            guard !isDragging, now >= idlePausedUntil, let scene = scnView?.scene else { return }
+            // Gentle showroom turntable drift (~10°/sec)
+            userSpinYawRad += Float(dt) * 0.175
+            if userSpinYawRad > Float.pi * 2 { userSpinYawRad -= Float.pi * 2 }
+            applyCombinedYaw(to: scene)
         }
 
         public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -1042,21 +1179,34 @@ public struct SHVehicle3DPreviewView: UIViewRepresentable {
             return abs(vel.x) >= abs(vel.y) * 1.1
         }
 
+        @objc func handleDoubleTapReset(_ tap: UITapGestureRecognizer) {
+            idlePausedUntil = CACurrentMediaTime() + 2.5
+            userSpinYawRad = 0
+            SCNTransaction.begin()
+            SCNTransaction.animationDuration = 0.36
+            SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            applyCombinedYaw(to: scnView?.scene)
+            SCNTransaction.commit()
+        }
+
         @objc func handleHorizontalPan(_ pan: UIPanGestureRecognizer) {
             guard let view = pan.view else { return }
             switch pan.state {
             case .began:
+                isDragging = true
                 panStartYawRad = userSpinYawRad
             case .changed:
                 let tx = pan.translation(in: view).x
                 userSpinYawRad = panStartYawRad + Float(tx) * 0.012
                 applyCombinedYaw(to: scnView?.scene)
-            case .ended:
+            case .ended, .cancelled:
+                isDragging = false
+                idlePausedUntil = CACurrentMediaTime() + 3.2
                 let vx = pan.velocity(in: view).x
-                let inertiaRad = max(-1.2, min(1.2, Float(vx) * 0.00045))
+                let inertiaRad = max(-1.35, min(1.35, Float(vx) * 0.00050))
                 userSpinYawRad += inertiaRad
                 SCNTransaction.begin()
-                SCNTransaction.animationDuration = 0.28
+                SCNTransaction.animationDuration = 0.34
                 SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeOut)
                 applyCombinedYaw(to: scnView?.scene)
                 SCNTransaction.commit()

@@ -92,7 +92,7 @@ public struct SettingsAndThemeSheetView: View {
                     NavigationLink {
                         TripHistoryView(recorder: recorder, theme: theme, embeddedInNavigationStack: true)
                             .scrollContentBackground(.hidden)
-                            .containerBackground(.background, for: .navigation)
+                            .shDrawerNavigationBackground()
                     } label: {
                         settingsCategoryRow(
                             icon: "gauge.with.dots.needle.67percent",
@@ -219,7 +219,7 @@ public struct SettingsAndThemeSheetView: View {
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .containerBackground(.background, for: .navigation)
+            .shDrawerNavigationBackground()
             .navigationTitle(theme.tr("設定中心", "Settings"))
             .navigationBarTitleDisplayMode(.inline)
         }
@@ -334,7 +334,7 @@ private struct LanguageSettingsSubView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .containerBackground(.background, for: .navigation)
+        .shDrawerNavigationBackground()
         .navigationTitle(theme.tr("語言設定", "Language", "言語設定"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -395,7 +395,7 @@ private struct NavAlertSettingsSubView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .containerBackground(.background, for: .navigation)
+        .shDrawerNavigationBackground()
         .navigationTitle(theme.tr("測速與導航提示", "Cameras & Route Preferences"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -614,7 +614,7 @@ private struct VoiceSettingsContainerView: View {
                         embeddedInNavigationStack: true
                     )
                     .scrollContentBackground(.hidden)
-                    .containerBackground(.background, for: .navigation)
+                    .shDrawerNavigationBackground()
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "slider.horizontal.below.square.and.square.filled")
@@ -778,7 +778,7 @@ private struct VoiceSettingsContainerView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .containerBackground(.background, for: .navigation)
+        .shDrawerNavigationBackground()
         .navigationTitle(theme.tr("語音設定", "Voice Settings", "音声設定"))
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear {
@@ -904,7 +904,7 @@ private struct SavedAudioDeviceProfilesSubView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .containerBackground(.background, for: .navigation)
+        .shDrawerNavigationBackground()
         .navigationTitle(theme.tr("已記憶的音訊裝置", "Audio Devices", "記憶済みの機器"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -991,6 +991,18 @@ private struct ThemeAppearanceSubView: View {
             }
 
             Section(theme.tr("顯示與操作", "Display & Controls")) {
+                Toggle(isOn: $theme.enableImmersive3DNavCamera) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(theme.tr("3D 建築近景傾斜視角", "Immersive 3D Close-Tilt Camera", "3D建物クローズチルト視点"))
+                        Text(theme.tr(
+                            "導航時拉近視野並加深前傾角度，凸顯 3D 立體建築效果",
+                            "Zooms closer with deeper forward tilt while navigating to highlight 3D buildings",
+                            "ナビ時に視点を近づけて前傾を強め、3D建物を立体的に表示します"
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                }
                 Toggle(theme.tr("顯示離線歷史路況", "Show Offline Traffic"), isOn: $theme.showOfflineTrafficOverlay)
                 Toggle(theme.tr("無觸控自動隱藏按鈕", "Auto-Hide HUD Buttons"), isOn: $theme.autoHideHudControls)
                 Toggle(theme.tr("依車種自動變換配色", "Auto-Switch Theme by Vehicle"), isOn: $theme.autoSwitchByVehicle)
@@ -1001,7 +1013,7 @@ private struct ThemeAppearanceSubView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .containerBackground(.background, for: .navigation)
+        .shDrawerNavigationBackground()
         .navigationTitle(theme.tr("地圖外觀與主題", "Map Style & Theme"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -1031,6 +1043,18 @@ private struct PerformanceSettingsSubView: View {
                 Toggle(theme.tr("靜止時自動降為 30 FPS", "Drop to 30 FPS When Stationary"), isOn: $theme.enableStationaryFrameRateDrop)
                 Toggle(theme.tr("高溫自動降幀保護", "Thermal Auto-Throttle"), isOn: $theme.enableThermalFrameRateThrottle)
                 Toggle(theme.tr("顯示 3D 建築物", "Show 3D Buildings"), isOn: $theme.enable3DBuildings)
+                Toggle(isOn: $theme.enableImmersive3DNavCamera) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(theme.tr("3D 建築近景傾斜視角", "Immersive 3D Close-Tilt Camera", "3D建物クローズチルト視点"))
+                        Text(theme.tr(
+                            "拉近導航視距並加深前傾角度，強化 3D 建築立體感",
+                            "Closer navigation view with steeper tilt to showcase 3D buildings",
+                            "視点を近づけて前傾を強め、3D建物の立体感を高めます"
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                }
             }
 
             Section(theme.tr("感測與螢幕", "Sensors & Screen")) {
@@ -1067,7 +1091,7 @@ private struct PerformanceSettingsSubView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .containerBackground(.background, for: .navigation)
+        .shDrawerNavigationBackground()
         .navigationTitle(theme.tr("效能與省電設定", "Performance & Power"))
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: theme.performanceSettings) { _, _ in
@@ -1232,7 +1256,7 @@ private struct MapAndBackupSubView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .containerBackground(.background, for: .navigation)
+        .shDrawerNavigationBackground()
         .navigationTitle(theme.tr("離線圖資與備份", "Offline Map & Backup"))
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingMapZipImporter) {

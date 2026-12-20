@@ -210,7 +210,7 @@ public struct CctvPlayerSheet: View {
                     .scrollContentBackground(.hidden)
                 }
             }
-            .containerBackground(.background, for: .navigation)
+            .shDrawerNavigationBackground()
             .navigationTitle(theme.tr("周邊國道／快速即時 CCTV", "Nearby Live Highway CCTV"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -172,6 +172,14 @@ public final class ThemeManager {
     public var autoRecenterMapAfterPan: Bool { didSet { persist() } }     // DEF-10a: 8s auto-recenter vs manual button only
     public var autoDetectClipboardLinks: Bool { didSet { persist() } }    // DEF-11b: Silent detectPatterns toggle
     public var showOfflineTrafficOverlay: Bool { didSet { persist() } }   // Req #67 (v1.0.29): Tasteful offline traffic overlay
+    public var enableImmersive3DNavCamera: Bool {
+        didSet {
+            if enableImmersive3DNavCamera && !enable3DBuildings && !isReloadingFromDefaults {
+                enable3DBuildings = true
+            }
+            persist()
+        }
+    }
     public var autoHideHudControls: Bool { didSet { persist() } }         // Req #65 (v1.0.29): Auto-hide non-essential HUD buttons
     /// Req #74 & #75 (v1.0.32–v1.0.33): Independent UI display language (`繁體中文` / `English` / `日本語`, decoupled from voice language!)
     public var appLanguage: SHAppLanguage { didSet { persist() } }
@@ -275,6 +283,7 @@ public final class ThemeManager {
         self.autoRecenterMapAfterPan = UserDefaults.standard.object(forKey: "shiori.theme.autoRecenter") as? Bool ?? true
         self.autoDetectClipboardLinks = UserDefaults.standard.object(forKey: "shiori.theme.clipboardDetect") as? Bool ?? true
         self.showOfflineTrafficOverlay = UserDefaults.standard.object(forKey: "shiori.map.showOfflineTraffic") as? Bool ?? true
+        self.enableImmersive3DNavCamera = UserDefaults.standard.object(forKey: "shiori.map.immersive3DCamera") as? Bool ?? false
         self.autoHideHudControls = UserDefaults.standard.object(forKey: "shiori.ui.autoHideHud") as? Bool ?? true
         let savedUiLang = UserDefaults.standard.string(forKey: "shiori.ui.language")
             .flatMap(SHAppLanguage.init(rawValue:)) ?? .traditionalChinese
@@ -341,6 +350,7 @@ public final class ThemeManager {
         self.autoRecenterMapAfterPan = UserDefaults.standard.object(forKey: "shiori.theme.autoRecenter") as? Bool ?? true
         self.autoDetectClipboardLinks = UserDefaults.standard.object(forKey: "shiori.theme.clipboardDetect") as? Bool ?? true
         self.showOfflineTrafficOverlay = UserDefaults.standard.object(forKey: "shiori.map.showOfflineTraffic") as? Bool ?? true
+        self.enableImmersive3DNavCamera = UserDefaults.standard.object(forKey: "shiori.map.immersive3DCamera") as? Bool ?? false
         self.autoHideHudControls = UserDefaults.standard.object(forKey: "shiori.ui.autoHideHud") as? Bool ?? true
         let savedUiLang = UserDefaults.standard.string(forKey: "shiori.ui.language")
             .flatMap(SHAppLanguage.init(rawValue:)) ?? .traditionalChinese
@@ -444,6 +454,7 @@ public final class ThemeManager {
         UserDefaults.standard.set(autoRecenterMapAfterPan, forKey: "shiori.theme.autoRecenter")
         UserDefaults.standard.set(autoDetectClipboardLinks, forKey: "shiori.theme.clipboardDetect")
         UserDefaults.standard.set(showOfflineTrafficOverlay, forKey: "shiori.map.showOfflineTraffic")
+        UserDefaults.standard.set(enableImmersive3DNavCamera, forKey: "shiori.map.immersive3DCamera")
         UserDefaults.standard.set(autoHideHudControls, forKey: "shiori.ui.autoHideHud")
         UserDefaults.standard.set(appLanguage.rawValue, forKey: "shiori.ui.language")
         Self.syncSystemLanguageDefaults(appLanguage)

@@ -99,10 +99,9 @@ public struct EnforcementDetailSheetView: View {
 
                             VStack(alignment: .leading, spacing: 8) {
                                 ForEach(item.enforcementItems, id: \.self) { violation in
-                                    HStack(spacing: 8) {
-                                        Image(systemName: "exclamationmark.circle.fill")
-                                            .font(.caption.bold())
-                                            .foregroundStyle(.orange)
+                                    let kind = SHEnforcementViolationKind.classify(violation)
+                                    HStack(spacing: 10) {
+                                        SHEnforcementViolationBadgeView(kind: kind, size: 26)
                                         Text(SHAppLocalizer.techViolation(violation, lang: theme.appLanguage))
                                             .font(.subheadline.weight(.bold))
                                             .foregroundStyle(.primary)
@@ -110,7 +109,7 @@ public struct EnforcementDetailSheetView: View {
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 8)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .background(kind.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 }
                             }
                         }

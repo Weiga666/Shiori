@@ -143,6 +143,7 @@ public struct ShioriMapLibreView: View {
             routeGlowHex: theme.effectiveRouteHex,
             highContrast: theme.isSunlightHighContrast,
             showTrafficOverlay: theme.showOfflineTrafficOverlay,
+            immersive3DCamera: theme.enableImmersive3DNavCamera,
             customPuckFileName: theme.activeCustomPuckFileName,
             customPuckVersion: theme.customPuckVersionStamp,
             mapVersionTag: mapVersionTag,
@@ -172,14 +173,33 @@ public struct ShioriMapLibreView: View {
 
     // Bug #26 Fix: Smooth, steady C^1 continuous altitude curve with flat urban baseline [0..48 km/h]
     // so stop-and-go city speeds never cause random zoom-in/zoom-out jitter!
+    // Supports optional `immersive3D` close-in forward-tilted perspective to showcase 3D buildings.
     public static func adaptiveCamera(
         forSpeedKmh speed: Double,
-        maneuverDistanceMeters: Double? = nil
+        maneuverDistanceMeters: Double? = nil,
+        immersive3D: Bool = false
     ) -> (acrossDistance: CLLocationDistance, zoom: Double, pitch: CGFloat) {
         let clampedSpeed = max(0.0, speed)
-        // Flat baseline 760m up to 50 km/h; continuous smoothstep transition from 52 -> 105 km/h
         let speedT = min(1.0, max(0.0, (clampedSpeed - 52.0) / 53.0))
         let smoothSpeedT = speedT * speedT * (3.0 - 2.0 * speedT)
+
+        if immersive3D {
+            // Close-in dramatic 3D perspective: 360m urban -> 780m highway, pitch 64° -> 68°
+            var across = 360.0 + smoothSpeedT * 420.0
+            var pitch: CGFloat = 64.0 + CGFloat(smoothSpeedT) * 4.0
+            var zoom = 16.65 - smoothSpeedT * 1.10
+
+            if let mDist = maneuverDistanceMeters, mDist >= 0.0, mDist <= 140.0, clampedSpeed < 62.0 {
+                let turnT = min(1.0, max(0.0, (140.0 - mDist) / 100.0))
+                let smoothTurnT = turnT * turnT * (3.0 - 2.0 * turnT)
+                across = max(300.0, across - smoothTurnT * 60.0)
+                pitch = max(58.0, pitch - CGFloat(smoothTurnT) * 5.0)
+                zoom += smoothTurnT * 0.18
+            }
+            return (across, zoom, pitch)
+        }
+
+        // Flat baseline 760m up to 50 km/h; continuous smoothstep transition from 52 -> 105 km/h
         var across = 760.0 + smoothSpeedT * 740.0 // 760m urban -> 1500m freeway
         var pitch: CGFloat = 46.0 + CGFloat(smoothSpeedT) * 8.0
         var zoom = 15.65 - smoothSpeedT * 1.15
@@ -260,6 +280,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
     let routeGlowHex: String
     let highContrast: Bool
     let showTrafficOverlay: Bool
+    let immersive3DCamera: Bool
     let customPuckFileName: String?
     let customPuckVersion: Int
     let mapVersionTag: String
@@ -305,7 +326,8 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         if CLLocationCoordinate2DIsValid(userCoordinate) {
             let (acrossDist, targetZoom, targetPitch) = ShioriMapLibreView.adaptiveCamera(
                 forSpeedKmh: speedKmh,
-                maneuverDistanceMeters: distanceToNextManeuverMeters
+                maneuverDistanceMeters: distanceToNextManeuverMeters,
+                immersive3D: immersive3DCamera
             )
             let effectiveHeading = isNorthUp ? 0.0 : userHeading
             let effectivePitch: CGFloat = isNorthUp ? 0.0 : targetPitch
@@ -314,7 +336,8 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 : Coordinator.forwardOffsetCameraCenter(
                     from: userCoordinate,
                     acrossDistance: acrossDist,
-                    headingDegrees: userHeading
+                    headingDegrees: userHeading,
+                    immersive3D: immersive3DCamera
                 )
             mapView.setCenter(camCenter, zoomLevel: targetZoom, direction: effectiveHeading, animated: false)
             let cam = MLNMapCamera(
@@ -425,12 +448,14 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         private var startHeading: Double = 0.0
         private var targetHeading: Double = 0.0
         private var displayedHeading: Double = 0.0
+        private var cameraSmoothedHeading: Double = 0.0
         private var interpStartTime: CFTimeInterval = 0
         private var interpDuration: CFTimeInterval = 0.95
         private var lastTargetUpdateTime: CFTimeInterval = 0
         private var lastCameraTickTime: CFTimeInterval = 0
         private var lastWasFollowingUser: Bool = true
         private var lastIsNorthUp: Bool = false
+        private var lastImmersive3DCamera: Bool = false
         private var smoothedAcrossDistance: CLLocationDistance = 760.0
         private var smoothedPitch: CGFloat = 46.0
         private var recenterAnimationUntil: CFTimeInterval = 0
@@ -537,14 +562,16 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         }
 
         // Mod 7m1 Fix: Shifts camera look-at target forward along travel heading so the user's puck
-        // sits comfortably in the lower-middle (~68% screen height), leaving full forward visibility
-        // without being obscured by the top-left speed/camera card!
+        // sits comfortably in the lower-middle (~68% screen height; ~74% in immersive 3D close-tilt mode),
+        // leaving full forward visibility without being obscured by the top-left speed/camera card!
         static func forwardOffsetCameraCenter(
             from coord: CLLocationCoordinate2D,
             acrossDistance: CLLocationDistance,
-            headingDegrees: Double
+            headingDegrees: Double,
+            immersive3D: Bool = false
         ) -> CLLocationCoordinate2D {
-            let offsetMeters = acrossDistance * 0.16
+            let offsetFactor = immersive3D ? 0.24 : 0.16
+            let offsetMeters = acrossDistance * offsetFactor
             let rad = headingDegrees * .pi / 180.0
             let dNorth = cos(rad) * offsetMeters
             let dEast = sin(rad) * offsetMeters
@@ -630,12 +657,15 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             let now = CACurrentMediaTime()
             let jumpedBackToFollow = isFollowing && !lastWasFollowingUser
             let northUpChanged = (isNorthUp != lastIsNorthUp)
+            let immersive3DChanged = (parent.immersive3DCamera != lastImmersive3DCamera)
             lastWasFollowingUser = isFollowing
             lastIsNorthUp = isNorthUp
+            lastImmersive3DCamera = parent.immersive3DCamera
 
             let targetCam = ShioriMapLibreView.adaptiveCamera(
                 forSpeedKmh: speedKmh,
-                maneuverDistanceMeters: maneuverDistanceMeters
+                maneuverDistanceMeters: maneuverDistanceMeters,
+                immersive3D: parent.immersive3DCamera
             )
 
             let jumpDist: Double = hasInitialPosition
@@ -650,6 +680,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 startHeading = heading
                 targetHeading = heading
                 displayedHeading = heading
+                cameraSmoothedHeading = heading
                 smoothedAcrossDistance = targetCam.acrossDistance
                 smoothedPitch = targetCam.pitch
                 interpStartTime = now
@@ -664,7 +695,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                     scheduleAnimatedCameraTransition(
                         on: mapView,
                         coordinate: displayedCoordinate,
-                        heading: displayedHeading,
+                        heading: cameraSmoothedHeading,
                         acrossDistance: smoothedAcrossDistance,
                         pitch: smoothedPitch,
                         isNorthUp: isNorthUp,
@@ -674,7 +705,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                     applyFollowingCamera(
                         on: mapView,
                         coordinate: displayedCoordinate,
-                        heading: displayedHeading,
+                        heading: cameraSmoothedHeading,
                         acrossDistance: smoothedAcrossDistance,
                         pitch: smoothedPitch,
                         isNorthUp: isNorthUp,
@@ -687,15 +718,13 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             let targetDeltaM = Self.planarDistanceMeters(targetCoordinate, coordinate)
             let headingDeltaDeg = Swift.abs(Self.shortestAngleDelta(from: targetHeading, to: heading))
             let zoomDeltaM = Swift.abs(targetCam.acrossDistance - smoothedAcrossDistance)
+            let pitchDeltaDeg = Swift.abs(targetCam.pitch - smoothedPitch)
             let minPosDelta = (speedKmh < 1.5) ? 0.15 : 0.08
-            let minHdgDelta = (speedKmh < 1.5) ? 0.6 : 0.35
-            if targetDeltaM >= minPosDelta || headingDeltaDeg >= minHdgDelta || zoomDeltaM > 28.0 {
-                let elapsed = (lastTargetUpdateTime > 0) ? (now - lastTargetUpdateTime) : 0.16
-                // Crisp puck tracking: fast 0.10s rotation for live compass turns; tight 0.08–0.28s for moving telemetry!
-                let baseDur: CFTimeInterval = (targetDeltaM < 0.5 && headingDeltaDeg >= minHdgDelta)
-                    ? 0.10
-                    : min(0.28, max(0.08, elapsed * 0.85))
-                interpDuration = (targetDeltaM > 35.0) ? min(baseDur, 0.20) : baseDur
+            let minHdgDelta = (speedKmh < 1.5) ? 1.2 : 0.5
+            if targetDeltaM >= minPosDelta || headingDeltaDeg >= minHdgDelta || zoomDeltaM > 20.0 || pitchDeltaDeg > 0.6 || immersive3DChanged {
+                let elapsed = (lastTargetUpdateTime > 0) ? (now - lastTargetUpdateTime) : 0.20
+                let baseDur: CFTimeInterval = min(0.32, max(0.12, elapsed * 0.85))
+                interpDuration = (targetDeltaM > 35.0) ? min(baseDur, 0.22) : baseDur
                 startCoordinate = displayedCoordinate
                 targetCoordinate = coordinate
                 startHeading = displayedHeading
@@ -705,16 +734,20 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 ensureDisplayLinkRunning()
             }
 
-            if (jumpedBackToFollow || (northUpChanged && isFollowing)) && mapView.bounds.width > 10 {
+            if (jumpedBackToFollow || (northUpChanged && isFollowing) || (immersive3DChanged && isFollowing)) && mapView.bounds.width > 10 {
+                if immersive3DChanged {
+                    smoothedAcrossDistance = targetCam.acrossDistance
+                    smoothedPitch = targetCam.pitch
+                }
                 recenterAnimationUntil = now + 0.50
                 scheduleAnimatedCameraTransition(
                     on: mapView,
                     coordinate: displayedCoordinate,
-                    heading: displayedHeading,
+                    heading: cameraSmoothedHeading,
                     acrossDistance: smoothedAcrossDistance,
                     pitch: smoothedPitch,
                     isNorthUp: isNorthUp,
-                    duration: 0.44
+                    duration: 0.48
                 )
             }
         }
@@ -782,7 +815,8 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 : Self.forwardOffsetCameraCenter(
                     from: coordinate,
                     acrossDistance: acrossDistance,
-                    headingDegrees: heading
+                    headingDegrees: heading,
+                    immersive3D: parent.immersive3DCamera
                 )
             let cam = MLNMapCamera(
                 lookingAtCenter: camCenter,
@@ -817,9 +851,26 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 latitude: startCoordinate.latitude + (targetCoordinate.latitude - startCoordinate.latitude) * t,
                 longitude: startCoordinate.longitude + (targetCoordinate.longitude - startCoordinate.longitude) * t
             )
-            let dHdg = Self.shortestAngleDelta(from: startHeading, to: targetHeading)
-            let tHdg = min(1.0, t * 1.15)
-            displayedHeading = fmod(startHeading + dHdg * tHdg + 360.0, 360.0)
+            // Silky frame-rate-independent exponential angular smoothing for both puck and map camera
+            // (eliminates nervous compass twitch while still tracking real turns fluidly).
+            let puckTau: Double = (parent.speedKmh < 2.0) ? 0.16 : 0.11
+            let puckAlpha = 1.0 - exp(-dt / puckTau)
+            let puckHdgErr = Self.shortestAngleDelta(from: displayedHeading, to: targetHeading)
+            if Swift.abs(puckHdgErr) < 0.12 {
+                displayedHeading = targetHeading
+            } else {
+                displayedHeading = fmod(displayedHeading + puckHdgErr * puckAlpha + 360.0, 360.0)
+            }
+
+            let camTau: Double = (parent.speedKmh < 2.0) ? 0.25 : 0.18
+            let camAlpha = 1.0 - exp(-dt / camTau)
+            let camHdgErr = Self.shortestAngleDelta(from: cameraSmoothedHeading, to: displayedHeading)
+            if Swift.abs(camHdgErr) < 0.12 {
+                cameraSmoothedHeading = displayedHeading
+            } else {
+                cameraSmoothedHeading = fmod(cameraSmoothedHeading + camHdgErr * camAlpha + 360.0, 360.0)
+            }
+            let isHeadingSettling = Swift.abs(puckHdgErr) >= 0.20 || Swift.abs(camHdgErr) >= 0.20
 
             // v1.0.21 Thermal Fix: Only mutate puck GeoJSON when position/heading actually changed!
             let puckMoved = !CLLocationCoordinate2DIsValid(lastRenderedPuckCoord) ||
@@ -836,27 +887,30 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             // Bug #26 Fix: Slew-rate & hysteresis-damped camera height so city driving never jumps zoom abruptly
             let desiredCam = ShioriMapLibreView.adaptiveCamera(
                 forSpeedKmh: parent.speedKmh,
-                maneuverDistanceMeters: parent.distanceToNextManeuverMeters
+                maneuverDistanceMeters: parent.distanceToNextManeuverMeters,
+                immersive3D: parent.immersive3DCamera
             )
             let acrossDiff = desiredCam.acrossDistance - smoothedAcrossDistance
             var isZoomSettling = false
-            if Swift.abs(acrossDiff) > 25.0 {
-                let maxStepM = 95.0 * dt
+            if Swift.abs(acrossDiff) > 20.0 {
+                let maxStepM = (Swift.abs(acrossDiff) > 160.0 ? 360.0 : 105.0) * dt
                 let stepM = max(-maxStepM, min(maxStepM, acrossDiff))
                 smoothedAcrossDistance += stepM
-                isZoomSettling = Swift.abs(desiredCam.acrossDistance - smoothedAcrossDistance) > 25.0
+                isZoomSettling = Swift.abs(desiredCam.acrossDistance - smoothedAcrossDistance) > 20.0
             }
             let pitchDiff = desiredCam.pitch - smoothedPitch
-            if Swift.abs(pitchDiff) > 0.4 {
-                let maxPitchStep = CGFloat(4.0 * dt)
+            var isPitchSettling = false
+            if Swift.abs(pitchDiff) > 0.35 {
+                let maxPitchStep = CGFloat((Swift.abs(pitchDiff) > 6.0 ? 22.0 : 5.0) * dt)
                 smoothedPitch += max(-maxPitchStep, min(maxPitchStep, pitchDiff))
+                isPitchSettling = Swift.abs(desiredCam.pitch - smoothedPitch) > 0.35
             }
 
             if parent.isFollowingUser && !parent.isRoutePreviewMode && mapView.bounds.width > 10 && now >= recenterAnimationUntil {
                 applyFollowingCamera(
                     on: mapView,
                     coordinate: displayedCoordinate,
-                    heading: displayedHeading,
+                    heading: cameraSmoothedHeading,
                     acrossDistance: smoothedAcrossDistance,
                     pitch: smoothedPitch,
                     isNorthUp: parent.isNorthUp,
@@ -880,7 +934,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 applyStaticCameraRippleRing(on: mapView)
             }
 
-            if t >= 1.0 && !isZoomSettling && !shouldAnimateRipples {
+            if t >= 1.0 && !isHeadingSettling && !isZoomSettling && !isPitchSettling && !shouldAnimateRipples {
                 displayLink?.isPaused = true
             }
         }

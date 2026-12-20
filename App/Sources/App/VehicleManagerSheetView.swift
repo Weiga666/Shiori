@@ -100,11 +100,27 @@ public struct VehicleManagerSheetView: View {
     public let nav: NavSessionController
     public let theme: ThemeManager
 
+    private enum VehicleEditorDestination: Identifiable {
+        case add
+        case edit(SHManagedVehicleProfile)
+
+        var id: String {
+            switch self {
+            case .add: return "add-vehicle"
+            case .edit(let profile): return "edit-\(profile.id.uuidString)"
+            }
+        }
+
+        var existingProfile: SHManagedVehicleProfile? {
+            if case .edit(let profile) = self { return profile }
+            return nil
+        }
+    }
+
     @Environment(\.dismiss) private var dismiss
     @State private var profiles: [SHManagedVehicleProfile] = []
     @State private var activeProfileID: UUID? = nil
-    @State private var isPresentingEditor: Bool = false
-    @State private var editingProfile: SHManagedVehicleProfile? = nil
+    @State private var editorDestination: VehicleEditorDestination? = nil
     #if canImport(SceneKit) && canImport(UIKit)
     @State private var showcaseScene: SCNScene? = nil
     @State private var showcaseCacheKey: String = ""
@@ -213,31 +229,65 @@ public struct VehicleManagerSheetView: View {
                                     Spacer()
 
                                     Button {
-                                        editingProfile = current
-                                        isPresentingEditor = true
+                                        editorDestination = .edit(current)
                                     } label: {
                                         Label(theme.tr("編輯", "Edit", "編集"), systemImage: "pencil")
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(.white)
                                             .padding(.horizontal, 10)
                                             .padding(.vertical, 6)
-                                            .background(.black.opacity(0.52), in: Capsule())
+                                            .background(.black.opacity(0.56), in: Capsule())
                                     }
                                     .buttonStyle(.plain)
                                 }
 
                                 Spacer()
 
-                                HStack {
-                                    Label(
-                                        theme.tr("左右滑動旋轉", "Swipe Left / Right", "左右スワイプで回転"),
-                                        systemImage: "arrow.left.and.right"
-                                    )
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.white.opacity(0.9))
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 4)
-                                    .background(.black.opacity(0.48), in: Capsule())
+                                HStack(spacing: 8) {
+                                    if profiles.count >= 2, let curIdx = selectedProfileIndex {
+                                        HStack(spacing: 4) {
+                                            Button {
+                                                let prevIdx = (curIdx - 1 + profiles.count) % profiles.count
+                                                selectProfile(profiles[prevIdx])
+                                            } label: {
+                                                Image(systemName: "chevron.left")
+                                                    .font(.caption2.weight(.bold))
+                                                    .foregroundStyle(.white)
+                                                    .frame(width: 24, height: 24)
+                                                    .background(.black.opacity(0.56), in: Circle())
+                                            }
+                                            .buttonStyle(.plain)
+
+                                            Text("\(curIdx + 1)/\(profiles.count)")
+                                                .font(.caption2.weight(.bold).monospacedDigit())
+                                                .foregroundStyle(.white.opacity(0.92))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 4)
+                                                .background(.black.opacity(0.48), in: Capsule())
+
+                                            Button {
+                                                let nextIdx = (curIdx + 1) % profiles.count
+                                                selectProfile(profiles[nextIdx])
+                                            } label: {
+                                                Image(systemName: "chevron.right")
+                                                    .font(.caption2.weight(.bold))
+                                                    .foregroundStyle(.white)
+                                                    .frame(width: 24, height: 24)
+                                                    .background(.black.opacity(0.56), in: Circle())
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    } else {
+                                        Label(
+                                            theme.tr("左右滑動旋轉", "Swipe Left / Right", "左右スワイプで回転"),
+                                            systemImage: "arrow.left.and.right"
+                                        )
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.white.opacity(0.9))
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .background(.black.opacity(0.48), in: Capsule())
+                                    }
 
                                     Spacer()
 
@@ -259,8 +309,8 @@ public struct VehicleManagerSheetView: View {
                             }
                             .padding(10)
                         }
-                        .frame(height: 225)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .frame(height: 244)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .listRowInsets(EdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10))
                     } header: {
                         Text(theme.tr("3D 車庫展台", "3D Garage Showcase", "3Dガレージ"))
@@ -406,6 +456,18 @@ public struct VehicleManagerSheetView: View {
                                         Image(systemName: "checkmark.circle.fill")
                                             .foregroundStyle(theme.routeGlowColor)
                                     }
+
+                                    Button {
+                                        editorDestination = .edit(profile)
+                                    } label: {
+                                        Image(systemName: "pencil")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 30, height: 30)
+                                            .background(Color.secondary.opacity(0.14), in: Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(theme.tr("編輯車輛", "Edit Vehicle", "車両を編集"))
                                 }
                                 .contentShape(Rectangle())
                             }
@@ -417,8 +479,7 @@ public struct VehicleManagerSheetView: View {
                                     Label(theme.tr("刪除", "Delete", "削除"), systemImage: "trash")
                                 }
                                 Button {
-                                    editingProfile = profile
-                                    isPresentingEditor = true
+                                    editorDestination = .edit(profile)
                                 } label: {
                                     Label(theme.tr("編輯", "Edit", "編集"), systemImage: "pencil")
                                 }
@@ -527,7 +588,7 @@ public struct VehicleManagerSheetView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .containerBackground(.background, for: .navigation)
+            .shDrawerNavigationBackground()
             .navigationTitle(theme.tr("車輛管理", "Vehicle Manager", "車両管理"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -538,8 +599,7 @@ public struct VehicleManagerSheetView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        editingProfile = nil
-                        isPresentingEditor = true
+                        editorDestination = .add
                     } label: {
                         Image(systemName: "plus")
                     }
@@ -550,14 +610,20 @@ public struct VehicleManagerSheetView: View {
                 loadProfiles()
                 refreshShowcaseScene()
             }
-            .sheet(isPresented: $isPresentingEditor) {
+            .sheet(item: $editorDestination) { destination in
                 VehicleProfileEditorSheet(
-                    existing: editingProfile,
+                    existing: destination.existingProfile,
                     defaultMode: nav.preferences.vehicle,
-                    theme: theme
-                ) { saved in
-                    upsertProfile(saved)
-                }
+                    theme: theme,
+                    onSave: { saved in
+                        upsertProfile(saved)
+                    },
+                    onDelete: destination.existingProfile.map { profileToDelete in
+                        {
+                            deleteProfile(profileToDelete)
+                        }
+                    }
+                )
             }
             #if canImport(SceneKit) && canImport(UIKit)
             .fullScreenCover(isPresented: $isPresentingFullScreen3D) {
@@ -683,6 +749,7 @@ private struct VehicleProfileEditorSheet: View {
     let profileID: UUID
     let theme: ThemeManager
     let onSave: (SHManagedVehicleProfile) -> Void
+    let onDelete: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
@@ -696,6 +763,7 @@ private struct VehicleProfileEditorSheet: View {
     @State private var modelYawOffsetDeg: Int
     @State private var useTopDownModelAsMapPuck: Bool
     @State private var isPickingModelFile: Bool = false
+    @State private var isConfirmingDelete: Bool = false
     @State private var modelLoadError: String? = nil
     #if canImport(SceneKit) && canImport(UIKit)
     @State private var loadedScene: SCNScene? = nil
@@ -707,12 +775,14 @@ private struct VehicleProfileEditorSheet: View {
         existing: SHManagedVehicleProfile?,
         defaultMode: SHVehicleMode,
         theme: ThemeManager,
-        onSave: @escaping (SHManagedVehicleProfile) -> Void
+        onSave: @escaping (SHManagedVehicleProfile) -> Void,
+        onDelete: (() -> Void)? = nil
     ) {
         self.existing = existing
         self.profileID = existing?.id ?? UUID()
         self.theme = theme
         self.onSave = onSave
+        self.onDelete = onDelete
         self._name = State(initialValue: existing?.name ?? "")
         self._vehicleMode = State(initialValue: existing?.vehicleMode ?? defaultMode)
         self._licensePlate = State(initialValue: existing?.licensePlate ?? "")
@@ -903,11 +973,42 @@ private struct VehicleProfileEditorSheet: View {
                     Text(theme.tr("3D 車輛模型（.glb）", "3D Vehicle Model (.glb)", "3D車両モデル (.glb)"))
                 }
                 #endif
+
+                if onDelete != nil {
+                    Section {
+                        Button(role: .destructive) {
+                            isConfirmingDelete = true
+                        } label: {
+                            HStack {
+                                Spacer()
+                                Label(theme.tr("刪除此車輛", "Delete Vehicle", "この車両を削除"), systemImage: "trash")
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                            }
+                        }
+                    }
+                }
             }
-            .containerBackground(.background, for: .navigation)
+            .shDrawerNavigationBackground()
             .navigationTitle(existing == nil
                              ? theme.tr("新增車輛", "Add Vehicle", "車両を追加")
                              : theme.tr("編輯車輛", "Edit Vehicle", "車両を編集"))
+            .alert(
+                theme.tr("確定要刪除此車輛？", "Delete this vehicle?", "この車両を削除しますか？"),
+                isPresented: $isConfirmingDelete
+            ) {
+                Button(theme.tr("取消", "Cancel", "キャンセル"), role: .cancel) {}
+                Button(theme.tr("刪除", "Delete", "削除"), role: .destructive) {
+                    onDelete?()
+                    dismiss()
+                }
+            } message: {
+                Text(theme.tr(
+                    "刪除後將一併移除該車輛的保養、油耗與 3D 模型資料。",
+                    "All maintenance, fuel logs, and 3D model files for this vehicle will be removed.",
+                    "整備記録、燃費履歴、3Dモデルデータも削除されます。"
+                ))
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

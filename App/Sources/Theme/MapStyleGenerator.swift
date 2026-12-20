@@ -16,7 +16,10 @@ public enum MapStyleGenerator {
         let bg = isDark ? "#0B111E" : (highContrast ? "#F8FAFC" : "#EDF1F6")
         let landTown = isDark ? "#0F172A" : "#F3F6FA"
         let water = isDark ? "#0D3254" : "#9EC8FA"
-        let park = isDark ? "#123428" : "#C5F2D2"
+        // Refined, low-saturation botanical palette so greenery blends organically into the map
+        let greeneryWood = isDark ? "#0E1E22" : "#E2EFE4"
+        let park = isDark ? "#112426" : "#D6EAD9"
+        let sportsTurf = isDark ? "#13282B" : "#D2E7DC"
         let roadSurface = isDark ? "#1D2C44" : "#DDE4EE"
         let sectionZoneTint = isDark ? "#A78BFA" : "#8B5CF6"
         let sectionZoneCasing = isDark ? "#5B21B6" : "#6D28D9"
@@ -72,47 +75,27 @@ public enum MapStyleGenerator {
             ] as [String: Any]
         ]
 
-        // Land-use polygons split by zoom tier so detail polygons (parks, urban, road surfaces) fade in smoothly
-        // instead of popping on tile grid boundaries.
-        let baseLandColor: [Any] = [
-            "match", ["get", "class"],
-            ["water_river", "water_lake"], water,
-            ["urban_area", "admin_area"], landTown,
-            landTown
-        ]
+        // Clean 4-tier polygon stacking:
+        // 1) Base land (`admin_area`, `urban_area`)
+        // 2) Institutional / campus / road surfaces (z13+, BELOW greenery so school/sports parks never get buried!)
+        // 3) Greenery (`greenery`, `park`, `sports`, z11+, ABOVE land & campus so greenery stays visible at every zoom!)
+        // 4) Water (`water_river`, `water_lake`, ON TOP so rivers & park ponds always render cleanly!)
         let baseLandLayer: [String: Any] = [
-            "id": "polygons-land-water",
+            "id": "polygons-base-land",
             "type": "fill",
             "source": "shiori-base",
             "source-layer": "polygons",
-            "filter": ["match", ["get", "class"], ["water_river", "water_lake", "admin_area"], true, false] as [Any],
+            "filter": ["match", ["get", "class"], ["admin_area", "urban_area"], true, false] as [Any],
             "paint": [
-                "fill-color": baseLandColor,
+                "fill-color": landTown,
                 "fill-opacity": 0.94
-            ] as [String: Any]
-        ]
-        let urbanParkColor: [Any] = [
-            "match", ["get", "class"],
-            ["park", "greenery"], park,
-            landTown
-        ]
-        let urbanParkLayer: [String: Any] = [
-            "id": "polygons-urban-park",
-            "type": "fill",
-            "source": "shiori-base",
-            "source-layer": "polygons",
-            "minzoom": 11,
-            "filter": ["match", ["get", "class"], ["urban_area", "park", "greenery"], true, false] as [Any],
-            "paint": [
-                "fill-color": urbanParkColor,
-                "fill-opacity": ["interpolate", ["linear"], ["zoom"], 11.4, 0.0, 12.6, 0.94] as [Any]
             ] as [String: Any]
         ]
         let detailSurfaceColor: [Any] = [
             "match", ["get", "class"],
             ["road_surface", "highway_surface"], roadSurface,
             "tunnel_surface", isDark ? "#172554" : "#E2E8F0",
-            isDark ? "#131F34" : "#E5E7EB"
+            isDark ? "#131D30" : "#E7ECF2"
         ]
         let detailSurfaceLayer: [String: Any] = [
             "id": "polygons-detail-surface",
@@ -120,10 +103,39 @@ public enum MapStyleGenerator {
             "source": "shiori-base",
             "source-layer": "polygons",
             "minzoom": 13,
-            "filter": ["match", ["get", "class"], ["water_river", "water_lake", "admin_area", "urban_area", "park", "greenery"], false, true] as [Any],
+            "filter": ["match", ["get", "class"], ["water_river", "water_lake", "admin_area", "urban_area", "park", "greenery", "sports"], false, true] as [Any],
             "paint": [
                 "fill-color": detailSurfaceColor,
-                "fill-opacity": ["interpolate", ["linear"], ["zoom"], 13.5, 0.0, 14.8, 0.94] as [Any]
+                "fill-opacity": ["interpolate", ["linear"], ["zoom"], 13.4, 0.0, 14.6, isDark ? 0.72 : 0.78] as [Any]
+            ] as [String: Any]
+        ]
+        let greeneryColor: [Any] = [
+            "match", ["get", "class"],
+            "park", park,
+            "sports", sportsTurf,
+            greeneryWood
+        ]
+        let greeneryLayer: [String: Any] = [
+            "id": "polygons-greenery",
+            "type": "fill",
+            "source": "shiori-base",
+            "source-layer": "polygons",
+            "minzoom": 11,
+            "filter": ["match", ["get", "class"], ["greenery", "park", "sports"], true, false] as [Any],
+            "paint": [
+                "fill-color": greeneryColor,
+                "fill-opacity": ["interpolate", ["linear"], ["zoom"], 11.2, 0.0, 12.5, isDark ? 0.82 : 0.88] as [Any]
+            ] as [String: Any]
+        ]
+        let waterLayer: [String: Any] = [
+            "id": "polygons-water",
+            "type": "fill",
+            "source": "shiori-base",
+            "source-layer": "polygons",
+            "filter": ["match", ["get", "class"], ["water_river", "water_lake"], true, false] as [Any],
+            "paint": [
+                "fill-color": water,
+                "fill-opacity": 0.96
             ] as [String: Any]
         ]
 
@@ -195,8 +207,9 @@ public enum MapStyleGenerator {
                 "paint": ["background-color": bg]
             ],
             baseLandLayer,
-            urbanParkLayer,
             detailSurfaceLayer,
+            greeneryLayer,
+            waterLayer,
             boundaryLayer,
 
             // PASS 1: Road Casings below Road Cores
@@ -473,7 +486,7 @@ public enum MapStyleGenerator {
                     ],
                     "fill-extrusion-height": ["coalesce", ["get", "height"], 10],
                     "fill-extrusion-base": 0,
-                    "fill-extrusion-opacity": ["interpolate", ["linear"], ["zoom"], 15.0, 0.0, 15.6, isDark ? 0.72 : 0.60]
+                    "fill-extrusion-opacity": ["interpolate", ["linear"], ["zoom"], 15.0, 0.0, 15.4, isDark ? 0.80 : 0.68]
                 ]
             ],
 

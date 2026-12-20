@@ -200,7 +200,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         locationManager.distanceFilter = kCLDistanceFilterNone
-        locationManager.headingFilter = 2.0
+        locationManager.headingFilter = 3.0
         locationManager.headingOrientation = .portrait
         locationManager.activityType = .automotiveNavigation
         if locationManager.authorizationStatus == .notDetermined {
@@ -215,7 +215,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         guard shouldRun != isCompassActive else { return }
         isCompassActive = shouldRun
         if shouldRun {
-            locationManager.headingFilter = 2.0
+            locationManager.headingFilter = 3.0
             locationManager.headingOrientation = .portrait
             locationManager.startUpdatingHeading()
         } else {
@@ -532,10 +532,15 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
             hasInitializedHeading = true
             ekfHeadingDeg = resolvedHeading
         } else {
-            // Responsive shortest-angle low-pass filter (zero deadzone so puck accurately reaches true direction!)
-            let alpha = (accuracy <= 25.0) ? 0.50 : 0.30
+            // Velocity-adaptive shortest-angle low-pass filter:
+            // absorbs handheld tremor on small angle jitter (< 8°) while still tracking deliberate turns smoothly.
             var diff = fmod(resolvedHeading - ekfHeadingDeg + 540.0, 360.0) - 180.0
             if diff < -180.0 { diff += 360.0 }
+            let absDiff = Swift.abs(diff)
+            let turnFactor = min(1.0, max(0.0, (absDiff - 8.0) / 28.0))
+            let baseAlpha = 0.14 + 0.18 * turnFactor // 0.14 for subtle jitter -> 0.32 for deliberate turns
+            let accScale = (accuracy <= 25.0) ? 1.0 : 0.65
+            let alpha = baseAlpha * accScale
             ekfHeadingDeg = fmod(ekfHeadingDeg + diff * alpha + 360.0, 360.0)
         }
 
@@ -545,7 +550,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
             if d < -180.0 { d += 360.0 }
             return Swift.abs(d)
         }()
-        if (now - lastCompassEmitTimestamp) >= 0.065 && deltaSinceEmit >= 1.2 {
+        if (now - lastCompassEmitTimestamp) >= 0.085 && deltaSinceEmit >= 1.8 {
             lastCompassEmitTimestamp = now
             lastEmittedCompassHeadingDeg = ekfHeadingDeg
             onCompassHeadingUpdate?(ekfHeadingDeg)
@@ -714,8 +719,15 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         let reliableCourse = (ekfSpeedMps >= 1.2) && (course >= 0) && (courseAccuracy < 0 || courseAccuracy <= 35.0)
         lastCourseWasReliable = reliableCourse
         if reliableCourse {
-            hasInitializedHeading = true
-            ekfHeadingDeg = course
+            if !hasInitializedHeading {
+                hasInitializedHeading = true
+                ekfHeadingDeg = course
+            } else {
+                var diff = fmod(course - ekfHeadingDeg + 540.0, 360.0) - 180.0
+                if diff < -180.0 { diff += 360.0 }
+                let courseAlpha = (ekfSpeedMps < 5.0) ? 0.55 : 0.80
+                ekfHeadingDeg = fmod(ekfHeadingDeg + diff * courseAlpha + 360.0, 360.0)
+            }
         } else if ekfSpeedMps < 1.2, let compass = latestCompassHeadingDeg {
             if !hasInitializedHeading {
                 hasInitializedHeading = true
@@ -723,7 +735,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
             } else {
                 var diff = fmod(compass - ekfHeadingDeg + 540.0, 360.0) - 180.0
                 if diff < -180.0 { diff += 360.0 }
-                ekfHeadingDeg = fmod(ekfHeadingDeg + diff * 0.45 + 360.0, 360.0)
+                ekfHeadingDeg = fmod(ekfHeadingDeg + diff * 0.24 + 360.0, 360.0)
             }
         }
 

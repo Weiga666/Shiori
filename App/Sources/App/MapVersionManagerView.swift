@@ -238,7 +238,7 @@ public struct MapVersionManagerView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .containerBackground(.background, for: .navigation)
+        .shDrawerNavigationBackground()
         .navigationTitle(theme.tr("圖資版本管理", "Map Versions", "地図バージョン管理"))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
