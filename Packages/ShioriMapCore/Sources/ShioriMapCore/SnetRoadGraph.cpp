@@ -332,6 +332,8 @@ JunctionLocalGeometry SnetRoadGraph::extractJunctionLocalGeometry(
     bool route_has_elev = false;
     bool route_has_surf = false;
     bool route_has_tun = false;
+    bool route_has_freeway_main = false;
+    bool route_has_surface_non_fw = false;
 
     if (!active_route_links.empty()) {
         // Self-center around the junction coordinate `c` even when `center_route_idx` is still
@@ -393,21 +395,23 @@ JunctionLocalGeometry SnetRoadGraph::extractJunctionLocalGeometry(
                 out.active_route_xy.push_back(ly);
                 if (std::abs(lx) <= radius_m * 1.15 && std::abs(ly) <= radius_m * 1.15) {
                     route_samples.push_back({lx, ly, rtier});
-                    if (std::hypot(lx, ly) <= radius_m * 0.90) link_near_center = true;
+                    if (std::hypot(lx, ly) <= radius_m * 0.72) link_near_center = true;
                 }
             }
             if (link_near_center) {
                 if (rtier > 0) route_has_elev = true;
                 else if (rtier < 0) route_has_tun = true;
                 else route_has_surf = true;
+                if (cur.frc == 0 && !cur.isRamp()) route_has_freeway_main = true;
+                if (cur.frc >= 2 && rtier == 0) route_has_surface_non_fw = true;
             }
 
-            // Inspect exit node of this active-route link for diverging competing branches
+            // Inspect exit node of this active-route link for diverging competing branches near the actual junction
             const uint32_t exit_nd_id = fwd ? cur.v_node : cur.u_node;
             if (exit_nd_id < nodes_.size() && i + 1 < hi && seen_fork_nodes.insert(exit_nd_id).second) {
                 const auto& end_nd = nodes_[exit_nd_id];
                 const auto [fx, fy] = toLocal(end_nd.x, end_nd.y);
-                if (std::hypot(fx, fy) <= radius_m * 0.95) {
+                if (std::hypot(fx, fy) <= radius_m * 0.62) {
                     const uint32_t next_gl = active_route_links[i + 1];
                     const int8_t next_tier = (next_gl < links_.size()) ? verticalTier(links_[next_gl]) : rtier;
                     const double in_brg = GeoProjection::planarBearingDeg(
@@ -420,9 +424,10 @@ JunctionLocalGeometry SnetRoadGraph::extractJunctionLocalGeometry(
                         const auto& alt = links_[ed.link_id];
                         const bool alt_fwd_se = (ed.forward_se != 0);
                         if (!(alt_fwd_se ? alt.allowSE() : alt.allowES())) continue;
-                        // Ignore opposite-layer links or sharp U-turns (>125 deg)
+                        // Ignore opposite-layer links, tiny service alleys off main roads, or sharp U-turns (>125 deg)
                         const int8_t atier = verticalTier(alt);
                         if (atier != rtier && atier != next_tier && !alt.isRamp() && !cur.isRamp()) continue;
+                        if (alt.frc >= 7 && cur.frc <= 4 && !alt.isRamp()) continue;
                         auto apoly = linkPolyline(ed.link_id);
                         if (apoly.size() < 2) continue;
                         if (!alt_fwd_se) std::reverse(apoly.begin(), apoly.end());
@@ -512,14 +517,23 @@ JunctionLocalGeometry SnetRoadGraph::extractJunctionLocalGeometry(
         }
         if (!inside_any) continue;
 
-        // Vertical-layer isolation: any non-route link on a DIFFERENT vertical layer (e.g. surface roads beneath an
-        // elevated viaduct, or an overhead freeway crossing above a surface turn) is marked `is_other_vertical_layer`
-        // so the HUD renders it faintly semi-transparent underneath the active driving level!
+        // Vertical-layer & grade-separation isolation:
+        // Any non-route link on a DIFFERENT vertical layer (or an unconnected National Freeway crossing over/under
+        // a surface street, including non-bridge embankment spans) is marked `is_other_vertical_layer` so the HUD
+        // fades it cleanly into the background!
         bool other_layer = false;
+        const bool touches_route_node = (active_nodes.count(cl.u_node) > 0 || active_nodes.count(cl.v_node) > 0);
         if (!on_route && !is_fork_branch) {
             const int8_t stier = verticalTier(cl);
-            const bool touches_route_node = (active_nodes.count(cl.u_node) > 0 || active_nodes.count(cl.v_node) > 0);
-            if (pure_elev_route && stier <= 0) {
+            if (!touches_route_node && !route_has_freeway_main && route_has_surface_non_fw &&
+                cl.frc == 0 && !cl.isRamp()) {
+                // Unconnected National Freeway passing over/under a surface street is always grade-separated!
+                other_layer = true;
+            } else if (!touches_route_node && route_has_freeway_main && !route_has_surface_non_fw &&
+                       cl.frc >= 2 && !cl.isRamp()) {
+                // Unconnected surface street passing under/over a National Freeway is always grade-separated!
+                other_layer = true;
+            } else if (pure_elev_route && stier <= 0) {
                 other_layer = true;
             } else if (pure_surf_route && stier != 0) {
                 other_layer = true;
@@ -546,6 +560,10 @@ JunctionLocalGeometry SnetRoadGraph::extractJunctionLocalGeometry(
                 if (stier != nearest_tier) {
                     other_layer = true;
                 }
+            }
+            // Declutter: drop tiny unconnected back alleys (`frc >= 7`) that don't touch the route at all
+            if (!other_layer && !touches_route_node && cl.frc >= 7 && !cl.isRamp()) {
+                continue;
             }
         }
 

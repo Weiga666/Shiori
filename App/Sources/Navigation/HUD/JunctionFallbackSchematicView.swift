@@ -69,14 +69,14 @@ public struct SHJunctionFallbackPayload: Sendable, Equatable {
     }
 }
 
-/// High-clarity live tactical top-down junction view (v3.0.6):
-/// - Live directional user location puck projected into the heading-up local junction frame with heading cone.
-/// - Strict vertical-layer isolation: overlapping viaducts/surface/underpass roads on other vertical levels are
-///   rendered faintly semi-transparent underneath so only the active driving level stands out.
-/// - Clear fork & road direction cues: competing fork branches carry directional chevrons + non-colliding road
-///   name badges, fork gore apex spotlight, and subtle one-way ticks on context roads.
-/// - Animated directional route guidance: glowing gradient active corridor + marching directional chevrons +
-///   viewport-clipped bold exit arrowhead that is always visible inside the card.
+/// High-clarity live tactical top-down junction view (v3.0.7):
+/// - Tight junction framing focused squarely on the upcoming maneuver/fork (zero spaghetti clutter).
+/// - Active route splits at the live directional user puck: already-passed tail behind the puck is calmly dimmed,
+///   while ONLY the upcoming forward path ahead of the puck glows brightly with smooth, well-spaced flowing chevrons
+///   and a bold viewport-clipped exit arrowhead.
+/// - Clean vertical-layer isolation: overlapping roads on other levels (viaducts / underpasses / grade-separated
+///   freeways) are rendered as ultra-faint solid translucent ribbons underneath (zero dashed clutter).
+/// - Competing fork branches stand out crisply with outward direction arrows and strictly non-colliding road pills.
 public struct JunctionFallbackSchematicView: View {
     public let payload: SHJunctionFallbackPayload
     public let distanceMeters: Double
@@ -107,7 +107,7 @@ public struct JunctionFallbackSchematicView: View {
         self.onDismiss = onDismiss
     }
 
-    private var cardHeight: CGFloat { isLandscape ? 140 : 188 }
+    private var cardHeight: CGFloat { isLandscape ? 144 : 196 }
 
     public var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -123,7 +123,7 @@ public struct JunctionFallbackSchematicView: View {
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.26), lineWidth: 0.8)
+                    .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8)
             )
             .shadow(color: .black.opacity(0.28), radius: 14, x: 0, y: 6)
 
@@ -140,12 +140,12 @@ public struct JunctionFallbackSchematicView: View {
         .transition(AnyTransition.move(edge: .top).combined(with: .opacity))
     }
 
-    // MARK: - Mode A: Live Heading-Up Tactical Top-Down Junction Map
+    // MARK: - Mode A: Clean Live Heading-Up Tactical Top-Down Junction Map
 
     private func topDownTacticalCanvas(geom: SHJunctionLocalGeometry) -> some View {
         let isDark = theme.effectiveDarkMapMode
-        let bgTop = isDark ? Color(hex: "#08101E") : Color(hex: "#E6EEF8")
-        let bgBottom = isDark ? Color(hex: "#101E36") : Color(hex: "#D4E2F2")
+        let bgTop = isDark ? Color(hex: "#0A1220") : Color(hex: "#E8F0F8")
+        let bgBottom = isDark ? Color(hex: "#101D33") : Color(hex: "#D9E6F4")
         let routeAccent = theme.routeGlowColor
         let hasOtherLayer = geom.segments.contains { $0.isOtherVerticalLayer }
         let chosenRoadName = payload.roadName
@@ -170,7 +170,7 @@ public struct JunctionFallbackSchematicView: View {
                 }
             }
 
-            // Compact HUD overlays: Top-left Signboard/Road badge + Bottom tactical bar (distance + lanes/layer chip)
+            // Compact HUD overlays: Top-left Signboard/Road badge + Bottom tactical bar
             VStack(spacing: 0) {
                 HStack(alignment: .top, spacing: 6) {
                     signboardBadgePill
@@ -184,33 +184,29 @@ public struct JunctionFallbackSchematicView: View {
                 HStack(alignment: .center, spacing: 8) {
                     HStack(spacing: 5) {
                         Image(systemName: payload.maneuver.sfSymbolName)
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(Color(hex: "#48DEFF"))
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(Color(hex: "#4CE0FF"))
                         Text(formatDist(distanceMeters))
-                            .font(.system(size: 12, weight: .heavy, design: .rounded).monospacedDigit())
+                            .font(.system(size: 12.5, weight: .heavy, design: .rounded).monospacedDigit())
                             .foregroundStyle(.white)
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Color.black.opacity(0.68), in: Capsule())
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4.5)
+                    .background(Color.black.opacity(0.72), in: Capsule())
                     .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6))
 
                     Spacer(minLength: 0)
 
                     if payload.laneCount > 0 {
                         compactLaneStrip
-                    } else {
+                    } else if hasOtherLayer {
                         HStack(spacing: 4) {
-                            Image(systemName: hasOtherLayer ? "square.stack.3d.up.fill" : "location.north.fill")
+                            Image(systemName: "square.stack.3d.up.fill")
                                 .font(.system(size: 9.5, weight: .bold))
                                 .foregroundStyle(Color(hex: "#5CE6FF"))
-                            Text(
-                                hasOtherLayer
-                                    ? theme.tr("圖層分離", "Layer Filter", "立体分離")
-                                    : theme.tr("即時俯視", "Live Top-Down", "リアルタイム俯瞰")
-                            )
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.84))
+                            Text(theme.tr("立體圖層隔離", "Layer Isolated", "立体分離"))
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.84))
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3.5)
@@ -223,7 +219,7 @@ public struct JunctionFallbackSchematicView: View {
         }
     }
 
-    // MARK: - Tactical Canvas Geometry & Drawing Helpers
+    // MARK: - Tactical Canvas Renderer (Zero Clutter, Split Active Route, Clean Layer Isolation)
 
     private static func renderTacticalCanvas(
         ctx: inout GraphicsContext,
@@ -236,213 +232,23 @@ public struct JunctionFallbackSchematicView: View {
         userCoordinate: CLLocationCoordinate2D?,
         userHeadingDegrees: Double
     ) {
-        let radius: Double = max(75.0, geom.radiusMeters)
-        // Shift junction anchor slightly above vertical midpoint so the approaching
-        // live puck below and diverging fork branches above both have generous room.
-        let scale: CGFloat = min(size.width, size.height) / CGFloat(radius * 1.42)
+        let radius: Double = max(65.0, geom.radiusMeters)
+        // Tight framing so the intersection, competing branches, user puck, and exit arrow fill the card boldly!
+        let scale: CGFloat = min(size.width, size.height) / CGFloat(radius * 1.12)
         let centerX: CGFloat = size.width * 0.50
-        let centerY: CGFloat = size.height * 0.44
+        let centerY: CGFloat = size.height * 0.46
 
         func mapPt(_ pt: CGPoint) -> CGPoint {
             CGPoint(x: centerX + pt.x * scale, y: centerY - pt.y * scale)
         }
 
-        // 0. Subtle tactical distance rings (50m & 100m) centered on the fork
-        let ringColor = isDark ? Color.white.opacity(0.055) : Color.black.opacity(0.06)
-        for ringM in [50.0, 100.0] {
-            let r = CGFloat(ringM) * scale
-            let rect = CGRect(x: centerX - r, y: centerY - r, width: r * 2, height: r * 2)
-            ctx.stroke(
-                Path(ellipseIn: rect),
-                with: .color(ringColor),
-                style: StrokeStyle(lineWidth: 0.9, dash: [4, 4])
-            )
-        }
+        // Precompute active route polyline & live user screen coordinate for puck-split & label clearance
+        let mappedRoute: [CGPoint] = geom.activeRoutePoints.map(mapPt)
+        var userScreenPt: CGPoint? = nil
+        var userIsClampedApproach: Bool = false
+        let relHdgRad: Double = (userHeadingDegrees - geom.approachHeadingDegrees) * .pi / 180.0
+        let puckSafeBox = CGRect(x: 20, y: 26, width: size.width - 40, height: size.height - 62)
 
-        // 1. LAYER 1 — Other Vertical Layer (overlapping elevated viaducts / surface roads / underpasses)
-        // Strictly underneath, faintly semi-transparent & dashed so it never obscures the active layer.
-        let ghostColor = isDark ? Color(hex: "#6B86B0").opacity(0.16) : Color(hex: "#4A6182").opacity(0.20)
-        for seg in geom.segments where seg.isOtherVerticalLayer && !seg.isOnActiveRoute && seg.points.count >= 2 {
-            let mapped = seg.points.map(mapPt)
-            let path = polylinePath(mapped)
-            let baseW = roadWidth(frc: seg.frc, isRamp: seg.isRamp) * 0.72
-            ctx.stroke(
-                path,
-                with: .color(ghostColor),
-                style: StrokeStyle(lineWidth: baseW, lineCap: .round, lineJoin: .round, dash: [5, 4])
-            )
-        }
-
-        // 2. LAYER 2 — Same-Layer Context Roads (non-route, non-competing) + subtle one-way ticks
-        for seg in geom.segments where !seg.isOtherVerticalLayer && !seg.isOnActiveRoute && !seg.isCompetingFork && seg.points.count >= 2 {
-            let mapped = seg.points.map(mapPt)
-            let path = polylinePath(mapped)
-            let baseW = roadWidth(frc: seg.frc, isRamp: seg.isRamp) * 0.86
-            let casingColor = isDark ? Color(hex: "#050A14").opacity(0.75) : Color.black.opacity(0.16)
-            let coreColor: Color = {
-                if seg.frc == 0 { return isDark ? Color(hex: "#193F35") : Color(hex: "#7EB9A0") }
-                if seg.frc == 1 || seg.isRamp { return isDark ? Color(hex: "#21395E") : Color(hex: "#9BB7DB") }
-                return isDark ? Color(hex: "#263754") : Color(hex: "#C7D5E8")
-            }()
-            ctx.stroke(path, with: .color(casingColor), style: StrokeStyle(lineWidth: baseW + 2.0, lineCap: .round, lineJoin: .round))
-            ctx.stroke(path, with: .color(coreColor), style: StrokeStyle(lineWidth: baseW, lineCap: .round, lineJoin: .round))
-
-            if seg.onewayFlags == 1 || seg.onewayFlags == 2 {
-                let oriented = (seg.onewayFlags == 2) ? Array(mapped.reversed()) : mapped
-                if let sample = samplePolyline(oriented, atFraction: 0.50),
-                   polylineLength(oriented) >= 26.0,
-                   CGRect(origin: .zero, size: size).insetBy(dx: 12, dy: 16).contains(sample.point) {
-                    drawChevron(
-                        in: &ctx,
-                        at: sample.point,
-                        angle: sample.angle,
-                        size: 3.6,
-                        color: isDark ? Color.white.opacity(0.28) : Color(hex: "#2B4366").opacity(0.32),
-                        lineWidth: 1.3
-                    )
-                }
-            }
-        }
-
-        // 3. LAYER 3 — Competing Fork Branches (clear contrast + outward chevron + muted branch label)
-        let labelSafeRect = CGRect(x: 16, y: 36, width: max(20, size.width - 52), height: max(20, size.height - 76))
-        var placedLabelRects: [CGRect] = []
-        for seg in geom.segments where seg.isCompetingFork && !seg.isOnActiveRoute && seg.points.count >= 2 {
-            let mapped = seg.points.map(mapPt)
-            let path = polylinePath(mapped)
-            let baseW = max(6.8, roadWidth(frc: seg.frc, isRamp: seg.isRamp))
-            let casingColor = isDark ? Color(hex: "#040914").opacity(0.90) : Color.black.opacity(0.26)
-            let branchCore = isDark ? Color(hex: "#46638F") : Color(hex: "#8AA8CF")
-            ctx.stroke(path, with: .color(casingColor), style: StrokeStyle(lineWidth: baseW + 2.8, lineCap: .round, lineJoin: .round))
-            ctx.stroke(path, with: .color(branchCore), style: StrokeStyle(lineWidth: baseW, lineCap: .round, lineJoin: .round))
-
-            // Outward directional chevron along the visible portion of this competing branch
-            let clippedBranch = clipPolylinePrefix(mapped, to: CGRect(origin: .zero, size: size).insetBy(dx: 12, dy: 16))
-            let branchLen = polylineLength(clippedBranch)
-            if branchLen >= 22.0 {
-                if let mid = samplePolyline(clippedBranch, atDistance: min(branchLen * 0.52, max(18.0, branchLen - 12.0))) {
-                    drawChevron(
-                        in: &ctx,
-                        at: mid.point,
-                        angle: mid.angle,
-                        size: 5.0,
-                        color: isDark ? Color.white.opacity(0.62) : Color.white.opacity(0.88),
-                        lineWidth: 1.8
-                    )
-                }
-            }
-
-            // Compact muted road-name pill for distinct competing branch
-            let bName = seg.roadName.trimmingCharacters(in: .whitespacesAndNewlines)
-            if bName.count >= 2, bName != chosenRoadName, branchLen >= 28.0,
-               let anchor = samplePolyline(clippedBranch, atFraction: 0.62),
-               labelSafeRect.contains(anchor.point) {
-                let shortName = bName.count > 8 ? String(bName.prefix(8)) + "…" : bName
-                let estW = CGFloat(shortName.count) * 9.5 + 14.0
-                let estH: CGFloat = 17.0
-                let pillRect = CGRect(
-                    x: min(max(labelSafeRect.minX, anchor.point.x - estW * 0.5), labelSafeRect.maxX - estW),
-                    y: min(max(labelSafeRect.minY, anchor.point.y - estH * 0.5), labelSafeRect.maxY - estH),
-                    width: estW,
-                    height: estH
-                )
-                let collides = placedLabelRects.contains { $0.insetBy(dx: -4, dy: -3).intersects(pillRect) }
-                if !collides {
-                    placedLabelRects.append(pillRect)
-                    let pillPath = Path(roundedRect: pillRect, cornerRadius: 5)
-                    ctx.fill(pillPath, with: .color(isDark ? Color(hex: "#0A1426").opacity(0.82) : Color.white.opacity(0.86)))
-                    ctx.stroke(pillPath, with: .color(isDark ? Color.white.opacity(0.22) : Color.black.opacity(0.16)), lineWidth: 0.7)
-                    let txt = Text(shortName)
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(isDark ? Color.white.opacity(0.76) : Color(hex: "#233654"))
-                    ctx.draw(txt, at: CGPoint(x: pillRect.midX, y: pillRect.midY), anchor: .center)
-                }
-            }
-        }
-
-        // 4. LAYER 4 — Active Route Corridor + Animated Marching Chevrons + Fork Spotlight + Clipped Exit Arrow
-        let mappedRoute = geom.activeRoutePoints.map(mapPt)
-        if mappedRoute.count >= 2 {
-            let routePath = polylinePath(mappedRoute)
-            let routeStartPt = mappedRoute.first ?? CGPoint(x: centerX, y: size.height)
-            let routeEndPt = mappedRoute.last ?? CGPoint(x: centerX, y: 0)
-            let routeGradient = Gradient(colors: [
-                routeAccent,
-                Color(hex: "#38D9FF")
-            ])
-
-            ctx.stroke(routePath, with: .color(routeAccent.opacity(0.30)), style: StrokeStyle(lineWidth: 20.0, lineCap: .round, lineJoin: .round))
-            ctx.stroke(routePath, with: .color(Color.black.opacity(isDark ? 0.72 : 0.34)), style: StrokeStyle(lineWidth: 13.4, lineCap: .round, lineJoin: .round))
-            ctx.stroke(
-                routePath,
-                with: .linearGradient(routeGradient, startPoint: routeStartPt, endPoint: routeEndPt),
-                style: StrokeStyle(lineWidth: 9.2, lineCap: .round, lineJoin: .round)
-            )
-
-            let visibleRouteRect = CGRect(origin: .zero, size: size).insetBy(dx: 18, dy: 22)
-            let visibleRoute = clipPolylineVisible(mappedRoute, to: visibleRouteRect)
-            let visLen = polylineLength(visibleRoute)
-
-            // Animated marching directional white chevrons flowing forward along the active route
-            if visLen >= 22.0 {
-                let spacing: CGFloat = 19.0
-                let phase = CGFloat((elapsed * 26.0).truncatingRemainder(dividingBy: Double(spacing)))
-                var d: CGFloat = phase
-                let maxChevronD: CGFloat = max(0.0, visLen - 16.0)
-                while d < maxChevronD {
-                    if d >= 8.0, let s = samplePolyline(visibleRoute, atDistance: d) {
-                        let fadeIn: Double = min(1.0, Double(d - 8.0) / 14.0)
-                        let fadeOut: Double = min(1.0, Double(maxChevronD - d) / 14.0)
-                        let alpha: Double = 0.90 * max(0.15, min(fadeIn, fadeOut))
-                        drawChevron(
-                            in: &ctx,
-                            at: s.point,
-                            angle: s.angle,
-                            size: 4.5,
-                            color: Color.white.opacity(alpha),
-                            lineWidth: 2.1
-                        )
-                    }
-                    d += spacing
-                }
-            }
-
-            // Fork Gore Spotlight rings at every detected diverging fork apex
-            let pulse01: Double = 0.5 + 0.5 * sin(elapsed * 3.4)
-            if !geom.forkPoints.isEmpty {
-                for fp in geom.forkPoints {
-                    let p = mapPt(fp)
-                    guard CGRect(origin: .zero, size: size).insetBy(dx: 10, dy: 14).contains(p) else { continue }
-                    let haloR: CGFloat = 8.5 + CGFloat(pulse01) * 4.5
-                    let haloRect = CGRect(x: p.x - haloR, y: p.y - haloR, width: haloR * 2, height: haloR * 2)
-                    ctx.stroke(
-                        Path(ellipseIn: haloRect),
-                        with: .color(Color(hex: "#5CE6FF").opacity(0.42 - pulse01 * 0.22)),
-                        lineWidth: 1.6
-                    )
-                    let coreR: CGFloat = 3.8
-                    let coreRect = CGRect(x: p.x - coreR, y: p.y - coreR, width: coreR * 2, height: coreR * 2)
-                    ctx.fill(Path(ellipseIn: coreRect), with: .color(.white))
-                    ctx.stroke(Path(ellipseIn: coreRect), with: .color(routeAccent), lineWidth: 1.6)
-                }
-            } else {
-                let dotRect = CGRect(x: centerX - 4.0, y: centerY - 4.0, width: 8, height: 8)
-                ctx.fill(Path(ellipseIn: dotRect), with: .color(.white))
-                ctx.stroke(Path(ellipseIn: dotRect), with: .color(routeAccent), lineWidth: 1.8)
-            }
-
-            // Always-visible bold exit arrowhead at the exact visible exit tip of the active route
-            if visibleRoute.count >= 2, let tip = visibleRoute.last {
-                let tipSample = samplePolyline(visibleRoute, atDistance: max(0.0, visLen - 1.0))
-                let angle: CGFloat = tipSample?.angle ?? {
-                    let prev = visibleRoute[visibleRoute.count - 2]
-                    return atan2(tip.y - prev.y, tip.x - prev.x)
-                }()
-                drawExitArrowhead(in: &ctx, tip: tip, angle: angle, accent: routeAccent)
-            }
-        }
-
-        // 5. LAYER 5 — Live Directional User Location Puck (projected in real time!)
         if let userCoord = userCoordinate,
            (Swift.abs(geom.centerLatitude) > 0.1 || Swift.abs(geom.centerLongitude) > 0.1) {
             let localUser = projectUserToLocalMeters(
@@ -452,44 +258,246 @@ public struct JunctionFallbackSchematicView: View {
                 approachHeadingDeg: geom.approachHeadingDegrees
             )
             let rawPx = mapPt(localUser)
-            let relHdgRad: Double = (userHeadingDegrees - geom.approachHeadingDegrees) * .pi / 180.0
-            let safeBox = CGRect(x: 18, y: 24, width: size.width - 36, height: size.height - 58)
-            let pulse01: Double = 0.5 + 0.5 * sin(elapsed * 4.2)
-
-            if safeBox.contains(rawPx) {
-                drawDirectionalUserPuck(
-                    in: &ctx,
-                    at: rawPx,
-                    relHeadingRad: relHdgRad,
-                    pulse01: pulse01,
-                    isClampedApproach: false,
-                    accent: routeAccent
-                )
-            } else if rawPx.y > safeBox.maxY && Double(localUser.y) > -(radius * 2.4) {
+            if puckSafeBox.contains(rawPx) {
+                userScreenPt = rawPx
+                userIsClampedApproach = false
+            } else if rawPx.y > puckSafeBox.maxY && Double(localUser.y) > -(radius * 2.8) {
                 let approachX: CGFloat = {
-                    if let entry = routeEntryX(mappedRoute, atY: safeBox.maxY) {
-                        return min(max(safeBox.minX + 10, entry), safeBox.maxX - 10)
+                    if let entry = routeEntryX(mappedRoute, atY: puckSafeBox.maxY) {
+                        return min(max(puckSafeBox.minX + 12, entry), puckSafeBox.maxX - 12)
                     }
-                    return min(max(safeBox.minX + 10, rawPx.x), safeBox.maxX - 10)
+                    return min(max(puckSafeBox.minX + 12, rawPx.x), puckSafeBox.maxX - 12)
                 }()
-                drawDirectionalUserPuck(
-                    in: &ctx,
-                    at: CGPoint(x: approachX, y: safeBox.maxY),
-                    relHeadingRad: relHdgRad,
-                    pulse01: pulse01,
-                    isClampedApproach: true,
-                    accent: routeAccent
+                userScreenPt = CGPoint(x: approachX, y: puckSafeBox.maxY)
+                userIsClampedApproach = true
+            }
+        }
+
+        // 1. LAYER 1 — Other Vertical Layer (overlapping elevated viaducts / surface roads / grade-separated freeways)
+        // Clean ultra-faint SOLID translucent ribbons underneath (NO dashes, NO heavy casing, major roads only).
+        let ghostColor = isDark ? Color(hex: "#8AA8D4").opacity(0.11) : Color(hex: "#465D7E").opacity(0.14)
+        for seg in geom.segments where seg.isOtherVerticalLayer && !seg.isOnActiveRoute && seg.frc <= 4 && seg.points.count >= 2 {
+            let mapped = seg.points.map(mapPt)
+            let path = polylinePath(mapped)
+            let baseW = roadWidth(frc: seg.frc, isRamp: seg.isRamp) * 0.80
+            ctx.stroke(
+                path,
+                with: .color(ghostColor),
+                style: StrokeStyle(lineWidth: baseW, lineCap: .round, lineJoin: .round)
+            )
+        }
+
+        // 2. LAYER 2 — Same-Layer Context Roads (calm neutral slate, never steals attention from route/forks)
+        let contextCasing = isDark ? Color(hex: "#060B14").opacity(0.65) : Color.black.opacity(0.12)
+        let contextCore = isDark ? Color(hex: "#21314B") : Color(hex: "#C5D4E8")
+        for seg in geom.segments where !seg.isOtherVerticalLayer && !seg.isOnActiveRoute && !seg.isCompetingFork && seg.points.count >= 2 {
+            let mapped = seg.points.map(mapPt)
+            let path = polylinePath(mapped)
+            let baseW = roadWidth(frc: seg.frc, isRamp: seg.isRamp) * 0.86
+            ctx.stroke(path, with: .color(contextCasing), style: StrokeStyle(lineWidth: baseW + 2.0, lineCap: .round, lineJoin: .round))
+            ctx.stroke(path, with: .color(contextCore), style: StrokeStyle(lineWidth: baseW, lineCap: .round, lineJoin: .round))
+
+            // Subtle one-way tick ONLY on major one-way context roads far enough from active route
+            if (seg.onewayFlags == 1 || seg.onewayFlags == 2) && seg.frc <= 4 {
+                let oriented = (seg.onewayFlags == 2) ? Array(mapped.reversed()) : mapped
+                if polylineLength(oriented) >= 34.0,
+                   let sample = samplePolyline(oriented, atFraction: 0.55),
+                   CGRect(origin: .zero, size: size).insetBy(dx: 16, dy: 20).contains(sample.point),
+                   minDistanceToPolyline(sample.point, mappedRoute) >= 18.0 {
+                    drawChevron(
+                        in: &ctx,
+                        at: sample.point,
+                        angle: sample.angle,
+                        size: 3.6,
+                        color: isDark ? Color.white.opacity(0.24) : Color(hex: "#2B4366").opacity(0.28),
+                        lineWidth: 1.3
+                    )
+                }
+            }
+        }
+
+        // 3. LAYER 3 — Competing Fork Branches (clear slate contrast + crisp outward direction arrow)
+        struct PendingBranchLabel {
+            let text: String
+            let anchor: CGPoint
+        }
+        var pendingLabels: [PendingBranchLabel] = []
+        let viewInset = CGRect(origin: .zero, size: size).insetBy(dx: 14, dy: 18)
+
+        for seg in geom.segments where seg.isCompetingFork && !seg.isOnActiveRoute && seg.points.count >= 2 {
+            let mapped = seg.points.map(mapPt)
+            let path = polylinePath(mapped)
+            let baseW = max(8.2, roadWidth(frc: seg.frc, isRamp: seg.isRamp) * 0.96)
+            let casingColor = isDark ? Color(hex: "#050A14").opacity(0.88) : Color.black.opacity(0.24)
+            let branchCore = isDark ? Color(hex: "#4B6994") : Color(hex: "#8AA8CF")
+            ctx.stroke(path, with: .color(casingColor), style: StrokeStyle(lineWidth: baseW + 3.0, lineCap: .round, lineJoin: .round))
+            ctx.stroke(path, with: .color(branchCore), style: StrokeStyle(lineWidth: baseW, lineCap: .round, lineJoin: .round))
+
+            // Outward directional chevron along the visible part of the competing branch (strictly clear of active route!)
+            let clippedBranch = clipPolylinePrefix(mapped, to: viewInset)
+            let branchLen = polylineLength(clippedBranch)
+            if branchLen >= 26.0 {
+                // Prefer placing arrow at ~58% along the branch so it's well clear of the fork apex
+                let arrowD = min(branchLen - 12.0, max(22.0, branchLen * 0.58))
+                if let sample = samplePolyline(clippedBranch, atDistance: arrowD),
+                   minDistanceToPolyline(sample.point, mappedRoute) >= 14.0 {
+                    drawChevron(
+                        in: &ctx,
+                        at: sample.point,
+                        angle: sample.angle,
+                        size: 5.2,
+                        color: isDark ? Color.white.opacity(0.70) : Color.white.opacity(0.92),
+                        lineWidth: 2.0
+                    )
+                }
+            }
+
+            let bName = seg.roadName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if bName.count >= 2, bName != chosenRoadName, branchLen >= 34.0,
+               let anchor = samplePolyline(clippedBranch, atFraction: 0.68) {
+                pendingLabels.append(PendingBranchLabel(text: bName, anchor: anchor.point))
+            }
+        }
+
+        // 4. LAYER 4 — Active Route Corridor (SPLIT AT USER PUCK: calm dimmed tail behind, bold glowing flow ahead!)
+        if mappedRoute.count >= 2 {
+            let splitResult: (passed: [CGPoint], upcoming: [CGPoint]) = {
+                if let uPt = userScreenPt {
+                    return splitPolylineAtClosestPoint(mappedRoute, to: uPt)
+                }
+                return ([], mappedRoute)
+            }()
+
+            // 4a. Already-passed tail behind user puck (calm, muted, zero chevrons so eye never looks backward!)
+            if splitResult.passed.count >= 2 {
+                let passedPath = polylinePath(splitResult.passed)
+                ctx.stroke(
+                    passedPath,
+                    with: .color(Color.black.opacity(isDark ? 0.35 : 0.16)),
+                    style: StrokeStyle(lineWidth: 9.5, lineCap: .round, lineJoin: .round)
+                )
+                ctx.stroke(
+                    passedPath,
+                    with: .color(routeAccent.opacity(0.32)),
+                    style: StrokeStyle(lineWidth: 6.5, lineCap: .round, lineJoin: .round)
                 )
             }
+
+            // 4b. Upcoming forward path AHEAD of user puck (bold luminous corridor + smooth spaced chevrons + exit arrow!)
+            let activeForward = splitResult.upcoming.count >= 2 ? splitResult.upcoming : mappedRoute
+            let forwardPath = polylinePath(activeForward)
+            let fwdStart = activeForward.first ?? CGPoint(x: centerX, y: size.height)
+            let fwdEnd = activeForward.last ?? CGPoint(x: centerX, y: 0)
+            let forwardGrad = Gradient(colors: [
+                routeAccent,
+                Color(hex: "#32DAFF")
+            ])
+
+            ctx.stroke(forwardPath, with: .color(routeAccent.opacity(0.28)), style: StrokeStyle(lineWidth: 22.0, lineCap: .round, lineJoin: .round))
+            ctx.stroke(forwardPath, with: .color(Color.black.opacity(isDark ? 0.78 : 0.36)), style: StrokeStyle(lineWidth: 14.8, lineCap: .round, lineJoin: .round))
+            ctx.stroke(
+                forwardPath,
+                with: .linearGradient(forwardGrad, startPoint: fwdStart, endPoint: fwdEnd),
+                style: StrokeStyle(lineWidth: 10.2, lineCap: .round, lineJoin: .round)
+            )
+
+            // Clip forward path to padded viewport so chevrons & exit arrowhead are ALWAYS cleanly inside the card
+            let visibleRouteRect = CGRect(origin: .zero, size: size).insetBy(dx: 20, dy: 24)
+            let visibleForward = clipPolylineVisible(activeForward, to: visibleRouteRect)
+            let visLen = polylineLength(visibleForward)
+
+            // Well-spaced, sleek animated marching chevrons ONLY ahead of the user puck
+            if visLen >= 34.0 {
+                let spacing: CGFloat = 34.0
+                let phase = CGFloat((elapsed * 22.0).truncatingRemainder(dividingBy: Double(spacing)))
+                let minChevronD: CGFloat = 18.0
+                let maxChevronD: CGFloat = max(minChevronD, visLen - 22.0)
+                var d: CGFloat = phase
+                while d < maxChevronD {
+                    if d >= minChevronD, let s = samplePolyline(visibleForward, atDistance: d) {
+                        let fadeIn: Double = min(1.0, Double(d - minChevronD) / 14.0)
+                        let fadeOut: Double = min(1.0, Double(maxChevronD - d) / 16.0)
+                        let alpha: Double = 0.92 * max(0.18, min(fadeIn, fadeOut))
+                        drawChevron(
+                            in: &ctx,
+                            at: s.point,
+                            angle: s.angle,
+                            size: 4.8,
+                            color: Color.white.opacity(alpha),
+                            lineWidth: 2.2
+                        )
+                    }
+                    d += spacing
+                }
+            }
+
+            // Always-visible bold exit arrowhead at the exact visible exit tip of the forward route
+            if visibleForward.count >= 2, let tip = visibleForward.last {
+                let tipSample = samplePolyline(visibleForward, atDistance: max(0.0, visLen - 2.0))
+                let angle: CGFloat = tipSample?.angle ?? {
+                    let prev = visibleForward[visibleForward.count - 2]
+                    return atan2(tip.y - prev.y, tip.x - prev.x)
+                }()
+                drawExitArrowhead(in: &ctx, tip: tip, angle: angle, accent: routeAccent)
+            }
+        }
+
+        // 5. LAYER 5 — Non-Overlapping Competing Branch Labels (strict clearance from active route, puck & HUD pills)
+        let labelSafeRect = CGRect(x: 16, y: 40, width: max(20, size.width - 54), height: max(20, size.height - 82))
+        var placedLabelRects: [CGRect] = []
+        var placedNames: Set<String> = []
+        for item in pendingLabels {
+            if placedLabelRects.count >= 2 { break }
+            if placedNames.contains(item.text) { continue }
+            guard labelSafeRect.contains(item.anchor) else { continue }
+            let shortName = item.text.count > 7 ? String(item.text.prefix(7)) + "…" : item.text
+            let estW = CGFloat(shortName.count) * 9.5 + 14.0
+            let estH: CGFloat = 18.0
+            let pillRect = CGRect(
+                x: min(max(labelSafeRect.minX, item.anchor.x - estW * 0.5), labelSafeRect.maxX - estW),
+                y: min(max(labelSafeRect.minY, item.anchor.y - estH * 0.5), labelSafeRect.maxY - estH),
+                width: estW,
+                height: estH
+            )
+            let pillCenter = CGPoint(x: pillRect.midX, y: pillRect.midY)
+            // Strict clearance: NEVER overlap the active route or the user puck!
+            if minDistanceToPolyline(pillCenter, mappedRoute) < 24.0 { continue }
+            if let uPt = userScreenPt, hypot(pillCenter.x - uPt.x, pillCenter.y - uPt.y) < 26.0 { continue }
+            if placedLabelRects.contains(where: { $0.insetBy(dx: -6, dy: -4).intersects(pillRect) }) { continue }
+
+            placedLabelRects.append(pillRect)
+            placedNames.insert(item.text)
+            let pillPath = Path(roundedRect: pillRect, cornerRadius: 5.5)
+            ctx.fill(pillPath, with: .color(isDark ? Color(hex: "#0A1426").opacity(0.88) : Color.white.opacity(0.92)))
+            ctx.stroke(pillPath, with: .color(isDark ? Color.white.opacity(0.24) : Color.black.opacity(0.18)), lineWidth: 0.7)
+            let txt = Text(shortName)
+                .font(.system(size: 10.0, weight: .semibold))
+                .foregroundStyle(isDark ? Color.white.opacity(0.84) : Color(hex: "#1F324F"))
+            ctx.draw(txt, at: pillCenter, anchor: .center)
+        }
+
+        // 6. LAYER 6 — Live Directional User Location Puck (drawn crisp on top of everything)
+        if let uPt = userScreenPt {
+            let pulse01: Double = 0.5 + 0.5 * sin(elapsed * 4.0)
+            drawDirectionalUserPuck(
+                in: &ctx,
+                at: uPt,
+                relHeadingRad: relHdgRad,
+                pulse01: pulse01,
+                isClampedApproach: userIsClampedApproach,
+                accent: routeAccent
+            )
         }
     }
 
+    // MARK: - Geometry & Drawing Helpers
+
     private static func roadWidth(frc: UInt8, isRamp: Bool) -> CGFloat {
-        if frc == 0 { return 10.6 }
-        if frc == 1 || isRamp { return 8.8 }
-        if frc <= 3 { return 7.6 }
-        if frc <= 5 { return 5.8 }
-        return 4.2
+        if frc == 0 { return 11.4 }
+        if frc == 1 || isRamp { return 9.6 }
+        if frc <= 3 { return 8.4 }
+        if frc <= 5 { return 6.8 }
+        return 5.0
     }
 
     private static func polylinePath(_ pts: [CGPoint]) -> Path {
@@ -509,6 +517,73 @@ public struct JunctionFallbackSchematicView: View {
             total += hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y)
         }
         return total
+    }
+
+    private static func minDistanceToPolyline(_ pt: CGPoint, _ poly: [CGPoint]) -> CGFloat {
+        guard poly.count >= 2 else {
+            if let first = poly.first { return hypot(pt.x - first.x, pt.y - first.y) }
+            return 9999.0
+        }
+        var best: CGFloat = 9999.0
+        for i in 0..<(poly.count - 1) {
+            let a = poly[i]
+            let b = poly[i + 1]
+            let vx = b.x - a.x
+            let vy = b.y - a.y
+            let l2 = vx * vx + vy * vy
+            let t: CGFloat = l2 > 1e-5 ? min(max(((pt.x - a.x) * vx + (pt.y - a.y) * vy) / l2, 0), 1) : 0
+            let proj = CGPoint(x: a.x + vx * t, y: a.y + vy * t)
+            let d = hypot(pt.x - proj.x, pt.y - proj.y)
+            if d < best { best = d }
+        }
+        return best
+    }
+
+    /// Splits `poly` at the exact closest projected point to `target` into `(passedBehind, upcomingAhead)`.
+    private static func splitPolylineAtClosestPoint(_ poly: [CGPoint], to target: CGPoint) -> (passed: [CGPoint], upcoming: [CGPoint]) {
+        guard poly.count >= 2 else { return ([], poly) }
+        var bestIdx: Int = 0
+        var bestT: CGFloat = 0
+        var bestD2: CGFloat = .greatestFiniteMagnitude
+        var bestProj: CGPoint = poly[0]
+
+        for i in 0..<(poly.count - 1) {
+            let a = poly[i]
+            let b = poly[i + 1]
+            let vx = b.x - a.x
+            let vy = b.y - a.y
+            let l2 = vx * vx + vy * vy
+            let t: CGFloat = l2 > 1e-5 ? min(max(((target.x - a.x) * vx + (target.y - a.y) * vy) / l2, 0), 1) : 0
+            let px = a.x + vx * t
+            let py = a.y + vy * t
+            let d2 = (target.x - px) * (target.x - px) + (target.y - py) * (target.y - py)
+            if d2 < bestD2 {
+                bestD2 = d2
+                bestIdx = i
+                bestT = t
+                bestProj = CGPoint(x: px, y: py)
+            }
+        }
+
+        // If user is far off-route (> 55pt), don't split aggressively
+        if bestD2 > 55.0 * 55.0 {
+            return ([], poly)
+        }
+
+        var passed: [CGPoint] = Array(poly[0...bestIdx])
+        if bestT > 0.01 {
+            passed.append(bestProj)
+        }
+        var upcoming: [CGPoint] = [bestProj]
+        if bestIdx + 1 < poly.count {
+            for j in (bestIdx + 1)..<poly.count {
+                let p = poly[j]
+                if hypot(p.x - (upcoming.last?.x ?? p.x), p.y - (upcoming.last?.y ?? p.y)) > 0.5 {
+                    upcoming.append(p)
+                }
+            }
+        }
+        return (passed, upcoming)
     }
 
     private static func samplePolyline(_ pts: [CGPoint], atFraction frac: CGFloat) -> (point: CGPoint, angle: CGFloat)? {
@@ -586,7 +661,6 @@ public struct JunctionFallbackSchematicView: View {
                     out.append(p1)
                 }
             } else if !out.isEmpty {
-                // Stop once the route cleanly exits the viewport so the exit arrow sits at the true exit edge
                 break
             }
         }
@@ -640,7 +714,7 @@ public struct JunctionFallbackSchematicView: View {
         angle: CGFloat,
         accent: Color
     ) {
-        let headLen: CGFloat = 15.5
+        let headLen: CGFloat = 16.5
         let wingAngle: CGFloat = 0.58
         var arrow = Path()
         arrow.move(to: tip)
@@ -649,7 +723,7 @@ public struct JunctionFallbackSchematicView: View {
         arrow.addLine(to: CGPoint(x: tip.x - headLen * cos(angle + wingAngle), y: tip.y - headLen * sin(angle + wingAngle)))
         arrow.closeSubpath()
 
-        ctx.stroke(arrow, with: .color(Color.black.opacity(0.55)), style: StrokeStyle(lineWidth: 4.0, lineJoin: .round))
+        ctx.stroke(arrow, with: .color(Color.black.opacity(0.60)), style: StrokeStyle(lineWidth: 4.2, lineJoin: .round))
         ctx.fill(arrow, with: .color(.white))
         ctx.stroke(arrow, with: .color(accent), style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
     }
@@ -698,12 +772,10 @@ public struct JunctionFallbackSchematicView: View {
         isClampedApproach: Bool,
         accent: Color
     ) {
-        // Canvas angle where 0 rad heading = straight UP (-pi/2 in screen coords)
         let screenAngle = CGFloat(relHeadingRad) - (.pi * 0.5)
         let coneLen: CGFloat = isClampedApproach ? 24.0 : 32.0
-        let halfFov: CGFloat = 0.44 // ~25 deg half-angle
+        let halfFov: CGFloat = 0.42
 
-        // 1. Forward directional headlight cone
         var cone = Path()
         cone.move(to: pt)
         cone.addArc(
@@ -724,23 +796,20 @@ public struct JunctionFallbackSchematicView: View {
             )
         )
 
-        // 2. Pulsing outer GPS aura
-        let auraR: CGFloat = (isClampedApproach ? 10.5 : 12.0) + CGFloat(pulse01) * 4.5
+        let auraR: CGFloat = (isClampedApproach ? 10.5 : 12.2) + CGFloat(pulse01) * 4.2
         let auraRect = CGRect(x: pt.x - auraR, y: pt.y - auraR, width: auraR * 2, height: auraR * 2)
         ctx.fill(
             Path(ellipseIn: auraRect),
             with: .color(accent.opacity(0.28 - pulse01 * 0.16))
         )
 
-        // 3. Dark drop shadow + bright white circular puck collar
-        let baseR: CGFloat = isClampedApproach ? 8.2 : 9.4
-        let shadowRect = CGRect(x: pt.x - (baseR + 1.6), y: pt.y - (baseR + 1.6), width: (baseR + 1.6) * 2, height: (baseR + 1.6) * 2)
-        ctx.fill(Path(ellipseIn: shadowRect), with: .color(Color.black.opacity(0.55)))
+        let baseR: CGFloat = isClampedApproach ? 8.4 : 9.6
+        let shadowRect = CGRect(x: pt.x - (baseR + 1.8), y: pt.y - (baseR + 1.8), width: (baseR + 1.8) * 2, height: (baseR + 1.8) * 2)
+        ctx.fill(Path(ellipseIn: shadowRect), with: .color(Color.black.opacity(0.58)))
 
         let rimRect = CGRect(x: pt.x - baseR, y: pt.y - baseR, width: baseR * 2, height: baseR * 2)
         ctx.fill(Path(ellipseIn: rimRect), with: .color(.white))
 
-        // 4. Inner directional navigation chevron rotated to live heading
         let tipLen: CGFloat = baseR * 0.78
         let backLen: CGFloat = baseR * 0.62
         let sideAng: CGFloat = 2.42

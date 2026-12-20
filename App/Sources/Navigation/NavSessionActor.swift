@@ -2068,7 +2068,7 @@ public final class NavSessionController {
                 activeJunctionFallbackDistanceMeters = 0.0
             }
         } else {
-            var candidateJunction: (key: String, step: SHRouteStep, distToFork: Double)?
+            var candidateJunction: (key: String, step: SHRouteStep, distToFork: Double, overrideSignpost: String?, overrideBoardStyle: UInt8)?
             let prefersNightImg = themeManager.selectedPreset.prefersDarkMap || themeManager.isTunnelDarkActive
             let peekStart = max(0, currentStepIndex - 1)
             let peekEnd = min(route.steps.count - 1, currentStepIndex + 2)
@@ -2089,18 +2089,41 @@ public final class NavSessionController {
                         (s.roadFRC <= 1 && s.maneuver != .straight && s.maneuver != .depart && s.maneuver != .arrive)
                     guard explicitAssetKey != nil || isComplexFallbackCandidate else { continue }
 
-                    let startVtx = min(s.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
-                    let endVtx = min(max(s.polylineVertexIndex, s.junctionEndVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
+                    // If an approach `go_straight` step triggered via a legacy asset key while the actual turn/fork
+                    // is immediately ahead (<=55m), center & display the REAL turn/fork step instead of showing "↑"!
+                    var targetStep = s
+                    var carriedSignpost: String? = s.signpostText
+                    var carriedBoardStyle: UInt8 = s.signpostBoardStyle
+                    if s.maneuver == .straight && sIdx + 1 < route.steps.count {
+                        let nxt = route.steps[sIdx + 1]
+                        if nxt.maneuver != .straight && nxt.maneuver != .arrive && nxt.maneuver != .depart {
+                            let sVtx = min(s.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+                            let nVtx = min(nxt.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+                            let gapM = (sVtx < cumulativeRemainingMeters.count && nVtx < cumulativeRemainingMeters.count)
+                                ? Swift.abs(cumulativeRemainingMeters[sVtx] - cumulativeRemainingMeters[nVtx])
+                                : Self.planarApproxDistanceMeters(s.coordinate, nxt.coordinate)
+                            if gapM <= 55.0 {
+                                targetStep = nxt
+                                if let ns = nxt.signpostText, !ns.isEmpty {
+                                    carriedSignpost = ns
+                                    carriedBoardStyle = nxt.signpostBoardStyle
+                                }
+                            }
+                        }
+                    }
+
+                    let startVtx = min(targetStep.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+                    let endVtx = min(max(targetStep.polylineVertexIndex, targetStep.junctionEndVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
                     let distToFirstFork = (startVtx < cumulativeRemainingMeters.count)
                         ? (remainingDistanceMeters - cumulativeRemainingMeters[startVtx])
-                        : Self.planarApproxDistanceMeters(currentCoordinate, s.coordinate)
+                        : Self.planarApproxDistanceMeters(currentCoordinate, targetStep.coordinate)
                     let distToFinalFork = (endVtx < cumulativeRemainingMeters.count)
                         ? (remainingDistanceMeters - cumulativeRemainingMeters[endVtx])
                         : distToFirstFork
-                    let maxPopupDist: Double = (s.roadFRC <= 1) ? 260.0 : 170.0
+                    let maxPopupDist: Double = (targetStep.roadFRC <= 1) ? 260.0 : 170.0
                     if distToFirstFork <= maxPopupDist && distToFinalFork >= -18.0 {
-                        let key = explicitAssetKey ?? "tactical_\(s.polylineVertexIndex)_\(s.maneuver.rawValue)"
-                        candidateJunction = (key, s, max(0.0, distToFirstFork))
+                        let key = explicitAssetKey ?? "tactical_\(targetStep.polylineVertexIndex)_\(targetStep.maneuver.rawValue)"
+                        candidateJunction = (key, targetStep, max(0.0, distToFirstFork), carriedSignpost, carriedBoardStyle)
                         break
                     }
                 }
@@ -2118,11 +2141,20 @@ public final class NavSessionController {
                     } else {
                         activeJunctionImage = nil
                         if themeManager.junctionFallbackMode != .customImagesOnly {
+                            // Compute approach heading cleanly over ~22-35m immediately before the fork vertex
+                            // so sharp bends further back never skew the heading-up frame.
                             let approachHdg: Double = {
                                 let vIdx = picked.step.polylineVertexIndex
                                 if vIdx >= 1 && vIdx < route.coordinates.count {
-                                    let p0 = route.coordinates[max(0, vIdx - 2)]
                                     let p1 = route.coordinates[vIdx]
+                                    var backIdx = vIdx - 1
+                                    var accM = Self.planarApproxDistanceMeters(route.coordinates[backIdx], p1)
+                                    while backIdx > 0 && accM < 22.0 {
+                                        let nextBack = backIdx - 1
+                                        accM += Self.planarApproxDistanceMeters(route.coordinates[nextBack], route.coordinates[backIdx])
+                                        backIdx = nextBack
+                                    }
+                                    let p0 = route.coordinates[backIdx]
                                     let dx = (p1.longitude - p0.longitude) * cos(p1.latitude * .pi / 180.0)
                                     let dy = p1.latitude - p0.latitude
                                     if Swift.abs(dx) + Swift.abs(dy) > 1e-7 {
@@ -2137,7 +2169,7 @@ public final class NavSessionController {
                                 ? await routingClient.junctionLocalGeometry(
                                     center: picked.step.coordinate,
                                     approachHeadingDegrees: approachHdg,
-                                    radiusMeters: picked.step.roadFRC <= 1 ? 200.0 : 155.0,
+                                    radiusMeters: picked.step.roadFRC <= 1 ? 145.0 : 95.0,
                                     activeRouteToken: activeRouteToken,
                                     centerRouteIndex: activeRouteLinkIndex
                                 )
@@ -2146,8 +2178,8 @@ public final class NavSessionController {
                                 junctionKey: picked.key,
                                 maneuver: picked.step.maneuver,
                                 roadName: picked.step.roadName,
-                                signpostText: picked.step.signpostText,
-                                signpostBoardStyle: picked.step.signpostBoardStyle,
+                                signpostText: picked.overrideSignpost ?? picked.step.signpostText,
+                                signpostBoardStyle: picked.overrideSignpost != nil ? picked.overrideBoardStyle : picked.step.signpostBoardStyle,
                                 laneCount: picked.step.laneCount,
                                 recommendedLaneMask: picked.step.recommendedLaneMask,
                                 laneArrowMasks: picked.step.laneArrowMasks,
