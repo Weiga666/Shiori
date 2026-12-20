@@ -217,6 +217,31 @@ public struct ShioriMapLibreView: View {
 }
 
 #if canImport(MapLibre)
+/// Absorbs first-swipe upward gestures starting inside the bottom Home Indicator strip so
+/// `.defersSystemGestures(on: .bottom)` wakes the home bar WITHOUT panning or unlocking the map!
+/// Touches anywhere above the bottom Home Indicator strip fail instantaneously at `touchesBegan` (`0ms` delay).
+private final class SHBottomEdgeSwipeShieldGestureRecognizer: UIPanGestureRecognizer {
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        maximumNumberOfTouches = 1
+        cancelsTouchesInView = true
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let view, let touch = touches.first else {
+            state = .failed
+            return
+        }
+        let pt = touch.location(in: view)
+        let homeZone = max(28.0, view.safeAreaInsets.bottom - 2.0)
+        if pt.y < view.bounds.height - homeZone {
+            state = .failed
+            return
+        }
+        super.touchesBegan(touches, with: event)
+    }
+}
+
 /// Req #103 (v1.0.54): Non-intrusive simultaneous touch observer that triggers temporary 120Hz ProMotion boost
 /// the instant the user touches, drags, or pinches the map, without blocking any MapLibre gesture recognizers.
 private final class SHTouchActivityGestureRecognizer: UIGestureRecognizer {
@@ -349,10 +374,21 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             mapView.setCamera(cam, animated: false)
         }
 
+        // Bottom Home-Indicator swipe shield: absorbs the deferred first upward swipe from the home bar
+        // so waking the home indicator NEVER pans the map or breaks camera follow mode!
+        let homeEdgeShield = SHBottomEdgeSwipeShieldGestureRecognizer(target: nil, action: nil)
+        homeEdgeShield.delegate = context.coordinator
+        for existingGR in mapView.gestureRecognizers ?? [] {
+            existingGR.require(toFail: homeEdgeShield)
+        }
+        mapView.addGestureRecognizer(homeEdgeShield)
+
         let lp = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
+        lp.require(toFail: homeEdgeShield)
         mapView.addGestureRecognizer(lp)
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleMapTap(_:)))
         tap.cancelsTouchesInView = false
+        tap.require(toFail: homeEdgeShield)
         tap.require(toFail: lp)
         mapView.addGestureRecognizer(tap)
         // Req #103 (v1.0.54): Instant 120Hz ProMotion boost during touch/pan/pinch/inertial deceleration
@@ -514,7 +550,11 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            gestureRecognizer is SHTouchActivityGestureRecognizer || otherGestureRecognizer is SHTouchActivityGestureRecognizer
+            if gestureRecognizer is SHBottomEdgeSwipeShieldGestureRecognizer ||
+                otherGestureRecognizer is SHBottomEdgeSwipeShieldGestureRecognizer {
+                return false
+            }
+            return gestureRecognizer is SHTouchActivityGestureRecognizer || otherGestureRecognizer is SHTouchActivityGestureRecognizer
         }
 
         func beginInteractive120HzBoost(on mapView: MLNMapView) {
@@ -1529,7 +1569,9 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         nonisolated func mapView(_ mapView: MLNMapView, regionWillChangeAnimated animated: Bool) {
             MainActor.assumeIsolated {
                 let userTouched = mapView.gestureRecognizers?.contains(where: {
-                    !($0 is SHTouchActivityGestureRecognizer) && ($0.state == .began || $0.state == .changed)
+                    !($0 is SHTouchActivityGestureRecognizer) &&
+                    !($0 is SHBottomEdgeSwipeShieldGestureRecognizer) &&
+                    ($0.state == .began || $0.state == .changed)
                 }) ?? false
                 guard userTouched else { return }
 
