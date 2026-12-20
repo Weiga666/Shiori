@@ -2353,7 +2353,6 @@ def main() -> None:
         print("[Copy] Bulk-copying basemap polygons, admin boundaries, doorplates, POIs, intersections, CCTV...", flush=True)
         dst.execute("ATTACH DATABASE ? AS leg", (args.legacy,))
         for tbl in (
-            "basemap_polygons",
             "admin_boundary_lines",
             "admin_polygons",
             "admin_regions",
@@ -2365,6 +2364,12 @@ def main() -> None:
         ):
             dst.execute(f"INSERT INTO {tbl} SELECT * FROM leg.{tbl}")
             dst.commit()
+        # Exclude legacy road_surface / highway_surface / tunnel_surface polygons so OSM roads never show offset legacy road ribbons!
+        dst.execute(
+            "INSERT INTO basemap_polygons SELECT * FROM leg.basemap_polygons "
+            "WHERE land_class NOT IN ('road_surface', 'highway_surface', 'tunnel_surface')"
+        )
+        dst.commit()
         dst.execute("DETACH DATABASE leg")
         print(f"[Copy] Bulk copy finished in {time.time()-t_cp:.1f}s", flush=True)
 
