@@ -42,8 +42,8 @@ targets:
       base:
         PRODUCT_NAME: Shiori
         PRODUCT_BUNDLE_IDENTIFIER: com.personal.shiori.osm.app
-        MARKETING_VERSION: 3.0.7
-        CURRENT_PROJECT_VERSION: 8
+        MARKETING_VERSION: 3.0.8
+        CURRENT_PROJECT_VERSION: 9
         INFOPLIST_FILE: App/Resources/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -85,8 +85,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.personal.shiori.osm.app.liveactivity
-        MARKETING_VERSION: 3.0.7
-        CURRENT_PROJECT_VERSION: 8
+        MARKETING_VERSION: 3.0.8
+        CURRENT_PROJECT_VERSION: 9
         INFOPLIST_FILE: App/LiveActivityExtension/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         LD_RUNPATH_SEARCH_PATHS:
@@ -110,8 +110,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.personal.shiori.osm.app.share
-        MARKETING_VERSION: 3.0.7
-        CURRENT_PROJECT_VERSION: 8
+        MARKETING_VERSION: 3.0.8
+        CURRENT_PROJECT_VERSION: 9
         INFOPLIST_FILE: App/ShareExtension/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         LD_RUNPATH_SEARCH_PATHS:
