@@ -312,12 +312,12 @@ DRIVABLE_HIGHWAYS = {
 }
 
 SKIP_SERVICE_SUBTYPES = {
-    "parking_aisle", "driveway", "emergency_access", "drive-through",
+    "parking_aisle", "emergency_access", "drive-through",
     "driving_learning", "driving_exercise", "agricultural", "slipway",
 }
 
 SKIP_SERVICE_ACCESS = {
-    "no", "private", "permit", "customers", "agricultural", "forestry", "delivery", "official",
+    "no", "agricultural", "forestry", "delivery", "official",
 }
 
 UNPAVED_TRACK_SURFACES = {
@@ -381,19 +381,58 @@ def parse_height(val: str | None) -> float:
     return h if 1.5 <= h <= 10.0 else 0.0
 
 
+def parse_width(val: str | None) -> float:
+    if not val:
+        return 0.0
+    low = val.strip().lower()
+    m = _HEIGHT_RE.search(low)
+    if not m:
+        return 0.0
+    w = float(m.group(1))
+    if "cm" in low:
+        w /= 100.0
+    elif "ft" in low or "'" in low:
+        w *= 0.3048
+    return w if 0.3 <= w <= 40.0 else 0.0
+
+
 def is_way_drivable(tags) -> bool:
+    """Include any road/alley passable by motor vehicles (cars, bigbikes, or scooters),
+    including private community alleys & driveways (tagged restricted_lane for routing),
+    while excluding ways no motor vehicle can enter (footways, stairs, width < 0.9m, access=no, etc.)."""
     hw = tags.get("highway")
     if hw not in DRIVABLE_HIGHWAYS:
         return False
     if tags.get("area") == "yes":
         return False
     acc = tags.get("access", "")
+    veh = tags.get("vehicle", "")
     mv = tags.get("motor_vehicle", "")
     mc = tags.get("motorcar", "")
-    if mv in ("no", "private", "agricultural", "forestry", "customers", "delivery"):
+    moto = tags.get("motorcycle", "")
+    moped = tags.get("moped", "")
+    explicit_motor_ok = (
+        mv in ("yes", "permissive", "destination", "private", "permit")
+        or mc in ("yes", "permissive", "destination")
+        or moto in ("yes", "permissive", "destination")
+        or moped in ("yes", "permissive", "destination")
+    )
+    if acc == "no" and not explicit_motor_ok:
         return False
-    if acc in ("no", "private") and mv not in ("yes", "permissive", "destination"):
+    if veh == "no" and not explicit_motor_ok:
         return False
+    if mv in ("no", "agricultural", "forestry", "delivery", "official") and not (
+        mc in ("yes", "permissive", "destination")
+        or moto in ("yes", "permissive", "destination")
+        or moped in ("yes", "permissive", "destination")
+    ):
+        return False
+    if mc == "no" and moto == "no" and moped != "yes":
+        return False
+    width_m = parse_width(tags.get("width"))
+    if width_m > 0.0 and width_m < 0.9:
+        return False
+
     if hw == "service":
         svc = tags.get("service", "")
         if svc in SKIP_SERVICE_SUBTYPES and acc != "yes":
@@ -402,12 +441,12 @@ def is_way_drivable(tags) -> bool:
             return False
         has_name = bool(tags.get("name:zh-Hant") or tags.get("name:zh") or tags.get("name"))
         if not has_name:
-            if acc == "destination" and svc != "alley":
-                return False
             if tags.get("amenity") == "parking" or tags.get("parking"):
                 return False
     if hw == "track":
-        if mc == "no" or acc in ("private", "no", "agricultural", "forestry", "permit"):
+        if (mc == "no" and moto == "no") or acc in ("private", "no", "agricultural", "forestry", "permit"):
+            return False
+        if mv in ("no", "private", "agricultural", "forestry"):
             return False
         has_name = bool(tags.get("name:zh-Hant") or tags.get("name:zh") or tags.get("name"))
         if not has_name and mv != "yes":
@@ -548,12 +587,27 @@ def classify_osm_way(tags) -> dict:
         road_form = "normal"
 
     # Taiwan 3-vehicle access rules
+    acc_tag = tags.get("access", "")
+    mv_tag = tags.get("motor_vehicle", "")
+    svc_tag = tags.get("service", "")
     mc_tag = tags.get("motorcar", "")
     moto_tag = tags.get("motorcycle", "")
     moped_tag = tags.get("moped", "")
     motorroad = tags.get("motorroad", "")
+    width_m = parse_width(tags.get("width"))
 
-    allow_car = 0 if mc_tag in ("no", "private") else 1
+    # Narrow alleys (0.9m..1.9m) or motorcar=no remain visible & navigable for scooters/motorcycles, while blocking cars!
+    allow_car = 0 if (mc_tag in ("no", "private") or (width_m > 0.0 and width_m < 1.9)) else 1
+
+    # Private alleys & community driveways are displayed and reachable as destinations,
+    # but tagged `restricted_lane` + 15 km/h so through-traffic routing avoids cutting through them.
+    is_private_or_driveway = (
+        acc_tag in ("private", "permit", "customers")
+        or mv_tag in ("private", "permit", "customers")
+        or (base_hw == "service" and svc_tag == "driveway")
+    )
+    if is_private_or_driveway and road_form == "normal" and not is_elevated and not is_ramp:
+        road_form = "restricted_lane"
 
     if road_class == "freeway":
         # Taiwan National Freeways: Car only (except Freeway 3A 國3甲 allows red-plate BigBike >=550cc)
@@ -579,7 +633,7 @@ def classify_osm_way(tags) -> dict:
             allow_scooter = 1
 
     # Speed limits (pre-parsed above)
-    def_spd = 45 if is_ramp else DEFAULT_SPEED.get(road_class, 40)
+    def_spd = 45 if is_ramp else (15 if is_private_or_driveway else DEFAULT_SPEED.get(road_class, 40))
     if spd_fwd == 0:
         spd_fwd = def_spd
     if spd_bwd == 0:
