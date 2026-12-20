@@ -14,6 +14,8 @@ App/Resources/open_jtalk_dic_utf_8-1.11/
 
 # Large map databases & compiled map packs (managed locally outside Git)
 *.gpkg
+*.pbf
+*.osm.pbf
 *.pmtiles
 *.snet
 *.spack

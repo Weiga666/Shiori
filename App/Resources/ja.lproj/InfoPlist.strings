@@ -1,0 +1,5 @@
+"CFBundleDisplayName" = "Shiori OSM";
+"NSLocationWhenInUseUsageDescription" = "車種別オフラインルート案内、オービス警告、走行ログ記録に使用します。";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "ロック画面やバックグラウンドでも音声案内・ライブアクティビティ・取締り警告を継続します。";
+"NSMotionUsageDescription" = "気圧計とジャイロで高架・一般道の判別およびトンネル内の測位精度を向上させます。";
+"NSMicrophoneUsageDescription" = "ボイススタジオでカスタム案内音声を録音するために使用します。";

@@ -25,6 +25,7 @@ public enum GoogleMapsLinkParser {
                lower.contains("google.com/maps") ||
                lower.contains("google.com.tw/maps") ||
                lower.contains("maps.google.") ||
+               lower.contains("shiori-osm://") ||
                lower.contains("shiori://")
     }
 
@@ -48,9 +49,10 @@ public enum GoogleMapsLinkParser {
             )
         }
 
-        // 1. Direct shiori:// deep link
+        // 1. Direct shiori-osm:// or shiori:// deep link
         if let url = URL(string: trimmed),
-           url.scheme?.lowercased() == "shiori" {
+           let scheme = url.scheme?.lowercased(),
+           (scheme == "shiori-osm" || scheme == "shiori") {
             let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
             let items = comps?.queryItems ?? []
             if let latStr = items.first(where: { $0.name == "lat" })?.value,

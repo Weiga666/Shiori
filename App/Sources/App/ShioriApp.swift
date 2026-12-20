@@ -908,11 +908,11 @@ public struct RootNavigationShellView: View {
                         .foregroundStyle(theme.routeGlowColor.gradient)
                         .shadow(color: theme.routeGlowColor.opacity(0.45), radius: 18, y: 6)
 
-                    Text(theme.tr("歡迎使用 Shiori", "Welcome to Shiori"))
+                    Text(theme.tr("歡迎使用 Shiori OSM", "Welcome to Shiori OSM"))
                         .font(.largeTitle.bold())
                         .foregroundStyle(.white)
 
-                    Text(theme.tr("專為台灣道路打造的三車種離線導航與測速守護", "Offline 3-Vehicle Taiwan Navigation & Speed Camera Guard"))
+                    Text(theme.tr("OpenStreetMap 台灣強化路網 × Overture 3D 建築 × 零偏移三車種離線導航", "Enhanced Taiwan OSM Roads × Overture 3D Buildings × Zero-Offset 3-Vehicle Nav"))
                         .font(.subheadline)
                         .multilineTextAlignment(.center)
                         .foregroundStyle(Color.white.opacity(0.75))
@@ -1081,7 +1081,7 @@ public struct RootNavigationShellView: View {
             }
             return
         }
-        if url.scheme?.lowercased() == "shiori" {
+        if let scheme = url.scheme?.lowercased(), (scheme == "shiori-osm" || scheme == "shiori") {
             Task {
                 hasCompletedWelcomeIntro = true
                 if let resolved = await GoogleMapsLinkParser.resolveSharedInput(url.absoluteString) {

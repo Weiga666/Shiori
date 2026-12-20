@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "description": "Shiori OSM 台灣自訂路權與導航規則覆寫檔（每次重編 OSM 都會自動套用，不會被上游覆蓋）",
+  "link_overrides": [
+    {
+      "id": "example_taipei_fast_lane_override",
+      "enabled": false,
+      "note": "範例：覆寫指定座標與行向 35m 內最相近道路的車種權限、速限或單行道設定",
+      "lat": 25.033964,
+      "lon": 121.564468,
+      "heading_deg": 90,
+      "radius_m": 35,
+      "set": {
+        "allow_scooter": 0,
+        "road_form": "fast_lane",
+        "speed_fwd_kmh": 50
+      }
+    }
+  ],
+  "two_stage_left_turns": [
+    {
+      "id": "example_add_two_stage_left",
+      "enabled": false,
+      "note": "範例：action 可為 'add'（強制補上兩段式待轉）或 'remove'（取消兩段式待轉，如已取消待轉路口）",
+      "action": "add",
+      "lat": 25.0419,
+      "lon": 121.5438,
+      "heading_deg": 270,
+      "radius_m": 35
+    }
+  ],
+  "turn_restrictions": [
+    {
+      "id": "example_no_left_turn",
+      "enabled": false,
+      "note": "範例：自訂禁止轉向（起點道路與終點道路由座標與行向自動對齊）",
+      "from_lat": 25.0418,
+      "from_lon": 121.5442,
+      "from_heading_deg": 270,
+      "to_lat": 25.0414,
+      "to_lon": 121.5435,
+      "to_heading_deg": 180,
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all"
+    }
+  ]
+}

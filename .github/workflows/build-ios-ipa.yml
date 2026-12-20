@@ -12,7 +12,7 @@ on:
           - macos-15
           - macos-15-intel
   push:
-    branches: [ main ]
+    branches: [ main, osm-map ]
 
 jobs:
   build-ipa:
@@ -132,14 +132,14 @@ jobs:
           plutil -p "$APP/Info.plist" | grep -E "CFBundleDisplayName|CFBundleIcon|UIBackgroundModes|NSLocationWhenInUseUsageDescription|UIFileSharingEnabled|UILaunchScreen"
           otool -l "$APP/Shiori" | grep -A 2 "LC_RPATH"
 
-      - name: Package Shiori-SideStore.ipa
+      - name: Package Shiori-OSM-SideStore.ipa
         run: |
           mkdir -p build/Payload
           cp -R build/DerivedData/Build/Products/Release-iphoneos/Shiori.app build/Payload/
-          cd build && zip -qry Shiori-SideStore.ipa Payload
+          cd build && zip -qry Shiori-OSM-SideStore.ipa Payload
 
       - name: Upload SideStore IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Shiori-SideStore-IPA
-          path: build/Shiori-SideStore.ipa
+          name: Shiori-OSM-SideStore-IPA
+          path: build/Shiori-OSM-SideStore.ipa
