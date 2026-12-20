@@ -2226,6 +2226,7 @@ def migrate_from_legacy(
     leg_to_osm: dict[int, tuple[int, bool]] = {}
     # leg_geom_mini: lid -> (u_x, u_y, v_x, v_y, brg_at_u_depart, brg_at_v_arrive, name_norm)
     leg_geom_mini: dict[int, tuple[float, float, float, float, float, float, str]] = {}
+    leg_oneway: dict[int, str] = {}
 
     sig_added = 0
     spd_migrated = 0
@@ -2271,6 +2272,7 @@ def migrate_from_legacy(
         if len(wgs) < 2:
             continue
         nm_norm = norm_road_name(name or "")
+        leg_oneway[lid] = ow or "both"
         if not need_full:
             u_x, u_y = wgs84_to_twd97(wgs[0][0], wgs[0][1])
             v_x, v_y = wgs84_to_twd97(wgs[-1][0], wgs[-1][1])
@@ -2929,6 +2931,7 @@ def migrate_from_legacy(
     tr_timed_migrated = 0
     tr_multihop_migrated = 0
     tr_rejected_angle = 0
+    tr_skipped_wrong_way = 0
 
     def signed_turn_deg(brg_in: float, brg_out: float) -> float:
         d = (brg_out - brg_in + 540.0) % 360.0 - 180.0
@@ -2940,12 +2943,28 @@ def migrate_from_legacy(
         toks = [t.strip() for t in lpath.split(",") if t.strip()]
         if len(toks) < 2 or len(toks) > 8:
             continue
+        # Skip legacy wrong-way one-way guards (where ANY leg traverses a one-way link against its legal direction):
+        # OSM enforces oneway natively on its own geometry; spatially matching a reversed wrong-way bearing onto
+        # OSM matches the LEGAL opposite carriageway across a median, fabricating fake "no left turn" bans!
+        has_wrong_way = False
+        for tk in toks:
+            tk_bwd = tk.startswith("-")
+            tk_s = tk.lstrip("+-")
+            if not tk_s.isdigit():
+                has_wrong_way = True
+                break
+            ow_tk = leg_oneway.get(int(tk_s), "both")
+            if (ow_tk == "forward" and tk_bwd) or (ow_tk == "backward" and not tk_bwd):
+                has_wrong_way = True
+                break
+        if has_wrong_way:
+            tr_skipped_wrong_way += 1
+            continue
+
         t0_s, t1_s = toks[0], toks[-1]
         bwd0 = t0_s.startswith("-")
         bwd1 = t1_s.startswith("-")
         s0, s1 = t0_s.lstrip("+-"), t1_s.lstrip("+-")
-        if not (s0.isdigit() and s1.isdigit()):
-            continue
         old0, old1 = int(s0), int(s1)
         # Skip legacy self-link U-turns (old0 == old1); ShioriRouter natively handles U-turn costs & one-way rules
         if old0 == old1:
@@ -2967,16 +2986,15 @@ def migrate_from_legacy(
         osm0, fwd0 = m0
         osm1, fwd1 = m1
 
-        # Never migrate legacy turn restrictions onto freeways, expressways, ramps, or roundabouts
-        # (their topology is strictly governed by OSM oneway geometry + native OSM restrictions;
-        #  spatial migration on dense interchanges/roundabouts risks sealing off ramps or exits!)
+        # Never migrate legacy turn restrictions onto freeways, expressways, or roundabouts.
+        # On surface slip ramps (*_link on non-freeway/non-expressway), ONLY allow sharp hairpin/V-turn bans
+        # (|turn| >= 95 deg) so normal right-turn/merge slip ramps can never be accidentally sealed off while
+        # illegal acute V-turns into opposite-facing slip lanes (e.g. Ankeng Xianghe Rd) are properly blocked!
         ol0 = links[osm0]
         ol1 = links[osm1]
         if (
             ol0["road_class"] in ("freeway", "expressway")
             or ol1["road_class"] in ("freeway", "expressway")
-            or ol0["is_ramp"]
-            or ol1["is_ramp"]
             or ol0["road_form"] == "roundabout"
             or ol1["road_form"] == "roundabout"
         ):
@@ -2989,6 +3007,11 @@ def migrate_from_legacy(
         osm_arr_brg = bearing_deg(p0[-2][0], p0[-2][1], p0[-1][0], p0[-1][1]) if fwd0 else bearing_deg(p0[1][0], p0[1][1], p0[0][0], p0[0][1])
         osm_dep_brg = bearing_deg(p1[0][0], p1[0][1], p1[1][0], p1[1][1]) if fwd1 else bearing_deg(p1[-1][0], p1[-1][1], p1[-2][0], p1[-2][1])
         osm_turn = signed_turn_deg(osm_arr_brg, osm_dep_brg)
+
+        allow_surface_slip = (abs(leg_turn) >= 95.0 and abs(osm_turn) >= 95.0)
+        if (ol0["is_ramp"] or ol1["is_ramp"]) and not allow_surface_slip:
+            tr_rejected_angle += 1
+            continue
 
         if angle_diff_deg(leg_turn % 360.0, osm_turn % 360.0) > 32.0:
             tr_rejected_angle += 1
@@ -3011,7 +3034,7 @@ def migrate_from_legacy(
             continue
         if any(
             links[slid]["road_class"] in ("freeway", "expressway")
-            or links[slid]["is_ramp"]
+            or (links[slid]["is_ramp"] and not (allow_surface_slip and len(osm_seq) == 2))
             or links[slid]["road_form"] == "roundabout"
             for slid, _ in osm_seq
         ):
@@ -3032,11 +3055,13 @@ def migrate_from_legacy(
     stats["turn_restrictions_timed"] = tr_timed_migrated
     stats["turn_restrictions_multihop"] = tr_multihop_migrated
     stats["turn_restrictions_rejected_angle"] = tr_rejected_angle
+    stats["turn_restrictions_skipped_wrong_way"] = tr_skipped_wrong_way
     stats["time_windows_migrated"] = len(time_windows_out)
     stats["traffic_td_migrated"] = len(traffic_td_out)
     print(
         f"[Migrate] Turn restrictions & time rules migrated in {time.time()-t_tr:.1f}s: "
-        f"turn_restr+{tr_migrated:,} (timed={tr_timed_migrated:,}, multihop={tr_multihop_migrated:,}, rejected_angle={tr_rejected_angle:,}), "
+        f"turn_restr+{tr_migrated:,} (timed={tr_timed_migrated:,}, multihop={tr_multihop_migrated:,}, "
+        f"skipped_wrong_way={tr_skipped_wrong_way:,}, rejected_angle={tr_rejected_angle:,}), "
         f"time_windows={len(time_windows_out)}, traffic_td={len(traffic_td_out)}",
         flush=True,
     )
