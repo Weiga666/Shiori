@@ -197,6 +197,14 @@ public actor LiveFreewayLaneSpeedService {
         lastFetchAttempt = now
         let task = Task<SHFreewayVDLiveSnapshot?, Never> {
             if let official = await Self.downloadAndParseVDLive(), !official.stations.isEmpty {
+                // If official VDLive succeeded, verify N5 has valid stations; if not, merge tw.live N5 fallback!
+                let hasN5 = official.stations.contains(where: { $0.highwayCode == "N5" })
+                if !hasN5, let tw = await Self.downloadAndParseTwLiveN5Fallback() {
+                    return SHFreewayVDLiveSnapshot(
+                        observedAt: official.observedAt,
+                        stations: official.stations + tw.stations
+                    )
+                }
                 return official
             }
             return await Self.downloadAndParseTwLiveN5Fallback()
@@ -308,6 +316,7 @@ public actor LiveFreewayLaneSpeedService {
 
             private var inVDLive = false
             private var inLane = false
+            private var inVehicle = false
             private var buffer = ""
 
             private var vdid = ""
@@ -321,14 +330,19 @@ public actor LiveFreewayLaneSpeedService {
                 buffer = ""
                 if elementName == "VDLive" {
                     inVDLive = true
+                    inLane = false
+                    inVehicle = false
                     vdid = ""
                     status = -1
                     lanes.removeAll(keepingCapacity: true)
                 } else if inVDLive && elementName == "Lane" {
                     inLane = true
+                    inVehicle = false
                     currentLaneID = -1
                     currentLaneType = 1
                     currentLaneSpeed = -99
+                } else if inLane && elementName == "Vehicle" {
+                    inVehicle = true
                 }
             }
 
@@ -341,6 +355,16 @@ public actor LiveFreewayLaneSpeedService {
                 if !inVDLive {
                     if elementName == "UpdateTime", observedAt == nil {
                         observedAt = LiveFreewayLaneSpeedService.parseIso8601Date(val)
+                    }
+                    buffer = ""
+                    return
+                }
+
+                if inVehicle {
+                    // CRITICAL (MOTC VDLive.xml): Ignore nested <Vehicles><Vehicle><Speed> (e.g. trailer trucks 'T'
+                    // have Speed=0 inside tunnels where trucks are banned!) so it NEVER overwrites <Lane><Speed>!
+                    if elementName == "Vehicle" {
+                        inVehicle = false
                     }
                     buffer = ""
                     return

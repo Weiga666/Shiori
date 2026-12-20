@@ -1382,8 +1382,20 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
               <VDID>VD-N5-S-15.478-M-LOOP</VDID>
               <Status>0</Status>
               <LinkFlows><LinkFlow><Lanes>
-                <Lane><LaneID>0</LaneID><LaneType>1</LaneType><Speed>68</Speed></Lane>
-                <Lane><LaneID>1</LaneID><LaneType>1</LaneType><Speed>84</Speed></Lane>
+                <Lane>
+                  <LaneID>0</LaneID><LaneType>1</LaneType><Speed>68</Speed>
+                  <Vehicles>
+                    <Vehicle><VehicleType>S</VehicleType><Volume>3</Volume><Speed>68</Speed></Vehicle>
+                    <Vehicle><VehicleType>T</VehicleType><Volume>0</Volume><Speed>0</Speed></Vehicle>
+                  </Vehicles>
+                </Lane>
+                <Lane>
+                  <LaneID>1</LaneID><LaneType>1</LaneType><Speed>84</Speed>
+                  <Vehicles>
+                    <Vehicle><VehicleType>S</VehicleType><Volume>4</Volume><Speed>84</Speed></Vehicle>
+                    <Vehicle><VehicleType>T</VehicleType><Volume>0</Volume><Speed>0</Speed></Vehicle>
+                  </Vehicles>
+                </Lane>
               </Lanes></LinkFlow></LinkFlows>
             </VDLive>
             <VDLive>
