@@ -1168,12 +1168,14 @@ void SnetRoadGraph::deriveRouteNumberAndDirection(
     }
     if (found.empty()) return;
     out_route_number = std::move(found);
-    double hdg = std::fmod(travel_heading_deg, 360.0);
-    if (hdg < 0.0) hdg += 360.0;
-    if (route_num >= 0 && (route_num % 2) == 1) {
-        out_direction = (hdg < 90.0 || hdg >= 270.0) ? "\xE5\x8C\x97\xE4\xB8\x8A" : "\xE5\x8D\x97\xE4\xB8\x8B";
-    } else {
-        out_direction = (hdg < 180.0) ? "\xE6\x9D\xB1\xE5\x90\x91" : "\xE8\xA5\xBF\xE5\x90\x91";
+    if (route_num >= 0) {
+        double hdg = std::fmod(travel_heading_deg, 360.0);
+        if (hdg < 0.0) hdg += 360.0;
+        if ((route_num % 2) == 1) {
+            out_direction = (hdg < 90.0 || hdg >= 270.0) ? "\xE5\x8C\x97\xE4\xB8\x8A" : "\xE5\x8D\x97\xE4\xB8\x8B";
+        } else {
+            out_direction = (hdg < 180.0) ? "\xE6\x9D\xB1\xE5\x90\x91" : "\xE8\xA5\xBF\xE5\x90\x91";
+        }
     }
 }
 

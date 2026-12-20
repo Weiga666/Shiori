@@ -213,7 +213,7 @@ def normalize_taiwan_route_ref(raw_ref: str, road_class: str) -> str:
                     if 3 < best_prio:
                         best_prio, best_val = 3, val
                     continue
-        if _TOWN_REF_RE.match(tok):
+        if road_class not in ("freeway", "expressway") and _TOWN_REF_RE.match(tok):
             if 4 < best_prio:
                 best_prio, best_val = 4, tok
     return best_val[:32]
@@ -496,16 +496,10 @@ def classify_osm_way(tags) -> dict:
     if base_hw == "motorway":
         road_class = "freeway"
     elif base_hw == "trunk":
-        is_exp = (
-            not is_side_road
-            and (
-                bool(ref_tokens & TW_EXPRESSWAY_REFS)
-                or tags.get("expressway") == "yes"
-                or tags.get("motorroad") == "yes"
-                or any(h in name_norm for h in TW_EXPRESSWAY_NAME_HINTS)
-            )
-        )
-        road_class = "expressway" if is_exp else "highway"
+        # In Taiwan OSM conventions, `highway=trunk` / `trunk_link` exclusively represents
+        # Expressways (省道快速公路 & 都會快速道路: 新店環河路/堤頂大道/新北環快/台南北外環/武陵高架/交流道匝道),
+        # except explicit frontage/slow side roads.
+        road_class = "highway" if is_side_road else "expressway"
     elif base_hw == "primary":
         # Urban viaducts (建國高架/新生高架/市民大道高架) & grade-separated provincial expressway sections (台66/82/84/76)
         is_exp_ref = bool(ref_tokens & TW_EXPRESSWAY_REFS)
