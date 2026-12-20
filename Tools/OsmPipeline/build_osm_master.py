@@ -634,6 +634,54 @@ def classify_osm_way(tags) -> dict:
 # =============================================================================
 # Pass 1A & 1B: C++-filtered pyosmium Taiwan Road Graph Extraction (25x faster!)
 # =============================================================================
+def parse_osm_conditional_restriction(raw_val: str) -> tuple[str, str, list[tuple[str, str]]] | None:
+    """Parse OSM restriction:conditional like 'no_left_turn @ (Mo-Fr 07:00-09:00, 17:00-19:00)' -> (rtype, days, [(t0, t1), ...])."""
+    if not raw_val or "@" not in raw_val:
+        return None
+    left, right = raw_val.split("@", 1)
+    rtype = left.strip().lower()
+    if not (rtype.startswith("no_") or rtype.startswith("only_")):
+        return None
+    cond = right.strip().strip("()")
+    # Parse weekday scope
+    days = "all"
+    cl = cond.lower()
+    if "mo-fr" in cl:
+        days = "mon,tue,wed,thu,fri"
+    elif "mo-sa" in cl:
+        days = "mon,tue,wed,thu,fri,sat"
+    elif "sa-su" in cl or "sa,su" in cl:
+        days = "sat,sun"
+    elif "su" in cl and "mo" not in cl and "sa" not in cl:
+        days = "sun"
+    # Extract all HH:MM-HH:MM intervals
+    intervals: list[tuple[str, str]] = []
+    for m in re.finditer(r"(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})", cond):
+        h0, m0, h1, m1 = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
+        if 0 <= h0 <= 24 and 0 <= h1 <= 24 and 0 <= m0 < 60 and 0 <= m1 < 60:
+            intervals.append((f"{h0:02d}:{m0:02d}", f"{h1:02d}:{m1:02d}"))
+    if not intervals:
+        return None
+    return rtype, days, intervals
+
+
+def simplify_ring_deg(ring: list[tuple[float, float]], min_step_deg: float = 0.00004) -> list[tuple[float, float]]:
+    """Light vertex thinning for huge OSM polygons (>200 pts) to keep basemap.pmtiles compact (~4m tolerance)."""
+    if len(ring) <= 200:
+        return ring
+    out = [ring[0]]
+    lx, ly = ring[0]
+    min_d2 = min_step_deg * min_step_deg
+    for pt in ring[1:-1]:
+        dx, dy = pt[0] - lx, pt[1] - ly
+        if dx * dx + dy * dy >= min_d2:
+            out.append(pt)
+            lx, ly = pt
+    if out[-1] != ring[-1]:
+        out.append(ring[-1])
+    return out if len(out) >= 3 else ring
+
+
 def run_pass_1a(pbf_path: str) -> tuple[set[int], set[int], list[dict], int]:
     t0 = time.time()
     # 1. C++-filtered traffic_signals nodes (~4s for full Taiwan)
@@ -645,9 +693,10 @@ def run_pass_1a(pbf_path: str) -> tuple[set[int], set[int], list[dict], int]:
     ):
         signal_nodes.add(obj.id)
 
-    # 2. C++-filtered highway ways & restriction relations
+    # 2. C++-filtered highway ways & restriction relations (including restriction:conditional!)
     node_counts = collections.Counter()
     restrictions: list[dict] = []
+    cond_restrictions_cnt = 0
     drivable_way_count = 0
     for obj in (
         osmium.FileProcessor(pbf_path)
@@ -666,6 +715,20 @@ def run_pass_1a(pbf_path: str) -> tuple[set[int], set[int], list[dict], int]:
             if obj.tags.get("type") != "restriction":
                 continue
             restr = obj.tags.get("restriction") or obj.tags.get("restriction:motorcar") or obj.tags.get("restriction:motorcycle") or ""
+            cond_raw = (
+                obj.tags.get("restriction:conditional")
+                or obj.tags.get("restriction:motorcar:conditional")
+                or obj.tags.get("restriction:motorcycle:conditional")
+                or ""
+            )
+            days = "all"
+            intervals: list[tuple[str, str]] = []
+            if not restr and cond_raw:
+                parsed_c = parse_osm_conditional_restriction(cond_raw)
+                if not parsed_c:
+                    continue
+                restr, days, intervals = parsed_c
+                cond_restrictions_cnt += 1
             if not restr:
                 continue
             from_ways, to_ways, via_nodes, via_ways = [], [], [], []
@@ -681,8 +744,8 @@ def run_pass_1a(pbf_path: str) -> tuple[set[int], set[int], list[dict], int]:
             if not from_ways or not to_ways or (not via_nodes and not via_ways):
                 continue
             exc = (obj.tags.get("except") or "").lower()
-            only_car = "restriction:motorcar" in obj.tags and "restriction" not in obj.tags
-            only_moto = "restriction:motorcycle" in obj.tags and "restriction" not in obj.tags
+            only_car = ("restriction:motorcar" in obj.tags or "restriction:motorcar:conditional" in obj.tags) and "restriction" not in obj.tags and "restriction:conditional" not in obj.tags
+            only_moto = ("restriction:motorcycle" in obj.tags or "restriction:motorcycle:conditional" in obj.tags) and "restriction" not in obj.tags and "restriction:conditional" not in obj.tags
             restrictions.append({
                 "restriction": restr,
                 "from_ways": from_ways,
@@ -692,13 +755,15 @@ def run_pass_1a(pbf_path: str) -> tuple[set[int], set[int], list[dict], int]:
                 "applies_car": 0 if (only_moto or "motorcar" in exc) else 1,
                 "applies_bigbike": 0 if (only_car or "motorcycle" in exc) else 1,
                 "applies_scooter": 0 if (only_car or "motorcycle" in exc or "moped" in exc) else 1,
+                "days": days,
+                "intervals": intervals,
             })
 
     split_nodes = {nid for nid, cnt in node_counts.items() if cnt >= 2}
     print(
         f"[Pass 1A] Done in {time.time()-t0:.1f}s: drivable_ways={drivable_way_count:,}, "
         f"split_nodes={len(split_nodes):,}, osm_signals={len(signal_nodes):,}, "
-        f"osm_restrictions={len(restrictions):,}",
+        f"osm_restrictions={len(restrictions):,} (conditional={cond_restrictions_cnt:,})",
         flush=True,
     )
     return split_nodes, signal_nodes, restrictions, drivable_way_count
@@ -1021,6 +1086,7 @@ class OsmSpatialIndex:
         max_dist_m: float = 35.0,
         max_angle_deg: float = 40.0,
         prefer_name: str = "",
+        require_name_beyond_m: float = 999.0,
     ) -> tuple[int, bool] | None:
         """Match an OSM link starting near (x, y) departing along heading. Returns (link_id, is_fwd)."""
         inv = 1.0 / self.cell_m
@@ -1040,6 +1106,8 @@ class OsmSpatialIndex:
                         continue
                     l = self.links[lid]
                     name_match = bool(pref_norm and l["name_norm"] and (pref_norm in l["name_norm"] or l["name_norm"] in pref_norm))
+                    if dist > require_name_beyond_m and not name_match:
+                        continue
                     score = dist + 0.5 * adiff - (14.0 if name_match else 0.0)
                     if score < best_score:
                         best_score = score
@@ -1126,17 +1194,50 @@ def prune_disconnected_islands(
     keep_comps = {i for i, sz in enumerate(comp_sizes) if sz >= min_component_nodes}
     pruned_comps = len(comp_sizes) - len(keep_comps)
 
+    # Also prune short unnamed dead-end service spurs (<= 50m off named major roads, or <= 80m unnamed tunnel garage spurs)
+    # e.g., Taipei 101 32m underground parking ramp sticking off 市府路, which otherwise steals stationary GPS snaps!
+    node_deg = [len(nb) for nb in undir]
+    major_named_nodes: set[int] = set()
+    for l in links:
+        if l["road_class"] in ("highway", "arterial", "major_road", "minor_road") and l["name_norm"]:
+            major_named_nodes.add(l["from_node"])
+            major_named_nodes.add(l["to_node"])
+
+    dropped_spurs: set[int] = set()
+    for l in links:
+        if l["road_class"] != "lane" or l["name_norm"]:
+            continue
+        u, v = l["from_node"], l["to_node"]
+        du, dv = node_deg[u], node_deg[v]
+        if (du == 1) == (dv == 1):  # not a single-ended dead-end spur
+            continue
+        anchor = v if du == 1 else u
+        if (l["is_tunnel"] and l["length_m"] <= 80) or (l["length_m"] <= 50 and anchor in major_named_nodes):
+            dropped_spurs.add(l["link_id"])
+
+    # Determine surviving nodes (referenced by at least one kept non-spur link)
+    used_nodes = [False] * n_nodes
+    for l in links:
+        if l["link_id"] in dropped_spurs:
+            continue
+        u, v = l["from_node"], l["to_node"]
+        if comp_id[u] in keep_comps and comp_id[v] in keep_comps:
+            used_nodes[u] = True
+            used_nodes[v] = True
+
     # Compact surviving nodes & links sequentially
     old_to_new_node = [-1] * n_nodes
     new_nodes: list[tuple[int, int, float, float]] = []
     for i, nd in enumerate(nodes):
-        if comp_id[i] in keep_comps:
+        if used_nodes[i]:
             old_to_new_node[i] = len(new_nodes)
             new_nodes.append(nd)
 
     old_to_new_link = [-1] * len(links)
     new_links: list[dict] = []
     for l in links:
+        if l["link_id"] in dropped_spurs:
+            continue
         nu = old_to_new_node[l["from_node"]]
         nv = old_to_new_node[l["to_node"]]
         if nu >= 0 and nv >= 0:
@@ -1162,12 +1263,13 @@ def prune_disconnected_islands(
     pruned_links = len(links) - len(new_links)
     pruned_nodes = len(nodes) - len(new_nodes)
     print(
-        f"[Prune] Removed {pruned_comps:,} disconnected islands ({pruned_nodes:,} nodes, {pruned_links:,} links) "
-        f"in {time.time()-t0:.1f}s; kept {len(keep_comps)} components (top={kept_sorted[:8]})",
+        f"[Prune] Removed {pruned_comps:,} disconnected islands + {len(dropped_spurs):,} unnamed garage/service spurs "
+        f"({pruned_nodes:,} nodes, {pruned_links:,} links) in {time.time()-t0:.1f}s; kept {len(keep_comps)} components (top={kept_sorted[:8]})",
         flush=True,
     )
     return new_nodes, new_links, new_way_to_links, new_osm_nid, {
         "islands_pruned": pruned_comps,
+        "spurs_pruned": len(dropped_spurs),
         "nodes_pruned": pruned_nodes,
         "links_pruned": pruned_links,
         "components_kept": len(keep_comps),
@@ -1329,20 +1431,31 @@ def tag_under_viaduct_links(links: list[dict]) -> int:
     return tagged
 
 
-def extract_osm_admin_polygons(pbf_path: str, legacy_path: str) -> list[tuple[int, str, bytes]]:
-    """Extract pixel-accurate Taiwan district/township polygons (admin_level 7 & 8) from OSM PBF."""
+def extract_osm_areas(
+    pbf_path: str, legacy_path: str
+) -> tuple[list[tuple[int, str, bytes]], list[tuple[str, str, bytes]], list[tuple[tuple[float, float, float, float], list[list[list[tuple[float, float]]]]]]]:
+    """Single-pass pyosmium area extractor producing:
+      1. Native OSM Taiwan 368 district/township admin_polygons (admin_level 4/7/8)
+      2. Native OSM Taiwan detail basemap_polygons (water, park, greenery, sports, school, hospital, urban_area, etc.)
+      3. Native OSM highway=services / rest_area polygons for freeway service_area tagging!
+    """
     t0 = time.time()
-    print("[Admin] Extracting native Taiwan OSM administrative district polygons (admin_level 4/7/8)...", flush=True)
+    print("[Areas] Extracting native OSM admin_polygons + detail basemap_polygons + service_areas...", flush=True)
     l4_counties: list[tuple[str, tuple[float, float, float, float], list[list[list[tuple[float, float]]]]]] = []
     l78_towns: list[tuple[str, str, tuple[float, float, float, float], list[list[list[tuple[float, float]]]]]] = []
+    service_area_polys: list[tuple[tuple[float, float, float, float], list[list[list[tuple[float, float]]]]]] = []
+    basemap_detail_rows: list[tuple[str, str, bytes]] = []
+    bm_counts = collections.Counter()
 
-    def area_to_polys(area_obj) -> tuple[tuple[float, float, float, float], list[list[list[tuple[float, float]]]]]:
+    def area_to_polys(area_obj, simplify: bool = False) -> tuple[tuple[float, float, float, float], list[list[list[tuple[float, float]]]]]:
         polys = []
         minx, maxx, miny, maxy = 1e18, -1e18, 1e18, -1e18
         for outer in area_obj.outer_rings():
             oring = [(n.lon, n.lat) for n in outer if n.location.valid()]
             if len(oring) < 3:
                 continue
+            if simplify:
+                oring = simplify_ring_deg(oring, 0.00004)
             for lon, lat in oring:
                 if lon < minx: minx = lon
                 if lon > maxx: maxx = lon
@@ -1352,6 +1465,8 @@ def extract_osm_admin_polygons(pbf_path: str, legacy_path: str) -> list[tuple[in
             for inner in area_obj.inner_rings(outer):
                 iring = [(n.lon, n.lat) for n in inner if n.location.valid()]
                 if len(iring) >= 3:
+                    if simplify:
+                        iring = simplify_ring_deg(iring, 0.00004)
                     rings.append(iring)
             polys.append(rings)
         return (minx, maxx, miny, maxy), polys
@@ -1361,31 +1476,87 @@ def extract_osm_admin_polygons(pbf_path: str, legacy_path: str) -> list[tuple[in
         .with_locations("flex_mem")
         .with_areas()
         .with_filter(osmium.filter.EntityFilter(osmium.osm.AREA))
-        .with_filter(osmium.filter.TagFilter(("boundary", "administrative")))
+        .with_filter(osmium.filter.KeyFilter("boundary", "highway", "natural", "waterway", "leisure", "landuse", "amenity", "aeroway"))
     ):
-        if obj.from_way():
+        tags = obj.tags
+        # 1. Administrative boundaries (relations only)
+        if tags.get("boundary") == "administrative" and not obj.from_way():
+            lvl = tags.get("admin_level", "")
+            if lvl in ("4", "7", "8"):
+                name = normalize_taiwan_display_name(
+                    tags.get("name:zh-Hant") or tags.get("name:zh") or tags.get("name") or ""
+                )
+                if name:
+                    bb, polys = area_to_polys(obj, simplify=False)
+                    if polys:
+                        cx = 0.5 * (bb[0] + bb[1])
+                        cy = 0.5 * (bb[2] + bb[3])
+                        if 117.5 <= cx <= 123.0 and 21.5 <= cy <= 26.8:
+                            if lvl == "4":
+                                l4_counties.append((name, bb, polys))
+                            else:
+                                is_in = normalize_taiwan_display_name(tags.get("is_in", ""))
+                                l78_towns.append((name, is_in, bb, polys))
             continue
-        lvl = obj.tags.get("admin_level", "")
-        if lvl not in ("4", "7", "8"):
+
+        # 2. Freeway service areas / rest areas
+        if tags.get("highway") in ("services", "rest_area"):
+            bb, polys = area_to_polys(obj, simplify=False)
+            if polys:
+                cx = 0.5 * (bb[0] + bb[1])
+                cy = 0.5 * (bb[2] + bb[3])
+                if 117.5 <= cx <= 123.0 and 21.5 <= cy <= 26.8:
+                    service_area_polys.append((bb, polys))
             continue
-        name = normalize_taiwan_display_name(
-            obj.tags.get("name:zh-Hant") or obj.tags.get("name:zh") or obj.tags.get("name") or ""
-        )
-        if not name:
+
+        # 3. Native OSM detail basemap polygons (water, parks, greenery, schools, hospitals, sports, urban, industrial, airports)
+        nat = tags.get("natural", "")
+        ww = tags.get("waterway", "")
+        lei = tags.get("leisure", "")
+        lu = tags.get("landuse", "")
+        am = tags.get("amenity", "")
+        aw = tags.get("aeroway", "")
+        land_cls = ""
+        if nat == "water" or ww == "riverbank" or lu in ("reservoir", "basin"):
+            wtype_tag = tags.get("water", "")
+            land_cls = "water_river" if (ww == "riverbank" or wtype_tag in ("river", "canal", "stream", "drain")) else "water_lake"
+        elif lei in ("park", "garden", "nature_reserve", "recreation_ground") or lu == "recreation_ground":
+            land_cls = "park"
+        elif nat in ("wood", "scrub", "grassland", "wetland") or lu in ("forest", "grass", "meadow", "orchard", "village_green"):
+            land_cls = "greenery"
+        elif lei in ("pitch", "stadium", "sports_centre", "golf_course", "track"):
+            land_cls = "sports"
+        elif am in ("school", "university", "college", "kindergarten"):
+            land_cls = "school"
+        elif am in ("hospital", "clinic"):
+            land_cls = "hospital"
+        elif am in ("townhall", "courthouse", "police", "fire_station", "public_building"):
+            land_cls = "government"
+        elif lu in ("commercial", "retail"):
+            land_cls = "commercial"
+        elif lu == "industrial":
+            land_cls = "industrial"
+        elif lu == "residential":
+            land_cls = "urban_area"
+        elif aw in ("aerodrome", "apron", "runway", "terminal"):
+            land_cls = "airport"
+
+        if not land_cls:
             continue
-        bb, polys = area_to_polys(obj)
+        bb, polys = area_to_polys(obj, simplify=True)
         if not polys:
             continue
-        # Filter to Taiwan + offshore islands bbox
         cx = 0.5 * (bb[0] + bb[1])
         cy = 0.5 * (bb[2] + bb[3])
         if not (117.5 <= cx <= 123.0 and 21.5 <= cy <= 26.8):
             continue
-        if lvl == "4":
-            l4_counties.append((name, bb, polys))
-        else:
-            is_in = normalize_taiwan_display_name(obj.tags.get("is_in", ""))
-            l78_towns.append((name, is_in, bb, polys))
+        # Skip degenerate giant polygons (> 1.2 deg span)
+        if (bb[1] - bb[0]) > 1.2 or (bb[3] - bb[2]) > 1.2:
+            continue
+        blob = encode_gpkg_polygons(polys)
+        if blob:
+            basemap_detail_rows.append((land_cls, "detail", blob))
+            bm_counts[land_cls] += 1
 
     # Load legacy admin_regions as fallback county lookup (for Kaohsiung L4 gap & coastal islands)
     town_to_fulls: dict[str, list[str]] = collections.defaultdict(list)
@@ -1399,13 +1570,11 @@ def extract_osm_admin_polygons(pbf_path: str, legacy_path: str) -> list[tuple[in
         lcon.close()
 
     def pick_interior_point(polys: list[list[list[tuple[float, float]]]]) -> tuple[float, float]:
-        # Pick largest outer ring centroid (or midpoint of first edge fallback)
         best_ring = max((p[0] for p in polys), key=len)
         sx = sum(p[0] for p in best_ring) / len(best_ring)
         sy = sum(p[1] for p in best_ring) / len(best_ring)
         if point_in_polys(sx, sy, polys):
             return sx, sy
-        # Fallback: probe grid points along bbox center
         xs = [p[0] for p in best_ring]
         ys = [p[1] for p in best_ring]
         x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
@@ -1417,7 +1586,7 @@ def extract_osm_admin_polygons(pbf_path: str, legacy_path: str) -> list[tuple[in
                     return px, py
         return best_ring[0]
 
-    out_rows: list[tuple[int, str, bytes]] = []
+    admin_rows: list[tuple[int, str, bytes]] = []
     pid = 0
     for tname, is_in, bb, polys in l78_towns:
         px, py = pick_interior_point(polys)
@@ -1430,7 +1599,6 @@ def extract_osm_admin_polygons(pbf_path: str, legacy_path: str) -> list[tuple[in
         if county:
             full_name = f"{county}{tname}" if not tname.startswith(county) else tname
         else:
-            # Fallback to legacy admin_regions (cleanly resolves all 38 Kaohsiung districts!)
             cands = town_to_fulls.get(tname, [])
             if len(cands) == 1:
                 full_name = cands[0]
@@ -1440,21 +1608,165 @@ def extract_osm_admin_polygons(pbf_path: str, legacy_path: str) -> list[tuple[in
             elif cands:
                 full_name = cands[0]
             else:
-                # Kaohsiung latitude band fallback
                 full_name = f"高雄市{tname}" if (22.4 <= py <= 23.5 and 120.1 <= px <= 121.1) else tname
 
         blob = encode_gpkg_polygons(polys)
         if not blob:
             continue
         pid += 1
-        out_rows.append((pid, full_name, blob))
+        admin_rows.append((pid, full_name, blob))
 
     print(
-        f"[Admin] Extracted {len(out_rows):,} native OSM Taiwan district polygons "
-        f"(L4 counties={len(l4_counties)}) in {time.time()-t0:.1f}s",
+        f"[Areas] Extracted in {time.time()-t0:.1f}s: admin_polygons={len(admin_rows):,}, "
+        f"detail_basemap_polygons={len(basemap_detail_rows):,} ({dict(bm_counts)}), service_areas={len(service_area_polys):,}",
         flush=True,
     )
-    return out_rows
+    return admin_rows, basemap_detail_rows, service_area_polys
+
+
+def tag_osm_service_area_links(
+    links: list[dict],
+    service_area_polys: list[tuple[tuple[float, float, float, float], list[list[list[tuple[float, float]]]]]],
+) -> int:
+    """Tag OSM road links inside highway=services / rest_area polygons as road_form='service_area' (enables 300s bypass penalty!)."""
+    if not service_area_polys:
+        return 0
+    tagged = 0
+    for l in links:
+        # Never tag mainline freeway itself as service_area (only ramps/internal service roads!)
+        if l["road_class"] == "freeway" and not l["is_ramp"]:
+            continue
+        c = l["coords"]
+        mid_i = max(1, len(c) // 2)
+        mx = 0.5 * (c[mid_i - 1][0] + c[mid_i][0])
+        my = 0.5 * (c[mid_i - 1][1] + c[mid_i][1])
+        for bb, polys in service_area_polys:
+            if bb[0] <= mx <= bb[1] and bb[2] <= my <= bb[3]:
+                if point_in_polys(mx, my, polys):
+                    l["road_form"] = "service_area"
+                    tagged += 1
+                    break
+    print(f"[ServiceArea] Tagged {tagged:,} OSM links inside {len(service_area_polys)} freeway service/rest areas", flush=True)
+    return tagged
+
+
+def smooth_road_forms_and_traffic(links: list[dict]) -> dict:
+    """Fill 1-2 link OSM crosswalk/alley split gaps in fast_lane, slow_lane, under_viaduct, service_area & 15-min offline traffic."""
+    t0 = time.time()
+    node_links: dict[int, list[int]] = collections.defaultdict(list)
+    for l in links:
+        node_links[l["from_node"]].append(l["link_id"])
+        node_links[l["to_node"]].append(l["link_id"])
+
+    form_filled = collections.Counter()
+    target_forms = ("fast_lane", "slow_lane", "under_viaduct", "service_area")
+    for _pass in range(2):
+        updates: list[tuple[int, str]] = []
+        for l in links:
+            if l["road_form"] != "normal" or l["is_elevated"] or l["is_tunnel"]:
+                continue
+            if l["length_m"] > 150:
+                continue
+            u, v = l["from_node"], l["to_node"]
+            nm = l["name_norm"]
+            # Check forms touching u and v with matching road name & scooter access
+            u_forms = set()
+            for nb_id in node_links[u]:
+                if nb_id == l["link_id"]:
+                    continue
+                nb = links[nb_id]
+                if nb["road_form"] in target_forms and (nb["road_form"] == "service_area" or (nm and nb["name_norm"] == nm and nb["allow_scooter"] == l["allow_scooter"])):
+                    u_forms.add(nb["road_form"])
+            if not u_forms:
+                continue
+            for nb_id in node_links[v]:
+                if nb_id == l["link_id"]:
+                    continue
+                nb = links[nb_id]
+                if nb["road_form"] in u_forms and (nb["road_form"] == "service_area" or (nm and nb["name_norm"] == nm and nb["allow_scooter"] == l["allow_scooter"])):
+                    updates.append((l["link_id"], nb["road_form"]))
+                    break
+        for lid, rf in updates:
+            links[lid]["road_form"] = rf
+            form_filled[rf] += 1
+
+    # Smooth 15-min offline traffic gaps on OSM-split major corridors (same road name or same freeway/expressway ref)
+    major_classes = {"freeway", "expressway", "highway", "arterial", "major_road", "minor_road", "collector"}
+    traffic_filled = 0
+    for _pass in range(2):
+        t_updates: list[tuple[int, int, int, int, int]] = []
+        for l in links:
+            if (l["traffic_tracked_fwd"] or l["traffic_tracked_bwd"]) or l["road_class"] not in major_classes:
+                continue
+            if l["length_m"] > 350:
+                continue
+            u, v = l["from_node"], l["to_node"]
+            nm = l["name_norm"]
+            ref = l["route_ref"]
+            if not nm and not ref:
+                continue
+            u_src = None
+            for nb_id in node_links[u]:
+                if nb_id == l["link_id"]:
+                    continue
+                nb = links[nb_id]
+                if (nb["traffic_tracked_fwd"] or nb["traffic_tracked_bwd"]) and (
+                    (nm and nb["name_norm"] == nm) or (ref and nb["route_ref"] == ref)
+                ):
+                    u_src = nb
+                    break
+            if u_src is None:
+                continue
+            v_ok = False
+            for nb_id in node_links[v]:
+                if nb_id == l["link_id"]:
+                    continue
+                nb = links[nb_id]
+                if (nb["traffic_tracked_fwd"] or nb["traffic_tracked_bwd"]) and (
+                    (nm and nb["name_norm"] == nm) or (ref and nb["route_ref"] == ref)
+                ):
+                    v_ok = True
+                    break
+            if v_ok:
+                tf = 1 if l["oneway"] in ("both", "forward") and (u_src["traffic_tracked_fwd"] or u_src["traffic_tracked_bwd"]) else 0
+                tb = 1 if l["oneway"] in ("both", "backward") and (u_src["traffic_tracked_bwd"] or u_src["traffic_tracked_fwd"]) else 0
+                if tf or tb:
+                    t_updates.append((l["link_id"], tf, tb, u_src["traffic_region_tier"], u_src["traffic_profile_slot"]))
+        for lid, tf, tb, tier, slot in t_updates:
+            links[lid]["traffic_tracked_fwd"] = tf
+            links[lid]["traffic_tracked_bwd"] = tb
+            links[lid]["traffic_region_tier"] = tier
+            links[lid]["traffic_profile_slot"] = slot
+            traffic_filled += 1
+
+    print(
+        f"[Smooth] Filled OSM split gaps in {time.time()-t0:.1f}s: "
+        f"road_forms={dict(form_filled)}, traffic_links+{traffic_filled:,}",
+        flush=True,
+    )
+    return {"road_forms_smoothed": dict(form_filled), "traffic_links_smoothed": traffic_filled}
+
+
+def estimate_building_height_from_area(area_m2: float, bclass: str, fid: int) -> float:
+    """Calibrate missing Overture 3D building heights using planar footprint area (m2) & building class."""
+    is_ind = (bclass == "industrial")
+    if area_m2 < 45.0:
+        base = 4.2
+    elif area_m2 < 95.0:
+        base = 6.8
+    elif area_m2 < 170.0:
+        base = 9.6 if not is_ind else 7.5
+    elif area_m2 < 320.0:
+        base = 13.5 if not is_ind else 9.0
+    elif area_m2 < 650.0:
+        base = 16.8 if not is_ind else 10.5
+    elif area_m2 < 1500.0:
+        base = 22.0 if not is_ind else 11.5
+    else:
+        base = 26.5 if not is_ind else 12.5
+    # Subtle deterministic variation (+/- 0.6m) for organic roof skylines
+    jitter = ((fid % 5) - 2) * 0.3
+    return round(max(3.5, base + jitter), 1)
 
 
 def load_legacy_building_heights(legacy_path: str) -> dict[int, list[tuple[float, float, float]]]:
@@ -1526,9 +1838,35 @@ def resolve_osm_turn_restrictions(
     osm_nid_to_id: dict[int, int],
     links: list[dict],
     adj: dict[int, list[tuple[int, bool, int, float]]],
-) -> list[tuple]:
+    time_window_pool: list[tuple[int, str, str, str, str]],
+) -> tuple[list[tuple], int]:
+    """Resolve OSM native turn restrictions including restriction:conditional & via_ways!"""
     out_rows = []
     seen_keys = set()
+    cond_resolved = 0
+
+    # Index existing time windows by (date_from, date_to, time_from, time_to)
+    tw_map: dict[tuple[str, str, str, str], int] = {
+        (d0, d1, t0, t1): wid for wid, d0, d1, t0, t1 in time_window_pool
+    }
+    next_wid = max((w[0] for w in time_window_pool), default=0) + 1
+
+    def intern_intervals(intervals: list[tuple[str, str]]) -> str:
+        nonlocal next_wid
+        if not intervals:
+            return ""
+        wids = []
+        for t0, t1 in intervals[:4]:
+            key = ("01-01", "12-31", t0, t1)
+            wid = tw_map.get(key)
+            if wid is None:
+                wid = next_wid
+                next_wid += 1
+                tw_map[key] = wid
+                time_window_pool.append((wid, "01-01", "12-31", t0, t1))
+            if wid not in wids:
+                wids.append(wid)
+        return ",".join(str(x) for x in wids)
 
     def find_link_ending_at(way_id: int, node_id: int) -> tuple[int, bool] | None:
         for lid, u, v in way_to_links.get(way_id, ()):
@@ -1554,51 +1892,95 @@ def resolve_osm_turn_restrictions(
         is_only = rtype.startswith("only_")
         if not (is_no or is_only):
             continue
-        if not r["via_nodes"]:
-            continue
-        via_id = osm_nid_to_id.get(r["via_nodes"][0])
-        if via_id is None:
-            continue
-        from_match = None
-        for fw in r["from_ways"]:
-            from_match = find_link_ending_at(fw, via_id)
-            if from_match:
-                break
-        if not from_match:
-            continue
-        to_matches = []
-        for tw in r["to_ways"]:
-            tm = find_link_starting_at(tw, via_id)
-            if tm:
-                to_matches.append(tm)
-        if not to_matches:
-            continue
+        days = r.get("days") or "all"
+        tw_ids = intern_intervals(r.get("intervals") or [])
+        is_cond = bool(tw_ids)
 
-        flid, ffwd = from_match
-        f_tok = f"{'+' if ffwd else '-'}{flid}"
+        if r["via_nodes"]:
+            via_id = osm_nid_to_id.get(r["via_nodes"][0])
+            if via_id is None:
+                continue
+            from_match = None
+            for fw in r["from_ways"]:
+                from_match = find_link_ending_at(fw, via_id)
+                if from_match:
+                    break
+            if not from_match:
+                continue
+            to_matches = []
+            for tw in r["to_ways"]:
+                tm = find_link_starting_at(tw, via_id)
+                if tm:
+                    to_matches.append(tm)
+            if not to_matches:
+                continue
 
-        if is_no:
+            flid, ffwd = from_match
+            f_tok = f"{'+' if ffwd else '-'}{flid}"
+            if is_no:
+                for tlid, tfwd in to_matches:
+                    if tlid == flid:
+                        continue
+                    t_tok = f"{'+' if tfwd else '-'}{tlid}"
+                    path = f"{f_tok},{t_tok}"
+                    key = (path, r["applies_car"], r["applies_bigbike"], r["applies_scooter"], days, tw_ids)
+                    if key not in seen_keys:
+                        seen_keys.add(key)
+                        out_rows.append(("no_turn", path, r["applies_car"], r["applies_bigbike"], r["applies_scooter"], days, tw_ids, "osm"))
+                        if is_cond:
+                            cond_resolved += 1
+            elif is_only:
+                allowed_to = {(tlid, tfwd) for tlid, tfwd in to_matches}
+                for olid, ofwd, _, _ in adj.get(via_id, ()):
+                    if (olid, ofwd) in allowed_to or olid == flid:
+                        continue
+                    t_tok = f"{'+' if ofwd else '-'}{olid}"
+                    path = f"{f_tok},{t_tok}"
+                    key = (path, r["applies_car"], r["applies_bigbike"], r["applies_scooter"], days, tw_ids)
+                    if key not in seen_keys:
+                        seen_keys.add(key)
+                        out_rows.append(("no_turn", path, r["applies_car"], r["applies_bigbike"], r["applies_scooter"], days, tw_ids, "osm"))
+                        if is_cond:
+                            cond_resolved += 1
+        elif r["via_ways"] and is_no:
+            # Support multi-link via_ways restrictions (e.g. divided-boulevard median crossings!)
+            via_links = []
+            for vw in r["via_ways"]:
+                for lid, u, v in way_to_links.get(vw, ()):
+                    via_links.append((lid, u, v))
+            if not via_links or len(via_links) > 4:
+                continue
+            via_nodes_set = {u for _, u, _ in via_links} | {v for _, _, v in via_links}
+            from_match = None
+            for fw in r["from_ways"]:
+                for vn in via_nodes_set:
+                    from_match = find_link_ending_at(fw, vn)
+                    if from_match:
+                        break
+                if from_match:
+                    break
+            if not from_match:
+                continue
+            to_matches = []
+            for tw in r["to_ways"]:
+                for vn in via_nodes_set:
+                    tm = find_link_starting_at(tw, vn)
+                    if tm and tm not in to_matches:
+                        to_matches.append(tm)
+            flid, ffwd = from_match
             for tlid, tfwd in to_matches:
                 if tlid == flid:
                     continue
-                t_tok = f"{'+' if tfwd else '-'}{tlid}"
-                path = f"{f_tok},{t_tok}"
-                key = (path, r["applies_car"], r["applies_bigbike"], r["applies_scooter"])
-                if key not in seen_keys:
-                    seen_keys.add(key)
-                    out_rows.append(("no_turn", path, r["applies_car"], r["applies_bigbike"], r["applies_scooter"], "all", "", "osm"))
-        elif is_only:
-            allowed_to = {(tlid, tfwd) for tlid, tfwd in to_matches}
-            for olid, ofwd, _, _ in adj.get(via_id, ()):
-                if (olid, ofwd) in allowed_to or olid == flid:
-                    continue
-                t_tok = f"{'+' if ofwd else '-'}{olid}"
-                path = f"{f_tok},{t_tok}"
-                key = (path, r["applies_car"], r["applies_bigbike"], r["applies_scooter"])
-                if key not in seen_keys:
-                    seen_keys.add(key)
-                    out_rows.append(("no_turn", path, r["applies_car"], r["applies_bigbike"], r["applies_scooter"], "all", "", "osm"))
-    return out_rows
+                seq = find_short_directed_path(flid, ffwd, tlid, tfwd, links, adj, max_hops=4, max_mid_len_m=150.0)
+                if seq and 2 <= len(seq) <= 6:
+                    path = ",".join(f"{'+' if f else '-'}{lid}" for lid, f in seq)
+                    key = (path, r["applies_car"], r["applies_bigbike"], r["applies_scooter"], days, tw_ids)
+                    if key not in seen_keys:
+                        seen_keys.add(key)
+                        out_rows.append(("no_turn", path, r["applies_car"], r["applies_bigbike"], r["applies_scooter"], days, tw_ids, "osm"))
+                        if is_cond:
+                            cond_resolved += 1
+    return out_rows, cond_resolved
 
 
 def _osm_lane_token_to_arrows(tok: str) -> str:
@@ -1748,6 +2130,7 @@ def migrate_from_legacy(
     osm_signposts: list[tuple],
     osm_lanes: list[tuple],
     osm_turn_restrictions: list[tuple],
+    time_window_pool: list[tuple[int, str, str, str, str]],
 ) -> dict:
     t0 = time.time()
     print(f"[Migrate] Opening legacy master (read-only): {legacy_path}", flush=True)
@@ -1804,9 +2187,15 @@ def migrate_from_legacy(
     lane_conn_form_migrated = 0
     divided_migrated = 0
     underpass_surf_migrated = 0
+    service_area_migrated = 0
+    turn_bay_migrated = 0
+    mountain_road_migrated = 0
     ramp_oneway_fixed = 0
     traffic_migrated = 0
-    SPECIAL_FORMS = {"fast_lane", "slow_lane", "lane_connector", "divided_road", "under_viaduct", "underpass_surface"}
+    SPECIAL_FORMS = {
+        "fast_lane", "slow_lane", "lane_connector", "divided_road",
+        "under_viaduct", "underpass_surface", "service_area", "turn_bay", "mountain_road",
+    }
 
     for (
         lid, name, rclass, rform, ow, spd_f, spd_b, allow_sc, is_rmp, sig_f, sig_b, hlim,
@@ -1942,6 +2331,18 @@ def migrate_from_legacy(
                 if ol["road_form"] == "normal":
                     ol["road_form"] = "underpass_surface"
                     underpass_surf_migrated += 1
+            elif rform == "service_area" and not (ol["road_class"] == "freeway" and not ol["is_ramp"]):
+                if ol["road_form"] != "service_area":
+                    ol["road_form"] = "service_area"
+                    service_area_migrated += 1
+            elif rform == "turn_bay" and not ol["is_elevated"] and not ol["is_tunnel"] and not ol["is_ramp"]:
+                if ol["road_form"] in ("normal", "divided_road"):
+                    ol["road_form"] = "turn_bay"
+                    turn_bay_migrated += 1
+            elif rform == "mountain_road" and not ol["is_elevated"] and not ol["is_tunnel"] and not ol["is_ramp"]:
+                if ol["road_form"] == "normal":
+                    ol["road_form"] = "mountain_road"
+                    mountain_road_migrated += 1
             elif rform == "divided_road" and not ol["is_elevated"] and not ol["is_tunnel"] and not ol["is_ramp"]:
                 if ol["road_form"] == "normal" and ol["road_class"] in ("highway", "arterial", "major_road"):
                     ol["road_form"] = "divided_road"
@@ -2004,6 +2405,9 @@ def migrate_from_legacy(
     stats["lane_connectors_migrated"] = lane_conn_form_migrated
     stats["divided_roads_migrated"] = divided_migrated
     stats["underpass_surface_migrated"] = underpass_surf_migrated
+    stats["service_area_migrated"] = service_area_migrated
+    stats["turn_bay_migrated"] = turn_bay_migrated
+    stats["mountain_road_migrated"] = mountain_road_migrated
     stats["ramp_oneway_fixed"] = ramp_oneway_fixed
     stats["traffic_links_migrated"] = traffic_migrated
     stats["major_links_matched"] = len(leg_to_osm)
@@ -2292,8 +2696,8 @@ def migrate_from_legacy(
     exit_end_cache: dict[tuple[int, bool], tuple[int, bool] | None] = {}
     entry_end_cache: dict[tuple[int, bool], tuple[int, bool] | None] = {}
 
-    def map_legacy_exit_end(old_lid: int, leg_fwd: bool) -> tuple[int, bool] | None:
-        key = (old_lid, leg_fwd)
+    def map_legacy_exit_end(old_lid: int, leg_fwd: bool, wide_named: bool = False) -> tuple[int, bool] | None:
+        key = (old_lid, leg_fwd, wide_named)
         if key in exit_end_cache:
             return exit_end_cache[key]
         gm = leg_geom_mini.get(old_lid)
@@ -2304,23 +2708,27 @@ def migrate_from_legacy(
                 ep_x, ep_y, arr_brg = vx, vy, brg_v_arr
             else:
                 ep_x, ep_y, arr_brg = ux, uy, (brg_u_dep + 180.0) % 360.0
-            m = sidx.match_approach_endpoint(ep_x, ep_y, arr_brg, max_dist_m=38.0, max_angle_deg=42.0, prefer_name=rname)
+            max_d = 52.0 if (wide_named and rname) else 38.0
+            req_nm_beyond = 38.0 if (wide_named and rname) else 999.0
+            m = sidx.match_approach_endpoint(
+                ep_x, ep_y, arr_brg, max_dist_m=max_d, max_angle_deg=42.0,
+                prefer_name=rname, require_name_beyond_m=req_nm_beyond,
+            )
             if m:
                 res = (m[0], m[1] == "forward")
             else:
-                # Fallback: match 10m before junction
                 rad_b = math.radians(arr_brg)
                 ml = sidx.match_link(
                     ep_x - 10.0 * math.sin(rad_b), ep_y - 10.0 * math.cos(rad_b),
-                    arr_brg, max_dist_m=35.0, max_angle_deg=38.0, prefer_name=rname,
+                    arr_brg, max_dist_m=38.0, max_angle_deg=38.0, prefer_name=rname,
                 )
                 if ml:
                     res = (ml[0], ml[1] == "forward")
         exit_end_cache[key] = res
         return res
 
-    def map_legacy_entry_end(old_lid: int, leg_fwd: bool) -> tuple[int, bool] | None:
-        key = (old_lid, leg_fwd)
+    def map_legacy_entry_end(old_lid: int, leg_fwd: bool, wide_named: bool = False) -> tuple[int, bool] | None:
+        key = (old_lid, leg_fwd, wide_named)
         if key in entry_end_cache:
             return entry_end_cache[key]
         gm = leg_geom_mini.get(old_lid)
@@ -2331,12 +2739,17 @@ def migrate_from_legacy(
                 sp_x, sp_y, dep_brg = ux, uy, brg_u_dep
             else:
                 sp_x, sp_y, dep_brg = vx, vy, (brg_v_arr + 180.0) % 360.0
-            res = sidx.match_entry_endpoint(sp_x, sp_y, dep_brg, max_dist_m=38.0, max_angle_deg=42.0, prefer_name=rname)
+            max_d = 52.0 if (wide_named and rname) else 38.0
+            req_nm_beyond = 38.0 if (wide_named and rname) else 999.0
+            res = sidx.match_entry_endpoint(
+                sp_x, sp_y, dep_brg, max_dist_m=max_d, max_angle_deg=42.0,
+                prefer_name=rname, require_name_beyond_m=req_nm_beyond,
+            )
             if not res:
                 rad_b = math.radians(dep_brg)
                 ml = sidx.match_link(
                     sp_x + 10.0 * math.sin(rad_b), sp_y + 10.0 * math.cos(rad_b),
-                    dep_brg, max_dist_m=35.0, max_angle_deg=38.0, prefer_name=rname,
+                    dep_brg, max_dist_m=38.0, max_angle_deg=38.0, prefer_name=rname,
                 )
                 if ml:
                     res = (ml[0], ml[1] == "forward")
@@ -2370,7 +2783,7 @@ def migrate_from_legacy(
         else:
             leg_fwd = True
 
-        fm = map_legacy_exit_end(old_from, leg_fwd)
+        fm = map_legacy_exit_end(old_from, leg_fwd, wide_named=bool(f_name))
         if not fm:
             fm_mid = leg_to_osm.get(old_from)
             if not fm_mid:
@@ -2447,9 +2860,9 @@ def migrate_from_legacy(
     stats["lane_connections_migrated"] = migrated_lanes
     print(f"[Migrate] Lane connections migrated: +{migrated_lanes:,} (total={len(lanes_out):,}) in {time.time()-t_lc:.1f}s", flush=True)
 
-    # 14. Time windows (288), traffic_time_overrides (105), and FULL turn_restrictions (ALL road classes + 1..4 hop crossover BFS!)
+    # 14. Time windows (legacy 288 + OSM conditional windows), traffic_time_overrides (105), and FULL turn_restrictions
     t_tr = time.time()
-    time_windows_out = list(lcur.execute("SELECT window_id, date_from, date_to, time_from, time_to FROM time_windows"))
+    time_windows_out = list(time_window_pool)
 
     traffic_td_out = []
     for (old_lid, old_dir, spd, d_from, d_to, t_from, t_to, days, xflags) in lcur.execute(
@@ -2498,8 +2911,9 @@ def migrate_from_legacy(
         leg_dep_brg = gm1[4] if not bwd1 else (gm1[5] + 180.0) % 360.0
         leg_turn = signed_turn_deg(leg_arr_brg, leg_dep_brg)
 
-        m0 = map_legacy_exit_end(old0, not bwd0)
-        m1 = map_legacy_entry_end(old1, not bwd1)
+        is_timed = bool(tw_ids)
+        m0 = map_legacy_exit_end(old0, not bwd0, wide_named=is_timed)
+        m1 = map_legacy_entry_end(old1, not bwd1, wide_named=is_timed)
         if not m0 or not m1 or m0[0] == m1[0]:
             continue
         osm0, fwd0 = m0
@@ -2528,7 +2942,6 @@ def migrate_from_legacy(
         osm_dep_brg = bearing_deg(p1[0][0], p1[0][1], p1[1][0], p1[1][1]) if fwd1 else bearing_deg(p1[-1][0], p1[-1][1], p1[-2][0], p1[-2][1])
         osm_turn = signed_turn_deg(osm_arr_brg, osm_dep_brg)
 
-        is_timed = bool(tw_ids)
         if angle_diff_deg(leg_turn % 360.0, osm_turn % 360.0) > 32.0:
             tr_rejected_angle += 1
             continue
@@ -2542,9 +2955,9 @@ def migrate_from_legacy(
                 tr_rejected_angle += 1
                 continue
 
-        # Bounded BFS (1..4 hops, max 130m intermediate crossover) bridges OSM divided-boulevard median splits cleanly!
-        max_h = 4 if (is_timed or len(toks) > 2) else 3
-        max_m = 160.0 if (is_timed or len(toks) > 2) else 110.0
+        # Bounded BFS (1..5 hops for timed/multi-link, 1..3 hops for regular) bridges OSM divided-boulevard median splits cleanly!
+        max_h = 5 if (is_timed or len(toks) > 2) else 3
+        max_m = 180.0 if (is_timed or len(toks) > 2) else 110.0
         osm_seq = find_short_directed_path(osm0, fwd0, osm1, fwd1, links, adj, max_hops=max_h, max_mid_len_m=max_m)
         if not osm_seq or len(osm_seq) < 2 or len(osm_seq) > 8:
             continue
@@ -3114,7 +3527,7 @@ def main() -> None:
     osm_nid_to_id = h1b.osm_nid_to_id
     print(f"[Pass 1B] Done in {time.time()-t1b:.1f}s: nodes={len(nodes):,}, links={len(links):,}", flush=True)
 
-    # Prune all disconnected micro-islands (< 30 nodes) BEFORE building adjacency, spatial index & rules!
+    # Prune all disconnected micro-islands (< 30 nodes) + unnamed dead-end garage/service spurs BEFORE building adjacency & rules!
     nodes, links, way_to_links, osm_nid_to_id, prune_stats = prune_disconnected_islands(
         nodes, links, way_to_links, osm_nid_to_id, min_component_nodes=30
     )
@@ -3125,12 +3538,26 @@ def main() -> None:
     # Geometrically tag ground roads beneath elevated expressways/viaducts as under_viaduct!
     under_viaduct_geo = tag_under_viaduct_links(links)
 
-    # Build directed adjacency & resolve OSM native restrictions, lanes & signposts
+    # Extract native OSM Taiwan admin_polygons (368) + detail basemap_polygons (~163K) + service_area polygons (44)
+    osm_admin_polys, osm_basemap_detail, osm_service_area_polys = extract_osm_areas(args.osm, args.legacy)
+    service_area_osm = tag_osm_service_area_links(links, osm_service_area_polys)
+    del osm_service_area_polys
+
+    # Preload legacy time_windows (288 rows) so OSM restriction:conditional shares & extends window_id cleanly
+    time_window_pool: list[tuple[int, str, str, str, str]] = []
+    if args.legacy and os.path.exists(args.legacy):
+        _tw_con = sqlite3.connect(f"file:{args.legacy}?mode=ro", uri=True)
+        time_window_pool = list(_tw_con.execute("SELECT window_id, date_from, date_to, time_from, time_to FROM time_windows"))
+        _tw_con.close()
+
+    # Build directed adjacency & resolve OSM native restrictions (incl. restriction:conditional & via_ways), lanes & signposts
     adj = build_directed_adj(links)
-    turn_restrictions = resolve_osm_turn_restrictions(raw_restrictions, way_to_links, osm_nid_to_id, links, adj)
+    turn_restrictions, osm_cond_tr = resolve_osm_turn_restrictions(
+        raw_restrictions, way_to_links, osm_nid_to_id, links, adj, time_window_pool
+    )
     lane_conns, osm_signposts = build_osm_lanes_and_signposts(links, adj)
     print(
-        f"[Pass 1B] OSM native metadata: turn_restrictions={len(turn_restrictions):,}, "
+        f"[Pass 1B] OSM native metadata: turn_restrictions={len(turn_restrictions):,} (conditional={osm_cond_tr:,}), "
         f"lane_connections={len(lane_conns):,}, osm_signposts={len(osm_signposts):,}",
         flush=True,
     )
@@ -3147,14 +3574,17 @@ def main() -> None:
     # Pass 2: Spatial + Bearing Rule Migration from Legacy ShioriMaster.gpkg
     # -------------------------------------------------------------------------
     if args.legacy and os.path.exists(args.legacy):
-        mig = migrate_from_legacy(args.legacy, links, adj, sidx, osm_signposts, lane_conns, turn_restrictions)
+        mig = migrate_from_legacy(args.legacy, links, adj, sidx, osm_signposts, lane_conns, turn_restrictions, time_window_pool)
     else:
         mig = {
             "cameras": [], "hooks": [], "lanes": lane_conns, "turn_restrictions": turn_restrictions,
-            "time_windows": [], "traffic_td": [], "mileages": [], "facilities": [],
+            "time_windows": time_window_pool, "traffic_td": [], "mileages": [], "facilities": [],
             "wildlife": [], "shoulders": [], "signposts": osm_signposts,
             "junction_views": [], "stats": {},
         }
+
+    # Smooth 1-2 link OSM split gaps in fast_lane, slow_lane, under_viaduct, service_area & 15-min traffic!
+    smooth_stats = smooth_road_forms_and_traffic(links)
 
     # -------------------------------------------------------------------------
     # Pass 3: User Custom Overrides (`custom_overrides.json`)
@@ -3308,9 +3738,11 @@ def main() -> None:
     bld_count = 0
     bld_filtered = 0
     bld_height_fused = 0
+    bld_height_area_est = 0
     clear_r2 = (0.000095) ** 2
     fuse_r2 = (0.00024) ** 2  # ~26m radius to match Overture footprint to legacy real height
     DEFAULT_OV_HEIGHTS = {9.5, 10.5, 18.0, 9.0, 13.5, 14.0}
+    AREA_M2_PER_DEG2 = 111195.0 * (111195.0 * 0.9135)
     v_get = viaduct_pts.get
     h_get = legacy_bldg_heights.get
     has_leg_h = bool(legacy_bldg_heights)
@@ -3321,24 +3753,35 @@ def main() -> None:
         if not rows:
             break
         for fid, bclass, hm, gblob in rows:
-            need_centroid = (bclass == "other") or (has_leg_h and hm in DEFAULT_OV_HEIGHTS)
+            is_default_h = hm in DEFAULT_OV_HEIGHTS
+            need_geom = (bclass == "other") or is_default_h
             cx = cy = 0.0
+            area_m2 = 0.0
             got_c = False
-            if need_centroid and len(gblob) >= 29:
+            if need_geom and len(gblob) >= 29:
                 wtype = unpack_i("<I", gblob, 1)[0]
                 if wtype == 3:
                     npts = unpack_i("<I", gblob, 9)[0]
                     if 3 <= npts <= 200 and 13 + npts * 16 <= len(gblob):
                         sx, sy = 0.0, 0.0
+                        area2 = 0.0
                         k_end = npts - 1 if npts > 3 else npts
                         off = 13
-                        for _ in range(k_end):
+                        x_first, y_first = unpack_i("<dd", gblob, off)
+                        px, py = x_first, y_first
+                        sx += px
+                        sy += py
+                        off += 16
+                        for _ in range(1, k_end):
                             vx, vy = unpack_i("<dd", gblob, off)
                             sx += vx
                             sy += vy
+                            area2 += (px - x_first) * (vy - y_first) - (vx - x_first) * (py - y_first)
+                            px, py = vx, vy
                             off += 16
                         cx = sx / k_end
                         cy = sy / k_end
+                        area_m2 = abs(area2) * 0.5 * AREA_M2_PER_DEG2
                         got_c = True
 
             if got_c and bclass == "other":
@@ -3364,26 +3807,32 @@ def main() -> None:
                     bld_filtered += 1
                     continue
 
-            if got_c and has_leg_h and hm in DEFAULT_OV_HEIGHTS:
-                gx = int(cx * 2000.0)
-                gy = int(cy * 2000.0)
-                best_d2 = fuse_r2
-                best_h = 0.0
-                for dx in (0, -1, 1):
-                    bkey = (gx + dx) << 20
-                    for dy in (0, -1, 1):
-                        hcands = h_get(bkey | (gy + dy))
-                        if hcands:
-                            for lcx, lcy, lhm in hcands:
-                                ddx = (cx - lcx) * 0.9135
-                                ddy = cy - lcy
-                                d2 = ddx * ddx + ddy * ddy
-                                if d2 < best_d2:
-                                    best_d2 = d2
-                                    best_h = lhm
-                if best_h > 0.0:
-                    hm = best_h
-                    bld_height_fused += 1
+            if got_c and is_default_h:
+                fused = False
+                if has_leg_h:
+                    gx = int(cx * 2000.0)
+                    gy = int(cy * 2000.0)
+                    best_d2 = fuse_r2
+                    best_h = 0.0
+                    for dx in (0, -1, 1):
+                        bkey = (gx + dx) << 20
+                        for dy in (0, -1, 1):
+                            hcands = h_get(bkey | (gy + dy))
+                            if hcands:
+                                for lcx, lcy, lhm in hcands:
+                                    ddx = (cx - lcx) * 0.9135
+                                    ddy = cy - lcy
+                                    d2 = ddx * ddx + ddy * ddy
+                                    if d2 < best_d2:
+                                        best_d2 = d2
+                                        best_h = lhm
+                    if best_h > 0.0:
+                        hm = best_h
+                        bld_height_fused += 1
+                        fused = True
+                if not fused and area_m2 > 0.0 and hm == 9.5:
+                    hm = estimate_building_height_from_area(area_m2, bclass, fid)
+                    bld_height_area_est += 1
 
             bld_batch.append((fid, bclass, hm, gblob))
             bld_count += 1
@@ -3398,21 +3847,27 @@ def main() -> None:
     legacy_bldg_heights.clear()
     print(
         f"[Overture] Loaded {bld_count:,} 3D buildings (filtered {bld_filtered:,} viaduct artifacts, "
-        f"fused real height on {bld_height_fused:,} buildings) in {time.time()-t_ov:.1f}s",
+        f"fused {bld_height_fused:,} real heights, area-calibrated {bld_height_area_est:,} buildings) in {time.time()-t_ov:.1f}s",
         flush=True,
     )
 
-    # Extract native OSM Taiwan administrative district polygons (replaces coarse/overlapping legacy admin_polygons!)
-    osm_admin_polys = extract_osm_admin_polygons(args.osm, args.legacy)
+    # Write native OSM Taiwan administrative district polygons (368) & native OSM detail basemap_polygons (~163K)
     if osm_admin_polys:
         dst.executemany("INSERT INTO admin_polygons (poly_id, district_name, geom) VALUES (?,?,?)", osm_admin_polys)
         dst.commit()
+    if osm_basemap_detail:
+        dst.executemany(
+            "INSERT INTO basemap_polygons (fid, land_class, detail_level, geom) VALUES (?,?,?,?)",
+            ((i + 1, lc, dl, g) for i, (lc, dl, g) in enumerate(osm_basemap_detail)),
+        )
+        dst.commit()
+    osm_bm_count = len(osm_basemap_detail)
 
-    # Attach legacy DB and bulk-copy basemap polygons, admin lines/regions, doorplates, POIs, intersections, CCTV, section corridors
+    # Attach legacy DB and bulk-copy overview basemap polygons (z5-z12 Taiwan landmass/overview rivers), admin lines/regions, doorplates, POIs, intersections, CCTV, section corridors
     bound_addrs = 0
     if args.legacy and os.path.exists(args.legacy):
         t_cp = time.time()
-        print("[Copy] Bulk-copying basemap polygons, admin lines/regions, doorplates, POIs, intersections, CCTV...", flush=True)
+        print("[Copy] Bulk-copying overview polygons, admin lines/regions, doorplates, POIs, intersections, CCTV...", flush=True)
         dst.execute("ATTACH DATABASE ? AS leg", (args.legacy,))
         copy_tables = [
             "admin_boundary_lines",
@@ -3428,11 +3883,20 @@ def main() -> None:
         for tbl in copy_tables:
             dst.execute(f"INSERT INTO {tbl} SELECT * FROM leg.{tbl}")
             dst.commit()
-        # Exclude legacy road_surface / highway_surface / tunnel_surface polygons so OSM roads never show offset legacy road ribbons!
-        dst.execute(
-            "INSERT INTO basemap_polygons SELECT * FROM leg.basemap_polygons "
-            "WHERE land_class NOT IN ('road_surface', 'highway_surface', 'tunnel_surface')"
-        )
+        if osm_bm_count > 0:
+            # All z11-z15 detail water/parks/greenery/urban polygons now come natively from OSM;
+            # keep ONLY z5-z12 'overview' Taiwan landmass & simplified overview rivers from legacy!
+            dst.execute(
+                "INSERT INTO basemap_polygons (fid, land_class, detail_level, geom) "
+                "SELECT fid + ?, land_class, detail_level, geom FROM leg.basemap_polygons "
+                "WHERE detail_level = 'overview'",
+                (osm_bm_count + 1000,),
+            )
+        else:
+            dst.execute(
+                "INSERT INTO basemap_polygons SELECT * FROM leg.basemap_polygons "
+                "WHERE land_class NOT IN ('road_surface', 'highway_surface', 'tunnel_surface')"
+            )
         dst.commit()
         dst.execute("DETACH DATABASE leg")
         print(f"[Copy] Bulk copy finished in {time.time()-t_cp:.1f}s", flush=True)
@@ -3447,6 +3911,7 @@ def main() -> None:
     rc_counts = collections.Counter(l["road_class"] for l in links)
     rf_counts = collections.Counter(l["road_form"] for l in links)
     sig_total = sum(1 for l in links if l["signal_fwd"] or l["signal_bwd"])
+    traffic_total = sum(1 for l in links if l["traffic_tracked_fwd"] or l["traffic_tracked_bwd"])
     summary = {
         "epoch": epoch,
         "nodes": len(nodes),
@@ -3454,7 +3919,9 @@ def main() -> None:
         "road_class_counts": dict(rc_counts),
         "road_form_counts": dict(rf_counts),
         "links_with_signals": sig_total,
+        "links_with_traffic": traffic_total,
         "turn_restrictions": len(tr_final),
+        "osm_conditional_turn_restrictions": osm_cond_tr,
         "lane_connections": len(lanes_final),
         "signposts": len(mig["signposts"]),
         "junction_views": len(mig["junction_views"]),
@@ -3462,10 +3929,14 @@ def main() -> None:
         "overture_3d_buildings": bld_count,
         "overture_viaduct_filtered": bld_filtered,
         "overture_height_fused": bld_height_fused,
+        "overture_height_area_calibrated": bld_height_area_est,
         "osm_admin_polygons": len(osm_admin_polys),
+        "osm_detail_basemap_polygons": osm_bm_count,
+        "service_area_osm": service_area_osm,
         "under_viaduct_geo": under_viaduct_geo,
         "pruning": prune_stats,
         "ramps": ramp_stats,
+        "smoothing": smooth_stats,
         "doorplates_rebound": bound_addrs,
         "custom_overrides_applied": ov_count,
         "migration": mig["stats"],
