@@ -1,5 +1,6 @@
 import Foundation
 import CoreLocation
+import ShioriMapCoreSwift
 
 /// Recommended faster lane derived from official Taiwan Freeway Bureau (TISVCloud `VDLive.xml`)
 /// real-time per-lane vehicle detector speeds.
