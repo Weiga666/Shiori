@@ -1194,15 +1194,10 @@ def prune_disconnected_islands(
     keep_comps = {i for i, sz in enumerate(comp_sizes) if sz >= min_component_nodes}
     pruned_comps = len(comp_sizes) - len(keep_comps)
 
-    # Also prune short unnamed dead-end service spurs (<= 50m off named major roads, or <= 80m unnamed tunnel garage spurs)
-    # e.g., Taipei 101 32m underground parking ramp sticking off 市府路, which otherwise steals stationary GPS snaps!
+    # Prune ONLY genuine underground/covered unnamed dead-end garage spurs (<= 80m, e.g. Taipei 101 B1 ramp).
+    # Keep ALL surface alleys and service lanes intact so real unnamed alleys & driveways are never lost;
+    # main-road GPS snap priority over unnamed service lanes is handled cleanly in ShioriMapCore snapToRoad().
     node_deg = [len(nb) for nb in undir]
-    major_named_nodes: set[int] = set()
-    for l in links:
-        if l["road_class"] in ("highway", "arterial", "major_road", "minor_road") and l["name_norm"]:
-            major_named_nodes.add(l["from_node"])
-            major_named_nodes.add(l["to_node"])
-
     dropped_spurs: set[int] = set()
     for l in links:
         if l["road_class"] != "lane" or l["name_norm"]:
@@ -1211,8 +1206,7 @@ def prune_disconnected_islands(
         du, dv = node_deg[u], node_deg[v]
         if (du == 1) == (dv == 1):  # not a single-ended dead-end spur
             continue
-        anchor = v if du == 1 else u
-        if (l["is_tunnel"] and l["length_m"] <= 80) or (l["length_m"] <= 50 and anchor in major_named_nodes):
+        if l["is_tunnel"] and l["length_m"] <= 80:
             dropped_spurs.add(l["link_id"])
 
     # Determine surviving nodes (referenced by at least one kept non-spur link)
@@ -3101,16 +3095,29 @@ def apply_custom_overrides(
 
 # =============================================================================
 # Fast Spatial Re-binding of 6.68M Doorplates -> OSM link_addresses
+# + Automatic Taiwan Alley / Street Name Backfill for Unnamed OSM Links
 # =============================================================================
-def rebind_link_addresses(dst: sqlite3.Connection, links: list[dict]) -> int:
+_ALLEY_PREFIX_RE = re.compile(
+    r"^([0-9０-９一二三四五六七八九十百千甲乙丙丁]+巷(?:[0-9０-９一二三四五六七八九十百千甲乙丙丁]+弄)?"
+    r"|[\u4e00-\u9fff]{1,5}巷(?:[0-9０-９一二三四五六七八九十百千]+弄)?)"
+)
+_LANE_ONLY_RE = re.compile(r"^([0-9０-９一二三四五六七八九十百千甲乙丙丁]+巷|[\u4e00-\u9fff]{1,5}巷)")
+_VALID_ROAD_SUFFIX_RE = re.compile(r"(路|街|道|段|巷|弄|公路)$")
+_FW_DIGITS_TRANS = str.maketrans("０１２３４５６７８９", "0123456789")
+
+
+def rebind_link_addresses(dst: sqlite3.Connection, links: list[dict]) -> tuple[int, dict]:
     t0 = time.time()
     print("[Addresses] Building fast WGS84 0.001-deg link grid for doorplate re-binding...", flush=True)
     # Use 0.001 deg (~100m) grid in WGS84 degrees with cos(24 deg)=0.9135 scaling -> ~200k pts/sec in Python!
     COS_LAT = 0.9135
-    M_PER_DEG = 111195.0
     grid: dict[int, list[tuple[int, float, float, float, float, int, str]]] = collections.defaultdict(list)
+    unnamed_lids: set[int] = set()
     # Key = (gx << 20) | gy where gx = int(lon*1000), gy = int(lat*1000)
     for l in links:
+        lid = l["link_id"]
+        if not l["name_norm"] and l["road_class"] in ("lane", "alley", "local", "collector", "minor_road", "track"):
+            unnamed_lids.add(lid)
         coords = l["coords"]
         x0, y0 = coords[0]
         x1, y1 = coords[-1]
@@ -3120,16 +3127,16 @@ def rebind_link_addresses(dst: sqlite3.Connection, links: list[dict]) -> int:
         gy1 = int(max(y0, y1) * 1000.0)
         if gx1 - gx0 > 20 or gy1 - gy0 > 20:
             continue
-        item = (l["link_id"], x0, y0, x1, y1, l["length_m"], l["name_norm"])
+        item = (lid, x0, y0, x1, y1, l["length_m"], l["name_norm"])
         for gx in range(gx0, gx1 + 1):
             base = gx << 20
             for gy in range(gy0, gy1 + 1):
                 grid[base | gy].append(item)
 
-    print(f"[Addresses] Grid ready ({len(grid):,} cells) in {time.time()-t0:.1f}s. Snapping doorplates...", flush=True)
+    print(f"[Addresses] Grid ready ({len(grid):,} cells, {len(unnamed_lids):,} unnamed links) in {time.time()-t0:.1f}s. Snapping doorplates...", flush=True)
     sel_cur = dst.cursor()
     ins_cur = dst.cursor()
-    sel_cur.execute("SELECT address_id, road_name, geom FROM doorplates")
+    sel_cur.execute("SELECT address_id, road_name, doorplate, geom FROM doorplates")
 
     batch = []
     bound = 0
@@ -3139,12 +3146,16 @@ def rebind_link_addresses(dst: sqlite3.Connection, links: list[dict]) -> int:
     max_d2_rural = (0.00165) ** 2  # ~180m fallback radius for rural/mountain/deep-alley doorplates
     unpack_dd = struct.unpack_from
     grid_get = grid.get
+    alley_re_match = _ALLEY_PREFIX_RE.match
+    lane_re_match = _LANE_ONLY_RE.match
+    valid_suffix_search = _VALID_ROAD_SUFFIX_RE.search
+    link_name_votes: dict[int, collections.Counter] = collections.defaultdict(collections.Counter)
 
     while True:
         rows = sel_cur.fetchmany(100000)
         if not rows:
             break
-        for aid, rname, gblob in rows:
+        for aid, rname, dp_text, gblob in rows:
             total += 1
             if not gblob:
                 continue
@@ -3159,11 +3170,21 @@ def rebind_link_addresses(dst: sqlite3.Connection, links: list[dict]) -> int:
             lon, lat = unpack_dd("<dd", gblob, pos + 5)
             gx = int(lon * 1000.0)
             gy = int(lat * 1000.0)
-            rn = rname.replace("臺", "台") if rname else ""
+            rn = rname.replace("臺", "台").strip() if rname else ""
+            dp_norm = dp_text.translate(_FW_DIGITS_TRANS).strip() if dp_text else ""
+            alley_pref = ""
+            lane_token = ""
+            if dp_norm:
+                m_al = alley_re_match(dp_norm)
+                if m_al:
+                    alley_pref = m_al.group(1)
+                    m_ln = lane_re_match(alley_pref)
+                    lane_token = m_ln.group(1) if m_ln else alley_pref
 
             best_lid = -1
             best_off = 0
             best_score = 1e9
+            best_d2 = 1e9
             # Pass 1: 3x3 cells (~75m), center cell first
             for dgx in (0, -1, 1):
                 base = (gx + dgx) << 20
@@ -3190,9 +3211,19 @@ def rebind_link_addresses(dst: sqlite3.Connection, links: list[dict]) -> int:
                         d2 = px * px + py * py
                         if d2 > max_d2_deg:
                             continue
-                        score = d2 * 0.04 if (rn and lname and (rn in lname or lname in rn)) else d2
+                        # If the doorplate sits inside a specific alley (e.g. 78巷8弄), ONLY grant the name bonus
+                        # to links whose name also contains that alley token (prevents main road from stealing alley doorplates!).
+                        if rn and lname:
+                            if lane_token:
+                                name_match = (rn in lname and lane_token in lname)
+                            else:
+                                name_match = (rn in lname or lname in rn)
+                        else:
+                            name_match = False
+                        score = d2 * 0.04 if name_match else d2
                         if score < best_score:
                             best_score = score
+                            best_d2 = d2
                             best_lid = lid
                             best_off = int(t * l_len)
                 if dgx == 0 and best_lid >= 0 and best_score < (0.00015 ** 2):
@@ -3225,9 +3256,17 @@ def rebind_link_addresses(dst: sqlite3.Connection, links: list[dict]) -> int:
                             d2 = px * px + py * py
                             if d2 > max_d2_rural:
                                 continue
-                            score = d2 * 0.04 if (rn and lname and (rn in lname or lname in rn)) else d2
+                            if rn and lname:
+                                if lane_token:
+                                    name_match = (rn in lname and lane_token in lname)
+                                else:
+                                    name_match = (rn in lname or lname in rn)
+                            else:
+                                name_match = False
+                            score = d2 * 0.04 if name_match else d2
                             if score < best_score:
                                 best_score = score
+                                best_d2 = d2
                                 best_lid = lid
                                 best_off = int(t * l_len)
                 if best_lid >= 0:
@@ -3236,6 +3275,11 @@ def rebind_link_addresses(dst: sqlite3.Connection, links: list[dict]) -> int:
             if best_lid >= 0:
                 batch.append((best_lid, best_off, aid))
                 bound += 1
+                # Accumulate road/alley name votes for nearby (<= 45m) doorplates on unnamed OSM links
+                if best_lid in unnamed_lids and rn and best_d2 <= (0.00042 ** 2):
+                    cand_name = (rn + alley_pref) if (alley_pref and alley_pref not in rn) else rn
+                    if valid_suffix_search(cand_name):
+                        link_name_votes[best_lid][cand_name] += 1
 
         if len(batch) >= 200000:
             ins_cur.executemany("INSERT INTO link_addresses (link_id, offset_m, address_id) VALUES (?,?,?)", batch)
@@ -3248,7 +3292,80 @@ def rebind_link_addresses(dst: sqlite3.Connection, links: list[dict]) -> int:
         batch.clear()
     dst.commit()
     print(f"[Addresses] Done! {bound:,} / {total:,} doorplates bound (+{bound_fallback:,} rural fallback) in {time.time()-t0:.1f}s", flush=True)
-    return bound
+
+    # Backfill real Taiwan alley / street names onto unnamed OSM links via doorplate consensus voting
+    tb = time.time()
+    node_named_roads: dict[int, set[str]] = collections.defaultdict(set)
+    for l in links:
+        if l["name_norm"]:
+            node_named_roads[l["from_node"]].add(l["name_norm"])
+            node_named_roads[l["to_node"]].add(l["name_norm"])
+
+    updates: list[tuple[str, str, str, int]] = []
+    stats_by_class: collections.Counter = collections.Counter()
+    alley_backfilled = 0
+    street_backfilled = 0
+    promoted_lane_to_alley = 0
+
+    for lid, votes in link_name_votes.items():
+        l = links[lid]
+        total_v = sum(votes.values())
+        if total_v < 2:
+            continue
+        best_name, best_cnt = votes.most_common(1)[0]
+        ratio = best_cnt / total_v
+        is_alley_name = ("巷" in best_name or "弄" in best_name)
+        best_disp = normalize_taiwan_display_name(best_name)
+        best_norm = norm_road_name(best_disp)
+        if not best_norm:
+            continue
+
+        rc = l["road_class"]
+        new_rc = rc
+        if is_alley_name:
+            if best_cnt < 2 or ratio < 0.55:
+                continue
+            alley_backfilled += 1
+            if rc == "lane":
+                new_rc = "alley"
+                promoted_lane_to_alley += 1
+        else:
+            if rc == "track":
+                continue
+            # Never copy an adjacent named main road's bare name (without 巷/弄) onto a side service lane/driveway!
+            adj_names = node_named_roads.get(l["from_node"], set()) | node_named_roads.get(l["to_node"], set())
+            if rc == "lane" and best_norm in adj_names:
+                continue
+            if not ((best_cnt >= 2 and ratio >= 0.70) or (best_cnt >= 3 and ratio >= 0.60)):
+                continue
+            street_backfilled += 1
+
+        l["name"] = best_disp
+        l["name_norm"] = best_norm
+        l["road_class"] = new_rc
+        stats_by_class[rc] += 1
+        updates.append((best_disp, new_rc, lid))
+
+    if updates:
+        dst.executemany(
+            "UPDATE road_links SET name = ?, road_class = ? WHERE link_id = ?",
+            updates,
+        )
+        dst.commit()
+    backfill_stats = {
+        "total_backfilled": len(updates),
+        "alley_names": alley_backfilled,
+        "street_names": street_backfilled,
+        "promoted_lane_to_alley": promoted_lane_to_alley,
+        "by_original_class": dict(stats_by_class),
+    }
+    print(
+        f"[NameBackfill] Backfilled {len(updates):,} unnamed OSM links from Taiwan doorplates "
+        f"(alleys={alley_backfilled:,}, streets={street_backfilled:,}, lane->alley={promoted_lane_to_alley:,}) "
+        f"in {time.time()-tb:.1f}s",
+        flush=True,
+    )
+    return bound, backfill_stats
 
 
 # =============================================================================
@@ -3865,6 +3982,7 @@ def main() -> None:
 
     # Attach legacy DB and bulk-copy overview basemap polygons (z5-z12 Taiwan landmass/overview rivers), admin lines/regions, doorplates, POIs, intersections, CCTV, section corridors
     bound_addrs = 0
+    backfill_stats: dict = {}
     if args.legacy and os.path.exists(args.legacy):
         t_cp = time.time()
         print("[Copy] Bulk-copying overview polygons, admin lines/regions, doorplates, POIs, intersections, CCTV...", flush=True)
@@ -3901,8 +4019,9 @@ def main() -> None:
         dst.execute("DETACH DATABASE leg")
         print(f"[Copy] Bulk copy finished in {time.time()-t_cp:.1f}s", flush=True)
 
-        # Spatially re-bind 6.68M doorplates to new OSM link_ids (2-pass: 75m + 180m rural fallback)!
-        bound_addrs = rebind_link_addresses(dst, links)
+        # Spatially re-bind 6.68M doorplates to new OSM link_ids (2-pass: 75m + 180m rural fallback)
+        # and backfill real Taiwan alley/street names onto unnamed OSM links!
+        bound_addrs, backfill_stats = rebind_link_addresses(dst, links)
 
     dst.close()
     os.replace(tmp_out, args.out)
@@ -3938,6 +4057,7 @@ def main() -> None:
         "ramps": ramp_stats,
         "smoothing": smooth_stats,
         "doorplates_rebound": bound_addrs,
+        "doorplate_name_backfill": backfill_stats,
         "custom_overrides_applied": ov_count,
         "migration": mig["stats"],
         "elapsed_sec": round(time.time() - t_start, 1),

@@ -1342,6 +1342,12 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
 
             const double raw_score = dist * gps_sigma_scale + heading_pen;
             double eff_score = raw_score;
+            // Prefer named streets/alleys over unnamed service lanes/driveways or farm tracks (frc >= 9)
+            // when GPS sits near a main road alongside an unnamed service spur, while still snapping cleanly
+            // once the vehicle actually enters that lane.
+            if (cl.frc >= 9 && cl.name_str_off == 0 && !cl.isRamp() && cl.form() != SnetRoadForm::ServiceArea) {
+                eff_score += 8.0;
+            }
             if (!is_wrong) {
                 const int8_t cand_tier = verticalTier(cl);
                 // 3D Barometric / IMU vertical emission weights (-1 = underpass/tunnel, +1 = elevated)
