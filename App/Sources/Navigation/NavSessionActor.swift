@@ -116,12 +116,9 @@ public final class NavSessionController {
     public internal(set) var roadkillDistanceMeters: Double = 0.0
     public internal(set) var nextHighwayFacilityName: String = ""
     public internal(set) var nextHighwayFacilityDistMeters: Double = 0.0
-    /// Live Taiwan Freeway Bureau TISVCloud per-lane speed advisory (all national freeways + Hsuehshan Tunnel).
+    /// Live Taiwan Freeway Tunnel per-lane speed advisory (Freeway Bureau VDLive.xml + tw.live N5 fallback).
     public internal(set) var freewayLaneSpeedAdvisory: SHFreewayLaneSpeedAdvisory? = nil
     var lastFreewayLaneEvalTimestamp: TimeInterval = 0
-    var lastFreewayLaneVoiceTimestamp: TimeInterval = 0
-    var lastFreewayLaneVoiceKey: String = ""
-    var announcedHsuehshanApproachDirection: String? = nil
     var freewayLaneRefreshTask: Task<Void, Never>? = nil
     public internal(set) var currentSpeedLimitKmh: Int = 50
     public internal(set) var currentFreeDriveLaneArrows: [UInt16] = []
@@ -762,8 +759,6 @@ public final class NavSessionController {
         voiceGuidanceEngine.reset(steps: effectiveVoiceSteps, initialSpeedKmh: currentSpeedKmh)
         hasCompletedArrivalForActiveRoute = false
         lastSpokenRouteStepIndex = nil
-        lastFreewayLaneVoiceKey = ""
-        announcedHsuehshanApproachDirection = nil
         remainingDistanceMeters = route.totalDistanceMeters
         remainingDurationSeconds = route.expectedTravelTimeSeconds
         if currentStepIndex < route.steps.count {
@@ -856,8 +851,6 @@ public final class NavSessionController {
         activeJunctionFallbackDistanceMeters = 0.0
         destinationEtaWeather = nil
         routeWeatherSamples = []
-        lastFreewayLaneVoiceKey = ""
-        announcedHsuehshanApproachDirection = nil
         showParallelLayerSwitchButton = false
         preferences.startLayer = .automatic
     }
@@ -904,8 +897,6 @@ public final class NavSessionController {
         lastSectionTargetSpeedKmh = nil
         destinationEtaWeather = nil
         routeWeatherSamples = []
-        lastFreewayLaneVoiceKey = ""
-        announcedHsuehshanApproachDirection = nil
         showParallelLayerSwitchButton = false
         preferences.startLayer = .automatic
         themeManager.setTunnelEnvironment(false)
@@ -2003,6 +1994,9 @@ public final class NavSessionController {
             signalContextForStep: { vStep in
                 self.computeSignalAheadContext(for: vStep, in: route, currentSegIndex: proj.segmentIndex)
             },
+            tunnelLaneOverrideForStep: { vStep in
+                self.tunnelVoiceLaneOverride(for: vStep)
+            },
             speedKmh: currentSpeedKmh,
             timestamp: sample.timestamp
         ) {
@@ -2025,39 +2019,14 @@ public final class NavSessionController {
                     case .p3Preview: pTag = "P3"
                     case .p4PostManeuver: pTag = "P4"
                     }
-                    var finalTokens = voiceEmission.tokens
-                    let activeGuidanceStep: SHVoiceGuidanceStep? = (voiceGuidanceEngine.activeIndex < voiceGuidanceEngine.steps.count)
-                        ? voiceGuidanceEngine.steps[voiceGuidanceEngine.activeIndex]
-                        : nil
-                    if voiceEmission.priority == .p3Preview,
-                       themeManager.enableFreewayLaneSpeedAdvisory,
-                       let adv = freewayLaneSpeedAdvisory,
-                       Self.shouldAttachLaneSpeedToPreview(step: activeGuidanceStep, advisory: adv) {
-                        let laneSuffix = LiveFreewayLaneSpeedService.previewVoiceSuffixTokens(
-                            advisory: adv,
-                            language: audioManager.voiceLanguage
-                        )
-                        if !laneSuffix.isEmpty {
-                            if let last = finalTokens.popLast() {
-                                finalTokens.append(SHVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
-                            }
-                            finalTokens.append(contentsOf: laneSuffix)
-                            lastFreewayLaneVoiceTimestamp = sample.timestamp
-                            lastFreewayLaneVoiceKey = "\(adv.highwayCode)_\(adv.directionCode)_\(adv.recommendedLane.rawValue)"
-                            if adv.isHsuehshanTunnelApproach {
-                                announcedHsuehshanApproachDirection = adv.directionCode
-                            }
-                        }
-                    }
-                    let renderedSummary = SHVoiceGuidanceEmission(priority: voiceEmission.priority, tokens: finalTokens).renderedDefaultText
-                    lastVoiceDebugSummary = "[\(pTag)] \(renderedSummary)"
-                    if let activeGuidanceStep {
-                        lastSpokenRouteStepIndex = activeGuidanceStep.routeStepIndex
+                    lastVoiceDebugSummary = "[\(pTag)] \(voiceEmission.renderedDefaultText)"
+                    if voiceGuidanceEngine.activeIndex < voiceGuidanceEngine.steps.count {
+                        lastSpokenRouteStepIndex = voiceGuidanceEngine.steps[voiceGuidanceEngine.activeIndex].routeStepIndex
                     }
                     // Req #51: Allow soft clause-boundary yielding unless arrival or critically close (< 40m) to turn!
                     let allowSoftYield = (voiceEmission.priority != .p1Arrival) && (distToStopLine > 40.0)
                     audioManager.enqueueNavigationTokens(
-                        finalTokens,
+                        voiceEmission.tokens,
                         priority: voiceEmission.priority,
                         allowSoftYield: allowSoftYield
                     )

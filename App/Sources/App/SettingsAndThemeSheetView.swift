@@ -360,7 +360,7 @@ private struct NavAlertSettingsSubView: View {
                 }
                 Toggle(isOn: $theme.enableFreewayLaneSpeedAdvisory) {
                     Label(
-                        theme.tr("國道即時車道速差建議", "Live Freeway Lane Speed Advisory", "高速道路・車線別速度ガイド"),
+                        theme.tr("國道隧道即時車道速差提示", "Live Freeway Tunnel Lane Speeds", "高速トンネル・車線別速度ガイド"),
                         systemImage: "road.lanes"
                     )
                 }

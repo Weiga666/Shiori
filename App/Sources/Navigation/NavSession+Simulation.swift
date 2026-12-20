@@ -28,9 +28,7 @@ extension NavSessionController {
         hasCompletedArrivalForActiveRoute = false
         lastSpokenRouteStepIndex = nil
         lastFreewayLaneEvalTimestamp = 0
-        lastFreewayLaneVoiceTimestamp = 0
-        lastFreewayLaneVoiceKey = ""
-        announcedHsuehshanApproachDirection = nil
+        freewayLaneSpeedAdvisory = nil
         announcedCameraCoords.removeAll()
         activeSectionSpeedZone = nil
         pendingSectionStartCam = nil

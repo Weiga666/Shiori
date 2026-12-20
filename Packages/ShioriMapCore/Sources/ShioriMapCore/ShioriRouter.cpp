@@ -1695,10 +1695,24 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         const bool entered_roundabout = cl.isRoundabout() && !prev_cl.isRoundabout();
         const bool exited_roundabout = !cl.isRoundabout() && prev_cl.isRoundabout();
         const bool inside_roundabout = cl.isRoundabout() && prev_cl.isRoundabout();
+        // Scan ahead through consecutive ramp links (up to 3.5 km) to find the destination road FRC beyond the ramp.
+        // A freeway->ramp->freeway interchange (e.g. 國3->國5, 國1->國3) is NEVER "離開高速公路", and an
+        // expressway->ramp->expressway/freeway interchange (e.g. 環河路->國3, 台65->台64) is NEVER "離開快速道路"!
+        auto rampDestinationFrc = [&](size_t start_idx) -> uint8_t {
+            double dist_acc = 0.0;
+            for (size_t k = start_idx; k < n_links && dist_acc < 3500.0; ++k) {
+                const auto& kcl = net_.link(state_seq[k] >> 1);
+                if (!kcl.isRamp()) return kcl.frc;
+                dist_acc += link_seg_dist[k];
+            }
+            return 255u;
+        };
+        const bool ramp_stays_freeway = (cl.isRamp() && !prev_cl.isRamp() && prev_cl.frc == 0 && rampDestinationFrc(i) == 0);
+        const bool ramp_stays_expressway_or_freeway = (cl.isRamp() && !prev_cl.isRamp() && prev_cl.frc == 1 && rampDestinationFrc(i) <= 1);
         const bool entered_freeway = (cl.frc == 0 && prev_cl.frc != 0);
-        const bool exited_freeway = (prev_cl.frc == 0 && (cl.frc != 0 || (cl.isRamp() && !prev_cl.isRamp())));
+        const bool exited_freeway = (prev_cl.frc == 0 && !prev_cl.isRamp() && !ramp_stays_freeway && (cl.frc != 0 || cl.isRamp()));
         const bool entered_expressway = (cl.frc == 1 && prev_cl.frc > 1);
-        const bool exited_expressway = (prev_cl.frc == 1 && (cl.frc > 1 || (cl.isRamp() && !prev_cl.isRamp())));
+        const bool exited_expressway = (prev_cl.frc == 1 && !prev_cl.isRamp() && !ramp_stays_expressway_or_freeway && (cl.frc > 1 || cl.isRamp()));
         // Req #100 (v1.0.54): Also detect same-road split from an undivided surface segment directly into a
         // dedicated Fast Lane or Slow Lane when a competing parallel lane of the opposite class exists at the split!
         bool same_road_split_into_fast_slow = false;

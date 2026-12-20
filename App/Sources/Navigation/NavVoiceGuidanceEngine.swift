@@ -94,9 +94,38 @@ public struct SHVoiceGuidanceStep: Sendable, Equatable {
     /// Bug #94 (v1.0.30): Straight-through intersection where an excluded lane is turn-only (left/right trap lane).
     public let isStraightLaneKeep: Bool
 
-    /// Tunnel / underpass entry maneuver: skips P4 post-maneuver and P3 preview, speaking ONLY crisp P2 pre-maneuver.
+    /// Tunnel / underpass entry maneuver: skips P4 post-maneuver; skips P3 preview unless a live tunnel lane speed slot is injected.
     public var isTunnelOrUnderpassEntry: Bool {
         actionSlotID == "enter_tunnel" || actionSlotID == "enter_underpass"
+    }
+
+    /// Returns a copy with an existing `SHVoiceSlotCatalog` lane slot (`lane_left` / `lane_middle` / `lane_right`) injected.
+    public func withLaneOverride(slotID: String, text: String) -> SHVoiceGuidanceStep {
+        var copy = SHVoiceGuidanceStep(
+            routeStepIndex: routeStepIndex,
+            polylineVertexIndex: polylineVertexIndex,
+            distanceFromPrevMeters: distanceFromPrevMeters,
+            category: category,
+            isDestination: isDestination,
+            destinationSide: destinationSide,
+            atSignal: atSignal,
+            isFirstIntersectionAfterSignal: isFirstIntersectionAfterSignal,
+            roundaboutExitNumber: roundaboutExitNumber,
+            isRoundaboutExit: isRoundaboutExit,
+            roadFRC: roadFRC,
+            actionSlotID: actionSlotID,
+            actionText: actionText,
+            laneSlotID: slotID,
+            laneText: text,
+            laneEntrySlotID: laneEntrySlotID,
+            laneEntryText: laneEntryText,
+            isStraightLaneKeep: isStraightLaneKeep
+        )
+        copy.previewAnnounced = previewAnnounced
+        copy.dualSignalPreAnnounced = dualSignalPreAnnounced
+        copy.preAnnounced = preAnnounced
+        copy.postAnnounced = postAnnounced
+        return copy
     }
 
     // Irreversible monotonic flags (only reset upon route creation / reroute)
@@ -322,6 +351,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
         remainingDistanceToStep: (SHVoiceGuidanceStep) -> Double,
         currentRouteStepIndex: Int,
         signalContextForStep: (SHVoiceGuidanceStep) -> SHSignalAheadContext,
+        tunnelLaneOverrideForStep: (SHVoiceGuidanceStep) -> (slotID: String, text: String)? = { _ in nil },
         speedKmh: Double,
         timestamp: TimeInterval
     ) -> SHVoiceGuidanceEmission? {
@@ -329,7 +359,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
         return evaluateWithCurrentSpeed(
             remainingDistanceToStep: remainingDistanceToStep,
             currentRouteStepIndex: currentRouteStepIndex,
-            signalContextForStep: signalContextForStep
+            signalContextForStep: signalContextForStep,
+            tunnelLaneOverrideForStep: tunnelLaneOverrideForStep
         )
     }
 
@@ -337,7 +368,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
     public mutating func evaluateWithCurrentSpeed(
         remainingDistanceToStep: (SHVoiceGuidanceStep) -> Double,
         currentRouteStepIndex: Int,
-        trafficLightsAheadCount: (SHVoiceGuidanceStep) -> Int
+        trafficLightsAheadCount: (SHVoiceGuidanceStep) -> Int,
+        tunnelLaneOverrideForStep: (SHVoiceGuidanceStep) -> (slotID: String, text: String)? = { _ in nil }
     ) -> SHVoiceGuidanceEmission? {
         evaluateWithCurrentSpeed(
             remainingDistanceToStep: remainingDistanceToStep,
@@ -349,7 +381,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     distToFirstLightMeters: (c == 2) ? 90.0 : 9999.0,
                     spacingBetweenLastTwoLightsMeters: (c == 2) ? 140.0 : 9999.0
                 )
-            }
+            },
+            tunnelLaneOverrideForStep: tunnelLaneOverrideForStep
         )
     }
 
@@ -357,7 +390,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
     public mutating func evaluateWithCurrentSpeed(
         remainingDistanceToStep: (SHVoiceGuidanceStep) -> Double,
         currentRouteStepIndex: Int,
-        signalContextForStep: (SHVoiceGuidanceStep) -> SHSignalAheadContext
+        signalContextForStep: (SHVoiceGuidanceStep) -> SHSignalAheadContext,
+        tunnelLaneOverrideForStep: (SHVoiceGuidanceStep) -> (slotID: String, text: String)? = { _ in nil }
     ) -> SHVoiceGuidanceEmission? {
         guard !steps.isEmpty, activeIndex < steps.count, state != .arrived else { return nil }
 
@@ -395,9 +429,11 @@ public struct NavVoiceGuidanceEngine: Sendable {
                         let nextRem = max(0.0, remainingDistanceToStep(steps[nextIdx]))
                         if nextRem >= dPostCloseVal {
                             steps[nextIdx].postAnnounced = true
-                            if steps[nextIdx].isTunnelOrUnderpassEntry || steps[nextIdx].isStraightLaneKeep {
+                            if steps[nextIdx].isStraightLaneKeep {
                                 steps[nextIdx].previewAnnounced = true
                                 state = .preManeuver
+                            } else if steps[nextIdx].isTunnelOrUnderpassEntry {
+                                state = .preview
                             } else if nextRem >= dPreviewVal + Self.defaultBufferMeters {
                                 state = .preview
                             } else {
@@ -429,11 +465,17 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
             switch state {
             case .initCheck:
-                // Straight lane-keep and tunnel/underpass entries NEVER speak P4 or P3; wait cleanly for P2 pre-maneuver!
-                if step.isStraightLaneKeep || step.isTunnelOrUnderpassEntry {
+                // Straight lane-keep skips P4 & P3; tunnels skip P4 and wait in `.preview` so a live tunnel lane speed slot
+                // (e.g. existing `lane_left` / `lane_right`) can optionally fire at P3 while normal tunnels silently advance to P2!
+                if step.isStraightLaneKeep {
                     steps[activeIndex].postAnnounced = true
                     steps[activeIndex].previewAnnounced = true
                     state = .preManeuver
+                    continue
+                }
+                if step.isTunnelOrUnderpassEntry {
+                    steps[activeIndex].postAnnounced = true
+                    state = .preview
                     continue
                 }
                 // Req #86 (v1.0.43): Unified zero-silence 4-band segment-entry guidance (shared with POST_MANEUVER):
@@ -455,7 +497,33 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 )
 
             case .preview:
-                if step.previewAnnounced || step.preAnnounced || step.isTunnelOrUnderpassEntry {
+                if step.isTunnelOrUnderpassEntry {
+                    if step.previewAnnounced || step.preAnnounced || rem <= dPreVal {
+                        steps[activeIndex].previewAnnounced = true
+                        state = .preManeuver
+                        continue
+                    }
+                    if rem <= dPreviewVal {
+                        steps[activeIndex].previewAnnounced = true
+                        state = .preManeuver
+                        if let dynLane = tunnelLaneOverrideForStep(step) {
+                            let previewStep = step.withLaneOverride(slotID: dynLane.slotID, text: dynLane.text)
+                            let tokens = Self.buildPreviewAnnouncement(
+                                step: previewStep,
+                                nextStep: nil,
+                                remainingMeters: rem,
+                                nearPreviousSignal: false,
+                                dCloseMeters: dChainCloseVal,
+                                depth: 0,
+                                language: language
+                            )
+                            return SHVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens)
+                        }
+                        continue
+                    }
+                    return nil
+                }
+                if step.previewAnnounced || step.preAnnounced {
                     steps[activeIndex].previewAnnounced = true
                     state = .preManeuver
                     continue
@@ -656,10 +724,14 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 }
                 steps[activeIndex].postAnnounced = true
 
-                // Straight lane-keep and tunnel/underpass entries skip P4 & P3 and wait silently in PRE_MANEUVER for ONE crisp P2!
-                if step.isStraightLaneKeep || step.isTunnelOrUnderpassEntry {
+                // Straight lane-keep skips P4 & P3; tunnels skip P4 and wait in `.preview` for optional live tunnel lane P3!
+                if step.isStraightLaneKeep {
                     steps[activeIndex].previewAnnounced = true
                     state = .preManeuver
+                    continue
+                }
+                if step.isTunnelOrUnderpassEntry {
+                    state = .preview
                     continue
                 }
 
