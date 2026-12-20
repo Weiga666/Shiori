@@ -296,6 +296,8 @@ JunctionLocalGeometry SnetRoadGraph::extractJunctionLocalGeometry(
     JunctionLocalGeometry out{};
     out.radius_m = radius_m;
     out.approach_heading_deg = approach_heading_deg;
+    out.center_lon = center.lon;
+    out.center_lat = center.lat;
     if (!isOpen()) return out;
 
     const Twd97Coord c = GeoProjection::wgs84ToTwd97(center.lon, center.lat);
@@ -310,38 +312,171 @@ JunctionLocalGeometry SnetRoadGraph::extractJunctionLocalGeometry(
             static_cast<float>(dx * sinH + dy * cosH)
         };
     };
+    auto verticalTier = [](const SnetLink& cl) noexcept -> int8_t {
+        if (cl.isTunnel() || cl.isUnderpass() || cl.isTrueTunnel()) return -1;
+        if (cl.isElevated()) return 1;
+        return 0;
+    };
 
     std::unordered_set<uint32_t> active_set;
+    std::unordered_set<uint32_t> active_nodes;
+    // Competing fork link_id -> true if its outward departure from the fork node is u->v (SE), false if v->u (ES)
+    std::unordered_map<uint32_t, bool> competing_fork_out_se;
+    // Local coordinates of active route vertices + their vertical tier (for per-location overlapping-layer check)
+    struct RouteSample {
+        float x;
+        float y;
+        int8_t tier;
+    };
+    std::vector<RouteSample> route_samples;
+    bool route_has_elev = false;
+    bool route_has_surf = false;
+    bool route_has_tun = false;
+
     if (!active_route_links.empty()) {
-        const size_t lo = (center_route_idx > 10) ? (center_route_idx - 10) : 0;
-        const size_t hi = std::min(active_route_links.size(), center_route_idx + 14);
-        for (size_t i = lo; i < hi; ++i) {
-            active_set.insert(active_route_links[i]);
+        // Self-center around the junction coordinate `c` even when `center_route_idx` is still
+        // the driver's current link 150-260m upstream of the fork!
+        size_t resolved_center_idx = std::min(center_route_idx, active_route_links.size() - 1);
+        {
+            const size_t scan_lo = (resolved_center_idx > 10) ? (resolved_center_idx - 10) : 0;
+            const size_t scan_hi = std::min(active_route_links.size(), resolved_center_idx + 80);
+            double best_d2 = 1e18;
+            for (size_t i = scan_lo; i < scan_hi; ++i) {
+                const uint32_t gl = active_route_links[i];
+                if (gl >= links_.size()) continue;
+                const auto& cl = links_[gl];
+                const auto& nu = nodes_[cl.u_node];
+                const auto& nv = nodes_[cl.v_node];
+                const double mx = 0.5 * (static_cast<double>(nu.x) + static_cast<double>(nv.x));
+                const double my = 0.5 * (static_cast<double>(nu.y) + static_cast<double>(nv.y));
+                const double d2 = (mx - c.x) * (mx - c.x) + (my - c.y) * (my - c.y);
+                if (d2 < best_d2) {
+                    best_d2 = d2;
+                    resolved_center_idx = i;
+                }
+            }
         }
-        // Assemble ordered active route polyline across the junction window
+        const size_t lo = (resolved_center_idx > 16) ? (resolved_center_idx - 16) : 0;
+        const size_t hi = std::min(active_route_links.size(), resolved_center_idx + 20);
         for (size_t i = lo; i < hi; ++i) {
             const uint32_t gl = active_route_links[i];
             if (gl >= links_.size()) continue;
+            active_set.insert(gl);
+            const auto& cl = links_[gl];
+            active_nodes.insert(cl.u_node);
+            active_nodes.insert(cl.v_node);
+        }
+
+        // Assemble ordered active route polyline across the junction window + detect diverging fork branches
+        std::unordered_set<uint32_t> seen_fork_nodes;
+        for (size_t i = lo; i < hi; ++i) {
+            const uint32_t gl = active_route_links[i];
+            if (gl >= links_.size()) continue;
+            const auto& cur = links_[gl];
             auto poly = linkPolyline(gl);
             if (poly.size() < 2) continue;
             bool fwd = true;
             if (i + 1 < active_route_links.size() && active_route_links[i + 1] < links_.size()) {
-                const auto& cur = links_[gl];
                 const auto& nxt = links_[active_route_links[i + 1]];
                 if (cur.u_node == nxt.u_node || cur.u_node == nxt.v_node) fwd = false;
             } else if (i > 0 && active_route_links[i - 1] < links_.size()) {
-                const auto& cur = links_[gl];
                 const auto& prv = links_[active_route_links[i - 1]];
                 if (cur.v_node == prv.u_node || cur.v_node == prv.v_node) fwd = false;
             }
             if (!fwd) std::reverse(poly.begin(), poly.end());
+
+            const int8_t rtier = verticalTier(cur);
+            bool link_near_center = false;
             for (size_t k = (out.active_route_xy.empty() ? 0 : 1); k < poly.size(); ++k) {
                 const auto [lx, ly] = toLocal(poly[k].x, poly[k].y);
                 out.active_route_xy.push_back(lx);
                 out.active_route_xy.push_back(ly);
+                if (std::abs(lx) <= radius_m * 1.15 && std::abs(ly) <= radius_m * 1.15) {
+                    route_samples.push_back({lx, ly, rtier});
+                    if (std::hypot(lx, ly) <= radius_m * 0.90) link_near_center = true;
+                }
+            }
+            if (link_near_center) {
+                if (rtier > 0) route_has_elev = true;
+                else if (rtier < 0) route_has_tun = true;
+                else route_has_surf = true;
+            }
+
+            // Inspect exit node of this active-route link for diverging competing branches
+            const uint32_t exit_nd_id = fwd ? cur.v_node : cur.u_node;
+            if (exit_nd_id < nodes_.size() && i + 1 < hi && seen_fork_nodes.insert(exit_nd_id).second) {
+                const auto& end_nd = nodes_[exit_nd_id];
+                const auto [fx, fy] = toLocal(end_nd.x, end_nd.y);
+                if (std::hypot(fx, fy) <= radius_m * 0.95) {
+                    const uint32_t next_gl = active_route_links[i + 1];
+                    const int8_t next_tier = (next_gl < links_.size()) ? verticalTier(links_[next_gl]) : rtier;
+                    const double in_brg = GeoProjection::planarBearingDeg(
+                        poly[poly.size() - 2].x, poly[poly.size() - 2].y,
+                        poly.back().x, poly.back().y);
+                    bool found_competing = false;
+                    for (uint32_t ei = end_nd.adj_begin; ei < end_nd.adj_end; ++ei) {
+                        const auto& ed = adj_edges_[ei];
+                        if (ed.link_id == gl || ed.link_id == next_gl || active_set.count(ed.link_id) > 0) continue;
+                        const auto& alt = links_[ed.link_id];
+                        const bool alt_fwd_se = (ed.forward_se != 0);
+                        if (!(alt_fwd_se ? alt.allowSE() : alt.allowES())) continue;
+                        // Ignore opposite-layer links or sharp U-turns (>125 deg)
+                        const int8_t atier = verticalTier(alt);
+                        if (atier != rtier && atier != next_tier && !alt.isRamp() && !cur.isRamp()) continue;
+                        auto apoly = linkPolyline(ed.link_id);
+                        if (apoly.size() < 2) continue;
+                        if (!alt_fwd_se) std::reverse(apoly.begin(), apoly.end());
+                        const double alt_brg = GeoProjection::planarBearingDeg(apoly[0].x, apoly[0].y, apoly[1].x, apoly[1].y);
+                        if (angleDiffDeg(in_brg, alt_brg) <= 125.0) {
+                            competing_fork_out_se[ed.link_id] = alt_fwd_se;
+                            found_competing = true;
+                            // If immediate competing link is short (<55m), extend 1 straight hop so branch arrow/label is crystal clear
+                            if (alt.length_m < 55u) {
+                                const uint32_t alt_head = alt_fwd_se ? alt.v_node : alt.u_node;
+                                if (alt_head < nodes_.size()) {
+                                    const double alt_end_brg = GeoProjection::planarBearingDeg(
+                                        apoly[apoly.size() - 2].x, apoly[apoly.size() - 2].y,
+                                        apoly.back().x, apoly.back().y);
+                                    const auto& ah_nd = nodes_[alt_head];
+                                    uint32_t best_cont = UINT32_MAX;
+                                    bool best_cont_se = true;
+                                    double best_ang = 38.0;
+                                    for (uint32_t ej = ah_nd.adj_begin; ej < ah_nd.adj_end; ++ej) {
+                                        const auto& e2 = adj_edges_[ej];
+                                        if (e2.link_id == ed.link_id || active_set.count(e2.link_id) > 0) continue;
+                                        const auto& a2 = links_[e2.link_id];
+                                        const bool a2_se = (e2.forward_se != 0);
+                                        if (!(a2_se ? a2.allowSE() : a2.allowES())) continue;
+                                        if (verticalTier(a2) != atier && !a2.isRamp()) continue;
+                                        auto p2 = linkPolyline(e2.link_id);
+                                        if (p2.size() < 2) continue;
+                                        if (!a2_se) std::reverse(p2.begin(), p2.end());
+                                        const double ang = angleDiffDeg(alt_end_brg, GeoProjection::planarBearingDeg(p2[0].x, p2[0].y, p2[1].x, p2[1].y));
+                                        if (ang < best_ang) {
+                                            best_ang = ang;
+                                            best_cont = e2.link_id;
+                                            best_cont_se = a2_se;
+                                        }
+                                    }
+                                    if (best_cont != UINT32_MAX) {
+                                        competing_fork_out_se.emplace(best_cont, best_cont_se);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (found_competing) {
+                        out.fork_xy.push_back(fx);
+                        out.fork_xy.push_back(fy);
+                    }
+                }
             }
         }
     }
+
+    const bool pure_elev_route = route_has_elev && !route_has_surf && !route_has_tun;
+    const bool pure_surf_route = route_has_surf && !route_has_elev && !route_has_tun;
+    const bool pure_tun_route = route_has_tun && !route_has_surf && !route_has_elev;
 
     const double qrad = radius_m * 1.25;
     std::vector<uint32_t> nearby;
@@ -350,8 +485,19 @@ JunctionLocalGeometry SnetRoadGraph::extractJunctionLocalGeometry(
 
     for (uint32_t gl : nearby) {
         const auto& cl = links_[gl];
-        const auto poly = linkPolyline(gl);
+        auto poly = linkPolyline(gl);
         if (poly.size() < 2) continue;
+
+        const bool on_route = (active_set.count(gl) > 0);
+        auto fit = competing_fork_out_se.find(gl);
+        const bool is_fork_branch = (fit != competing_fork_out_se.end());
+        uint8_t ow_flags = static_cast<uint8_t>((cl.allowSE() ? 1u : 0u) | (cl.allowES() ? 2u : 0u));
+
+        // Orient competing fork branches so local_xy ALWAYS runs outward away from the fork apex!
+        if (is_fork_branch && !fit->second) {
+            std::reverse(poly.begin(), poly.end());
+            ow_flags = static_cast<uint8_t>(((ow_flags & 1u) << 1) | ((ow_flags & 2u) >> 1));
+        }
 
         bool inside_any = false;
         std::vector<float> xy;
@@ -366,14 +512,54 @@ JunctionLocalGeometry SnetRoadGraph::extractJunctionLocalGeometry(
         }
         if (!inside_any) continue;
 
+        // Vertical-layer isolation: any non-route link on a DIFFERENT vertical layer (e.g. surface roads beneath an
+        // elevated viaduct, or an overhead freeway crossing above a surface turn) is marked `is_other_vertical_layer`
+        // so the HUD renders it faintly semi-transparent underneath the active driving level!
+        bool other_layer = false;
+        if (!on_route && !is_fork_branch) {
+            const int8_t stier = verticalTier(cl);
+            const bool touches_route_node = (active_nodes.count(cl.u_node) > 0 || active_nodes.count(cl.v_node) > 0);
+            if (pure_elev_route && stier <= 0) {
+                other_layer = true;
+            } else if (pure_surf_route && stier != 0) {
+                other_layer = true;
+            } else if (pure_tun_route && stier >= 0) {
+                other_layer = true;
+            } else if (!touches_route_node && !route_samples.empty()) {
+                // Transitioning junction (e.g. surface -> ramp -> elevated): find closest point pair between
+                // this link's {start, mid, end} vertices and the active route samples for accurate overlap isolation.
+                const size_t npts = xy.size() / 2;
+                const size_t sample_idxs[3] = {0, npts / 2, npts > 0 ? npts - 1 : 0};
+                float best_d2 = 1e18f;
+                int8_t nearest_tier = 0;
+                for (size_t s_i : sample_idxs) {
+                    const float sx = xy[s_i * 2];
+                    const float sy = xy[s_i * 2 + 1];
+                    for (const auto& rs : route_samples) {
+                        const float d2 = (sx - rs.x) * (sx - rs.x) + (sy - rs.y) * (sy - rs.y);
+                        if (d2 < best_d2) {
+                            best_d2 = d2;
+                            nearest_tier = rs.tier;
+                        }
+                    }
+                }
+                if (stier != nearest_tier) {
+                    other_layer = true;
+                }
+            }
+        }
+
         JunctionLocalSegment seg{};
         seg.link_id = gl;
         seg.frc = cl.frc;
         seg.width_dm = cl.width_dm;
+        seg.oneway_flags = ow_flags;
         seg.is_elevated = cl.isElevated();
         seg.is_ramp = cl.isRamp();
         seg.is_tunnel = cl.isTunnel();
-        seg.is_on_active_route = (active_set.count(gl) > 0);
+        seg.is_on_active_route = on_route;
+        seg.is_competing_fork = is_fork_branch;
+        seg.is_other_vertical_layer = other_layer;
         seg.road_name = roadName(cl.name_str_off);
         seg.local_xy = std::move(xy);
         out.segments.push_back(std::move(seg));

@@ -431,6 +431,8 @@ private struct JunctionRealViewCard: View {
                 mode: theme.junctionFallbackMode,
                 theme: theme,
                 isLandscape: isLandscape,
+                userCoordinate: nav.currentCoordinate,
+                userHeadingDegrees: nav.currentHeading,
                 onDismiss: {
                     nav.dismissActiveJunctionImage()
                 }

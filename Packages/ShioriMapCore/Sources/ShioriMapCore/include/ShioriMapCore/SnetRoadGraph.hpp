@@ -122,15 +122,18 @@ struct RoadSnapResult {
     std::vector<uint16_t> upcoming_lane_arrows;
 };
 
-// Local heading-up junction road geometry for Top-Down Tactical Junction Fallback View
+// Local heading-up junction road geometry for Top-Down Tactical Junction View
 struct JunctionLocalSegment {
     uint32_t link_id = 0;
     uint8_t frc = 6;
     uint8_t width_dm = 0;
+    uint8_t oneway_flags = 3; // bit0=allowSE (along local_xy), bit1=allowES (reverse local_xy)
     bool is_elevated = false;
     bool is_ramp = false;
     bool is_tunnel = false;
     bool is_on_active_route = false;
+    bool is_competing_fork = false;
+    bool is_other_vertical_layer = false;
     std::string road_name;
     // Heading-up local meter coordinates relative to junction center (+X right, +Y ahead)
     std::vector<float> local_xy; // Interleaved [x0, y0, x1, y1, ...]
@@ -139,8 +142,11 @@ struct JunctionLocalSegment {
 struct JunctionLocalGeometry {
     double radius_m = 165.0;
     double approach_heading_deg = 0.0;
+    double center_lon = 0.0;
+    double center_lat = 0.0;
     std::vector<JunctionLocalSegment> segments;
     std::vector<float> active_route_xy; // Interleaved heading-up route polyline across the junction
+    std::vector<float> fork_xy;         // Interleaved [fx0, fy0, ...] of diverging fork gore points on active route
 };
 
 // Zero-copy mmap road graph over routing.snet ("SNET0002")

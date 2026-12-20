@@ -411,15 +411,21 @@ public struct SHRoadSnapInfo: Sendable {
     }
 }
 
-/// Heading-up local road polyline around an upcoming intersection for the Top-Down Tactical Fallback View.
+/// Heading-up local road polyline around an upcoming intersection for the Top-Down Tactical Junction View.
 public struct SHJunctionLocalSegment: Identifiable, Sendable, Equatable {
     public let id: UInt32
     public let frc: UInt8
     public let widthDecimeters: UInt8
+    /// Bit 0 = drivable forward along `points`, Bit 1 = drivable reverse along `points`.
+    public let onewayFlags: UInt8
     public let isElevated: Bool
     public let isRamp: Bool
     public let isTunnel: Bool
     public let isOnActiveRoute: Bool
+    /// Non-route outgoing branch directly diverging from an active-route fork node.
+    public let isCompetingFork: Bool
+    /// Non-route road on a DIFFERENT vertical layer (e.g. surface beneath viaduct or overhead bridge above surface).
+    public let isOtherVerticalLayer: Bool
     public let roadName: String
     /// Heading-up local meter coordinates relative to junction center (`+X` right, `+Y` ahead).
     public let points: [CGPoint]
@@ -428,20 +434,26 @@ public struct SHJunctionLocalSegment: Identifiable, Sendable, Equatable {
         id: UInt32,
         frc: UInt8,
         widthDecimeters: UInt8,
+        onewayFlags: UInt8 = 3,
         isElevated: Bool,
         isRamp: Bool,
         isTunnel: Bool,
         isOnActiveRoute: Bool,
+        isCompetingFork: Bool = false,
+        isOtherVerticalLayer: Bool = false,
         roadName: String,
         points: [CGPoint]
     ) {
         self.id = id
         self.frc = frc
         self.widthDecimeters = widthDecimeters
+        self.onewayFlags = onewayFlags
         self.isElevated = isElevated
         self.isRamp = isRamp
         self.isTunnel = isTunnel
         self.isOnActiveRoute = isOnActiveRoute
+        self.isCompetingFork = isCompetingFork
+        self.isOtherVerticalLayer = isOtherVerticalLayer
         self.roadName = roadName
         self.points = points
     }
@@ -450,19 +462,29 @@ public struct SHJunctionLocalSegment: Identifiable, Sendable, Equatable {
 public struct SHJunctionLocalGeometry: Sendable, Equatable {
     public let radiusMeters: Double
     public let approachHeadingDegrees: Double
+    public let centerLatitude: Double
+    public let centerLongitude: Double
     public let segments: [SHJunctionLocalSegment]
     public let activeRoutePoints: [CGPoint]
+    /// Heading-up local coordinates of diverging fork gore apexes along the active route.
+    public let forkPoints: [CGPoint]
 
     public init(
         radiusMeters: Double,
         approachHeadingDegrees: Double,
+        centerLatitude: Double = 0.0,
+        centerLongitude: Double = 0.0,
         segments: [SHJunctionLocalSegment],
-        activeRoutePoints: [CGPoint]
+        activeRoutePoints: [CGPoint],
+        forkPoints: [CGPoint] = []
     ) {
         self.radiusMeters = radiusMeters
         self.approachHeadingDegrees = approachHeadingDegrees
+        self.centerLatitude = centerLatitude
+        self.centerLongitude = centerLongitude
         self.segments = segments
         self.activeRoutePoints = activeRoutePoints
+        self.forkPoints = forkPoints
     }
 }
 
@@ -2007,10 +2029,13 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
                     id: s.link_id,
                     frc: s.frc,
                     widthDecimeters: s.width_dm,
+                    onewayFlags: s.oneway_flags,
                     isElevated: s.is_elevated,
                     isRamp: s.is_ramp,
                     isTunnel: s.is_tunnel,
                     isOnActiveRoute: s.is_on_active_route,
+                    isCompetingFork: s.is_competing_fork,
+                    isOtherVerticalLayer: s.is_other_vertical_layer,
                     roadName: String(s.road_name),
                     points: pts
                 ))
@@ -2023,11 +2048,21 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
                 routePts.append(CGPoint(x: CGFloat(geom.active_route_xy[p * 2]), y: CGFloat(geom.active_route_xy[p * 2 + 1])))
             }
 
+            let forkPairs = geom.fork_xy.size() / 2
+            var forkPts: [CGPoint] = []
+            forkPts.reserveCapacity(forkPairs)
+            for p in 0..<forkPairs {
+                forkPts.append(CGPoint(x: CGFloat(geom.fork_xy[p * 2]), y: CGFloat(geom.fork_xy[p * 2 + 1])))
+            }
+
             return SHJunctionLocalGeometry(
                 radiusMeters: geom.radius_m,
                 approachHeadingDegrees: geom.approach_heading_deg,
+                centerLatitude: geom.center_lat,
+                centerLongitude: geom.center_lon,
                 segments: segments,
-                activeRoutePoints: routePts
+                activeRoutePoints: routePts,
+                forkPoints: forkPts
             )
         }
     }

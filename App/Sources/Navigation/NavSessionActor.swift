@@ -2084,6 +2084,8 @@ public final class NavSessionController {
                     let isComplexFallbackCandidate =
                         s.maneuver == .enterRamp || s.maneuver == .enterRampLeft ||
                         s.maneuver == .enterRoundabout ||
+                        ((s.maneuver == .slightLeft || s.maneuver == .slightRight) &&
+                         (s.laneCount >= 2 || s.signpostText != nil || s.roadFRC <= 2)) ||
                         (s.roadFRC <= 1 && s.maneuver != .straight && s.maneuver != .depart && s.maneuver != .arrive)
                     guard explicitAssetKey != nil || isComplexFallbackCandidate else { continue }
 
@@ -2095,8 +2097,8 @@ public final class NavSessionController {
                     let distToFinalFork = (endVtx < cumulativeRemainingMeters.count)
                         ? (remainingDistanceMeters - cumulativeRemainingMeters[endVtx])
                         : distToFirstFork
-                    let maxPopupDist: Double = (s.roadFRC <= 1) ? 260.0 : 160.0
-                    if distToFirstFork <= maxPopupDist && distToFinalFork >= 12.0 {
+                    let maxPopupDist: Double = (s.roadFRC <= 1) ? 260.0 : 170.0
+                    if distToFirstFork <= maxPopupDist && distToFinalFork >= -18.0 {
                         let key = explicitAssetKey ?? "tactical_\(s.polylineVertexIndex)_\(s.maneuver.rawValue)"
                         candidateJunction = (key, s, max(0.0, distToFirstFork))
                         break

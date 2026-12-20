@@ -360,13 +360,13 @@ private struct NavAlertSettingsSubView: View {
                 }
             }
 
-            Section(theme.tr("超速與路口實景", "Overspeed & Junction View")) {
+            Section(theme.tr("超速與路口俯視圖", "Overspeed & Tactical Junction View")) {
                 Toggle(isOn: $theme.enableJunctionRealViewPopup) {
-                    Label(theme.tr("複雜路口實景圖", "Junction Real-View Popups"), systemImage: "photo.on.rectangle.angled")
+                    Label(theme.tr("複雜路口俯視圖", "Tactical Junction Popups"), systemImage: "map.fill")
                 }
                 if theme.enableJunctionRealViewPopup {
                     Picker(
-                        theme.tr("未繪製路口備用顯示", "Fallback for Undrawn Junctions", "未作成交差点の代替表示"),
+                        theme.tr("路口引導顯示模式", "Junction Display Mode", "交差点ガイド表示モード"),
                         selection: $theme.junctionFallbackMode
                     ) {
                         ForEach(SHJunctionFallbackMode.allCases) { mode in
