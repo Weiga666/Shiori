@@ -444,7 +444,7 @@ public struct JunctionFallbackSchematicView: View {
 
         // 5. LAYER 5 — Live Directional User Location Puck (projected in real time!)
         if let userCoord = userCoordinate,
-           (abs(geom.centerLatitude) > 0.1 || abs(geom.centerLongitude) > 0.1) {
+           (Swift.abs(geom.centerLatitude) > 0.1 || Swift.abs(geom.centerLongitude) > 0.1) {
             let localUser = projectUserToLocalMeters(
                 user: userCoord,
                 centerLat: geom.centerLatitude,
@@ -549,7 +549,7 @@ public struct JunctionFallbackSchematicView: View {
             (dy, rect.maxY - a.y)
         ]
         for (p, q) in checks {
-            if abs(p) < 1e-9 {
+            if Swift.abs(p) < 1e-9 {
                 if q < 0 { return nil }
             } else {
                 let r = q / p
@@ -680,7 +680,7 @@ public struct JunctionFallbackSchematicView: View {
             let b = mappedRoute[i + 1]
             if (a.y >= targetY && b.y <= targetY) || (a.y <= targetY && b.y >= targetY) {
                 let dy = b.y - a.y
-                if abs(dy) > 1e-3 {
+                if Swift.abs(dy) > 1e-3 {
                     let t = (targetY - a.y) / dy
                     return a.x + (b.x - a.x) * t
                 }
