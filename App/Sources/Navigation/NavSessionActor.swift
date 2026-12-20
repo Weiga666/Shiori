@@ -228,6 +228,8 @@ public final class NavSessionController {
     var lastSpokenRouteStepIndex: Int?
     var hasCompletedArrivalForActiveRoute: Bool = false
     var isProcessingTelemetrySample: Bool = false
+    /// Coalesces the latest real GPS fix arriving while an async snap is in-flight so real fixes are NEVER dropped!
+    var queuedRealTelemetrySample: SHFusedTelemetrySample?
     /// Item #5 Spec Compliance: Monotonic set of already-announced camera IDs (mapped to pole coordinate so
     /// each enforcement camera is spoken STRICTLY ONCE; only pruned after traveling > 500m past it).
     var announcedCameraCoords: [Int32: CLLocationCoordinate2D] = [:]
@@ -271,6 +273,16 @@ public final class NavSessionController {
                 // Bug #21 + Developer Debug Fix: Never let hardware GPS fight an active route simulation or virtual origin!
                 guard !self.isSimulating && !self.isDeveloperDebugMode else { return }
                 await self.processTelemetrySample(sample)
+            }
+        }
+        self.sensorFusion.onCompassHeadingUpdate = { [weak self] headingDeg in
+            guard let self,
+                  !self.isSimulating,
+                  !self.isDeveloperDebugMode,
+                  !self.isInTunnel,
+                  self.currentSpeedKmh < 4.5 else { return }
+            if Self.angleDifferenceDegrees(self.currentHeading, headingDeg) >= 0.8 {
+                self.currentHeading = headingDeg
             }
         }
         refreshIdleTimerAndPerformanceMode()
@@ -974,8 +986,19 @@ public final class NavSessionController {
             if let fallback = travelHeadingFallback {
                 currentHeading = fallback
             }
-        } else if isDeadReckoningInTunnel || speedKmh >= 4.5 {
+        } else if isDeadReckoningInTunnel {
             currentHeading = snap.roadHeadingDegrees
+        } else if speedKmh >= 4.5 {
+            // Follow road tangent when aligned (<= 30 deg); during active turns/intersections follow live travel course smoothly!
+            if let liveHdg = travelHeadingFallback,
+               Self.angleDifferenceDegrees(liveHdg, snap.roadHeadingDegrees) > 30.0 {
+                currentHeading = liveHdg
+            } else {
+                currentHeading = snap.roadHeadingDegrees
+            }
+        } else if let compassFallback = travelHeadingFallback {
+            // Stationary / low-speed (< 4.5 km/h): always honor live compass heading instead of freezing at 0 deg!
+            currentHeading = compassFallback
         }
         if !snap.roadName.isEmpty && currentRoadName != snap.roadName { currentRoadName = snap.roadName }
         if currentLaneLabel != snap.laneLabel { currentLaneLabel = snap.laneLabel }
@@ -1044,13 +1067,28 @@ public final class NavSessionController {
     // MARK: - Core 1Hz-10Hz Telemetry & Guidance Pipeline
 
     func processTelemetrySample(_ sample: SHFusedTelemetrySample) async {
-        // Serialize overlapping 4Hz telemetry tasks so two ticks cannot race across `await` boundaries
-        // (eliminates duplicate arrival voice & state-machine double-evaluation).
+        // Serialize overlapping telemetry tasks without EVER dropping a fresh real GPS fix!
         if isProcessingTelemetrySample && !isSimulating {
+            if !sample.isPredictedSubTick {
+                queuedRealTelemetrySample = sample
+            }
             return
         }
         isProcessingTelemetrySample = true
         defer { isProcessingTelemetrySample = false }
+
+        var activeSample: SHFusedTelemetrySample? = sample
+        while let currentSample = activeSample {
+            activeSample = nil
+            await executeTelemetrySample(currentSample)
+            if !isSimulating, let queued = queuedRealTelemetrySample {
+                queuedRealTelemetrySample = nil
+                activeSample = queued
+            }
+        }
+    }
+
+    private func executeTelemetrySample(_ sample: SHFusedTelemetrySample) async {
 
         rawGPSCoordinate = sample.coordinate
         currentSpeedKmh = sample.speedKmh
@@ -1153,14 +1191,17 @@ public final class NavSessionController {
                 pendingSwitchCount = 0
                 effectiveSnap = candidate
             } else if sample.speedKmh < 2.5 && !isSimulating {
-                // Bug #17 + #128 Stationary Lock: When stopped (< 2.5 km/h), never jump onto a non-forward-connected parallel link!
+                // Bug #17 + #128 Stationary Lock: Hold current link against small GPS jitter (<= 14m),
+                // but immediately release if the user actually walked/moved > 14m onto another street or alley!
+                let liveDistFromPrevSnap = Self.planarApproxDistanceMeters(sample.coordinate, prevSnap.snappedCoordinate)
                 let connected = await routingClient.areLinksForwardConnected(
                     prevID,
                     prevForwardSE: prevSnap.snappedForwardSE,
                     to: candidate.globalLinkID,
                     nextForwardSE: candidate.snappedForwardSE
                 )
-                if !connected && candidate.distanceMeters > 3.0 {
+                if !connected && liveDistFromPrevSnap <= 14.0 && candidate.distanceMeters > 3.0 &&
+                   (candidate.distanceMeters + 4.0) >= prevSnap.distanceMeters {
                     effectiveSnap = prevSnap
                 } else {
                     pendingSwitchLinkID = nil
@@ -1283,12 +1324,16 @@ public final class NavSessionController {
             }
         }
 
+        let liveHeadingForDisplay: Double? = (sample.speedKmh < 4.5 && !isSimulating)
+            ? sample.headingDegrees
+            : effectiveHeadingHint
+
         if let snap = effectiveSnap {
             applyCommittedSnap(
                 snap,
                 isDeadReckoningInTunnel: sample.isDeadReckoningInTunnel,
                 speedKmh: sample.speedKmh,
-                travelHeadingFallback: effectiveHeadingHint,
+                travelHeadingFallback: liveHeadingForDisplay,
                 sampleTimestamp: sample.timestamp
             )
             // Item #5 Refinement: Keep parallel-lane availability lightly refreshed on real GPS fixes (not 4 Hz sub-ticks)

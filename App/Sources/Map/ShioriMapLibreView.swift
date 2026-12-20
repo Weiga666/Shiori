@@ -687,14 +687,15 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             let targetDeltaM = Self.planarDistanceMeters(targetCoordinate, coordinate)
             let headingDeltaDeg = Swift.abs(Self.shortestAngleDelta(from: targetHeading, to: heading))
             let zoomDeltaM = Swift.abs(targetCam.acrossDistance - smoothedAcrossDistance)
-            let minPosDelta = (speedKmh < 1.5) ? 0.35 : 0.12
-            let minHdgDelta = (speedKmh < 1.5) ? 1.0 : 0.45
+            let minPosDelta = (speedKmh < 1.5) ? 0.15 : 0.08
+            let minHdgDelta = (speedKmh < 1.5) ? 0.6 : 0.35
             if targetDeltaM >= minPosDelta || headingDeltaDeg >= minHdgDelta || zoomDeltaM > 28.0 {
-                let elapsed = (lastTargetUpdateTime > 0) ? (now - lastTargetUpdateTime) : 0.28
-                // Bug #131 (v1.0.60): Tight responsive puck tracking (0.08–0.32s) paired with 4 Hz predicted telemetry
-                // eliminates the 1+ second trailing lag while remaining silky-smooth at 60/120 Hz!
-                let baseDur = min(0.32, max(0.08, elapsed * 0.88))
-                interpDuration = (targetDeltaM > 35.0) ? min(baseDur, 0.22) : baseDur
+                let elapsed = (lastTargetUpdateTime > 0) ? (now - lastTargetUpdateTime) : 0.16
+                // Crisp puck tracking: fast 0.10s rotation for live compass turns; tight 0.08–0.28s for moving telemetry!
+                let baseDur: CFTimeInterval = (targetDeltaM < 0.5 && headingDeltaDeg >= minHdgDelta)
+                    ? 0.10
+                    : min(0.28, max(0.08, elapsed * 0.85))
+                interpDuration = (targetDeltaM > 35.0) ? min(baseDur, 0.20) : baseDur
                 startCoordinate = displayedCoordinate
                 targetCoordinate = coordinate
                 startHeading = displayedHeading

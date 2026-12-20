@@ -59,6 +59,9 @@ public struct SHFusedTelemetrySample: Sendable {
 @MainActor
 public protocol SHTelemetryProviding: AnyObject {
     var onTelemetryUpdate: ((SHFusedTelemetrySample) -> Void)? { get set }
+    /// High-frequency (~12–15 Hz) lightweight compass heading callback while stationary/low-speed (< 4.5 km/h)
+    /// so puck & camera orientation track phone rotation immediately without waiting for 1 Hz GPS or C++ map-matching.
+    var onCompassHeadingUpdate: ((Double) -> Void)? { get set }
     var currentRoadIsTunnel: Bool { get set }
     var tunnelReferenceHeadingDeg: Double? { get set }
 
@@ -80,6 +83,7 @@ public protocol SHTelemetryProviding: AnyObject {
 @MainActor
 public final class SHPreviewTelemetryService: SHTelemetryProviding {
     public var onTelemetryUpdate: ((SHFusedTelemetrySample) -> Void)?
+    public var onCompassHeadingUpdate: ((Double) -> Void)?
     public var currentRoadIsTunnel: Bool = false
     public var tunnelReferenceHeadingDeg: Double?
     private var layerOverride: SHRoadLayerLock = .automatic
@@ -114,6 +118,7 @@ public final class SHPreviewTelemetryService: SHTelemetryProviding {
 @MainActor
 public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHTelemetryProviding {
     public var onTelemetryUpdate: ((SHFusedTelemetrySample) -> Void)?
+    public var onCompassHeadingUpdate: ((Double) -> Void)?
 
     private let locationManager = CLLocationManager()
     #if canImport(CoreMotion)
@@ -145,6 +150,9 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
     }
     private let motionState = LockedMotionState()
     private var latestCompassHeadingDeg: Double?
+    private var hasInitializedHeading: Bool = false
+    private var lastCompassEmitTimestamp: TimeInterval = 0
+    private var lastEmittedCompassHeadingDeg: Double = .nan
     private var isCompassActive: Bool = false
 
     // HMM 3-state vertical layer state (`-1` underpass/tunnel, `0` surface, `+1` elevated) + auto-releasing manual override
@@ -192,7 +200,8 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         locationManager.distanceFilter = kCLDistanceFilterNone
-        locationManager.headingFilter = 5.0
+        locationManager.headingFilter = 2.0
+        locationManager.headingOrientation = .portrait
         locationManager.activityType = .automotiveNavigation
         if locationManager.authorizationStatus == .notDetermined {
             locationManager.requestWhenInUseAuthorization()
@@ -206,7 +215,8 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         guard shouldRun != isCompassActive else { return }
         isCompassActive = shouldRun
         if shouldRun {
-            locationManager.headingFilter = 5.0
+            locationManager.headingFilter = 2.0
+            locationManager.headingOrientation = .portrait
             locationManager.startUpdatingHeading()
         } else {
             locationManager.stopUpdatingHeading()
@@ -219,7 +229,8 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
             locationManager.delegate = self
             locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
             locationManager.distanceFilter = kCLDistanceFilterNone
-            locationManager.headingFilter = 5.0
+            locationManager.headingFilter = 2.0
+            locationManager.headingOrientation = .portrait
             locationManager.activityType = .automotiveNavigation
             locationManager.pausesLocationUpdatesAutomatically = false
         }
@@ -504,10 +515,40 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
     nonisolated public func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
         let accuracy = newHeading.headingAccuracy
         let resolvedHeading = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
-        guard accuracy >= 0 && accuracy <= 35.0 else { return }
+        // Allow up to 65 deg indoor/in-car magnetic interference tolerance (weighted smoothly by accuracy)
+        guard accuracy >= 0 && accuracy <= 65.0 else { return }
 
         Task { @MainActor [weak self] in
-            self?.latestCompassHeadingDeg = resolvedHeading
+            self?.ingestCompassHeading(resolvedHeading, accuracy: accuracy)
+        }
+    }
+
+    private func ingestCompassHeading(_ resolvedHeading: Double, accuracy: Double) {
+        latestCompassHeadingDeg = resolvedHeading
+        guard !currentRoadIsTunnel, ekfSpeedMps < 1.5 else { return }
+
+        let now = Date().timeIntervalSince1970
+        if !hasInitializedHeading {
+            hasInitializedHeading = true
+            ekfHeadingDeg = resolvedHeading
+        } else {
+            // Responsive shortest-angle low-pass filter (zero deadzone so puck accurately reaches true direction!)
+            let alpha = (accuracy <= 25.0) ? 0.50 : 0.30
+            var diff = fmod(resolvedHeading - ekfHeadingDeg + 540.0, 360.0) - 180.0
+            if diff < -180.0 { diff += 360.0 }
+            ekfHeadingDeg = fmod(ekfHeadingDeg + diff * alpha + 360.0, 360.0)
+        }
+
+        let deltaSinceEmit: Double = {
+            if lastEmittedCompassHeadingDeg.isNaN { return 180.0 }
+            var d = fmod(ekfHeadingDeg - lastEmittedCompassHeadingDeg + 540.0, 360.0) - 180.0
+            if d < -180.0 { d += 360.0 }
+            return Swift.abs(d)
+        }()
+        if (now - lastCompassEmitTimestamp) >= 0.065 && deltaSinceEmit >= 1.2 {
+            lastCompassEmitTimestamp = now
+            lastEmittedCompassHeadingDeg = ekfHeadingDeg
+            onCompassHeadingUpdate?(ekfHeadingDeg)
         }
     }
 
@@ -661,23 +702,28 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         lastSurfaceEmitTimestamp = timestamp
         lastTunnelStepTimestamp = timestamp
 
-        // v1.0.21 Thermal Fix: Dynamically power down magnetometer while moving >= 2.0 m/s (7.2 km/h)
-        // since GPS Doppler course is authoritative; re-enable only when slowing below 1.2 m/s!
-        if ekfSpeedMps >= 2.0 {
+        // Dynamically power down magnetometer only above 2.5 m/s (9 km/h) so there is zero gap
+        // between stationary/low-speed compass (< 1.8 m/s) and authoritative GPS Doppler course (>= 1.2 m/s)!
+        if ekfSpeedMps >= 2.5 {
             setCompassRunning(false)
-        } else if ekfSpeedMps <= 1.2 {
+        } else if ekfSpeedMps <= 1.8 {
             setCompassRunning(true)
         }
 
-        // DEF-05 Fix: Reject noisy GPS Doppler course below 1.5 m/s (5.4 km/h) so 3D camera never spins at red lights!
-        let reliableCourse = (ekfSpeedMps >= 1.5) && (course >= 0) && (courseAccuracy < 0 || courseAccuracy <= 35.0)
+        // DEF-05 Fix: Use GPS Doppler course above 1.2 m/s (4.3 km/h); below that, honor live smoothed compass immediately!
+        let reliableCourse = (ekfSpeedMps >= 1.2) && (course >= 0) && (courseAccuracy < 0 || courseAccuracy <= 35.0)
         lastCourseWasReliable = reliableCourse
         if reliableCourse {
+            hasInitializedHeading = true
             ekfHeadingDeg = course
-        } else if ekfSpeedMps < 0.8, let compass = latestCompassHeadingDeg {
-            let diff = fmod(compass - ekfHeadingDeg + 540.0, 360.0) - 180.0
-            if Swift.abs(diff) > 15.0 {
-                ekfHeadingDeg = fmod(ekfHeadingDeg + diff * 0.15 + 360.0, 360.0)
+        } else if ekfSpeedMps < 1.2, let compass = latestCompassHeadingDeg {
+            if !hasInitializedHeading {
+                hasInitializedHeading = true
+                ekfHeadingDeg = compass
+            } else {
+                var diff = fmod(compass - ekfHeadingDeg + 540.0, 360.0) - 180.0
+                if diff < -180.0 { diff += 360.0 }
+                ekfHeadingDeg = fmod(ekfHeadingDeg + diff * 0.45 + 360.0, 360.0)
             }
         }
 
@@ -733,7 +779,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         let silenceSec = now - lastGPSTimestamp
 
         if !currentRoadIsTunnel {
-            if silenceSec >= 0.22 && silenceSec <= 1.05 && ekfSpeedMps >= 2.0 && lastCourseWasReliable {
+            if silenceSec >= 0.22 && silenceSec <= 1.05 && ekfSpeedMps >= 1.2 && lastCourseWasReliable {
                 let dt = max(0.05, min(0.30, now - lastSurfaceEmitTimestamp))
                 lastSurfaceEmitTimestamp = now
                 let metrics = currentMotionMetrics()
