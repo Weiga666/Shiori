@@ -116,6 +116,13 @@ public final class NavSessionController {
     public internal(set) var roadkillDistanceMeters: Double = 0.0
     public internal(set) var nextHighwayFacilityName: String = ""
     public internal(set) var nextHighwayFacilityDistMeters: Double = 0.0
+    /// Live Taiwan Freeway Bureau TISVCloud per-lane speed advisory (all national freeways + Hsuehshan Tunnel).
+    public internal(set) var freewayLaneSpeedAdvisory: SHFreewayLaneSpeedAdvisory? = nil
+    var lastFreewayLaneEvalTimestamp: TimeInterval = 0
+    var lastFreewayLaneVoiceTimestamp: TimeInterval = 0
+    var lastFreewayLaneVoiceKey: String = ""
+    var announcedHsuehshanApproachDirection: String? = nil
+    var freewayLaneRefreshTask: Task<Void, Never>? = nil
     public internal(set) var currentSpeedLimitKmh: Int = 50
     public internal(set) var currentFreeDriveLaneArrows: [UInt16] = []
     public internal(set) var isOnElevatedRoad: Bool = false
@@ -755,6 +762,8 @@ public final class NavSessionController {
         voiceGuidanceEngine.reset(steps: effectiveVoiceSteps, initialSpeedKmh: currentSpeedKmh)
         hasCompletedArrivalForActiveRoute = false
         lastSpokenRouteStepIndex = nil
+        lastFreewayLaneVoiceKey = ""
+        announcedHsuehshanApproachDirection = nil
         remainingDistanceMeters = route.totalDistanceMeters
         remainingDurationSeconds = route.expectedTravelTimeSeconds
         if currentStepIndex < route.steps.count {
@@ -847,6 +856,8 @@ public final class NavSessionController {
         activeJunctionFallbackDistanceMeters = 0.0
         destinationEtaWeather = nil
         routeWeatherSamples = []
+        lastFreewayLaneVoiceKey = ""
+        announcedHsuehshanApproachDirection = nil
         showParallelLayerSwitchButton = false
         preferences.startLayer = .automatic
     }
@@ -893,6 +904,8 @@ public final class NavSessionController {
         lastSectionTargetSpeedKmh = nil
         destinationEtaWeather = nil
         routeWeatherSamples = []
+        lastFreewayLaneVoiceKey = ""
+        announcedHsuehshanApproachDirection = nil
         showParallelLayerSwitchButton = false
         preferences.startLayer = .automatic
         themeManager.setTunnelEnvironment(false)
@@ -1733,6 +1746,7 @@ public final class NavSessionController {
 
         if !sample.isPredictedSubTick {
             previousSample = sample
+            updateFreewayLaneSpeedAdvisory(sampleTimestamp: sample.timestamp)
         }
 
         // Update Dynamic Island & Lock Screen Live Activity in Cruise Radar mode only when moving or alerting!
@@ -2011,14 +2025,39 @@ public final class NavSessionController {
                     case .p3Preview: pTag = "P3"
                     case .p4PostManeuver: pTag = "P4"
                     }
-                    lastVoiceDebugSummary = "[\(pTag)] \(voiceEmission.renderedDefaultText)"
-                    if voiceGuidanceEngine.activeIndex < voiceGuidanceEngine.steps.count {
-                        lastSpokenRouteStepIndex = voiceGuidanceEngine.steps[voiceGuidanceEngine.activeIndex].routeStepIndex
+                    var finalTokens = voiceEmission.tokens
+                    let activeGuidanceStep: SHVoiceGuidanceStep? = (voiceGuidanceEngine.activeIndex < voiceGuidanceEngine.steps.count)
+                        ? voiceGuidanceEngine.steps[voiceGuidanceEngine.activeIndex]
+                        : nil
+                    if voiceEmission.priority == .p3Preview,
+                       themeManager.enableFreewayLaneSpeedAdvisory,
+                       let adv = freewayLaneSpeedAdvisory,
+                       Self.shouldAttachLaneSpeedToPreview(step: activeGuidanceStep, advisory: adv) {
+                        let laneSuffix = LiveFreewayLaneSpeedService.previewVoiceSuffixTokens(
+                            advisory: adv,
+                            language: audioManager.voiceLanguage
+                        )
+                        if !laneSuffix.isEmpty {
+                            if let last = finalTokens.popLast() {
+                                finalTokens.append(SHVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
+                            }
+                            finalTokens.append(contentsOf: laneSuffix)
+                            lastFreewayLaneVoiceTimestamp = sample.timestamp
+                            lastFreewayLaneVoiceKey = "\(adv.highwayCode)_\(adv.directionCode)_\(adv.recommendedLane.rawValue)"
+                            if adv.isHsuehshanTunnelApproach {
+                                announcedHsuehshanApproachDirection = adv.directionCode
+                            }
+                        }
+                    }
+                    let renderedSummary = SHVoiceGuidanceEmission(priority: voiceEmission.priority, tokens: finalTokens).renderedDefaultText
+                    lastVoiceDebugSummary = "[\(pTag)] \(renderedSummary)"
+                    if let activeGuidanceStep {
+                        lastSpokenRouteStepIndex = activeGuidanceStep.routeStepIndex
                     }
                     // Req #51: Allow soft clause-boundary yielding unless arrival or critically close (< 40m) to turn!
                     let allowSoftYield = (voiceEmission.priority != .p1Arrival) && (distToStopLine > 40.0)
                     audioManager.enqueueNavigationTokens(
-                        voiceEmission.tokens,
+                        finalTokens,
                         priority: voiceEmission.priority,
                         allowSoftYield: allowSoftYield
                     )
@@ -2640,7 +2679,7 @@ public final class NavSessionController {
         return fmod(atan2(y, x) * 180 / .pi + 360, 360)
     }
 
-    private static func isTurningManeuver(_ m: SHManeuverKind) -> Bool {
+    static func isTurningManeuver(_ m: SHManeuverKind) -> Bool {
         switch m {
         case .slightRight, .turnRight, .sharpRight,
              .slightLeft, .turnLeft, .sharpLeft,
@@ -2652,7 +2691,7 @@ public final class NavSessionController {
         }
     }
 
-    private static func outgoingStepBearing(polyline: [CLLocationCoordinate2D], vertexIndex: Int) -> Double? {
+    static func outgoingStepBearing(polyline: [CLLocationCoordinate2D], vertexIndex: Int) -> Double? {
         guard polyline.count >= 2, vertexIndex >= 0, vertexIndex + 1 < polyline.count else { return nil }
         let start = polyline[vertexIndex]
         var end = polyline[vertexIndex + 1]

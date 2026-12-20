@@ -1369,4 +1369,136 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         )
         XCTAssertEqual(arrivalEmit?.tokens.map(\.slotID), ["arrived"])
     }
+
+    // MARK: - Live Freeway Bureau Per-Lane Speed Advisory & Voice Integration Tests
+
+    func testFreewayVDLiveXMLParsingAndHsuehshanTunnelAdvisory() {
+        let sampleXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <VDLiveList xmlns="http://traffic.transportdata.tw/standard/traffic/schema/">
+          <UpdateTime>2026-12-21T01:20:00+08:00</UpdateTime>
+          <VDLives>
+            <VDLive>
+              <VDID>VD-N5-S-15.478-M-LOOP</VDID>
+              <Status>0</Status>
+              <LinkFlows><LinkFlow><Lanes>
+                <Lane><LaneID>0</LaneID><LaneType>1</LaneType><Speed>68</Speed></Lane>
+                <Lane><LaneID>1</LaneID><LaneType>1</LaneType><Speed>84</Speed></Lane>
+              </Lanes></LinkFlow></LinkFlows>
+            </VDLive>
+            <VDLive>
+              <VDID>VD-N5-S-18.312-M-PS-LOOP</VDID>
+              <Status>0</Status>
+              <LinkFlows><LinkFlow><Lanes>
+                <Lane><LaneID>0</LaneID><LaneType>1</LaneType><Speed>70</Speed></Lane>
+                <Lane><LaneID>1</LaneID><LaneType>1</LaneType><Speed>86</Speed></Lane>
+              </Lanes></LinkFlow></LinkFlows>
+            </VDLive>
+            <VDLive>
+              <VDID>VD-N5-S-15.000-O-LOOP</VDID>
+              <Status>0</Status>
+              <LinkFlows><LinkFlow><Lanes>
+                <Lane><LaneID>0</LaneID><LaneType>1</LaneType><Speed>25</Speed></Lane>
+                <Lane><LaneID>1</LaneID><LaneType>1</LaneType><Speed>25</Speed></Lane>
+              </Lanes></LinkFlow></LinkFlows>
+            </VDLive>
+            <VDLive>
+              <VDID>VD-N1-N-88.050-M-LOOP</VDID>
+              <Status>0</Status>
+              <LinkFlows><LinkFlow><Lanes>
+                <Lane><LaneID>0</LaneID><LaneType>1</LaneType><Speed>108</Speed></Lane>
+                <Lane><LaneID>1</LaneID><LaneType>1</LaneType><Speed>92</Speed></Lane>
+                <Lane><LaneID>2</LaneID><LaneType>1</LaneType><Speed>78</Speed></Lane>
+                <Lane><LaneID>3</LaneID><LaneType>1</LaneType><Speed>0</Speed></Lane>
+                <Lane><LaneID>4</LaneID><LaneType>5</LaneType><Speed>60</Speed></Lane>
+              </Lanes></LinkFlow></LinkFlows>
+            </VDLive>
+            <VDLive>
+              <VDID>VD-N1-N-86.120-M-LOOP</VDID>
+              <Status>0</Status>
+              <LinkFlows><LinkFlow><Lanes>
+                <Lane><LaneID>0</LaneID><LaneType>1</LaneType><Speed>112</Speed></Lane>
+                <Lane><LaneID>1</LaneID><LaneType>1</LaneType><Speed>96</Speed></Lane>
+                <Lane><LaneID>2</LaneID><LaneType>1</LaneType><Speed>82</Speed></Lane>
+              </Lanes></LinkFlow></LinkFlows>
+            </VDLive>
+          </VDLives>
+        </VDLiveList>
+        """
+        let snap = LiveFreewayLaneSpeedService.parseVDLiveXML(data: Data(sampleXML.utf8))
+        // Off-ramp (-O-) must be excluded; 4 mainline VDs retained (2 N5 + 2 N1)
+        XCTAssertEqual(snap.stations.count, 4)
+
+        let now = snap.observedAt.addingTimeInterval(60)
+
+        // 1. Approaching Hsuehshan Tunnel Southbound at 13.8K (Pinglin) -> recommends outer (right) lane
+        let n5ApproachCtx = LiveFreewayLaneSpeedService.identifyFreewayContext(
+            routeNumber: "國道5號",
+            roadName: "蔣渭水高速公路",
+            routeDirection: "南下",
+            mileageKm: 13.8,
+            headingDegrees: 140.0,
+            coordinate: CLLocationCoordinate2D(latitude: 24.942, longitude: 121.710)
+        )
+        XCTAssertNotNil(n5ApproachCtx)
+        let n5Adv = LiveFreewayLaneSpeedService.resolveAdvisory(snapshot: snap, context: n5ApproachCtx!, now: now)
+        XCTAssertNotNil(n5Adv)
+        XCTAssertEqual(n5Adv?.sectionTitle, "前方雪山隧道")
+        XCTAssertTrue(n5Adv?.isHsuehshanTunnelApproach ?? false)
+        XCTAssertFalse(n5Adv?.isInsideNoLaneChangeTunnel ?? true)
+        XCTAssertEqual(n5Adv?.innerSpeedKmh, 69)
+        XCTAssertEqual(n5Adv?.outerSpeedKmh, 85)
+        XCTAssertNil(n5Adv?.middleSpeedKmh)
+        XCTAssertEqual(n5Adv?.recommendedLane, .outer)
+        XCTAssertEqual(n5Adv?.speedDeltaKmh, 16)
+
+        // Voice preview suffix attaches cleanly to enter_freeway/enter_tunnel, NEVER to exit_freeway or steps with mandatory laneText!
+        let enterFreewayStep = makeStep(routeIdx: 2, distFromPrev: 600, category: .rampOrHighway, roadFRC: 0, actionSlot: "enter_freeway", actionText: "進入國道")
+        let exitFreewayStep = makeStep(routeIdx: 3, distFromPrev: 600, category: .rampOrHighway, roadFRC: 0, actionSlot: "exit_freeway_right", actionText: "靠右駛離國道")
+        let laneLockedStep = makeStep(routeIdx: 4, distFromPrev: 600, category: .rampOrHighway, roadFRC: 0, actionSlot: "enter_freeway", actionText: "進入國道", laneSlot: "lane_left", laneText: "請行駛左側車道")
+        XCTAssertTrue(NavSessionController.shouldAttachLaneSpeedToPreview(step: enterFreewayStep, advisory: n5Adv!))
+        XCTAssertFalse(NavSessionController.shouldAttachLaneSpeedToPreview(step: exitFreewayStep, advisory: n5Adv!))
+        XCTAssertFalse(NavSessionController.shouldAttachLaneSpeedToPreview(step: laneLockedStep, advisory: n5Adv!))
+
+        let suffix = LiveFreewayLaneSpeedService.previewVoiceSuffixTokens(advisory: n5Adv!, language: .traditionalChinese)
+        XCTAssertEqual(suffix.first?.text, "外側車道較快，建議行駛外側車道")
+
+        // 2. Inside Hsuehshan Tunnel at 17.0K -> shows speeds, sets no-lane-change flag, suppresses voice suggestion
+        let n5InsideCtx = LiveFreewayLaneSpeedService.identifyFreewayContext(
+            routeNumber: "國道5號",
+            roadName: "雪山隧道",
+            routeDirection: "南下",
+            mileageKm: 17.0,
+            headingDegrees: 140.0,
+            coordinate: CLLocationCoordinate2D(latitude: 24.920, longitude: 121.735)
+        )
+        let insideAdv = LiveFreewayLaneSpeedService.resolveAdvisory(snapshot: snap, context: n5InsideCtx!, now: now)
+        XCTAssertNotNil(insideAdv)
+        XCTAssertTrue(insideAdv?.isInsideNoLaneChangeTunnel ?? false)
+        XCTAssertEqual(insideAdv?.recommendedLane, .balanced)
+        XCTAssertTrue(LiveFreewayLaneSpeedService.previewVoiceSuffixTokens(advisory: insideAdv!, language: .traditionalChinese).isEmpty)
+
+        // 3. Nationwide 3-lane Freeway 1 Northbound at 90.0K -> aggregates 88.05K & 86.12K ahead, recommends inner lane
+        let n1Ctx = LiveFreewayLaneSpeedService.identifyFreewayContext(
+            routeNumber: "國道1號",
+            roadName: "中山高速公路",
+            routeDirection: "北上",
+            mileageKm: 90.0,
+            headingDegrees: 10.0,
+            coordinate: CLLocationCoordinate2D(latitude: 24.83, longitude: 121.01)
+        )
+        let n1Adv = LiveFreewayLaneSpeedService.resolveAdvisory(snapshot: snap, context: n1Ctx!, now: now)
+        XCTAssertNotNil(n1Adv)
+        XCTAssertEqual(n1Adv?.innerSpeedKmh, 110)
+        XCTAssertEqual(n1Adv?.middleSpeedKmh, 94)
+        XCTAssertEqual(n1Adv?.recommendedLane, .inner)
+
+        // 4. Stale data (> 15 min) must return nil
+        let staleAdv = LiveFreewayLaneSpeedService.resolveAdvisory(
+            snapshot: snap,
+            context: n1Ctx!,
+            now: snap.observedAt.addingTimeInterval(20 * 60)
+        )
+        XCTAssertNil(staleAdv)
+    }
 }

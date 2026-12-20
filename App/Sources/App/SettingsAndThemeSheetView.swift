@@ -358,6 +358,12 @@ private struct NavAlertSettingsSubView: View {
                 Toggle(isOn: $theme.enableSectionSpeedAlerts) {
                     Label(theme.tr("區間測速提醒", "Average Speed Zones"), systemImage: "gauge.with.dots.needle.67percent")
                 }
+                Toggle(isOn: $theme.enableFreewayLaneSpeedAdvisory) {
+                    Label(
+                        theme.tr("國道即時車道速差建議", "Live Freeway Lane Speed Advisory", "高速道路・車線別速度ガイド"),
+                        systemImage: "road.lanes"
+                    )
+                }
             }
 
             Section(theme.tr("超速與路口俯視圖", "Overspeed & Tactical Junction View")) {

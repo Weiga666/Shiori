@@ -27,6 +27,10 @@ extension NavSessionController {
         voiceGuidanceEngine.reset(steps: simVoiceSteps, initialSpeedKmh: 50.0)
         hasCompletedArrivalForActiveRoute = false
         lastSpokenRouteStepIndex = nil
+        lastFreewayLaneEvalTimestamp = 0
+        lastFreewayLaneVoiceTimestamp = 0
+        lastFreewayLaneVoiceKey = ""
+        announcedHsuehshanApproachDirection = nil
         announcedCameraCoords.removeAll()
         activeSectionSpeedZone = nil
         pendingSectionStartCam = nil
