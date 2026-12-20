@@ -29,6 +29,9 @@ extension NavSessionController {
         lastSpokenRouteStepIndex = nil
         lastFreewayLaneEvalTimestamp = 0
         freewayLaneSpeedAdvisory = nil
+        wasInTunnelForLaneAdvisory = false
+        recentlyExitedTunnelName = ""
+        recentlyExitedTunnelTimestamp = 0
         announcedCameraCoords.removeAll()
         activeSectionSpeedZone = nil
         pendingSectionStartCam = nil

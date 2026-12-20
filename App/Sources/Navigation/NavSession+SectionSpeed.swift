@@ -203,8 +203,14 @@ extension NavSessionController {
 
         // Entry trigger 2: Pending start gate crossed closely (<= 15m or just dropped behind vehicle)
         let stillAhead = rawCams.contains(where: { $0.id == pending.id })
+        let distFromPending = Self.planarApproxDistanceMeters(currentCoordinate, pending.coordinate)
+        if !stillAhead && distFromPending > 250.0 {
+            // Driver turned off onto another road before reaching the start gate -> clear stale pending gate!
+            pendingSectionStartCam = nil
+            return
+        }
         let veryClose = pending.distanceMeters <= 15.0
-        let justPassed = !stillAhead && Self.planarApproxDistanceMeters(currentCoordinate, pending.coordinate) <= 85.0 && (currentSpeedKmh >= 5.0 || isSimulating)
+        let justPassed = !stillAhead && distFromPending <= 85.0 && (currentSpeedKmh >= 5.0 || isSimulating)
         if veryClose || justPassed {
             startSectionSpeedZone(
                 startCameraID: pending.id,

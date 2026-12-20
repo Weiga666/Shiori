@@ -1242,7 +1242,7 @@ public struct SHVehicle3DPreviewView: UIViewRepresentable {
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else { return true }
             let vel = pan.velocity(in: view)
             // Only claim predominantly horizontal swipes so vertical List scrolling works effortlessly!
-            return abs(vel.x) >= abs(vel.y) * 1.1
+            return Swift.abs(vel.x) >= Swift.abs(vel.y) * 1.1
         }
 
         @objc func handleDoubleTapReset(_ tap: UITapGestureRecognizer) {

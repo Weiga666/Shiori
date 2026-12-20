@@ -2,7 +2,7 @@ import Foundation
 import CoreLocation
 import ShioriMapCoreSwift
 
-// MARK: - Taiwan Freeway Tunnel Live Per-Lane Speed Advisory (HUD + Existing-Slot P3 Tunnel Preview)
+// MARK: - Taiwan Freeway Tunnel Live Per-Lane Speed Advisory (Top Banner Inline + Existing-Slot P3 Preview)
 
 extension NavSessionController {
 
@@ -18,57 +18,147 @@ extension NavSessionController {
         return LiveFreewayLaneSpeedService.existingVoiceLaneSlot(for: adv)
     }
 
-    /// Evaluates whether the vehicle is approaching or inside a VD-equipped Taiwan freeway tunnel,
-    /// refreshes Freeway Bureau `VDLive.xml` (with `tw.live` N5 JSON fallback), and updates the HUD card.
-    /// Automatically hides the card (`nil`) on open non-tunnel roads.
+    /// Computes the exact P3 maneuver-preview display distance `D_preview(v)` (`min(800m, max(300m, v * 22s))`)
+    /// so the inline top-banner tunnel lane speed strip appears at the exact same moment as the P3 voice preview!
+    private func tunnelPreviewDisplayDistanceMeters() -> Double {
+        let effectiveSpeedMps = Swift.max(
+            Swift.max(0.0, currentSpeedKmh / 3.6),
+            voiceGuidanceEngine.smoothedSpeedMps
+        )
+        return NavVoiceGuidanceEngine.dPreview(speedMps: effectiveSpeedMps)
+    }
+
+    /// Evaluates whether the vehicle is approaching (silently pre-fetching <= 3 km, displaying strictly at `D_preview(v)`)
+    /// or inside a VD-equipped Taiwan freeway tunnel, and IMMEDIATELY dismisses the banner strip upon exiting the tunnel!
+    /// Uses the @MainActor `cachedFreewayVDSnapshot` mirror to update `freewayLaneSpeedAdvisory` SYNCHRONOUSLY on the
+    /// exact tick `D_preview(v)` is crossed so the Top Banner and P3 voice preview fire together on frame 0.
     func updateFreewayLaneSpeedAdvisory(sampleTimestamp: TimeInterval) {
         guard themeManager.enableFreewayLaneSpeedAdvisory, driveMode != .idle, driveMode != .routePreview else {
             if freewayLaneSpeedAdvisory != nil {
                 freewayLaneSpeedAdvisory = nil
             }
+            wasInTunnelForLaneAdvisory = false
             return
         }
-        guard lastFreewayLaneEvalTimestamp == 0 || (sampleTimestamp - lastFreewayLaneEvalTimestamp) >= 2.0 else {
-            return
-        }
-        lastFreewayLaneEvalTimestamp = sampleTimestamp
 
-        guard let context = resolveActiveOrApproachingTunnelContext(),
-              LiveFreewayLaneSpeedService.matchActiveOrApproachingTunnel(context: context) != nil else {
+        // Immediate Tunnel-Exit Dismissal (zero throttle lag!):
+        // As soon as map-matching exits the tunnel (`isInTunnel`: true -> false), collapse the banner immediately
+        // and suppress brief exit-portal re-triggers for the tunnel we just exited.
+        if wasInTunnelForLaneAdvisory && !isInTunnel {
+            wasInTunnelForLaneAdvisory = false
+            if let exitingName = freewayLaneSpeedAdvisory?.tunnelName {
+                recentlyExitedTunnelName = exitingName
+                recentlyExitedTunnelTimestamp = sampleTimestamp
+            }
+            if freewayLaneSpeedAdvisory != nil {
+                freewayLaneSpeedAdvisory = nil
+            }
+            return
+        }
+        if isInTunnel {
+            wasInTunnelForLaneAdvisory = true
+        }
+
+        let displayRadiusM = tunnelPreviewDisplayDistanceMeters()
+        let prefetchRadiusM = Swift.max(3_000.0, displayRadiusM + 1_200.0)
+
+        guard let context = resolveActiveOrApproachingTunnelContext(maxLookaheadMeters: prefetchRadiusM) else {
             if freewayLaneSpeedAdvisory != nil {
                 freewayLaneSpeedAdvisory = nil
             }
             return
         }
 
-        // Trigger non-blocking background refresh (60s TTL cache inside LiveFreewayLaneSpeedService)
+        guard let prefetchMatch = LiveFreewayLaneSpeedService.matchActiveOrApproachingTunnel(
+            context: context,
+            maxApproachMeters: prefetchRadiusM,
+            isCurrentlyInTunnel: isInTunnel
+        ) else {
+            if freewayLaneSpeedAdvisory != nil {
+                freewayLaneSpeedAdvisory = nil
+            }
+            return
+        }
+
+        // Suppress brief re-flash of a tunnel we just physically exited within the last 20 seconds (same clock domain!)
+        if !isInTunnel,
+           prefetchMatch.spec.name == recentlyExitedTunnelName,
+           (sampleTimestamp - recentlyExitedTunnelTimestamp) >= 0.0,
+           (sampleTimestamp - recentlyExitedTunnelTimestamp) < 20.0 {
+            if freewayLaneSpeedAdvisory != nil {
+                freewayLaneSpeedAdvisory = nil
+            }
+            return
+        }
+
+        // 1. Synchronous zero-latency resolution from @MainActor cached snapshot (keeps HUD & P3 voice in lockstep!)
+        if let snap = cachedFreewayVDSnapshot {
+            let syncResolved = LiveFreewayLaneSpeedService.resolveAdvisory(
+                snapshot: snap,
+                context: context,
+                maxApproachMeters: displayRadiusM,
+                isCurrentlyInTunnel: isInTunnel
+            )
+            if freewayLaneSpeedAdvisory != syncResolved {
+                freewayLaneSpeedAdvisory = syncResolved
+            }
+        } else if freewayLaneSpeedAdvisory != nil {
+            freewayLaneSpeedAdvisory = nil
+        }
+
+        // 2. Background refresh (actor enforces 60s TTL, throttled to check at most once per 2s)
+        guard lastFreewayLaneEvalTimestamp == 0 || (sampleTimestamp - lastFreewayLaneEvalTimestamp) >= 2.0 else {
+            return
+        }
+        lastFreewayLaneEvalTimestamp = sampleTimestamp
+
         guard freewayLaneRefreshTask == nil else { return }
         freewayLaneRefreshTask = Task { @MainActor [weak self] in
             defer { self?.freewayLaneRefreshTask = nil }
             let snapshot = await LiveFreewayLaneSpeedService.shared.latestSnapshot()
             guard let self, let snapshot else { return }
+            self.cachedFreewayVDSnapshot = snapshot
             guard self.themeManager.enableFreewayLaneSpeedAdvisory,
                   self.driveMode != .idle,
-                  self.driveMode != .routePreview,
-                  let freshCtx = self.resolveActiveOrApproachingTunnelContext() else {
+                  self.driveMode != .routePreview else {
                 self.freewayLaneSpeedAdvisory = nil
                 return
             }
 
+            let liveClock = self.isSimulating ? self.simClockTimestamp : Date().timeIntervalSince1970
+            let liveDisplayRadius = self.tunnelPreviewDisplayDistanceMeters()
+            guard let freshCtx = self.resolveActiveOrApproachingTunnelContext(maxLookaheadMeters: liveDisplayRadius + 500.0) else {
+                self.freewayLaneSpeedAdvisory = nil
+                return
+            }
             let resolved = LiveFreewayLaneSpeedService.resolveAdvisory(
                 snapshot: snapshot,
-                context: freshCtx
+                context: freshCtx,
+                maxApproachMeters: liveDisplayRadius,
+                isCurrentlyInTunnel: self.isInTunnel
             )
+            if let adv = resolved,
+               !self.isInTunnel,
+               adv.tunnelName == self.recentlyExitedTunnelName,
+               (liveClock - self.recentlyExitedTunnelTimestamp) >= 0.0,
+               (liveClock - self.recentlyExitedTunnelTimestamp) < 20.0 {
+                if self.freewayLaneSpeedAdvisory != nil {
+                    self.freewayLaneSpeedAdvisory = nil
+                }
+                return
+            }
             if self.freewayLaneSpeedAdvisory != resolved {
                 self.freewayLaneSpeedAdvisory = resolved
             }
         }
     }
 
-    /// Resolves tunnel freeway context from either current road telemetry OR an upcoming `enter_tunnel` route step.
-    private func resolveActiveOrApproachingTunnelContext() -> LiveFreewayLaneSpeedService.FreewayContext? {
-        // 1. Check upcoming route steps first during active navigation so even while still on a ramp or
-        //    interchange approaching a tunnel (e.g. 國3南港系統 -> 國5雪山隧道), the HUD card loads immediately!
+    /// Resolves tunnel freeway context from either an upcoming `enter_tunnel` route step (strictly AHEAD of vehicle!)
+    /// OR current map-matched freeway telemetry.
+    private func resolveActiveOrApproachingTunnelContext(
+        maxLookaheadMeters: Double
+    ) -> LiveFreewayLaneSpeedService.FreewayContext? {
+        // 1. Active navigation: check upcoming route steps strictly AHEAD (`rawDistM >= -30m`) within `maxLookaheadMeters`!
         if driveMode == .activeNavigation,
            let route = activeRoute,
            currentStepIndex < route.steps.count {
@@ -79,14 +169,14 @@ extension NavSessionController {
                     continue
                 }
                 let vtx = Swift.min(st.polylineVertexIndex, Swift.max(0, cumulativeRemainingMeters.count - 1))
-                let distM: Double
+                // Signed remaining distance to tunnel portal: negative means portal is ALREADY behind us!
+                let rawDistM: Double
                 if vtx < cumulativeRemainingMeters.count {
-                    distM = Swift.max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[vtx])
+                    rawDistM = remainingDistanceMeters - cumulativeRemainingMeters[vtx]
                 } else {
-                    distM = Self.planarApproxDistanceMeters(currentCoordinate, st.coordinate)
+                    rawDistM = Self.planarApproxDistanceMeters(currentCoordinate, st.coordinate)
                 }
-                let maxLookaheadM = tunnelSpec.approachWindowKm * 1000.0
-                guard distM <= maxLookaheadM else { continue }
+                guard rawDistM >= -30.0 && rawDistM <= maxLookaheadMeters else { continue }
 
                 let outgoingHdg = Self.outgoingStepBearing(polyline: route.coordinates, vertexIndex: st.polylineVertexIndex) ?? currentHeading
                 return LiveFreewayLaneSpeedService.identifyFreewayContext(
@@ -97,12 +187,12 @@ extension NavSessionController {
                     headingDegrees: outgoingHdg,
                     coordinate: currentCoordinate,
                     explicitTunnel: tunnelSpec,
-                    explicitPortalDistanceMeters: distM
+                    explicitPortalDistanceMeters: Swift.max(0.0, rawDistM)
                 )
             }
         }
 
-        // 2. Fall back to live map-matched freeway telemetry (works in both Cruise Radar & Active Navigation)
+        // 2. Live map-matched freeway telemetry (handles being INSIDE the tunnel & Cruise Radar approach!)
         return LiveFreewayLaneSpeedService.identifyFreewayContext(
             routeNumber: currentRouteNumber,
             roadName: currentRoadName,

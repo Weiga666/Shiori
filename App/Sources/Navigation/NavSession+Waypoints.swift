@@ -235,6 +235,9 @@ extension NavSessionController {
             if wasSimulating {
                 startSimulation(multiplier: simMul)
             }
+            Task { @MainActor [weak self] in
+                await self?.refreshDestinationEtaWeather(for: dest)
+            }
         }
     }
 

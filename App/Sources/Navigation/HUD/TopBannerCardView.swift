@@ -103,7 +103,9 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                 nav.distanceToNextManeuverMeters <= maxLaneDisplayMeters &&
                 (!step.laneArrowMasks.isEmpty || step.recommendedLaneMask != 0))
             let hasSignpost = (step.signpostText?.isEmpty == false)
-            let showNextStepRow = (!isStepsExpanded && nextEntry != nil && activeCam == nil && activeSectionZone == nil && !hasSignpost)
+            let tunnelAdvisory = theme.enableFreewayLaneSpeedAdvisory ? nav.freewayLaneSpeedAdvisory : nil
+            let showTunnelLaneRow = (!isStepsExpanded && tunnelAdvisory != nil)
+            let showNextStepRow = (!isStepsExpanded && !showTunnelLaneRow && nextEntry != nil && activeCam == nil && activeSectionZone == nil && !hasSignpost)
             let cornerRadius: CGFloat = compact ? 22 : 28
 
             VStack(spacing: 0) {
@@ -152,7 +154,22 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                         )
                     }
 
-                    if showNextStepRow, let next = nextEntry {
+                    if showTunnelLaneRow, let advisory = tunnelAdvisory {
+                        TopTunnelLaneSpeedInlineRow(
+                            advisory: advisory,
+                            theme: theme,
+                            compact: compact
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                                isStepsExpanded = true
+                            }
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onUserInteraction?()
+                        }
+                        .transition(.opacity)
+                    } else if showNextStepRow, let next = nextEntry {
                         TopNextManeuverPreviewRow(
                             nextStep: next.step,
                             weatherBadge: nav.predictedWeatherBadge(forStepAt: next.index),
@@ -265,14 +282,16 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: isStepsExpanded)
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: activeCam?.id)
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: activeSectionZone?.startCameraID)
+            .animation(.spring(response: 0.34, dampingFraction: 0.84), value: nav.freewayLaneSpeedAdvisory)
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: nav.driveMode)
         } else {
             // BROWSE / CRUISE MODE — Floating Smoked Glass Speed, Cruise Lane & Enforcement Cluster
-            // When any info appears to the left of the speed/limit cluster (camera, section timer, or free-drive lanes),
+            // When any info appears to the left of the speed/limit cluster (camera, section timer, tunnel lanes, or free-drive lanes),
             // expand full width and pin left content flush-left while keeping speed/limit flush-right!
             let cruiseRadius: CGFloat = compact ? 20 : 24
             let cruiseLaneArrows = nav.currentFreeDriveLaneArrows
-            let hasCruiseLeftContent = activeCam != nil || activeSectionZone != nil || !cruiseLaneArrows.isEmpty
+            let cruiseTunnelAdvisory = theme.enableFreewayLaneSpeedAdvisory ? nav.freewayLaneSpeedAdvisory : nil
+            let hasCruiseLeftContent = activeCam != nil || activeSectionZone != nil || cruiseTunnelAdvisory != nil || !cruiseLaneArrows.isEmpty
             HStack(alignment: .center, spacing: compact ? 10 : 12) {
                 if hasCruiseLeftContent {
                     VStack(alignment: .leading, spacing: 6) {
@@ -295,6 +314,14 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                             )
                             .transition(.opacity)
                         }
+                        if let advisory = cruiseTunnelAdvisory {
+                            TopTunnelLaneSpeedInlineRow(
+                                advisory: advisory,
+                                theme: theme,
+                                compact: true
+                            )
+                            .transition(.opacity)
+                        }
                         if !cruiseLaneArrows.isEmpty {
                             TopCruiseLaneArrowsRow(
                                 laneArrowMasks: cruiseLaneArrows,
@@ -306,7 +333,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    let leftRowCount = (activeCam != nil ? 1 : 0) + (activeSectionZone != nil ? 1 : 0) + (!cruiseLaneArrows.isEmpty ? 1 : 0)
+                    let leftRowCount = (activeCam != nil ? 1 : 0) + (activeSectionZone != nil ? 1 : 0) + (cruiseTunnelAdvisory != nil ? 1 : 0) + (!cruiseLaneArrows.isEmpty ? 1 : 0)
                     Rectangle()
                         .fill(Color.white.opacity(0.14))
                         .frame(width: 0.6, height: (leftRowCount >= 2 || activeSectionZone != nil ? 64 : 42) * btnScale)
@@ -336,6 +363,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
             .shAppleMapsTopBannerGlass(theme, cornerRadius: cruiseRadius)
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: activeCam?.id)
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: activeSectionZone?.startCameraID)
+            .animation(.spring(response: 0.34, dampingFraction: 0.84), value: nav.freewayLaneSpeedAdvisory)
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: cruiseLaneArrows)
         }
     }
@@ -472,6 +500,102 @@ private struct TopNextManeuverPreviewRow: View {
                 TopStepCompactWeatherBadgeView(badge: badge)
             }
         }
+    }
+}
+
+/// Inline tunnel per-lane live speed strip seamlessly integrated into the Top Banner's lower "Then / 然後" slot.
+/// Appears strictly at P3 maneuver-preview distance (`D_preview(v)`) before VD-equipped freeway tunnels and
+/// collapses immediately upon exiting the tunnel.
+private struct TopTunnelLaneSpeedInlineRow: View {
+    let advisory: SHFreewayLaneSpeedAdvisory
+    let theme: ThemeManager
+    let compact: Bool
+
+    private var highlightTint: Color {
+        if advisory.isInsideNoLaneChangeTunnel { return .orange }
+        switch advisory.recommendedLane {
+        case .inner: return .cyan
+        case .middle: return .teal
+        case .outer: return .green
+        case .balanced: return .white.opacity(0.75)
+        }
+    }
+
+    private func speedColor(_ kmh: Int?, isRecommended: Bool) -> Color {
+        if isRecommended { return highlightTint }
+        guard let v = kmh else { return .white.opacity(0.55) }
+        if v < 40 { return .red }
+        if v < 70 { return .orange }
+        return .white.opacity(0.92)
+    }
+
+    var body: some View {
+        HStack(spacing: compact ? 6 : 8) {
+            Image(systemName: "road.lanes")
+                .font(.system(size: compact ? 12 : 14, weight: .semibold))
+                .foregroundStyle(highlightTint)
+                .frame(width: compact ? 18 : 22, alignment: .center)
+
+            Text(advisory.tunnelName)
+                .font(.system(size: compact ? 12 : 13, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.90))
+                .lineLimit(1)
+                .minimumScaleFactor(0.78)
+
+            HStack(spacing: 4) {
+                laneBadge(
+                    label: theme.tr("左", "L", "左"),
+                    speed: advisory.innerSpeedKmh,
+                    isRec: advisory.recommendedLane == .inner
+                )
+                if let mid = advisory.middleSpeedKmh {
+                    laneBadge(
+                        label: theme.tr("中", "M", "中"),
+                        speed: mid,
+                        isRec: advisory.recommendedLane == .middle
+                    )
+                }
+                laneBadge(
+                    label: theme.tr("右", "R", "右"),
+                    speed: advisory.outerSpeedKmh,
+                    isRec: advisory.recommendedLane == .outer
+                )
+            }
+
+            Spacer(minLength: 4)
+
+            Text(advisory.recommendationBadgeText(language: theme.appLanguage))
+                .font(.system(size: compact ? 10 : 11, weight: .bold))
+                .foregroundStyle(advisory.recommendedLane == .balanced && !advisory.isInsideNoLaneChangeTunnel ? Color.white.opacity(0.72) : highlightTint)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(highlightTint.opacity(0.18), in: Capsule())
+                .lineLimit(1)
+                .fixedSize()
+        }
+    }
+
+    @ViewBuilder
+    private func laneBadge(label: String, speed: Int?, isRec: Bool) -> some View {
+        HStack(spacing: 2) {
+            Text(label)
+                .font(.system(size: compact ? 9.5 : 10.5, weight: isRec ? .bold : .medium))
+                .foregroundStyle(isRec ? highlightTint : .white.opacity(0.60))
+            Text(speed.map { "\($0)" } ?? "--")
+                .font(.system(size: compact ? 12 : 13, weight: .bold, design: .rounded).monospacedDigit())
+                .foregroundStyle(speedColor(speed, isRecommended: isRec))
+        }
+        .padding(.horizontal, 5)
+        .padding(.vertical, 2)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isRec ? highlightTint.opacity(0.20) : Color.white.opacity(0.08))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(isRec ? highlightTint.opacity(0.55) : Color.clear, lineWidth: 0.8)
+        )
+        .fixedSize()
     }
 }
 

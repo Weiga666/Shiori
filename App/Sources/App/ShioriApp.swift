@@ -370,6 +370,13 @@ public struct RootNavigationShellView: View {
                 nav.startBrowseLocationUpdates()
             }
         }
+        .onChange(of: nav.driveMode) { _, newMode in
+            if newMode != .activeNavigation && newMode != .routePreview && pendingLongPressPin != nil {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                    pendingLongPressPin = nil
+                }
+            }
+        }
         .onChange(of: scenePhase) { _, newPhase in
             nav.setSceneActive(newPhase == .active)
             if newPhase == .active {

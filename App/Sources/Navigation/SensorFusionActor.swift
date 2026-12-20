@@ -132,6 +132,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         var altitudeWindow: [(TimeInterval, Double)] = []
         var latestRelAltitude: Double = 0.0
         var latestRelAltitudeTs: TimeInterval = 0.0
+        var consecutiveAltitudeSpikeCount: Int = 0
         var baselineMountPitchDeg: Double?
         var latestDeltaPitchDeg: Double = 0.0
         var latestWorldYawRateDegPerSec: Double = 0.0
@@ -282,15 +283,22 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
             let stateBox = motionState
             Self.attachAltimeter(altimeter, queue: queue) { rel, ts in
                 stateBox.mutex.withLock { st in
-                    // Reject cabin pressure spikes (door slam / AC gust / window opening: > 3.5 m/s vertical rate is non-physical on roads)
+                    // Reject 1-2 single-sample cabin pressure spikes (door slam / AC gust: > 3.5 m/s vertical rate),
+                    // WITHOUT resetting `latestRelAltitudeTs` — and re-baseline cleanly if >= 3 consecutive samples
+                    // confirm a genuine new pressure level (prevents permanent barometer lockup!).
                     if st.latestRelAltitudeTs > 0 {
                         let dtAlt = max(0.08, ts - st.latestRelAltitudeTs)
                         let rateMps = Swift.abs(rel - st.latestRelAltitude) / dtAlt
                         if rateMps > 3.5 {
-                            st.latestRelAltitudeTs = ts
-                            return
+                            st.consecutiveAltitudeSpikeCount += 1
+                            if st.consecutiveAltitudeSpikeCount < 3 {
+                                return
+                            }
+                            // Confirmed new pressure baseline (e.g. garage exit or pause/resume jump)
+                            st.altitudeWindow.removeAll(keepingCapacity: true)
                         }
                     }
+                    st.consecutiveAltitudeSpikeCount = 0
                     st.latestRelAltitude = rel
                     st.latestRelAltitudeTs = ts
                     st.altitudeWindow.append((ts, rel))

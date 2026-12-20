@@ -35,9 +35,7 @@ public struct SHFreewayLaneSpeedAdvisory: Sendable, Equatable {
     }
 
     public var observedTimeShortText: String {
-        let df = DateFormatter()
-        df.dateFormat = "HH:mm"
-        return df.string(from: observedAt)
+        observedAt.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
     }
 
     public func recommendationBadgeText(language: SHAppLanguage) -> String {
@@ -597,42 +595,80 @@ public actor LiveFreewayLaneSpeedService {
     }
 
     /// Finds the active or nearest approaching VD-equipped freeway tunnel for the given context.
-    /// Returns `nil` whenever the vehicle is on an open non-tunnel freeway stretch!
-    public static func matchActiveOrApproachingTunnel(context: FreewayContext) -> (spec: SHFreewayTunnelSpec, isInside: Bool, portalDistMeters: Double?)? {
+    /// - `maxApproachMeters`: Strict upper bound for approaching display (e.g. `NavVoiceGuidanceEngine.dPreview(speedMps:)`
+    ///   for UI display, or `3000m` for silent background pre-fetch).
+    /// - `isCurrentlyInTunnel`: Actual map-matched tunnel flag (`snap.isTunnel`), ensuring immediate dismissal
+    ///   upon exiting the tunnel portal even if mileage markers lag by 100-300m!
+    /// Returns `nil` on open non-tunnel freeway stretches or immediately after exiting a tunnel.
+    public static func matchActiveOrApproachingTunnel(
+        context: FreewayContext,
+        maxApproachMeters: Double? = nil,
+        isCurrentlyInTunnel: Bool? = nil
+    ) -> (spec: SHFreewayTunnelSpec, isInside: Bool, portalDistMeters: Double?)? {
         let increasingKm = (context.directionCode == "S" || context.directionCode == "E")
 
+        func effectiveApproachLimitKm(for spec: SHFreewayTunnelSpec) -> Double {
+            if let capM = maxApproachMeters {
+                return Swift.min(spec.approachWindowKm, Swift.max(0.0, capM / 1000.0))
+            }
+            return spec.approachWindowKm
+        }
+
+        func isInsideSpec(_ spec: SHFreewayTunnelSpec, km: Double) -> Bool {
+            // If real map-matching explicitly reports we have exited to open sky near the exit portal
+            // (last 350m of tunnel or past it), immediately treat as EXITED so the banner collapses cleanly!
+            if let inTun = isCurrentlyInTunnel, !inTun {
+                let pastExitThresholdKm = increasingKm ? (spec.endKm - 0.35) : (spec.startKm + 0.35)
+                if increasingKm ? (km >= pastExitThresholdKm) : (km <= pastExitThresholdKm) {
+                    return false
+                }
+            }
+            return km >= spec.startKm + 0.05 && km <= spec.endKm - 0.05
+        }
+
         if let explicit = context.explicitTunnelSpec {
+            let limitKm = effectiveApproachLimitKm(for: explicit)
             if let km = context.mileageKm {
-                let inside = (km >= explicit.startKm + 0.05 && km <= explicit.endKm - 0.05)
-                if inside {
+                // Strictly reject if vehicle has already exited past this tunnel! (NEVER fall through to explicitPortalDistanceMeters!)
+                let exitedPast = increasingKm ? (km > explicit.endKm - 0.02) : (km < explicit.startKm + 0.02)
+                if exitedPast {
+                    return nil
+                }
+                if isInsideSpec(explicit, km: km) {
                     return (explicit, true, nil)
                 }
                 let portalKm = increasingKm ? explicit.startKm : explicit.endKm
                 let distKm = increasingKm ? (portalKm - km) : (km - portalKm)
-                if distKm >= -0.1 && distKm <= explicit.approachWindowKm {
+                if distKm >= -0.05 && distKm <= limitKm {
                     return (explicit, false, Swift.max(0.0, distKm * 1000.0))
                 }
+                return nil
             }
             if let distM = context.explicitPortalDistanceMeters {
-                return (explicit, false, Swift.max(0.0, distM))
+                let capM = maxApproachMeters ?? (explicit.approachWindowKm * 1000.0)
+                if distM >= -30.0 && distM <= capM {
+                    return (explicit, false, Swift.max(0.0, distM))
+                }
             }
+            return nil
         }
 
         guard let km = context.mileageKm else { return nil }
         let highwayTunnels = tunnelCatalog.filter { $0.highwayCode == context.highwayCode }
         guard !highwayTunnels.isEmpty else { return nil }
 
-        // 1. Check if currently inside any tunnel
-        if let insideTunnel = highwayTunnels.first(where: { km >= $0.startKm + 0.05 && km <= $0.endKm - 0.05 }) {
+        // 1. Check if currently inside any tunnel (honoring real snap.isTunnel exit!)
+        if let insideTunnel = highwayTunnels.first(where: { isInsideSpec($0, km: km) }) {
             return (insideTunnel, true, nil)
         }
 
-        // 2. Find nearest approaching tunnel within its approach window in travel direction
+        // 2. Find nearest approaching tunnel within its effective approach window in travel direction
         var best: (spec: SHFreewayTunnelSpec, distKm: Double)? = nil
         for t in highwayTunnels {
+            let limitKm = effectiveApproachLimitKm(for: t)
             let portalKm = increasingKm ? t.startKm : t.endKm
             let distKm = increasingKm ? (portalKm - km) : (km - portalKm)
-            guard distKm >= -0.05 && distKm <= t.approachWindowKm else { continue }
+            guard distKm >= -0.05 && distKm <= limitKm else { continue }
             if best == nil || distKm < best!.distKm {
                 best = (t, distKm)
             }
@@ -645,17 +681,23 @@ public actor LiveFreewayLaneSpeedService {
 
     // MARK: - Core Tunnel-Only Lane Speed Advisory Engine
 
-    /// Computes a real-time lane-speed advisory ONLY when approaching or inside a VD-equipped Taiwan freeway tunnel.
-    /// Returns `nil` on non-tunnel roads, stale data (> 15 min), or insufficient VD readings.
+    /// Computes a real-time lane-speed advisory ONLY when within `maxApproachMeters` (`D_preview(v)`) before
+    /// or inside a VD-equipped Taiwan freeway tunnel. Returns `nil` on non-tunnel roads, past exit, or stale data.
     public static func resolveAdvisory(
         snapshot: SHFreewayVDLiveSnapshot,
         context: FreewayContext,
+        maxApproachMeters: Double? = nil,
+        isCurrentlyInTunnel: Bool? = nil,
         now: Date = Date()
     ) -> SHFreewayLaneSpeedAdvisory? {
         let age = now.timeIntervalSince(snapshot.observedAt)
         guard age >= -120.0 && age <= maxObservationAgeSeconds else { return nil }
 
-        guard let tunnelMatch = matchActiveOrApproachingTunnel(context: context) else {
+        guard let tunnelMatch = matchActiveOrApproachingTunnel(
+            context: context,
+            maxApproachMeters: maxApproachMeters,
+            isCurrentlyInTunnel: isCurrentlyInTunnel
+        ) else {
             return nil
         }
 

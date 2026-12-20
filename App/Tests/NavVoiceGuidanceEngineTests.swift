@@ -1535,5 +1535,44 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(twAdv?.innerSpeedKmh, 72)
         XCTAssertEqual(twAdv?.outerSpeedKmh, 91)
         XCTAssertEqual(twAdv?.recommendedLane, .outer)
+
+        // 7. Strict D_preview(v) display distance gating & immediate tunnel-exit dismissal!
+        let dPreview90 = NavVoiceGuidanceEngine.dPreview(speedMps: 90.0 / 3.6) // 550m
+        // At 13.8K (1400m before 15.2K portal) -> MUST NOT display yet when gated by D_preview(90) = 550m!
+        XCTAssertNil(LiveFreewayLaneSpeedService.resolveAdvisory(
+            snapshot: snap, context: n5ApproachCtx!, maxApproachMeters: dPreview90, isCurrentlyInTunnel: false, now: now
+        ))
+        // At 14.7K (500m before 15.2K portal <= 550m) -> MUST display right at D_preview(90)!
+        let n5PreviewCtx = LiveFreewayLaneSpeedService.identifyFreewayContext(
+            routeNumber: "國道5號", roadName: "蔣渭水高速公路", routeDirection: "南下",
+            mileageKm: 14.7, headingDegrees: 140.0,
+            coordinate: CLLocationCoordinate2D(latitude: 24.939, longitude: 121.715)
+        )
+        let previewAdv = LiveFreewayLaneSpeedService.resolveAdvisory(
+            snapshot: snap, context: n5PreviewCtx!, maxApproachMeters: dPreview90, isCurrentlyInTunnel: false, now: now
+        )
+        XCTAssertNotNil(previewAdv)
+        XCTAssertEqual(previewAdv?.tunnelName, "雪山隧道")
+
+        // Exiting South Portal: at 28.05K with snap.isTunnel == false (already open sky!) -> MUST dismiss immediately (nil)!
+        let n5ExitPortalCtx = LiveFreewayLaneSpeedService.identifyFreewayContext(
+            routeNumber: "國道5號", roadName: "蔣渭水高速公路", routeDirection: "南下",
+            mileageKm: 28.05, headingDegrees: 140.0,
+            coordinate: CLLocationCoordinate2D(latitude: 24.848, longitude: 121.805)
+        )
+        XCTAssertNil(LiveFreewayLaneSpeedService.resolveAdvisory(
+            snapshot: snap, context: n5ExitPortalCtx!, maxApproachMeters: dPreview90, isCurrentlyInTunnel: false, now: now
+        ))
+        // Past South Portal (28.5K) EVEN IF explicitTunnelSpec was passed -> MUST return nil (never stick!)
+        let n5PastPortalCtx = LiveFreewayLaneSpeedService.identifyFreewayContext(
+            routeNumber: "國道5號", roadName: "雪山隧道", routeDirection: "南下",
+            mileageKm: 28.5, headingDegrees: 140.0,
+            coordinate: CLLocationCoordinate2D(latitude: 24.844, longitude: 121.806),
+            explicitTunnel: LiveFreewayLaneSpeedService.matchTunnelSpec(byName: "雪山隧道"),
+            explicitPortalDistanceMeters: 0.0
+        )
+        XCTAssertNil(LiveFreewayLaneSpeedService.resolveAdvisory(
+            snapshot: snap, context: n5PastPortalCtx!, maxApproachMeters: dPreview90, isCurrentlyInTunnel: false, now: now
+        ))
     }
 }

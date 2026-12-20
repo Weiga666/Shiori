@@ -201,6 +201,11 @@ extension NavSessionController {
         announcedSectionEndApproaching = false
         lastSectionOverspeedVoiceTimestamp = 0
         lastSectionTargetSpeedKmh = nil
+        freewayLaneSpeedAdvisory = nil
+        lastFreewayLaneEvalTimestamp = 0
+        wasInTunnelForLaneAdvisory = false
+        recentlyExitedTunnelName = ""
+        recentlyExitedTunnelTimestamp = 0
         tripRecorder.syncActiveSectionZoneAverage(nil)
     }
 

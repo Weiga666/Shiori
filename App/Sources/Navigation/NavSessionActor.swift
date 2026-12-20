@@ -118,8 +118,12 @@ public final class NavSessionController {
     public internal(set) var nextHighwayFacilityDistMeters: Double = 0.0
     /// Live Taiwan Freeway Tunnel per-lane speed advisory (Freeway Bureau VDLive.xml + tw.live N5 fallback).
     public internal(set) var freewayLaneSpeedAdvisory: SHFreewayLaneSpeedAdvisory? = nil
+    var cachedFreewayVDSnapshot: SHFreewayVDLiveSnapshot? = nil
     var lastFreewayLaneEvalTimestamp: TimeInterval = 0
     var freewayLaneRefreshTask: Task<Void, Never>? = nil
+    var wasInTunnelForLaneAdvisory: Bool = false
+    var recentlyExitedTunnelName: String = ""
+    var recentlyExitedTunnelTimestamp: TimeInterval = 0
     public internal(set) var currentSpeedLimitKmh: Int = 50
     public internal(set) var currentFreeDriveLaneArrows: [UInt16] = []
     public internal(set) var isOnElevatedRoad: Bool = false
@@ -851,6 +855,10 @@ public final class NavSessionController {
         activeJunctionFallbackDistanceMeters = 0.0
         destinationEtaWeather = nil
         routeWeatherSamples = []
+        freewayLaneSpeedAdvisory = nil
+        wasInTunnelForLaneAdvisory = false
+        recentlyExitedTunnelName = ""
+        recentlyExitedTunnelTimestamp = 0
         showParallelLayerSwitchButton = false
         preferences.startLayer = .automatic
     }
@@ -897,6 +905,10 @@ public final class NavSessionController {
         lastSectionTargetSpeedKmh = nil
         destinationEtaWeather = nil
         routeWeatherSamples = []
+        freewayLaneSpeedAdvisory = nil
+        wasInTunnelForLaneAdvisory = false
+        recentlyExitedTunnelName = ""
+        recentlyExitedTunnelTimestamp = 0
         showParallelLayerSwitchButton = false
         preferences.startLayer = .automatic
         themeManager.setTunnelEnvironment(false)
@@ -1737,7 +1749,9 @@ public final class NavSessionController {
 
         if !sample.isPredictedSubTick {
             previousSample = sample
-            updateFreewayLaneSpeedAdvisory(sampleTimestamp: sample.timestamp)
+            if driveMode != .activeNavigation {
+                updateFreewayLaneSpeedAdvisory(sampleTimestamp: sample.timestamp)
+            }
         }
 
         // Update Dynamic Island & Lock Screen Live Activity in Cruise Radar mode only when moving or alerting!
@@ -1972,6 +1986,12 @@ public final class NavSessionController {
         let voiceLagPredictM: Double = (currentSpeedKmh >= 8.0) ? (speedMps * voiceLeadSec) : 0.0
         let distToStopLine = max(0.0, rawDistToTurn - stopLineOffset - hudLagPredictM)
         distanceToNextManeuverMeters = distToStopLine
+
+        // Update tunnel lane-speed advisory synchronously AFTER fresh `remainingDistanceMeters` & `currentStepIndex`
+        // so both the Top Banner strip and `voiceGuidanceEngine.evaluateTick(...)` P3 preview trigger on the exact same frame!
+        if !sample.isPredictedSubTick {
+            updateFreewayLaneSpeedAdvisory(sampleTimestamp: sample.timestamp)
+        }
 
         // Spec-Compliant Navigation Voice State Machine (`INIT_CHECK -> PREVIEW -> PRE_MANEUVER -> WAIT_COMPLETE -> POST_MANEUVER -> ARRIVED`)
         voiceGuidanceEngine.language = audioManager.voiceLanguage
