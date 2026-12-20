@@ -211,6 +211,17 @@ private final class SHEnforcementAnnotation: NSObject, MKAnnotation, @unchecked 
     }
 }
 
+private final class SHTrafficLightAnnotation: NSObject, MKAnnotation, @unchecked Sendable {
+    @objc dynamic var coordinate: CLLocationCoordinate2D
+    let lightID: UInt32
+
+    init(lightID: UInt32, coordinate: CLLocationCoordinate2D) {
+        self.lightID = lightID
+        self.coordinate = coordinate
+        super.init()
+    }
+}
+
 // MARK: - Vehicle Puck Annotation View (Default Crisp Arrow or Custom 3D .glb Top-Down Car)
 
 private final class SHVehiclePuckAnnotationView: MKAnnotationView {
@@ -533,6 +544,42 @@ private enum SHAppleMapBadgeCache {
         return img
     }
 
+    static func trafficLightBadge() -> UIImage {
+        let key = "tl|v1" as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+
+        let size = CGSize(width: 17, height: 26)
+        let img = UIGraphicsImageRenderer(size: size).image { ctx in
+            let cg = ctx.cgContext
+            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 2.0, dy: 2.0)
+            let housing = UIBezierPath(roundedRect: rect, cornerRadius: 4.8)
+
+            cg.saveGState()
+            cg.setShadow(offset: CGSize(width: 0, height: 1.2), blur: 2.5, color: UIColor.black.withAlphaComponent(0.38).cgColor)
+            UIColor(white: 0.11, alpha: 0.96).setFill()
+            housing.fill()
+            cg.restoreGState()
+
+            UIColor.white.withAlphaComponent(0.88).setStroke()
+            housing.lineWidth = 1.25
+            housing.stroke()
+
+            let colors: [UIColor] = [
+                UIColor(red: 1.0, green: 0.25, blue: 0.23, alpha: 1.0),
+                UIColor(red: 1.0, green: 0.80, blue: 0.14, alpha: 1.0),
+                UIColor(red: 0.18, green: 0.86, blue: 0.45, alpha: 1.0)
+            ]
+            for (i, c) in colors.enumerated() {
+                let cy = 6.3 + CGFloat(i) * 6.7
+                let dot = CGRect(x: size.width / 2 - 2.35, y: cy - 2.35, width: 4.7, height: 4.7)
+                c.setFill()
+                UIBezierPath(ovalIn: dot).fill()
+            }
+        }
+        cache.setObject(img, forKey: key)
+        return img
+    }
+
     static func waypointBadge(index: Int) -> UIImage {
         let letters = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]
         let label = index < letters.count ? letters[index] : "\(index + 1)"
@@ -720,6 +767,7 @@ private struct ShioriAppleMapRepresentable: UIViewRepresentable {
         private var destinationAnnotation: SHDestinationAnnotation?
         private var waypointAnnotations: [SHWaypointAnnotation] = []
         private var enforcementAnnotationsByID: [Int32: SHEnforcementAnnotation] = [:]
+        private var trafficLightAnnotationsByID: [UInt32: SHTrafficLightAnnotation] = [:]
 
         private var routeOverlays: [MKOverlay] = []
         private var corridorOverlays: [SHSectionCorridorPolyline] = []
@@ -1128,9 +1176,31 @@ private struct ShioriAppleMapRepresentable: UIViewRepresentable {
                     visibleItemsByID[a.id] = (detail, true)
                 }
 
+                // 3. Clustered Traffic Light intersections at street/navigation zoom (span <= 0.016 deg, ~z >= 15)
+                var visibleTrafficLights: [UInt32: SHTrafficLightPoint] = [:]
+                if region.span.latitudeDelta <= 0.016 {
+                    let lights = await ShioriMapEngine.shared.trafficLights(
+                        minLat: minLat, minLon: minLon, maxLat: maxLat, maxLon: maxLon, limit: 120
+                    )
+                    // Avoid stacking a plain traffic light icon directly under a red-light enforcement camera pin
+                    let redLightCamCoords: [CLLocationCoordinate2D] = visibleItemsByID.values
+                        .filter { $0.item.cameraType == .redLight || $0.item.cameraType == .redLightSpeed }
+                        .map { $0.item.coordinate }
+                    for tl in lights {
+                        let overlapsRedLightCam = redLightCamCoords.contains { camCoord in
+                            Swift.abs(camCoord.latitude - tl.coordinate.latitude) < 0.00024 &&
+                            Swift.abs(camCoord.longitude - tl.coordinate.longitude) < 0.00024
+                        }
+                        if !overlapsRedLightCam {
+                            visibleTrafficLights[tl.id] = tl
+                        }
+                    }
+                }
+
                 guard !Task.isCancelled else { return }
                 self.syncSectionCorridors(corridors, activeSectionID: activeSectionID, on: mapView)
                 self.syncEnforcementAnnotations(visibleItemsByID, on: mapView)
+                self.syncTrafficLightAnnotations(visibleTrafficLights, on: mapView)
             }
         }
 
@@ -1180,6 +1250,30 @@ private struct ShioriAppleMapRepresentable: UIViewRepresentable {
             for (cid, entry) in desired where enforcementAnnotationsByID[cid] == nil {
                 let ann = SHEnforcementAnnotation(item: entry.item, isApproaching: entry.isApproaching)
                 enforcementAnnotationsByID[cid] = ann
+                toAdd.append(ann)
+            }
+            if !toAdd.isEmpty {
+                mapView.addAnnotations(toAdd)
+            }
+        }
+
+        private func syncTrafficLightAnnotations(
+            _ desired: [UInt32: SHTrafficLightPoint],
+            on mapView: MKMapView
+        ) {
+            var toRemove: [SHTrafficLightAnnotation] = []
+            for (tid, existing) in trafficLightAnnotationsByID where desired[tid] == nil {
+                toRemove.append(existing)
+                trafficLightAnnotationsByID.removeValue(forKey: tid)
+            }
+            if !toRemove.isEmpty {
+                mapView.removeAnnotations(toRemove)
+            }
+
+            var toAdd: [SHTrafficLightAnnotation] = []
+            for (tid, pt) in desired where trafficLightAnnotationsByID[tid] == nil {
+                let ann = SHTrafficLightAnnotation(lightID: tid, coordinate: pt.coordinate)
+                trafficLightAnnotationsByID[tid] = ann
                 toAdd.append(ann)
             }
             if !toAdd.isEmpty {
@@ -1300,6 +1394,22 @@ private struct ShioriAppleMapRepresentable: UIViewRepresentable {
                     view.displayPriority = enf.isApproaching ? .required : .defaultHigh
                     view.zPriority = enf.isApproaching ? .init(820) : .init(650)
                     view.canShowCallout = false
+                    return view
+                }
+            }
+
+            if let tl = annotation as? SHTrafficLightAnnotation {
+                return MainActor.assumeIsolated {
+                    let id = "SHTrafficLightPin"
+                    let view = mapView.dequeueReusableAnnotationView(withIdentifier: id)
+                        ?? MKAnnotationView(annotation: tl, reuseIdentifier: id)
+                    view.annotation = tl
+                    view.image = SHAppleMapBadgeCache.trafficLightBadge()
+                    view.centerOffset = .zero
+                    view.displayPriority = .defaultHigh
+                    view.zPriority = .init(400)
+                    view.canShowCallout = false
+                    view.isEnabled = false
                     return view
                 }
             }

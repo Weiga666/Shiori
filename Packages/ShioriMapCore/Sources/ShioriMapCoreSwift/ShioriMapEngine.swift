@@ -514,6 +514,16 @@ public struct SHSectionCorridorOverlay: Identifiable, Sendable {
     }
 }
 
+public struct SHTrafficLightPoint: Identifiable, Sendable {
+    public let id: UInt32
+    public let coordinate: CLLocationCoordinate2D
+
+    public init(id: UInt32, coordinate: CLLocationCoordinate2D) {
+        self.id = id
+        self.coordinate = coordinate
+    }
+}
+
 public struct SHAddressItem: Identifiable, Sendable {
     public let id = UUID()
     public let fullAddress: String
@@ -2001,6 +2011,30 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
                     speedLimitKmh: Int(cor.speed_limit_kmh),
                     lengthMeters: Int(cor.length_m),
                     coordinates: coords
+                ))
+            }
+            return out
+        }
+    }
+
+    /// Queries clustered traffic light intersections within a WGS84 viewport bounding box from `routing.snet`.
+    public func trafficLights(
+        minLat: Double,
+        minLon: Double,
+        maxLat: Double,
+        maxLon: Double,
+        limit: Int = 140
+    ) async -> [SHTrafficLightPoint] {
+        await runOnEngineQueue { [self] () -> [SHTrafficLightPoint] in
+            guard ctx.isOpen() else { return [] }
+            let vec = ctx.getTrafficLightsInBounds(minLat, minLon, maxLat, maxLon, max(1, limit))
+            var out: [SHTrafficLightPoint] = []
+            out.reserveCapacity(vec.size())
+            for i in 0..<vec.size() {
+                let item = vec[i]
+                out.append(SHTrafficLightPoint(
+                    id: item.id,
+                    coordinate: CLLocationCoordinate2D(latitude: item.wgs84.lat, longitude: item.wgs84.lon)
                 ))
             }
             return out

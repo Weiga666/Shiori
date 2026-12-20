@@ -512,6 +512,98 @@ std::vector<SectionCorridorWgs84> ShioriMapContext::getSectionCorridorsInBounds(
     return out;
 }
 
+std::vector<TrafficLightNodeWgs84> ShioriMapContext::getTrafficLightsInBounds(
+    double min_lat, double min_lon, double max_lat, double max_lon, size_t max_results) const {
+    auto snap = impl_->loadSnapshot();
+    if (!snap || !snap->valid || max_results == 0) return {};
+    if (min_lat > max_lat) std::swap(min_lat, max_lat);
+    if (min_lon > max_lon) std::swap(min_lon, max_lon);
+
+    const Twd97Coord c0 = GeoProjection::wgs84ToTwd97(min_lon, min_lat);
+    const Twd97Coord c1 = GeoProjection::wgs84ToTwd97(max_lon, min_lat);
+    const Twd97Coord c2 = GeoProjection::wgs84ToTwd97(min_lon, max_lat);
+    const Twd97Coord c3 = GeoProjection::wgs84ToTwd97(max_lon, max_lat);
+    Twd97Box box{};
+    box.min_x = std::min({c0.x, c1.x, c2.x, c3.x});
+    box.max_x = std::max({c0.x, c1.x, c2.x, c3.x});
+    box.min_y = std::min({c0.y, c1.y, c2.y, c3.y});
+    box.max_y = std::max({c0.y, c1.y, c2.y, c3.y});
+
+    std::vector<uint32_t> link_ids;
+    snap->graph.collectLinksInTwd97Box(box, link_ids);
+    if (link_ids.empty()) return {};
+
+    std::unordered_set<uint32_t> raw_nodes;
+    raw_nodes.reserve(256);
+    const size_t n_nodes = snap->graph.nodeCount();
+    const size_t n_links = snap->graph.linkCount();
+    for (uint32_t lid : link_ids) {
+        if (lid >= n_links) continue;
+        const auto& lnk = snap->graph.link(lid);
+        if (lnk.hasTrafficLightSE() && lnk.v_node < n_nodes) {
+            const auto& nd = snap->graph.node(lnk.v_node);
+            if (nd.x >= box.min_x && nd.x <= box.max_x && nd.y >= box.min_y && nd.y <= box.max_y) {
+                raw_nodes.insert(lnk.v_node);
+            }
+        }
+        if (lnk.hasTrafficLightES() && lnk.u_node < n_nodes) {
+            const auto& nd = snap->graph.node(lnk.u_node);
+            if (nd.x >= box.min_x && nd.x <= box.max_x && nd.y >= box.min_y && nd.y <= box.max_y) {
+                raw_nodes.insert(lnk.u_node);
+            }
+        }
+    }
+    if (raw_nodes.empty()) return {};
+
+    // Sort node IDs for deterministic clustering across frames/pans
+    std::vector<uint32_t> sorted_nodes(raw_nodes.begin(), raw_nodes.end());
+    std::sort(sorted_nodes.begin(), sorted_nodes.end());
+
+    struct Cluster {
+        uint32_t rep_id = 0;
+        double sum_x = 0.0;
+        double sum_y = 0.0;
+        int count = 0;
+    };
+    constexpr double kMergeDistSq = 26.0 * 26.0;
+    std::vector<Cluster> clusters;
+    clusters.reserve(std::min(sorted_nodes.size(), max_results * 2));
+
+    for (uint32_t nid : sorted_nodes) {
+        const auto& nd = snap->graph.node(nid);
+        const double nx = static_cast<double>(nd.x);
+        const double ny = static_cast<double>(nd.y);
+        bool merged = false;
+        for (auto& cl : clusters) {
+            const double cx = cl.sum_x / cl.count;
+            const double cy = cl.sum_y / cl.count;
+            const double dx = nx - cx;
+            const double dy = ny - cy;
+            if (dx * dx + dy * dy <= kMergeDistSq) {
+                cl.sum_x += nx;
+                cl.sum_y += ny;
+                cl.count += 1;
+                merged = true;
+                break;
+            }
+        }
+        if (!merged) {
+            clusters.push_back(Cluster{nid, nx, ny, 1});
+        }
+    }
+
+    std::vector<TrafficLightNodeWgs84> out;
+    out.reserve(std::min(clusters.size(), max_results));
+    for (const auto& cl : clusters) {
+        const Wgs84Coord w = GeoProjection::twd97ToWgs84(cl.sum_x / cl.count, cl.sum_y / cl.count);
+        if (w.lat >= min_lat && w.lat <= max_lat && w.lon >= min_lon && w.lon <= max_lon) {
+            out.push_back(TrafficLightNodeWgs84{cl.rep_id, w});
+            if (out.size() >= max_results) break;
+        }
+    }
+    return out;
+}
+
 std::vector<VirtualGatePassEvent> ShioriMapContext::evaluateVirtualGate(
     Wgs84Coord prev_pos, double prev_time_sec, double prev_speed_kmh,
     Wgs84Coord curr_pos, double curr_time_sec, double curr_speed_kmh) const {

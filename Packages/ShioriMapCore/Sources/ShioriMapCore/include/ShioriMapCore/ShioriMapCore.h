@@ -49,6 +49,11 @@ struct SectionCorridorWgs84 {
     std::vector<Wgs84Coord> polyline;
 };
 
+struct TrafficLightNodeWgs84 {
+    uint32_t id = 0;
+    Wgs84Coord wgs84{};
+};
+
 // Swift 6 C++ Interop facade backed by lock-free RCU immutable snapshot swapping (`std::shared_ptr<const Snapshot>`)
 // and zero-copy 4Hz active-route tracking handles (`uint64_t route_token`).
 class ShioriMapContext {
@@ -152,6 +157,8 @@ public:
         double min_lat, double min_lon, double max_lat, double max_lon, size_t max_results = 240) const;
     std::vector<SectionCorridorWgs84> getSectionCorridorsInBounds(
         double min_lat, double min_lon, double max_lat, double max_lon) const;
+    std::vector<TrafficLightNodeWgs84> getTrafficLightsInBounds(
+        double min_lat, double min_lon, double max_lat, double max_lon, size_t max_results = 140) const;
     std::vector<VirtualGatePassEvent> evaluateVirtualGate(
         Wgs84Coord prev_pos, double prev_time_sec, double prev_speed_kmh,
         Wgs84Coord curr_pos, double curr_time_sec, double curr_speed_kmh) const;
