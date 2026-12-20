@@ -3807,6 +3807,7 @@ def main() -> None:
     parser.add_argument("--osm", required=True, help="Input taiwan-latest.osm.pbf")
     parser.add_argument("--overture", required=True, help="Input overture_tw_buildings.sqlite")
     parser.add_argument("--legacy", default="", help="Optional existing ShioriMaster.gpkg for rule/search/polygon migration")
+    parser.add_argument("--open-data-dir", default=r"C:\Users\server\.gemini\antigravity\scratch\Shiori_OpenData", help="Directory containing official NLSC, Freeway TISV, and TaiRON open datasets")
     parser.add_argument("--overrides", default="", help="Optional custom_overrides.json")
     parser.add_argument("--out", required=True, help="Output ShioriOsmMaster.gpkg path")
     parser.add_argument("--epoch", default="", help="Network epoch label (default: osm-YYYY.MM.DD)")
@@ -3897,6 +3898,54 @@ def main() -> None:
             "wildlife": [], "shoulders": [], "signposts": osm_signposts,
             "junction_views": [], "stats": {},
         }
+
+    # -------------------------------------------------------------------------
+    # Pass 2B: Pure Open-Data Replacements (NLSC 1140318, OSM, TISV, TaiRON — Zero TDX!)
+    # -------------------------------------------------------------------------
+    open_dir = args.open_data_dir or ""
+    nlsc_bundle = None
+    open_intersections = None
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import open_data_builders as odb
+        county_zip = os.path.join(open_dir, "moi_county_1140318.zip")
+        town_zip = os.path.join(open_dir, "moi_town_1140318.zip")
+        vd_xml = os.path.join(open_dir, "tisv_vd.xml")
+        etag_xml = os.path.join(open_dir, "tisv_etag.xml")
+        dwca_zip = os.path.join(open_dir, "taibif_roadkill_dwca.zip")
+        shoulders_json = os.path.join(os.path.dirname(os.path.abspath(__file__)), "open_shoulders_tw_official.json")
+
+        if os.path.exists(county_zip) and os.path.exists(town_zip):
+            # Decode OSM detail water polygons for overview water simplification
+            detail_water_polys = []
+            for lc, _dl, gblob in osm_basemap_detail:
+                if lc in ("water_river", "water_lake"):
+                    # Keep outer rings from osm_basemap_detail
+                    pos_w = skip_gpkg_hdr(gblob)
+                    wt = struct.unpack_from("<I", gblob, pos_w + 1)[0]
+                    if wt == 3:
+                        nr = struct.unpack_from("<I", gblob, pos_w + 5)[0]
+                        p = pos_w + 9
+                        rings = []
+                        for _ in range(nr):
+                            npts = struct.unpack_from("<I", gblob, p)[0]; p += 4
+                            rings.append([struct.unpack_from("<dd", gblob, p + k * 16) for k in range(npts)])
+                            p += npts * 16
+                        if rings:
+                            detail_water_polys.append((lc, [rings]))
+            nlsc_bundle = odb.build_nlsc_admin_and_overview(county_zip, town_zip, detail_water_polys)
+            osm_admin_polys = nlsc_bundle["admin_polygons"]
+            nodes_wgs_map = {i: (lon, lat) for i, (_x, _y, lon, lat) in enumerate(nodes)}
+            open_intersections = odb.build_osm_intersections(nodes_wgs_map, links, nlsc_bundle["town_lookup"])
+        if os.path.exists(vd_xml) and os.path.exists(etag_xml):
+            mig["mileages"] = odb.build_open_mileage_markers(args.osm, vd_xml, etag_xml, links, sidx, wgs84_to_twd97)
+            if os.path.exists(shoulders_json):
+                mig["shoulders"] = odb.build_open_shoulders_official(shoulders_json, vd_xml, etag_xml, links, adj, sidx, wgs84_to_twd97)
+        mig["facilities"] = odb.build_open_highway_facilities(args.osm, links, sidx, wgs84_to_twd97, bearing_deg)
+        if os.path.exists(dwca_zip):
+            mig["wildlife"] = odb.build_open_wildlife_zones(dwca_zip, links, sidx, wgs84_to_twd97, target_zones=230)
+    except Exception as _odb_err:
+        print(f"[OpenData] Warning: fallback to legacy for unavailable open-data module: {_odb_err}", flush=True)
 
     # Smooth 1-2 link OSM split gaps in fast_lane, slow_lane, under_viaduct, service_area & 15-min traffic!
     smooth_stats = smooth_road_forms_and_traffic(links)
@@ -4166,7 +4215,7 @@ def main() -> None:
         flush=True,
     )
 
-    # Write native OSM Taiwan administrative district polygons (368) & native OSM detail basemap_polygons (~163K)
+    # Write native OSM/NLSC administrative regions, polygons, boundary lines, intersections, & overview basemap_polygons
     if osm_admin_polys:
         dst.executemany("INSERT INTO admin_polygons (poly_id, district_name, geom) VALUES (?,?,?)", osm_admin_polys)
         dst.commit()
@@ -4178,41 +4227,56 @@ def main() -> None:
         dst.commit()
     osm_bm_count = len(osm_basemap_detail)
 
-    # Attach legacy DB and bulk-copy overview basemap polygons (z5-z12 Taiwan landmass/overview rivers), admin lines/regions, doorplates, POIs, intersections, CCTV, section corridors
+    if nlsc_bundle:
+        dst.executemany("INSERT INTO admin_regions (region_id, parent_id, level, name, full_name, geom) VALUES (?,?,?,?,?,?)", nlsc_bundle["admin_regions"])
+        dst.executemany("INSERT INTO admin_boundary_lines (line_id, boundary_level, geom) VALUES (?,?,?)", nlsc_bundle["admin_boundary_lines"])
+        dst.executemany(
+            "INSERT INTO basemap_polygons (fid, land_class, detail_level, geom) VALUES (?,?,?,?)",
+            ((osm_bm_count + 1000 + i + 1, lc, dl, g) for i, (lc, dl, g) in enumerate(nlsc_bundle["overview_polys"])),
+        )
+        dst.commit()
+    if open_intersections:
+        dst.executemany(
+            "INSERT INTO intersections (intersection_id, county, town, road_a, road_b, description, geom) VALUES (?,?,?,?,?,?,?)",
+            open_intersections,
+        )
+        dst.commit()
+
+    # Attach legacy DB and bulk-copy ONLY remaining non-open tables (doorplates, POIs, CCTV, section corridors)
     bound_addrs = 0
     backfill_stats: dict = {}
     if args.legacy and os.path.exists(args.legacy):
         t_cp = time.time()
-        print("[Copy] Bulk-copying overview polygons, admin lines/regions, doorplates, POIs, intersections, CCTV...", flush=True)
+        print("[Copy] Bulk-copying remaining legacy tables (doorplates, POIs, CCTV, section corridors)...", flush=True)
         dst.execute("ATTACH DATABASE ? AS leg", (args.legacy,))
         copy_tables = [
-            "admin_boundary_lines",
-            "admin_regions",
             "doorplates",
             "pois",
-            "intersections",
             "cctv_stations",
             "section_corridors",
         ]
+        if not nlsc_bundle:
+            copy_tables.extend(["admin_boundary_lines", "admin_regions"])
+        if not open_intersections:
+            copy_tables.append("intersections")
         if not osm_admin_polys:
             copy_tables.append("admin_polygons")
         for tbl in copy_tables:
             dst.execute(f"INSERT INTO {tbl} SELECT * FROM leg.{tbl}")
             dst.commit()
-        if osm_bm_count > 0:
-            # All z11-z15 detail water/parks/greenery/urban polygons now come natively from OSM;
-            # keep ONLY z5-z12 'overview' Taiwan landmass & simplified overview rivers from legacy!
-            dst.execute(
-                "INSERT INTO basemap_polygons (fid, land_class, detail_level, geom) "
-                "SELECT fid + ?, land_class, detail_level, geom FROM leg.basemap_polygons "
-                "WHERE detail_level = 'overview'",
-                (osm_bm_count + 1000,),
-            )
-        else:
-            dst.execute(
-                "INSERT INTO basemap_polygons SELECT * FROM leg.basemap_polygons "
-                "WHERE land_class NOT IN ('road_surface', 'highway_surface', 'tunnel_surface')"
-            )
+        if not nlsc_bundle:
+            if osm_bm_count > 0:
+                dst.execute(
+                    "INSERT INTO basemap_polygons (fid, land_class, detail_level, geom) "
+                    "SELECT fid + ?, land_class, detail_level, geom FROM leg.basemap_polygons "
+                    "WHERE detail_level = 'overview'",
+                    (osm_bm_count + 1000,),
+                )
+            else:
+                dst.execute(
+                    "INSERT INTO basemap_polygons SELECT * FROM leg.basemap_polygons "
+                    "WHERE land_class NOT IN ('road_surface', 'highway_surface', 'tunnel_surface')"
+                )
         dst.commit()
         dst.execute("DETACH DATABASE leg")
         print(f"[Copy] Bulk copy finished in {time.time()-t_cp:.1f}s", flush=True)
