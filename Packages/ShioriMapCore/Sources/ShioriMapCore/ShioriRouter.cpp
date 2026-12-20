@@ -217,6 +217,23 @@ int detectDivergingForkSide(const SnetRoadGraph& net, uint32_t node_id,
     bool has_alt_left = false;
     bool has_alt_right = false;
     double max_sep = 0.0;
+    // When entering a ramp at a shallow parallel-gore fork (e.g. 祥和路 -> 中安大橋入口匝道, where the gore diverges
+    // +9.6 deg over the first 15m before running nearly parallel at 30m -> 6.3 deg), measure BOTH branches over the
+    // same 15m gore chord so left-side on-ramps are NEVER misclassified as default 靠右上匝道!
+    double cur_gore_brg = cur_bearing;
+    if (cur_cl.isRamp()) {
+        for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+            const auto& e = edges[ei];
+            if (e.link_id != cur_gl) continue;
+            auto cpoly = net.linkPolyline(cur_gl);
+            if (!e.forward_se) std::reverse(cpoly.begin(), cpoly.end());
+            const double b15 = polylineChordBearing(cpoly, true, 15.0);
+            if (b15 >= 0.0) cur_gore_brg = b15;
+            break;
+        }
+    }
+    const double min_edge_sep = cur_cl.isRamp() ? 3.5 : 6.0;
+    const double min_final_sep = cur_cl.isRamp() ? 3.5 : 6.5;
 
     for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
         const auto& e = edges[ei];
@@ -250,12 +267,18 @@ int detectDivergingForkSide(const SnetRoadGraph& net, uint32_t node_id,
         }
         auto alt_poly = net.linkPolyline(e.link_id);
         if (!e.forward_se) std::reverse(alt_poly.begin(), alt_poly.end());
-        const double alt_brg = polylineChordBearing(alt_poly, true, 30.0);
+        const double alt_brg30 = polylineChordBearing(alt_poly, true, 30.0);
+        const double alt_brg15 = cur_cl.isRamp() ? polylineChordBearing(alt_poly, true, 15.0) : -1.0;
+        const double alt_brg = (cur_cl.isRamp() && alt_brg15 >= 0.0) ? alt_brg15 : alt_brg30;
         if (alt_brg < 0.0) continue;
         const double alt_delta = signedAngleDeltaDeg(prev_bearing, alt_brg);
         if (std::abs(alt_delta) > max_alt_delta) continue;
-        const double sep = signedAngleDeltaDeg(cur_bearing, alt_brg);
-        if (std::abs(sep) < 6.0) continue;
+        double sep = signedAngleDeltaDeg(cur_cl.isRamp() ? cur_gore_brg : cur_bearing, alt_brg);
+        if (cur_cl.isRamp() && alt_brg30 >= 0.0) {
+            const double sep30 = signedAngleDeltaDeg(cur_bearing, alt_brg30);
+            if (std::abs(sep30) > std::abs(sep)) sep = sep30;
+        }
+        if (std::abs(sep) < min_edge_sep) continue;
         if (cur_cl.isRamp() && std::abs(sep) > 55.0) continue;
         max_sep = std::max(max_sep, std::abs(sep));
         if (sep > 0.0) {
@@ -264,7 +287,7 @@ int detectDivergingForkSide(const SnetRoadGraph& net, uint32_t node_id,
             has_alt_left = true;
         }
     }
-    if (max_sep < 6.5) return 0;
+    if (max_sep < min_final_sep) return 0;
     if (has_alt_right && !has_alt_left) return -1; // Keep Left
     if (has_alt_left && !has_alt_right) return +1; // Keep Right
     if (has_alt_left && has_alt_right) {

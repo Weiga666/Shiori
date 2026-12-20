@@ -1044,6 +1044,9 @@ class OsmSpatialIndex:
         allowed_classes: set[str] | None = None,
         require_scooter: bool | None = None,
         prefer_name: str = "",
+        forbid_classes: set[str] | None = None,
+        prefer_elevated: bool | None = None,
+        prefer_tunnel: bool | None = None,
     ) -> tuple[int, str, float, float] | None:
         """Returns (link_id, 'forward'|'backward', offset_m, dist_m) or None."""
         inv = 1.0 / self.cell_m
@@ -1067,6 +1070,8 @@ class OsmSpatialIndex:
                     l = self.links[lid]
                     if allowed_classes is not None and l["road_class"] not in allowed_classes:
                         continue
+                    if forbid_classes is not None and l["road_class"] in forbid_classes:
+                        continue
                     if require_scooter is not None and bool(l["allow_scooter"]) != require_scooter:
                         continue
                     dist, off_fwd, brg_fwd = self._project_point_to_link(x, y, l["pts97"])
@@ -1080,13 +1085,18 @@ class OsmSpatialIndex:
                         brg_bwd = (brg_fwd + 180.0) % 360.0
                         dirs.append(("backward", max(0.0, l["length_m"] - off_fwd), brg_bwd))
                     name_bonus = 12.0 if (pref_norm and l["name_norm"] and (pref_norm in l["name_norm"] or l["name_norm"] in pref_norm)) else 0.0
+                    layer_pen = 0.0
+                    if prefer_elevated is not None and bool(l["is_elevated"]) != prefer_elevated:
+                        layer_pen += 16.0
+                    if prefer_tunnel is not None and bool(l["is_tunnel"]) != prefer_tunnel:
+                        layer_pen += 18.0
                     for d_str, off_m, brg in dirs:
                         adiff = 0.0
                         if heading is not None:
                             adiff = angle_diff_deg(heading, brg)
                             if adiff > max_angle_deg:
                                 continue
-                        score = dist + 0.45 * adiff - name_bonus
+                        score = dist + 0.45 * adiff - name_bonus + layer_pen
                         if score < best_score:
                             best_score = score
                             best = (lid, d_str, off_m, dist)
@@ -1102,6 +1112,8 @@ class OsmSpatialIndex:
         require_scooter: bool | None = None,
         prefer_name: str = "",
         require_name_beyond_m: float = 999.0,
+        forbid_elevated_hwy: bool = False,
+        prefer_elevated: bool | None = None,
     ) -> tuple[int, str] | None:
         inv = 1.0 / self.cell_m
         gx = int(math.floor(x * inv))
@@ -1115,6 +1127,13 @@ class OsmSpatialIndex:
                     l = self.links[lid]
                     if require_scooter is not None and bool(l["allow_scooter"]) != require_scooter:
                         continue
+                    if forbid_elevated_hwy:
+                        if l["road_class"] == "freeway" and not l["is_ramp"]:
+                            continue
+                        if l["road_class"] == "expressway" and l["is_elevated"] and not l["is_ramp"]:
+                            continue
+                        if l["is_tunnel"]:
+                            continue
                     dist = math.hypot(x - ex, y - ey)
                     if dist > max_dist_m:
                         continue
@@ -1124,7 +1143,8 @@ class OsmSpatialIndex:
                     name_match = bool(pref_norm and l["name_norm"] and (pref_norm in l["name_norm"] or l["name_norm"] in pref_norm))
                     if dist > require_name_beyond_m and not name_match:
                         continue
-                    score = dist + 0.5 * adiff - (14.0 if name_match else 0.0)
+                    layer_pen = 16.0 if (prefer_elevated is not None and bool(l["is_elevated"]) != prefer_elevated) else 0.0
+                    score = dist + 0.5 * adiff - (14.0 if name_match else 0.0) + layer_pen
                     if l["road_form"] == "slow_lane":
                         score -= 4.0
                     if score < best_score:
@@ -2227,6 +2247,8 @@ def migrate_from_legacy(
     # leg_geom_mini: lid -> (u_x, u_y, v_x, v_y, brg_at_u_depart, brg_at_v_arrive, name_norm)
     leg_geom_mini: dict[int, tuple[float, float, float, float, float, float, str]] = {}
     leg_oneway: dict[int, str] = {}
+    leg_layer: dict[int, tuple[int, int]] = {}  # lid -> (is_elevated, is_tunnel)
+    leg_cam_meta: dict[int, tuple[str, str, int, int]] = {}  # lid -> (name, rclass, is_elevated, is_tunnel)
 
     sig_added = 0
     spd_migrated = 0
@@ -2247,11 +2269,11 @@ def migrate_from_legacy(
     }
 
     for (
-        lid, name, rclass, rform, ow, spd_f, spd_b, allow_sc, is_rmp, sig_f, sig_b, hlim,
+        lid, name, rclass, rform, ow, spd_f, spd_b, allow_sc, is_rmp, is_elev, is_tun, sig_f, sig_b, hlim,
         tt_f, tt_b, t_tier, t_slot, gblob
     ) in lcur.execute(
         "SELECT link_id, name, road_class, road_form, oneway, speed_fwd_kmh, speed_bwd_kmh,"
-        " allow_scooter, is_ramp, signal_fwd, signal_bwd, height_limit_m,"
+        " allow_scooter, is_ramp, is_elevated, is_tunnel, signal_fwd, signal_bwd, height_limit_m,"
         " traffic_tracked_fwd, traffic_tracked_bwd, traffic_region_tier, traffic_profile_slot, geom FROM road_links"
     ):
         if not gblob:
@@ -2273,6 +2295,8 @@ def migrate_from_legacy(
             continue
         nm_norm = norm_road_name(name or "")
         leg_oneway[lid] = ow or "both"
+        leg_layer[lid] = (int(is_elev or 0), int(is_tun or 0))
+        leg_cam_meta[lid] = (name or "", rclass or "", int(is_elev or 0), int(is_tun or 0))
         if not need_full:
             u_x, u_y = wgs84_to_twd97(wgs[0][0], wgs[0][1])
             v_x, v_y = wgs84_to_twd97(wgs[-1][0], wgs[-1][1])
@@ -2294,10 +2318,14 @@ def migrate_from_legacy(
         if lid in needed_lids:
             legacy_cache[lid] = (pts97, rclass, name or "", ow)
 
-        # 1. Traffic signals (merge onto OSM approach endpoints)
-        if sig_f:
+        # 1. Traffic signals (merge onto OSM approach endpoints; forbid elevated freeway/expressway mainline leakage!)
+        if sig_f and rclass != "freeway" and not (rclass == "expressway" and is_elev and not is_rmp):
             p1, p2 = pts97[-2], pts97[-1]
-            m = sidx.match_approach_endpoint(p2[0], p2[1], bearing_deg(p1[0], p1[1], p2[0], p2[1]), max_dist_m=24.0, max_angle_deg=38.0, prefer_name=name or "")
+            m = sidx.match_approach_endpoint(
+                p2[0], p2[1], bearing_deg(p1[0], p1[1], p2[0], p2[1]),
+                max_dist_m=24.0, max_angle_deg=38.0, prefer_name=name or "",
+                forbid_elevated_hwy=True, prefer_elevated=bool(is_elev),
+            )
             if m:
                 olid, odir = m
                 if odir == "forward" and not links[olid]["signal_fwd"]:
@@ -2306,9 +2334,13 @@ def migrate_from_legacy(
                 elif odir == "backward" and not links[olid]["signal_bwd"]:
                     links[olid]["signal_bwd"] = 1
                     sig_added += 1
-        if sig_b:
+        if sig_b and rclass != "freeway" and not (rclass == "expressway" and is_elev and not is_rmp):
             p1, p2 = pts97[1], pts97[0]
-            m = sidx.match_approach_endpoint(p2[0], p2[1], bearing_deg(p1[0], p1[1], p2[0], p2[1]), max_dist_m=24.0, max_angle_deg=38.0, prefer_name=name or "")
+            m = sidx.match_approach_endpoint(
+                p2[0], p2[1], bearing_deg(p1[0], p1[1], p2[0], p2[1]),
+                max_dist_m=24.0, max_angle_deg=38.0, prefer_name=name or "",
+                forbid_elevated_hwy=True, prefer_elevated=bool(is_elev),
+            )
             if m:
                 olid, odir = m
                 if odir == "forward" and not links[olid]["signal_fwd"]:
@@ -2399,16 +2431,32 @@ def migrate_from_legacy(
                     divided_migrated += 1
 
             if is_major and (spd_f > 0 or spd_b > 0) and not ol["osm_has_speed"]:
-                if same_dir and spd_f >= 20:
-                    ol["speed_fwd_kmh"] = int(spd_f)
-                    if ol["oneway"] == "both" and spd_b >= 20:
-                        ol["speed_bwd_kmh"] = int(spd_b)
-                    spd_migrated += 1
-                elif not same_dir and spd_b >= 20:
-                    ol["speed_bwd_kmh"] = int(spd_b)
-                    if ol["oneway"] == "both" and spd_f >= 20:
-                        ol["speed_fwd_kmh"] = int(spd_f)
-                    spd_migrated += 1
+                # Prevent cross-layer speed leakage (e.g. 40 km/h surface road leaking onto freeway mainline,
+                # or 70 km/h expressway leaking onto local side street underneath)
+                layer_ok = (bool(is_elev) == bool(ol["is_elevated"])) or (
+                    rclass not in ("freeway", "expressway") and ol["road_class"] not in ("freeway", "expressway")
+                )
+                def _valid_spd_for_ol(sv: int) -> bool:
+                    if sv < 20:
+                        return False
+                    if ol["road_class"] == "freeway" and not ol["is_ramp"] and sv < 60:
+                        return False
+                    if ol["road_class"] in ("local", "lane", "alley", "restricted_lane") and sv >= 70:
+                        return False
+                    return True
+                if layer_ok:
+                    if same_dir:
+                        if _valid_spd_for_ol(int(spd_f)):
+                            ol["speed_fwd_kmh"] = int(spd_f)
+                            spd_migrated += 1
+                        if ol["oneway"] == "both" and _valid_spd_for_ol(int(spd_b)):
+                            ol["speed_bwd_kmh"] = int(spd_b)
+                    else:
+                        if _valid_spd_for_ol(int(spd_f)):
+                            ol["speed_bwd_kmh"] = int(spd_f)
+                            spd_migrated += 1
+                        if ol["oneway"] == "both" and _valid_spd_for_ol(int(spd_b)):
+                            ol["speed_fwd_kmh"] = int(spd_b)
 
             if has_traffic:
                 tf = int(tt_f or 0)
@@ -2447,6 +2495,14 @@ def migrate_from_legacy(
             l["road_form"] = "lane_connector"
             lane_conn_form_migrated += 1
 
+    # Strip any ghost traffic signals on freeway mainline or elevated expressway mainline (OSM node-sharing / surface bleed)
+    for l in links:
+        if (l["signal_fwd"] or l["signal_bwd"]) and not l["is_ramp"] and (
+            l["road_class"] == "freeway" or (l["road_class"] == "expressway" and l["is_elevated"])
+        ):
+            l["signal_fwd"] = 0
+            l["signal_bwd"] = 0
+
     stats["signals_migrated"] = sig_added
     stats["speeds_migrated"] = spd_migrated
     stats["heights_migrated"] = hgt_migrated
@@ -2469,7 +2525,7 @@ def migrate_from_legacy(
         flush=True,
     )
 
-    # 5. Enforcement cameras (re-bind link_id, direction, offset_m to OSM!)
+    # 5. Enforcement cameras (re-bind link_id, direction, offset_m to OSM with vertical layer + road class lock!)
     cameras_out = []
     cam_rebound = 0
     for row in lcur.execute(
@@ -2483,9 +2539,41 @@ def migrate_from_legacy(
             continue
         x97, y97 = wgs84_to_twd97(pt[0], pt[1])
         h_arg = hdg if (hdg is not None and 0.0 <= hdg <= 360.0) else None
-        m = sidx.match_link(x97, y97, h_arg, max_dist_m=45.0, max_angle_deg=45.0, prefer_name=rname or "")
+        # Look up legacy link's real road name, class & vertical layer (legacy enforcement_cameras.road_name is empty!)
+        lmeta = leg_cam_meta.get(old_lid)
+        leg_name = lmeta[0] if lmeta else ""
+        leg_rclass = lmeta[1] if lmeta else ""
+        leg_elev = bool(lmeta[2]) if lmeta else None
+        leg_tun = bool(lmeta[3]) if lmeta else None
+        eff_name = rname or leg_name
+
+        allowed_cls = None
+        forbid_cls = None
+        if leg_rclass == "freeway":
+            allowed_cls = {"freeway", "expressway", "highway"}
+        elif leg_rclass == "expressway":
+            allowed_cls = {"expressway", "freeway", "highway", "arterial"}
+        elif leg_rclass:
+            # Surface / city cameras (red_light_speed, ai_enforcement, etc.) must NOT jump onto overhead freeway/expressway!
+            is_elev_viaduct_name = bool(leg_elev and any(k in eff_name for k in ("高架", "快速", "聯絡道", "聯外", "交流道", "端")))
+            if not is_elev_viaduct_name:
+                forbid_cls = {"freeway", "expressway"}
+
+        m = sidx.match_link(
+            x97, y97, h_arg, max_dist_m=48.0, max_angle_deg=45.0,
+            allowed_classes=allowed_cls, forbid_classes=forbid_cls,
+            prefer_name=eff_name, prefer_elevated=leg_elev, prefer_tunnel=leg_tun,
+        )
         if not m:
-            m = sidx.match_link(x97, y97, None, max_dist_m=80.0, max_angle_deg=180.0, prefer_name=rname or "")
+            m = sidx.match_link(
+                x97, y97, h_arg, max_dist_m=60.0, max_angle_deg=55.0,
+                prefer_name=eff_name, prefer_elevated=leg_elev, prefer_tunnel=leg_tun,
+            )
+        if not m:
+            m = sidx.match_link(
+                x97, y97, None, max_dist_m=80.0, max_angle_deg=180.0,
+                prefer_name=eff_name, prefer_elevated=leg_elev, prefer_tunnel=leg_tun,
+            )
         if m:
             new_lid, new_dir, new_off, _ = m
             cam_rebound += 1
@@ -2493,7 +2581,7 @@ def migrate_from_legacy(
             new_lid, new_dir, new_off = 0, old_dir or "forward", old_off or 0
         cameras_out.append((
             cid, ctype, new_lid, new_dir, int(round(new_off)), spd, slen, paired,
-            hdg, rname or "", tags or "", label or "", src or "migrated", upd or "", gblob
+            hdg, eff_name, tags or "", label or "", src or "migrated", upd or "", gblob
         ))
     stats["cameras_total"] = len(cameras_out)
     stats["cameras_rebound"] = cam_rebound
@@ -2699,6 +2787,19 @@ def migrate_from_legacy(
                 seen_sp_paths.add(new_path)
                 signposts_out.append((new_path, exit_lbl or "", dest_txt or "", style or "arterial_blue", int(is_sec or 0), "migrated"))
                 sp_migrated += 1
+    # Drop any signpost whose link_path violates final link oneway (e.g. after ramp_oneway_fixed)
+    def _sp_oneway_ok(lpath: str) -> bool:
+        for tk in lpath.split(","):
+            tk = tk.strip()
+            if not tk:
+                continue
+            bwd = tk.startswith("-")
+            lid = int(tk.lstrip("+-"))
+            ow = links[lid]["oneway"]
+            if (ow == "forward" and bwd) or (ow == "backward" and not bwd):
+                return False
+        return True
+    signposts_out = [r for r in signposts_out if _sp_oneway_ok(r[0])]
     stats["signposts_migrated"] = sp_migrated
 
     # 12. Junction views (verified connected in OSM graph using endpoint matching + up to 5 hops!)
@@ -2923,7 +3024,17 @@ def migrate_from_legacy(
             continue
         osm_lid, same_dir = fm
         new_dir = old_dir if same_dir else ("backward" if old_dir != "backward" else "forward")
+        ow_osm = links[osm_lid]["oneway"]
+        if (ow_osm == "forward" and new_dir == "backward") or (ow_osm == "backward" and new_dir == "forward"):
+            continue
         traffic_td_out.append((osm_lid, new_dir, int(spd), d_from, d_to, t_from, t_to, days, int(xflags)))
+
+    # Identify all-day 24/7 time windows (e.g. window_id=26: 01-01..12-31, 00:00..24:00) so permanent 24/7 rules
+    # are NEVER misclassified as rush-hour/timed restrictions (which previously disabled straight-ahead protection!)
+    all_day_wids = {
+        wid for wid, d0, d1, t0, t1 in time_windows_out
+        if d0 == "01-01" and d1 == "12-31" and t0 == "00:00" and t1 in ("23:59", "24:00")
+    }
 
     tr_out = list(osm_turn_restrictions)
     seen_tr = {(r[1], r[2], r[3], r[4], r[5], r[6]) for r in tr_out}
@@ -2978,7 +3089,8 @@ def migrate_from_legacy(
         leg_dep_brg = gm1[4] if not bwd1 else (gm1[5] + 180.0) % 360.0
         leg_turn = signed_turn_deg(leg_arr_brg, leg_dep_brg)
 
-        is_timed = bool(tw_ids)
+        wids = [int(x) for x in (tw_ids or "").split(",") if x.isdigit()]
+        is_timed = bool(wids and not all(w in all_day_wids for w in wids)) or (days not in ("", "all", None))
         m0 = map_legacy_exit_end(old0, not bwd0, wide_named=is_timed)
         m1 = map_legacy_entry_end(old1, not bwd1, wide_named=is_timed)
         if not m0 or not m1 or m0[0] == m1[0]:
@@ -3040,6 +3152,13 @@ def migrate_from_legacy(
         ):
             tr_rejected_angle += 1
             continue
+        # Prevent multi-hop cross-layer jumps (elevated/tunnel mismatch) when both legacy legs were on the same vertical layer
+        leg_ly0 = leg_layer.get(old0, (0, 0))
+        leg_ly1 = leg_layer.get(old1, (0, 0))
+        if len(osm_seq) >= 3 and leg_ly0 == leg_ly1:
+            if (ol0["is_elevated"] != ol1["is_elevated"]) or (ol0["is_tunnel"] != ol1["is_tunnel"]):
+                tr_rejected_angle += 1
+                continue
         new_path = ",".join(f"{'+' if f else '-'}{lid}" for lid, f in osm_seq)
         tkey = (new_path, int(ac), int(ab), int(asc), days or "all", tw_ids or "")
         if tkey not in seen_tr:
