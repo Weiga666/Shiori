@@ -20,14 +20,32 @@ const ALLOWED_ROOT_FILES = new Set([
   "junctions.spack",
 ]);
 
+const ALLOWED_CHANNELS = new Set(["", "osm"]);
 const DELTA_KEY_RE = /^deltas\/[A-Za-z0-9._-]+$/;
 const KEY_ID_RE = /^[A-Za-z0-9_-]{4,48}$/;
 const MAX_CLOCK_SKEW_SEC = 300;
 
+function stripChannelPrefix(key) {
+  const slash = key.indexOf("/");
+  if (slash > 0) {
+    const ch = key.slice(0, slash);
+    if (ALLOWED_CHANNELS.has(ch) && ch !== "") {
+      return key.slice(slash + 1);
+    }
+  }
+  return key;
+}
+
 function isAllowedObjectKey(key) {
-  if (ALLOWED_ROOT_FILES.has(key)) return true;
-  if (DELTA_KEY_RE.test(key) && !key.includes("..")) return true;
+  if (!key || key.includes("..")) return false;
+  const rel = stripChannelPrefix(key);
+  if (ALLOWED_ROOT_FILES.has(rel)) return true;
+  if (DELTA_KEY_RE.test(rel)) return true;
   return false;
+}
+
+function isManifestKey(key) {
+  return stripChannelPrefix(key) === "manifest.json";
 }
 
 function timingSafeEqual(a, b) {
@@ -265,7 +283,7 @@ export default {
       headers.set("Content-Length", String(head.size));
       headers.set("ETag", head.httpEtag);
       headers.set("Accept-Ranges", "bytes");
-      headers.set("Cache-Control", key === "manifest.json" ? "no-store" : "private, max-age=31536000, immutable");
+      headers.set("Cache-Control", isManifestKey(key) ? "no-store" : "private, max-age=31536000, immutable");
       return new Response(null, { status: 200, headers });
     }
 
@@ -283,7 +301,7 @@ export default {
     headers.set("Content-Type", contentTypeForKey(key));
     headers.set("ETag", object.httpEtag);
     headers.set("Accept-Ranges", "bytes");
-    headers.set("Cache-Control", key === "manifest.json" ? "no-store" : "private, max-age=31536000, immutable");
+    headers.set("Cache-Control", isManifestKey(key) ? "no-store" : "private, max-age=31536000, immutable");
 
     if (!("body" in object) || !object.body) {
       return new Response(null, { status: 304, headers });

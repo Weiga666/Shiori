@@ -80,6 +80,7 @@ function sealSkeyPayload(payloadObj) {
 
 if (cmd === "issue") {
   const label = getArg("--label", "tester");
+  const channel = getArg("--channel", "").replace(/^\/+|\/+$/g, "");
   const daysStr = getArg("--days", "");
   const days = daysStr ? Number(daysStr) : 0;
   const expiresAt = days > 0 ? new Date(Date.now() + days * 86400 * 1000).toISOString() : null;
@@ -90,19 +91,23 @@ if (cmd === "issue") {
   await adminReq("/_admin/issue", "POST", { keyId, label, secretHash, expiresAt });
 
   const safeLabel = label.replace(/[^A-Za-z0-9_-]+/g, "_") || keyId;
+  const defaultDir = channel === "osm" ? "Shiori_OsmReleases" : "Shiori_MapReleases";
+  const keyPrefix = channel === "osm" ? "ShioriOsmKey" : "ShioriKey";
   const defaultOut = path.resolve(
-    __dirname, "..", "..", "..", "Shiori_MapReleases", `ShioriKey_${safeLabel}.skey`
+    __dirname, "..", "..", "..", defaultDir, `${keyPrefix}_${safeLabel}.skey`
   );
   const outPath = getArg("--out", defaultOut);
+  const manifestUrl = channel ? `${workerUrl}/${channel}/manifest.json` : `${workerUrl}/manifest.json`;
   const armored = sealSkeyPayload({
-    url: `${workerUrl}/manifest.json`,
+    url: manifestUrl,
     keyId,
     token: secret,
     label,
   });
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, armored, "utf8");
-  console.log(`[OK] Issued single-device key ${keyId} (label="${label}", expires=${expiresAt || "never"})`);
+  console.log(`[OK] Issued single-device key ${keyId} (channel="${channel || "default"}", label="${label}", expires=${expiresAt || "never"})`);
+  console.log(`     Feed: ${manifestUrl}`);
   console.log(`     File: ${outPath} (${armored.length} bytes)`);
 } else if (cmd === "list") {
   const res = await adminReq("/_admin/list", "GET");

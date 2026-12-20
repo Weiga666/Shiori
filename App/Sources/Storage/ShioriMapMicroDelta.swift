@@ -6,7 +6,7 @@ import Security
 // MARK: - Keychain Secret Storage for Private Map Update Feeds
 
 public enum SHMapFeedKeychain {
-    private static let service = "com.personal.shiori.mapfeed"
+    private static let service = "com.personal.shiori.osm.mapfeed"
     private static let tokenAccount = "access_token"
     private static let keyIDAccount = "key_id"
     private static let labelAccount = "key_label"
@@ -60,7 +60,7 @@ public enum SHMapFeedKeychain {
 // MARK: - Per-Device Non-Exportable P-256 Identity Key (Locked to Single Physical iPhone via ThisDeviceOnly Keychain)
 
 public enum SHDeviceIdentityKeychain {
-    private static let service = "com.personal.shiori.devicekey"
+    private static let service = "com.personal.shiori.osm.devicekey"
     private static let account = "p256_signing_v1"
 
     public static func loadOrCreatePrivateKey() throws -> P256.Signing.PrivateKey {

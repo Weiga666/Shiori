@@ -276,8 +276,21 @@ public final class ThemeManager {
         self.autoDetectClipboardLinks = UserDefaults.standard.object(forKey: "shiori.theme.clipboardDetect") as? Bool ?? true
         self.showOfflineTrafficOverlay = UserDefaults.standard.object(forKey: "shiori.map.showOfflineTraffic") as? Bool ?? true
         self.autoHideHudControls = UserDefaults.standard.object(forKey: "shiori.ui.autoHideHud") as? Bool ?? true
-        self.appLanguage = UserDefaults.standard.string(forKey: "shiori.ui.language")
+        let savedUiLang = UserDefaults.standard.string(forKey: "shiori.ui.language")
             .flatMap(SHAppLanguage.init(rawValue:)) ?? .traditionalChinese
+        let currentAppleLang = (UserDefaults.standard.array(forKey: "AppleLanguages") as? [String])?.first ?? ""
+        let lastSyncedAppleLang = UserDefaults.standard.string(forKey: "shiori.ui.lastSyncedAppleLang") ?? ""
+        if !lastSyncedAppleLang.isEmpty,
+           !currentAppleLang.isEmpty,
+           currentAppleLang.lowercased() != lastSyncedAppleLang.lowercased(),
+           let iosPicked = Self.mapSystemLanguageTag(currentAppleLang) {
+            self.appLanguage = iosPicked
+            UserDefaults.standard.set(iosPicked.rawValue, forKey: "shiori.ui.language")
+            UserDefaults.standard.set(currentAppleLang, forKey: "shiori.ui.lastSyncedAppleLang")
+        } else {
+            self.appLanguage = savedUiLang
+            Self.syncSystemLanguageDefaults(savedUiLang)
+        }
 
         self.enableFixedCameraAlerts = UserDefaults.standard.object(forKey: "shiori.alert.fixedCamera") as? Bool ?? true
         self.enableTechEnforcementAlerts = UserDefaults.standard.object(forKey: "shiori.alert.techEnforcement") as? Bool ?? true
@@ -329,8 +342,21 @@ public final class ThemeManager {
         self.autoDetectClipboardLinks = UserDefaults.standard.object(forKey: "shiori.theme.clipboardDetect") as? Bool ?? true
         self.showOfflineTrafficOverlay = UserDefaults.standard.object(forKey: "shiori.map.showOfflineTraffic") as? Bool ?? true
         self.autoHideHudControls = UserDefaults.standard.object(forKey: "shiori.ui.autoHideHud") as? Bool ?? true
-        self.appLanguage = UserDefaults.standard.string(forKey: "shiori.ui.language")
+        let savedUiLang = UserDefaults.standard.string(forKey: "shiori.ui.language")
             .flatMap(SHAppLanguage.init(rawValue:)) ?? .traditionalChinese
+        let currentAppleLang = (UserDefaults.standard.array(forKey: "AppleLanguages") as? [String])?.first ?? ""
+        let lastSyncedAppleLang = UserDefaults.standard.string(forKey: "shiori.ui.lastSyncedAppleLang") ?? ""
+        if !lastSyncedAppleLang.isEmpty,
+           !currentAppleLang.isEmpty,
+           currentAppleLang.lowercased() != lastSyncedAppleLang.lowercased(),
+           let iosPicked = Self.mapSystemLanguageTag(currentAppleLang) {
+            self.appLanguage = iosPicked
+            UserDefaults.standard.set(iosPicked.rawValue, forKey: "shiori.ui.language")
+            UserDefaults.standard.set(currentAppleLang, forKey: "shiori.ui.lastSyncedAppleLang")
+        } else {
+            self.appLanguage = savedUiLang
+            Self.syncSystemLanguageDefaults(savedUiLang)
+        }
 
         self.enableFixedCameraAlerts = UserDefaults.standard.object(forKey: "shiori.alert.fixedCamera") as? Bool ?? true
         self.enableTechEnforcementAlerts = UserDefaults.standard.object(forKey: "shiori.alert.techEnforcement") as? Bool ?? true
@@ -420,6 +446,7 @@ public final class ThemeManager {
         UserDefaults.standard.set(showOfflineTrafficOverlay, forKey: "shiori.map.showOfflineTraffic")
         UserDefaults.standard.set(autoHideHudControls, forKey: "shiori.ui.autoHideHud")
         UserDefaults.standard.set(appLanguage.rawValue, forKey: "shiori.ui.language")
+        Self.syncSystemLanguageDefaults(appLanguage)
         UserDefaults.standard.set(enableFixedCameraAlerts, forKey: "shiori.alert.fixedCamera")
         UserDefaults.standard.set(enableTechEnforcementAlerts, forKey: "shiori.alert.techEnforcement")
         UserDefaults.standard.set(enableSectionSpeedAlerts, forKey: "shiori.alert.sectionSpeed")
@@ -436,6 +463,25 @@ public final class ThemeManager {
         UserDefaults.standard.set(enable3DBuildings, forKey: "shiori.perf.buildings3D")
         UserDefaults.standard.set(imuSamplingRate.rawValue, forKey: "shiori.perf.imuRateHz")
         UserDefaults.standard.set(keepScreenAwakeWhileIdle, forKey: "shiori.perf.keepAwakeIdle")
+    }
+
+    private static func mapSystemLanguageTag(_ tag: String) -> SHAppLanguage? {
+        let lower = tag.lowercased()
+        if lower.hasPrefix("zh") { return .traditionalChinese }
+        if lower.hasPrefix("ja") { return .japanese }
+        if lower.hasPrefix("en") { return .english }
+        return nil
+    }
+
+    private static func syncSystemLanguageDefaults(_ lang: SHAppLanguage) {
+        let appleLang: String
+        switch lang {
+        case .traditionalChinese: appleLang = "zh-Hant-TW"
+        case .english: appleLang = "en"
+        case .japanese: appleLang = "ja"
+        }
+        UserDefaults.standard.set([appleLang], forKey: "AppleLanguages")
+        UserDefaults.standard.set(appleLang, forKey: "shiori.ui.lastSyncedAppleLang")
     }
 }
 

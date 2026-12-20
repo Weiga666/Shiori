@@ -670,7 +670,7 @@ class R2S3Client:
             raise
 
 
-def publish_to_r2(release_dir: str, stage_dir: str, manifest: dict, extra_artifacts: list[tuple[str, str]], env_file: str):
+def publish_to_r2(release_dir: str, stage_dir: str, manifest: dict, extra_artifacts: list[tuple[str, str]], env_file: str, prefix: str = ""):
     file_env = load_dotenv_file(env_file)
     def cfg(key: str, default: str = "") -> str:
         return (os.environ.get(key) or file_env.get(key) or default).strip()
@@ -685,36 +685,42 @@ def publish_to_r2(release_dir: str, stage_dir: str, manifest: dict, extra_artifa
             "and fill R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY."
         )
 
+    clean_prefix = prefix.strip("/")
+    def r2_key(rel: str) -> str:
+        return f"{clean_prefix}/{rel.lstrip('/')}" if clean_prefix else rel.lstrip("/")
+
     r2 = R2S3Client(account_id, bucket, access_key, secret_key)
     remote_manifest = None
-    raw_remote = r2.get_object("manifest.json")
+    manifest_r2_key = r2_key("manifest.json")
+    raw_remote = r2.get_object(manifest_r2_key)
     if raw_remote:
         try:
             remote_manifest = json.loads(raw_remote.decode("utf-8"))
-            print(f"[R2] Connected to private bucket '{bucket}' (live version: {remote_manifest.get('pack_version')})")
+            print(f"[R2] Connected to private bucket '{bucket}' prefix='{clean_prefix or '/'}' (live version: {remote_manifest.get('pack_version')})")
         except Exception:
             pass
     else:
-        print(f"[R2] Connected to private bucket '{bucket}' (initial publish)")
+        print(f"[R2] Connected to private bucket '{bucket}' prefix='{clean_prefix or '/'}' (initial publish)")
 
-    # Free-tier hard storage guard (Cloudflare R2 Free Tier = 10 GB-month; enforce 8.5 GB strict ceiling!)
+    # Free-tier hard storage guard (Cloudflare R2 Free Tier = 10 GB-month; enforce 8.5 GB strict ceiling across entire bucket!)
     max_storage_bytes = int(float(cfg("R2_MAX_STORAGE_GB", "8.5")) * 1_073_741_824)
     current_objects = dict(r2.list_objects())
 
-    # Collect keys that will be referenced by the new manifest
-    referenced_keys = {"manifest.json"}
+    # Collect keys that will be referenced by the new manifest (under this prefix)
+    referenced_keys = {manifest_r2_key}
     for fname, entry in (manifest.get("files") or {}).items():
-        referenced_keys.add(fname)
+        referenced_keys.add(r2_key(fname))
         if entry.get("gzip") and entry["gzip"].get("file"):
-            referenced_keys.add(entry["gzip"]["file"])
+            referenced_keys.add(r2_key(entry["gzip"]["file"]))
         for d in (entry.get("deltas") or []):
             if d.get("file"):
-                referenced_keys.add(d["file"])
+                referenced_keys.add(r2_key(d["file"]))
 
-    # Auto-prune unreferenced old deltas/* so storage never accumulates toward 10 GB
+    # Auto-prune ONLY unreferenced old deltas/* under THIS channel prefix so sibling channels stay untouched
+    delta_prefix = r2_key("deltas/")
     pruned_bytes = 0
     for old_key, old_sz in list(current_objects.items()):
-        if old_key.startswith("deltas/") and old_key not in referenced_keys:
+        if old_key.startswith(delta_prefix) and old_key not in referenced_keys:
             r2.delete_object(old_key)
             del current_objects[old_key]
             pruned_bytes += old_sz
@@ -723,10 +729,10 @@ def publish_to_r2(release_dir: str, stage_dir: str, manifest: dict, extra_artifa
     # Project post-upload bucket size BEFORE uploading a single byte
     projected = dict(current_objects)
     for rel, local_fp in extra_artifacts:
-        projected[rel] = os.path.getsize(local_fp)
+        projected[r2_key(rel)] = os.path.getsize(local_fp)
     for fname, entry in (manifest.get("files") or {}).items():
-        projected[fname] = int(entry["size"])
-    projected["manifest.json"] = os.path.getsize(os.path.join(stage_dir, "manifest.json"))
+        projected[r2_key(fname)] = int(entry["size"])
+    projected[manifest_r2_key] = os.path.getsize(os.path.join(stage_dir, "manifest.json"))
     projected_total = sum(projected.values())
     if projected_total > max_storage_bytes:
         raise SystemExit(
@@ -736,7 +742,7 @@ def publish_to_r2(release_dir: str, stage_dir: str, manifest: dict, extra_artifa
             f"Upload aborted to prevent charges!"
         )
     print(
-        f"[R2 Free-Tier Guard] Projected storage: "
+        f"[R2 Free-Tier Guard] Projected total bucket storage: "
         f"{projected_total / 1_073_741_824:.2f} GB / {max_storage_bytes / 1_073_741_824:.2f} GB cap "
         f"(10.00 GB free tier, pruned {pruned_bytes / 1_048_576:.1f} MB) OK"
     )
@@ -744,7 +750,7 @@ def publish_to_r2(release_dir: str, stage_dir: str, manifest: dict, extra_artifa
     # 1. Upload micro-deltas & gzip variants first
     for rel, local_fp in extra_artifacts:
         ctype = "application/gzip" if rel.endswith(".gz") else "application/octet-stream"
-        r2.put_file(rel, local_fp, content_type=ctype)
+        r2.put_file(r2_key(rel), local_fp, content_type=ctype)
 
     # 2. Upload core modules ONLY if missing or SHA-256 changed vs remote R2 manifest!
     remote_files = (remote_manifest or {}).get("files") or {}
@@ -753,18 +759,19 @@ def publish_to_r2(release_dir: str, stage_dir: str, manifest: dict, extra_artifa
         if not os.path.exists(fp):
             continue
         rem = remote_files.get(fname)
+        rk = r2_key(fname)
         if (
             rem
             and str(rem.get("sha256", "")).lower() == str(entry.get("sha256", "")).lower()
-            and r2.head_object_size(fname) == int(entry["size"])
+            and r2.head_object_size(rk) == int(entry["size"])
         ):
-            print(f"  [R2 Skip] {fname} unchanged ({entry['size'] / 1_048_576:.1f} MB skipped)")
+            print(f"  [R2 Skip] {rk} unchanged ({entry['size'] / 1_048_576:.1f} MB skipped)")
             continue
-        r2.put_file(fname, fp, content_type="application/octet-stream")
+        r2.put_file(rk, fp, content_type="application/octet-stream")
 
     # 3. Upload manifest.json LAST for atomic cutover
-    r2.put_file("manifest.json", os.path.join(stage_dir, "manifest.json"), content_type="application/json; charset=utf-8")
-    print(f"[R2] Published version '{manifest.get('pack_version')}' to private bucket '{bucket}'!")
+    r2.put_file(manifest_r2_key, os.path.join(stage_dir, "manifest.json"), content_type="application/json; charset=utf-8")
+    print(f"[R2] Published version '{manifest.get('pack_version')}' to private bucket '{bucket}' ({manifest_r2_key})!")
 
 
 def main():
@@ -777,6 +784,7 @@ def main():
     ap.add_argument("--notes", default="", help="Optional release notes")
     ap.add_argument("--export-feed-dir", default="", help="Export complete private static feed (for R2 / NAS / Worker)")
     ap.add_argument("--publish-r2", action="store_true", help="Publish directly to private Cloudflare R2 bucket")
+    ap.add_argument("--prefix", default="", help="Optional R2 channel prefix (e.g. 'osm' -> osm/manifest.json)")
     ap.add_argument("--env-file", default=default_env_file, help="Path to .env.r2 credentials file")
     ap.add_argument("--publish-github", action="store_true", help="Publish to a PRIVATE GitHub repository release")
     ap.add_argument("--repo", default=DEFAULT_PRIVATE_REPO, help="Target PRIVATE GitHub repo (default: Weiga666/Shiori-MapData)")
@@ -801,7 +809,7 @@ def main():
         print(f"[Feed] Exported private static feed -> {args.export_feed_dir}")
 
     if args.publish_r2:
-        publish_to_r2(args.release_dir, stage_dir, manifest, extra_artifacts, args.env_file)
+        publish_to_r2(args.release_dir, stage_dir, manifest, extra_artifacts, args.env_file, prefix=args.prefix)
 
     if args.publish_github:
         if args.repo.lower() == PUBLIC_APP_REPO.lower():

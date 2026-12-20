@@ -456,7 +456,7 @@ public enum MapStyleGenerator {
             // PASS 3: Dynamic Offline Traffic Ribbons (`shiori-live`)
             trafficLayer,
 
-            // 3D Extruded Buildings (`shiori-base`, z >= 15)
+            // 3D Extruded Buildings (`shiori-base`, Overture Maps 3D z >= 15 with height-tiered tonal depth)
             [
                 "id": "buildings-3d",
                 "type": "fill-extrusion",
@@ -464,10 +464,16 @@ public enum MapStyleGenerator {
                 "source-layer": "buildings",
                 "minzoom": 15,
                 "paint": [
-                    "fill-extrusion-color": bldColor,
+                    "fill-extrusion-color": [
+                        "interpolate", ["linear"], ["coalesce", ["get", "height"], 10],
+                        6, isDark ? "#192740" : "#D6DEE8",
+                        20, bldColor,
+                        60, isDark ? "#263D63" : "#B8C7D9",
+                        150, isDark ? "#335180" : "#9FB4CC"
+                    ],
                     "fill-extrusion-height": ["coalesce", ["get", "height"], 10],
                     "fill-extrusion-base": 0,
-                    "fill-extrusion-opacity": ["interpolate", ["linear"], ["zoom"], 15.1, 0.0, 15.7, isDark ? 0.70 : 0.58]
+                    "fill-extrusion-opacity": ["interpolate", ["linear"], ["zoom"], 15.0, 0.0, 15.6, isDark ? 0.72 : 0.60]
                 ]
             ],
 
