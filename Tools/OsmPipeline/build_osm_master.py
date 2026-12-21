@@ -2424,33 +2424,8 @@ def migrate_from_legacy(
                     ol["road_form"] = "divided_road"
                     divided_migrated += 1
 
-            if is_major and (spd_f > 0 or spd_b > 0) and not ol["osm_has_speed"]:
-                # Prevent cross-layer speed leakage (e.g. 40 km/h surface road leaking onto freeway mainline,
-                # or 70 km/h expressway leaking onto local side street underneath)
-                layer_ok = (bool(is_elev) == bool(ol["is_elevated"])) or (
-                    rclass not in ("freeway", "expressway") and ol["road_class"] not in ("freeway", "expressway")
-                )
-                def _valid_spd_for_ol(sv: int) -> bool:
-                    if sv < 20:
-                        return False
-                    if ol["road_class"] == "freeway" and not ol["is_ramp"] and sv < 60:
-                        return False
-                    if ol["road_class"] in ("local", "lane", "alley", "restricted_lane") and sv >= 70:
-                        return False
-                    return True
-                if layer_ok:
-                    if same_dir:
-                        if _valid_spd_for_ol(int(spd_f)):
-                            ol["speed_fwd_kmh"] = int(spd_f)
-                            spd_migrated += 1
-                        if ol["oneway"] == "both" and _valid_spd_for_ol(int(spd_b)):
-                            ol["speed_bwd_kmh"] = int(spd_b)
-                    else:
-                        if _valid_spd_for_ol(int(spd_f)):
-                            ol["speed_bwd_kmh"] = int(spd_f)
-                            spd_migrated += 1
-                        if ol["oneway"] == "both" and _valid_spd_for_ol(int(spd_b)):
-                            ol["speed_fwd_kmh"] = int(spd_b)
+            # Note: Speed limits are migrated in a dedicated OSM->Legacy primary pass
+            # (`migrate_speeds_from_legacy_primary`) covering ALL road classes with strict vertical-layer lock.
 
             if has_traffic:
                 tf = int(tt_f or 0)
@@ -3796,17 +3771,432 @@ def create_master_schema(con: sqlite3.Connection) -> None:
     """)
 
 
+def _arc_point_and_bearing(pts: list[tuple[float, float]], frac: float = 0.5) -> tuple[float, float, float]:
+    """Returns exact arc-length interpolated (x, y, forward_bearing_deg) at fraction `frac` along TWD97 polyline."""
+    if len(pts) < 2:
+        return (pts[0][0], pts[0][1], 0.0) if pts else (0.0, 0.0, 0.0)
+    seg_lens = [math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) for i in range(len(pts) - 1)]
+    total = sum(seg_lens)
+    if total < 1e-6:
+        return pts[0][0], pts[0][1], 0.0
+    target = total * max(0.0, min(1.0, frac))
+    acc = 0.0
+    for i, sl in enumerate(seg_lens):
+        if acc + sl >= target or i == len(seg_lens) - 1:
+            t = max(0.0, min(1.0, (target - acc) / sl)) if sl > 1e-6 else 0.0
+            x0, y0 = pts[i]
+            x1, y1 = pts[i + 1]
+            return x0 + t * (x1 - x0), y0 + t * (y1 - y0), bearing_deg(x0, y0, x1, y1)
+        acc += sl
+    x0, y0 = pts[-2]
+    x1, y1 = pts[-1]
+    return x1, y1, bearing_deg(x0, y0, x1, y1)
+
+
+def _project_point_to_pts97(x: float, y: float, pts: list[tuple[float, float]]) -> tuple[float, float]:
+    """Returns (min_dist_m, forward_bearing_deg) from (x, y) to TWD97 polyline."""
+    best_d2 = 1e18
+    best_brg = 0.0
+    for i in range(len(pts) - 1):
+        x0, y0 = pts[i]
+        x1, y1 = pts[i + 1]
+        dx = x1 - x0
+        dy = y1 - y0
+        l2 = dx * dx + dy * dy
+        if l2 < 1e-6:
+            continue
+        t = ((x - x0) * dx + (y - y0) * dy) / l2
+        if t < 0.0:
+            t = 0.0
+        elif t > 1.0:
+            t = 1.0
+        px = x0 + t * dx
+        py = y0 + t * dy
+        d2 = (x - px) ** 2 + (y - py) ** 2
+        if d2 < best_d2:
+            best_d2 = d2
+            best_brg = bearing_deg(x0, y0, x1, y1)
+    return math.sqrt(best_d2), best_brg
+
+
+def migrate_speeds_from_legacy_primary(legacy_path: str, links: list[dict]) -> dict:
+    """
+    Legacy-Primary Speed Limit Matcher (OSM -> Legacy ShioriMaster.gpkg):
+    Prioritizes verified speed limits from `legacy_path` across ALL road classes (freeways,
+    expressways, ramps, arterials, collectors, locals, alleys, lanes), falling back to OSM
+    `maxspeed` / road-class defaults ONLY when no geometrically compatible legacy link exists.
+    Strict vertical-layer, ramp, and road-class guards prevent cross-layer speed leakage.
+    """
+    t0 = time.time()
+    print(f"[Speeds] Loading legacy road_links from {legacy_path} for legacy-primary speed matching...", flush=True)
+    lcon = sqlite3.connect(f"file:{legacy_path}?mode=ro", uri=True)
+    lcur = lcon.cursor()
+
+    cell_m = 100.0
+    inv = 1.0 / cell_m
+    leg_records: list[tuple] = []
+    leg_grid: dict[tuple[int, int], list[int]] = collections.defaultdict(list)
+
+    for (
+        rclass, ow, spd_f, spd_b, is_rmp, is_elev, is_tun, name, gblob
+    ) in lcur.execute(
+        "SELECT road_class, oneway, speed_fwd_kmh, speed_bwd_kmh, is_ramp, is_elevated, is_tunnel, name, geom "
+        "FROM road_links WHERE speed_fwd_kmh > 0 OR speed_bwd_kmh > 0"
+    ):
+        if not gblob:
+            continue
+        wgs = decode_linestring(gblob)
+        if len(wgs) < 2:
+            continue
+        pts97 = [wgs84_to_twd97(lon, lat) for lon, lat in wgs]
+        xs = [p[0] for p in pts97]
+        ys = [p[1] for p in pts97]
+        minx, maxx = min(xs), max(xs)
+        miny, maxy = min(ys), max(ys)
+        sf = int(spd_f or 0)
+        sb = int(spd_b or 0)
+        if sf <= 0 and sb <= 0:
+            continue
+        if sf <= 0:
+            sf = sb
+        if sb <= 0:
+            sb = sf
+        rec_idx = len(leg_records)
+        leg_records.append((
+            pts97,
+            rclass or "local",
+            ow or "both",
+            sf,
+            sb,
+            1 if is_rmp else 0,
+            1 if is_elev else 0,
+            1 if is_tun else 0,
+            norm_road_name(name or ""),
+            minx, maxx, miny, maxy,
+        ))
+
+        gx0 = int(math.floor(minx * inv))
+        gx1 = int(math.floor(maxx * inv))
+        gy0 = int(math.floor(miny * inv))
+        gy1 = int(math.floor(maxy * inv))
+        if gx1 - gx0 <= 20 and gy1 - gy0 <= 20:
+            for gx in range(gx0, gx1 + 1):
+                for gy in range(gy0, gy1 + 1):
+                    leg_grid[(gx, gy)].append(rec_idx)
+        else:
+            # Long freeway/tunnel links (>2 km): step every 75m along polyline so every segment is indexed!
+            cells_added: set[tuple[int, int]] = set()
+            for i in range(len(pts97) - 1):
+                x0, y0 = pts97[i]
+                x1, y1 = pts97[i + 1]
+                slen = math.hypot(x1 - x0, y1 - y0)
+                steps = max(1, int(math.ceil(slen / 75.0)))
+                for st in range(steps + 1):
+                    f = st / steps
+                    cx = x0 + f * (x1 - x0)
+                    cy = y0 + f * (y1 - y0)
+                    key = (int(math.floor(cx * inv)), int(math.floor(cy * inv)))
+                    if key not in cells_added:
+                        cells_added.add(key)
+                        leg_grid[key].append(rec_idx)
+
+    lcon.close()
+    print(f"[Speeds] Indexed {len(leg_records):,} legacy links across {len(leg_grid):,} cells in {time.time()-t0:.1f}s", flush=True)
+
+    t1 = time.time()
+    matched_total = 0
+    changed_total = 0
+    fallback_osm_total = 0
+    matched_by_class: collections.Counter[str] = collections.Counter()
+    total_by_class: collections.Counter[str] = collections.Counter()
+
+    SURFACE_MAJOR = {"highway", "arterial", "major_road", "minor_road", "collector"}
+    LOCAL_CLASSES = {"local", "alley", "lane", "track"}
+
+    def _match_at_point(
+        ol: dict, x: float, y: float, mbrg: float
+    ) -> tuple[int, int] | None:
+        ocls = ol["road_class"]
+        o_rmp = 1 if ol["is_ramp"] else 0
+        o_elev = 1 if ol["is_elevated"] else 0
+        o_tun = 1 if ol["is_tunnel"] else 0
+        o_ow = ol["oneway"]
+        o_nm = ol["name_norm"]
+
+        if ocls == "freeway" and not o_rmp:
+            max_dist, max_ang = 32.0, 35.0
+            min_spd, max_spd = 40, 110
+            group = 0
+        elif ocls == "expressway" and not o_rmp:
+            max_dist, max_ang = 30.0, 35.0
+            min_spd, max_spd = 40, 100
+            group = 1
+        elif o_rmp:
+            max_dist, max_ang = 30.0, 40.0
+            min_spd, max_spd = 20, 80
+            group = 2
+        elif ocls in SURFACE_MAJOR:
+            max_dist, max_ang = 26.0, 35.0
+            min_spd = 15
+            max_spd = 70 if ocls in ("minor_road", "collector") else 90
+            group = 3
+        else:
+            max_dist, max_ang = 20.0, 35.0
+            min_spd = 10
+            max_spd = 60 if ocls == "local" else 50
+            group = 4
+
+        gx = int(math.floor(x * inv))
+        gy = int(math.floor(y * inv))
+        seen: set[int] = set()
+        best_score = 1e18
+        best_pair: tuple[int, int] | None = None
+
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                cands = leg_grid.get((gx + dx, gy + dy))
+                if not cands:
+                    continue
+                for idx in cands:
+                    if idx in seen:
+                        continue
+                    seen.add(idx)
+                    lpts, lcls, low, lsf, lsb, lrmp, lelev, ltun, lnm, minx, maxx, miny, maxy = leg_records[idx]
+                    if x < minx - max_dist or x > maxx + max_dist or y < miny - max_dist or y > maxy + max_dist:
+                        continue
+
+                    # Strict class / vertical-layer compatibility guards
+                    class_pen = 0.0
+                    layer_pen = 0.0
+                    if group == 0:  # Freeway mainline
+                        if lcls != "freeway" or lrmp:
+                            continue
+                        if o_tun != ltun:
+                            layer_pen += 22.0
+                    elif group == 1:  # Expressway mainline
+                        if lrmp:
+                            continue
+                        if lcls not in ("expressway", "freeway", "highway", "arterial"):
+                            continue
+                        if o_elev and not lelev and lcls not in ("expressway", "freeway"):
+                            layer_pen += 18.0
+                        if o_tun != ltun:
+                            layer_pen += 20.0
+                        if lcls == "arterial":
+                            class_pen += 6.0
+                    elif group == 2:  # Ramps
+                        if lcls == "freeway" and not lrmp and lsf >= 80:
+                            continue
+                        if not lrmp:
+                            class_pen += 20.0
+                        if o_elev != lelev:
+                            layer_pen += 8.0
+                    elif group == 3:  # Surface arterial / major / minor / collector
+                        if not o_elev and lcls in ("freeway", "expressway") and (lelev or lcls == "freeway"):
+                            continue
+                        if not o_tun and ltun and lcls in ("freeway", "expressway"):
+                            continue
+                        if lrmp:
+                            class_pen += 16.0
+                        if o_elev != lelev:
+                            layer_pen += 18.0
+                        if o_tun != ltun:
+                            layer_pen += 18.0
+                        if lcls in LOCAL_CLASSES:
+                            class_pen += 8.0
+                    else:  # Local / alley / lane / track
+                        if lcls in ("freeway", "expressway") or lelev or lrmp:
+                            continue
+                        if ltun and not o_tun:
+                            continue
+                        if lcls in ("arterial", "major_road", "highway"):
+                            class_pen += 12.0
+
+                    dist, lbrg = _project_point_to_pts97(x, y, lpts)
+                    if dist > max_dist:
+                        continue
+
+                    ad_same = angle_diff_deg(mbrg, lbrg)
+                    ad_rev = angle_diff_deg(mbrg, (lbrg + 180.0) % 360.0)
+
+                    # Resolve directional speeds respecting oneway flags
+                    cand_fwd = 0
+                    cand_bwd = 0
+                    best_ad = 999.0
+                    if o_ow == "forward":
+                        if low in ("both", "forward") and ad_same <= max_ang:
+                            cand_fwd = lsf
+                            cand_bwd = lsf
+                            best_ad = ad_same
+                        if low in ("both", "backward") and ad_rev <= max_ang and ad_rev < best_ad:
+                            cand_fwd = lsb
+                            cand_bwd = lsb
+                            best_ad = ad_rev
+                    elif o_ow == "backward":
+                        # OSM travel direction is opposite to geometry
+                        if low in ("both", "forward") and ad_rev <= max_ang:
+                            cand_fwd = lsf
+                            cand_bwd = lsf
+                            best_ad = ad_rev
+                        if low in ("both", "backward") and ad_same <= max_ang and ad_same < best_ad:
+                            cand_fwd = lsb
+                            cand_bwd = lsb
+                            best_ad = ad_same
+                    else:
+                        if ad_same <= max_ang:
+                            cand_fwd = lsf
+                            cand_bwd = lsb if low == "both" else lsf
+                            best_ad = ad_same
+                        elif ad_rev <= max_ang:
+                            cand_fwd = lsb if low == "both" else lsf
+                            cand_bwd = lsf
+                            best_ad = ad_rev
+
+                    if best_ad > max_ang:
+                        continue
+                    if not (min_spd <= cand_fwd <= max_spd and min_spd <= cand_bwd <= max_spd):
+                        continue
+
+                    name_bonus = 12.0 if (o_nm and lnm and (o_nm in lnm or lnm in o_nm)) else 0.0
+                    score = dist + 0.40 * best_ad + class_pen + layer_pen - name_bonus
+                    if score < best_score:
+                        best_score = score
+                        best_pair = (cand_fwd, cand_bwd)
+
+        return best_pair
+
+    for ol in links:
+        ocls = ol["road_class"]
+        total_by_class[ocls] += 1
+        # Keep unnamed private driveways (`restricted_lane`) at 15 km/h so through-traffic routing avoids them
+        if ol["road_form"] == "restricted_lane" and not ol["name_norm"]:
+            fallback_osm_total += 1
+            continue
+        pts = ol["pts97"]
+        if len(pts) < 2:
+            fallback_osm_total += 1
+            continue
+
+        mx, my, mbrg = _arc_point_and_bearing(pts, 0.5)
+        res = _match_at_point(ol, mx, my, mbrg)
+        if res is None and ol["length_m"] >= 220:
+            for frac in (0.25, 0.75):
+                px, py, pbrg = _arc_point_and_bearing(pts, frac)
+                res = _match_at_point(ol, px, py, pbrg)
+                if res is not None:
+                    break
+
+        if res is not None:
+            nf, nb = res
+            if ol["speed_fwd_kmh"] != nf or ol["speed_bwd_kmh"] != nb:
+                ol["speed_fwd_kmh"] = nf
+                ol["speed_bwd_kmh"] = nb
+                changed_total += 1
+            matched_total += 1
+            matched_by_class[ocls] += 1
+        else:
+            fallback_osm_total += 1
+
+    pct = (matched_total * 100.0 / max(1, len(links)))
+    print(
+        f"[Speeds] Legacy-primary match done in {time.time()-t1:.1f}s: "
+        f"matched={matched_total:,}/{len(links):,} ({pct:.1f}%), "
+        f"changed={changed_total:,}, osm_fallback={fallback_osm_total:,}",
+        flush=True,
+    )
+    for cls in sorted(total_by_class.keys()):
+        tot = total_by_class[cls]
+        m = matched_by_class[cls]
+        print(f"  [Speeds] {cls:12s}: {m:7,}/{tot:7,} ({m*100.0/max(1,tot):5.1f}%)", flush=True)
+
+    return {
+        "speeds_legacy_matched": matched_total,
+        "speeds_legacy_changed": changed_total,
+        "speeds_osm_fallback": fallback_osm_total,
+        "speeds_matched_pct": round(pct, 2),
+        "speeds_matched_by_class": dict(matched_by_class),
+    }
+
+
+def enrich_existing_osm_gpkg_speeds(osm_gpkg: str, legacy_gpkg: str) -> dict:
+    """In-place fast legacy-primary speed enrichment on an existing ShioriOsmMaster.gpkg."""
+    t0 = time.time()
+    print(f"[SpeedsInPlace] Loading OSM road_links from {osm_gpkg}...", flush=True)
+    ocon = sqlite3.connect(osm_gpkg)
+    ocur = ocon.cursor()
+    links: list[dict] = []
+    for (
+        lid, name, rclass, rform, ow, lm, sf, sb, is_elev, is_tun, is_rmp, gblob
+    ) in ocur.execute(
+        "SELECT link_id, name, road_class, road_form, oneway, length_m, "
+        "speed_fwd_kmh, speed_bwd_kmh, is_elevated, is_tunnel, is_ramp, geom "
+        "FROM road_links ORDER BY link_id"
+    ):
+        wgs = decode_linestring(gblob) if gblob else []
+        pts97 = [wgs84_to_twd97(lon, lat) for lon, lat in wgs]
+        links.append({
+            "link_id": lid,
+            "name": name or "",
+            "name_norm": norm_road_name(name or ""),
+            "road_class": rclass or "local",
+            "road_form": rform or "normal",
+            "oneway": ow or "both",
+            "length_m": int(lm or 0),
+            "speed_fwd_kmh": int(sf or 0),
+            "speed_bwd_kmh": int(sb or 0),
+            "is_elevated": int(is_elev or 0),
+            "is_tunnel": int(is_tun or 0),
+            "is_ramp": int(is_rmp or 0),
+            "pts97": pts97,
+        })
+    print(f"[SpeedsInPlace] Loaded {len(links):,} OSM links in {time.time()-t0:.1f}s", flush=True)
+
+    orig_speeds = [(l["speed_fwd_kmh"], l["speed_bwd_kmh"]) for l in links]
+    res = migrate_speeds_from_legacy_primary(legacy_gpkg, links)
+
+    updates = [
+        (l["speed_fwd_kmh"], l["speed_bwd_kmh"], l["link_id"])
+        for l, (osf, osb) in zip(links, orig_speeds)
+        if l["speed_fwd_kmh"] != osf or l["speed_bwd_kmh"] != osb
+    ]
+    tw = time.time()
+    ocon.execute("PRAGMA synchronous = OFF")
+    ocon.execute("PRAGMA journal_mode = WAL")
+    ocon.executemany(
+        "UPDATE road_links SET speed_fwd_kmh = ?, speed_bwd_kmh = ? WHERE link_id = ?",
+        updates,
+    )
+    ocon.commit()
+    ocon.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    ocon.close()
+    print(f"[SpeedsInPlace] Updated {len(updates):,} rows in {osm_gpkg} in {time.time()-tw:.1f}s", flush=True)
+    return res
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build ShioriOsmMaster.gpkg from OSM PBF + Overture 3D + rule migration.")
-    parser.add_argument("--osm", required=True, help="Input taiwan-latest.osm.pbf")
-    parser.add_argument("--overture", required=True, help="Input overture_tw_buildings.sqlite")
+    parser.add_argument("--osm", default="", help="Input taiwan-latest.osm.pbf")
+    parser.add_argument("--overture", default="", help="Input overture_tw_buildings.sqlite")
     parser.add_argument("--legacy", default="", help="Optional existing ShioriMaster.gpkg for rule/search/polygon migration")
     parser.add_argument("--open-data-dir", default=r"C:\Users\server\.gemini\antigravity\scratch\Shiori_OpenData", help="Directory containing official NLSC, Freeway TISV, and TaiRON open datasets")
     parser.add_argument("--overrides", default="", help="Optional custom_overrides.json")
     parser.add_argument("--out", required=True, help="Output ShioriOsmMaster.gpkg path")
     parser.add_argument("--epoch", default="", help="Network epoch label (default: osm-YYYY.MM.DD)")
     parser.add_argument("--stats-json", default="", help="Optional JSON summary report path")
+    parser.add_argument("--enrich-speeds-only", action="store_true", help="Fast in-place legacy-primary speed update on --out using --legacy")
     args = parser.parse_args()
+
+    if args.enrich_speeds_only:
+        if not args.legacy or not os.path.exists(args.legacy) or not os.path.exists(args.out):
+            raise SystemExit("--enrich-speeds-only requires existing --out (ShioriOsmMaster.gpkg) and --legacy (ShioriMaster.gpkg)")
+        res = enrich_existing_osm_gpkg_speeds(args.out, args.legacy)
+        if args.stats_json:
+            with open(args.stats_json, "w", encoding="utf-8") as f:
+                json.dump(res, f, ensure_ascii=False, indent=2)
+        return
+
+    if not args.osm or not args.overture:
+        raise SystemExit("--osm and --overture are required for full build mode")
 
     t_start = time.time()
     today = datetime.date.today().strftime("%Y-%m-%d")
@@ -3885,6 +4275,8 @@ def main() -> None:
     # -------------------------------------------------------------------------
     if args.legacy and os.path.exists(args.legacy):
         mig = migrate_from_legacy(args.legacy, links, adj, sidx, osm_signposts, lane_conns, turn_restrictions, time_window_pool)
+        speed_mig_stats = migrate_speeds_from_legacy_primary(args.legacy, links)
+        mig["stats"].update(speed_mig_stats)
     else:
         mig = {
             "cameras": [], "hooks": [], "lanes": lane_conns, "turn_restrictions": turn_restrictions,
