@@ -3213,6 +3213,25 @@ def migrate_from_legacy(
             if len(osm_seq) > 2:
                 tr_multihop_migrated += 1
 
+    # Deduplicate: if a link_path has a genuine timed restriction (non-all-day window or specific weekdays),
+    # drop any conflicting 24/7 permanent duplicate on the exact same link_path so the timed rule is never shadowed!
+    timed_paths = {
+        r[1] for r in tr_out
+        if (r[6] and not all(int(x) in all_day_wids for x in r[6].split(",") if x.isdigit()))
+        or (r[5] not in ("", "all"))
+    }
+    if timed_paths:
+        before_dedup = len(tr_out)
+        tr_out = [
+            r for r in tr_out
+            if not (
+                r[1] in timed_paths
+                and r[5] in ("", "all")
+                and (not r[6] or all(int(x) in all_day_wids for x in r[6].split(",") if x.isdigit()))
+            )
+        ]
+        stats["turn_restrictions_unshadowed"] = before_dedup - len(tr_out)
+
     stats["turn_restrictions_migrated"] = tr_migrated
     stats["turn_restrictions_timed"] = tr_timed_migrated
     stats["turn_restrictions_multihop"] = tr_multihop_migrated
@@ -4257,14 +4276,15 @@ def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "") -
     con = sqlite3.connect(osm_gpkg)
     cur = con.cursor()
 
-    # 1. Fix migrated weekday shift + BigBike car-parity in turn_restrictions
+    # 1. Fix migrated weekday shift (idempotent via meta flag!) + BigBike car-parity in turn_restrictions
+    already_rotated = bool(cur.execute("SELECT 1 FROM meta WHERE key = 'timed_tr_weekday_fixed'").fetchone())
     tr_updates = []
     days_fixed = 0
     bb_fixed = 0
     for rid, ac, ab, days, src in cur.execute(
         "SELECT restriction_id, applies_car, applies_bigbike, days, source FROM turn_restrictions"
     ):
-        new_days = fix_migrated_weekday_shift(days) if src == "migrated" else days
+        new_days = fix_migrated_weekday_shift(days) if (src == "migrated" and not already_rotated) else days
         new_bb = 1 if ac else ab
         if new_days != days or new_bb != ab:
             tr_updates.append((new_bb, new_days, rid))
@@ -4278,14 +4298,16 @@ def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "") -
             tr_updates,
         )
 
-    # 2. Fix migrated weekday shift in traffic_time_overrides
+    # 2. Fix migrated weekday shift in traffic_time_overrides (idempotent)
     ttd_updates = []
-    for rowid, days in cur.execute("SELECT rowid, days FROM traffic_time_overrides"):
-        nd = fix_migrated_weekday_shift(days)
-        if nd != days:
-            ttd_updates.append((nd, rowid))
-    if ttd_updates:
-        cur.executemany("UPDATE traffic_time_overrides SET days = ? WHERE rowid = ?", ttd_updates)
+    if not already_rotated:
+        for rowid, days in cur.execute("SELECT rowid, days FROM traffic_time_overrides"):
+            nd = fix_migrated_weekday_shift(days)
+            if nd != days:
+                ttd_updates.append((nd, rowid))
+        if ttd_updates:
+            cur.executemany("UPDATE traffic_time_overrides SET days = ? WHERE rowid = ?", ttd_updates)
+        cur.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('timed_tr_weekday_fixed', '1')")
 
     # 3. Attach time windows to OSM `hour_on`/`hour_off`/`opening_hours` restrictions previously saved as permanent
     osm_hour_fixed = 0
@@ -4391,6 +4413,19 @@ def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "") -
             cur.executemany("UPDATE turn_restrictions SET days = ?, time_window_ids = ? WHERE restriction_id = ?", hour_updates)
             osm_hour_fixed = len(hour_updates)
 
+    # 4. Remove 24/7 permanent duplicates on any link_path that has a genuine timed restriction (unshadow timed rules!)
+    cur.execute("""
+        DELETE FROM turn_restrictions
+        WHERE days IN ('', 'all')
+          AND (time_window_ids = '' OR time_window_ids IS NULL OR time_window_ids = '26')
+          AND link_path IN (
+              SELECT DISTINCT link_path FROM turn_restrictions
+              WHERE (time_window_ids != '' AND time_window_ids IS NOT NULL AND time_window_ids != '26')
+                 OR (days NOT IN ('', 'all'))
+          )
+    """)
+    unshadowed = cur.rowcount
+
     con.commit()
     con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     con.close()
@@ -4399,6 +4434,7 @@ def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "") -
         "tr_bigbike_synced": bb_fixed,
         "traffic_td_days_rotated": len(ttd_updates),
         "osm_hour_on_off_fixed": osm_hour_fixed,
+        "tr_permanent_unshadowed": unshadowed,
         "elapsed_sec": round(time.time() - t0, 2),
     }
     print(f"[FixTimedTR] Done: {json.dumps(res, ensure_ascii=False)}", flush=True)
