@@ -745,8 +745,8 @@ def parse_osm_hour_on_off(tags) -> tuple[str, list[tuple[str, str]]]:
         days, ivs = parse_osm_time_intervals(oh)
         if ivs:
             return days, ivs
-    hon = (tags.get("hour_on") or "").strip()
-    hoff = (tags.get("hour_off") or "").strip()
+    hon = (tags.get("hour_on") or tags.get("hours_on") or "").strip()
+    hoff = (tags.get("hour_off") or tags.get("hours_off") or "").strip()
     if hon:
         # Case 1: hour_on itself holds full ranges like '7:00~9:00,17:00~19:00' or '07:00-09:00,17:00-19:00'
         days, ivs = parse_osm_time_intervals(hon)
@@ -829,14 +829,14 @@ def run_pass_1a(pbf_path: str) -> tuple[set[int], set[int], list[dict], int]:
             )
             days = "all"
             intervals: list[tuple[str, str]] = []
-            if not restr and cond_raw:
-                parsed_c = parse_osm_conditional_restriction(cond_raw)
-                if not parsed_c:
-                    continue
+            # Always prefer `restriction:conditional` when present — even if the OSM mapper ALSO tagged a plain
+            # `restriction=no_right_turn` alongside `restriction:conditional=no_right_turn@(07:00-09:00; 17:00-19:00)`!
+            parsed_c = parse_osm_conditional_restriction(cond_raw) if cond_raw else None
+            if parsed_c:
                 restr, days, intervals = parsed_c
                 cond_restrictions_cnt += 1
             elif restr:
-                # Also parse Taiwan OSM `hour_on`/`hour_off`/`opening_hours` timed restrictions so they
+                # Also parse Taiwan OSM `hour_on`/`hours_on`/`hour_off`/`opening_hours` timed restrictions so they
                 # are NEVER mistakenly stored as 24/7 permanent bans!
                 h_days, h_ivs = parse_osm_hour_on_off(obj.tags)
                 if h_ivs:
@@ -4862,7 +4862,7 @@ def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "") -
                     wids.append(w)
             return ",".join(str(x) for x in wids)
 
-        # Collect OSM relations having plain `restriction` + `hour_on`/`hour_off`/`opening_hours`
+        # Collect OSM relations having plain `restriction` + EITHER `restriction:conditional` OR `hour_on`/`hours_on`/`opening_hours`
         timed_rels = []
         need_nodes: set[int] = set()
         for obj in (
@@ -4870,16 +4870,33 @@ def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "") -
             .with_filter(osmium.filter.EntityFilter(osmium.osm.RELATION))
             .with_filter(osmium.filter.TagFilter(("type", "restriction")))
         ):
-            r_plain = obj.tags.get("restriction") or obj.tags.get("restriction:motorcar") or obj.tags.get("restriction:motorcycle") or ""
+            r_plain = (
+                obj.tags.get("restriction")
+                or obj.tags.get("restriction:motorcar")
+                or obj.tags.get("restriction:motorcycle")
+                or ""
+            ).strip().lower()
             if not r_plain:
                 continue
-            h_days, h_ivs = parse_osm_hour_on_off(obj.tags)
+            cond_raw = (
+                obj.tags.get("restriction:conditional")
+                or obj.tags.get("restriction:motorcar:conditional")
+                or obj.tags.get("restriction:motorcycle:conditional")
+                or ""
+            )
+            h_days, h_ivs = "all", []
+            rtype_eff = r_plain
+            parsed_c = parse_osm_conditional_restriction(cond_raw) if cond_raw else None
+            if parsed_c:
+                rtype_eff, h_days, h_ivs = parsed_c
+            else:
+                h_days, h_ivs = parse_osm_hour_on_off(obj.tags)
             if not h_ivs:
                 continue
             via_n = [m.ref for m in obj.members if m.role == "via" and m.type == "n"]
             if via_n:
                 need_nodes.add(via_n[0])
-                timed_rels.append((via_n[0], h_days, h_ivs))
+                timed_rels.append((via_n[0], rtype_eff, h_days, h_ivs))
 
         # Lookup via_node coordinates from PBF
         node_xy: dict[int, tuple[float, float]] = {}
@@ -4892,7 +4909,7 @@ def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "") -
                 if obj.location.valid():
                     node_xy[obj.id] = wgs84_to_twd97(obj.location.lon, obj.location.lat)
 
-        # Map existing OSM permanent restrictions by their junction node coordinate
+        # Map existing OSM permanent restrictions by their junction node coordinate + signed turn angle
         node_coords = {}
         for nid, x97, y97 in cur.execute("SELECT node_id, x_twd97, y_twd97 FROM road_nodes"):
             node_coords[nid] = (x97, y97)
@@ -4900,27 +4917,43 @@ def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "") -
         for lid, fn, tn in cur.execute("SELECT link_id, from_node, to_node FROM road_links"):
             link_ends[lid] = (fn, tn)
 
-        osm_perm_by_cell: dict[tuple[int, int], list[tuple[int, float, float]]] = collections.defaultdict(list)
+        def _turn_angle_matches(rtype_name: str, delta_deg: float) -> bool:
+            if "right" in rtype_name:
+                return 25.0 <= delta_deg <= 155.0
+            if "left" in rtype_name:
+                return -155.0 <= delta_deg <= -25.0
+            if "u_turn" in rtype_name:
+                return abs(delta_deg) >= 135.0
+            if "straight" in rtype_name:
+                return abs(delta_deg) <= 45.0
+            return True
+
+        osm_perm_by_cell: dict[tuple[int, int], list[tuple[int, float, float, float]]] = collections.defaultdict(list)
         for rid, lp in cur.execute(
             "SELECT restriction_id, link_path FROM turn_restrictions WHERE source = 'osm' AND (time_window_ids = '' OR time_window_ids IS NULL)"
         ):
             toks = [t.strip() for t in lp.split(",") if t.strip()]
             if len(toks) < 2:
                 continue
-            t0_s = toks[0]
-            bwd0 = t0_s.startswith("-")
-            lid0 = int(t0_s.lstrip("+-"))
-            ends = link_ends.get(lid0)
-            if not ends:
+            t0_s, t1_s = toks[0], toks[-1]
+            bwd0, bwd1 = t0_s.startswith("-"), t1_s.startswith("-")
+            lid0, lid1 = int(t0_s.lstrip("+-")), int(t1_s.lstrip("+-"))
+            ends0, ends1 = link_ends.get(lid0), link_ends.get(lid1)
+            if not ends0 or not ends1:
                 continue
-            jnode = ends[0] if bwd0 else ends[1]
-            xy = node_coords.get(jnode)
-            if xy:
-                osm_perm_by_cell[(int(xy[0] // 50), int(xy[1] // 50))].append((rid, xy[0], xy[1]))
+            s0, e0 = (ends0[1], ends0[0]) if bwd0 else (ends0[0], ends0[1])
+            s1, e1 = (ends1[1], ends1[0]) if bwd1 else (ends1[0], ends1[1])
+            p_s0, p_e0 = node_coords.get(s0), node_coords.get(e0)
+            p_s1, p_e1 = node_coords.get(s1), node_coords.get(e1)
+            if p_s0 and p_e0 and p_s1 and p_e1:
+                b0 = bearing_deg(p_s0[0], p_s0[1], p_e0[0], p_e0[1])
+                b1 = bearing_deg(p_s1[0], p_s1[1], p_e1[0], p_e1[1])
+                delta = (b1 - b0 + 540.0) % 360.0 - 180.0
+                osm_perm_by_cell[(int(p_e0[0] // 50), int(p_e0[1] // 50))].append((rid, p_e0[0], p_e0[1], delta))
 
         hour_updates = []
         seen_rids = set()
-        for vn, h_days, h_ivs in timed_rels:
+        for vn, rtype_eff, h_days, h_ivs in timed_rels:
             xy = node_xy.get(vn)
             if not xy:
                 continue
@@ -4928,10 +4961,10 @@ def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "") -
             gx, gy = int(xy[0] // 50), int(xy[1] // 50)
             for dx in (-1, 0, 1):
                 for dy in (-1, 0, 1):
-                    for rid, rx, ry in osm_perm_by_cell.get((gx + dx, gy + dy), ()):
+                    for rid, rx, ry, delta in osm_perm_by_cell.get((gx + dx, gy + dy), ()):
                         if rid in seen_rids:
                             continue
-                        if math.hypot(xy[0] - rx, xy[1] - ry) <= 8.0:
+                        if math.hypot(xy[0] - rx, xy[1] - ry) <= 8.0 and _turn_angle_matches(rtype_eff, delta):
                             seen_rids.add(rid)
                             hour_updates.append((h_days, tw_csv, rid))
         if new_tws:
