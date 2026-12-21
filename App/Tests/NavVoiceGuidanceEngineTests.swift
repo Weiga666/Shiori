@@ -1432,11 +1432,27 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
                 <Lane><LaneID>2</LaneID><LaneType>1</LaneType><Speed>78</Speed></Lane>
               </Lanes></LinkFlow></LinkFlows>
             </VDLive>
+            <VDLive>
+              <VDID>VD-N1-S-120.500-M-LOOP</VDID>
+              <Status>0</Status>
+              <LinkFlows><LinkFlow><Lanes>
+                <Lane><LaneID>0</LaneID><LaneType>1</LaneType><Speed>108</Speed></Lane>
+                <Lane><LaneID>1</LaneID><LaneType>1</LaneType><Speed>96</Speed></Lane>
+              </Lanes></LinkFlow></LinkFlows>
+            </VDLive>
+            <VDLive>
+              <VDID>VD-N5-S-6.000-M-LOOP</VDID>
+              <Status>0</Status>
+              <LinkFlows><LinkFlow><Lanes>
+                <Lane><LaneID>0</LaneID><LaneType>1</LaneType><Speed>90</Speed></Lane>
+                <Lane><LaneID>1</LaneID><LaneType>1</LaneType><Speed>85</Speed></Lane>
+              </Lanes></LinkFlow></LinkFlows>
+            </VDLive>
           </VDLives>
         </VDLiveList>
         """
         let snap = LiveFreewayLaneSpeedService.parseVDLiveXML(data: Data(sampleXML.utf8))
-        XCTAssertEqual(snap.stations.count, 4) // Off-ramp (-O-) excluded
+        XCTAssertEqual(snap.stations.count, 4) // Off-ramp (-O-) and open-road non-tunnel VDs (N1 120.5K, N5 6.0K) fast-skipped!
 
         let now = snap.observedAt.addingTimeInterval(60)
 
@@ -1515,10 +1531,11 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(muzhaAdv?.recommendedLane, .inner)
         XCTAssertEqual(LiveFreewayLaneSpeedService.existingVoiceLaneSlot(for: muzhaAdv!)?.slotID, "lane_left")
 
-        // 5. Verified geometric VD mileage checks (Shiding 0.71..3.51K, Pengshan 9.33..13.35K, Hsuehshan 15.13..28.25K):
+        // 5. Verified map-portal mileage & GPS-portal checks:
         //    - Exiting Shiding at 3.6K (outside tunnel) -> cruise lookup MUST NOT match Shiding (already behind!)
         //    - Driving open highway 5.0K..8.0K (between Shiding & Pengshan) -> MUST return nil!
-        //    - Approaching Pengshan at 8.9K (430m before 9.33K <= D_preview 550m) -> matches Pengshan!
+        //    - Approaching Pengshan at 9.2K (430m before real map portal 9.63K <= D_preview 550m) -> matches Pengshan!
+        //    - Approaching Hsuehshan at 14.8K (470m before real map portal 15.27K <= D_preview 550m) -> matches Hsuehshan!
         //    - Non-VD tunnel ("烏塗隧道") -> matchTunnelSpec MUST return nil!
         let dPreview90 = NavVoiceGuidanceEngine.dPreview(speedMps: 90.0 / 3.6) // 550m
         XCTAssertNil(LiveFreewayLaneSpeedService.matchTunnelSpec(byName: "烏塗隧道"))
@@ -1529,13 +1546,56 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             highwayCode: "N5", directionCode: "S", mileageKm: 6.0, maxApproachMeters: dPreview90
         ))
         let pengshanCruise = LiveFreewayLaneSpeedService.matchApproachingTunnelForCruise(
-            highwayCode: "N5", directionCode: "S", mileageKm: 8.9, maxApproachMeters: dPreview90
+            highwayCode: "N5", directionCode: "S", mileageKm: 9.2, maxApproachMeters: dPreview90
         )
         XCTAssertEqual(pengshanCruise?.spec.name, "彭山隧道")
+        let hsuehshanCruiseKm = LiveFreewayLaneSpeedService.matchApproachingTunnelForCruise(
+            highwayCode: "N5", directionCode: "S", mileageKm: 14.8, maxApproachMeters: dPreview90
+        )
+        XCTAssertEqual(hsuehshanCruiseKm?.spec.name, "雪山隧道")
         // Exiting Hsuehshan Southbound at 28.3K -> MUST return nil!
         XCTAssertNil(LiveFreewayLaneSpeedService.matchApproachingTunnelForCruise(
             highwayCode: "N5", directionCode: "S", mileageKm: 28.3, maxApproachMeters: dPreview90
         ))
+
+        // 5b. Exact GPS portal coordinate cruise matching (immune to 1-km quantized or missing mileage posts!):
+        //     - 500m north of Hsuehshan Southbound entrance (24.93848, 121.71459), heading SE (142 deg) -> matches 雪山隧道 S!
+        let hsuehshanApproachHit = LiveFreewayLaneSpeedService.matchApproachingTunnelForCruiseByCoordinate(
+            highwayCode: "N5",
+            coordinate: CLLocationCoordinate2D(latitude: 24.9420, longitude: 121.7115),
+            headingDegrees: 142.0,
+            maxApproachMeters: 650.0
+        )
+        XCTAssertEqual(hsuehshanApproachHit?.spec.name, "雪山隧道")
+        XCTAssertEqual(hsuehshanApproachHit?.directionCode, "S")
+
+        //     - 250m south of Hsuehshan Southbound EXIT (24.84783, 121.79127), heading SE (142 deg) -> MUST return nil!
+        XCTAssertNil(LiveFreewayLaneSpeedService.matchApproachingTunnelForCruiseByCoordinate(
+            highwayCode: "N5",
+            coordinate: CLLocationCoordinate2D(latitude: 24.8460, longitude: 121.7928),
+            headingDegrees: 142.0,
+            maxApproachMeters: 650.0
+        ))
+
+        //     - 450m south of Hsuehshan Northbound entrance (24.84783, 121.79127), heading NW (322 deg) -> matches 雪山隧道 N!
+        let hsuehshanNorthHit = LiveFreewayLaneSpeedService.matchApproachingTunnelForCruiseByCoordinate(
+            highwayCode: "N5",
+            coordinate: CLLocationCoordinate2D(latitude: 24.8446, longitude: 121.7940),
+            headingDegrees: 322.0,
+            maxApproachMeters: 650.0
+        )
+        XCTAssertEqual(hsuehshanNorthHit?.spec.name, "雪山隧道")
+        XCTAssertEqual(hsuehshanNorthHit?.directionCode, "N")
+
+        //     - Curved freeway tunnels resolve direction from exact portal axis:
+        //       中和隧道 Southbound runs NW (~313 deg) -> must resolve "S" (南下), NOT "N"!
+        //       豐原3號隧道 Eastbound runs SW (~224 deg) -> must resolve "E" (東向), NOT "W"!
+        let zhongheSpec = LiveFreewayLaneSpeedService.matchTunnelSpec(byName: "中和隧道")!
+        XCTAssertEqual(LiveFreewayLaneSpeedService.resolveDirection(for: zhongheSpec, routeDirection: "", headingDegrees: 313.0).code, "S")
+        XCTAssertEqual(LiveFreewayLaneSpeedService.resolveDirection(for: zhongheSpec, routeDirection: "", headingDegrees: 133.0).code, "N")
+        let fengyuan3Spec = LiveFreewayLaneSpeedService.matchTunnelSpec(byName: "豐原3號隧道")!
+        XCTAssertEqual(LiveFreewayLaneSpeedService.resolveDirection(for: fengyuan3Spec, routeDirection: "", headingDegrees: 224.0).code, "E")
+        XCTAssertEqual(LiveFreewayLaneSpeedService.resolveDirection(for: fengyuan3Spec, routeDirection: "", headingDegrees: 44.0).code, "W")
 
         // 6. tw.live N5 fallback JSON parses strictly into Hsuehshan Tunnel speeds (pinglin_toucheng only!)
         let twJson = """

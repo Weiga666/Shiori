@@ -32,6 +32,7 @@ extension NavSessionController {
         wasInTunnelForLaneAdvisory = false
         recentlyExitedTunnelName = ""
         recentlyExitedTunnelTimestamp = 0
+        prewarmFreewayTunnelCacheIfNeeded(for: route)
         announcedCameraCoords.removeAll()
         activeSectionSpeedZone = nil
         pendingSectionStartCam = nil

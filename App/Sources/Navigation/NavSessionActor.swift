@@ -419,6 +419,7 @@ public final class NavSessionController {
             activeRoute = chosen
             remainingDistanceMeters = chosen.totalDistanceMeters
             remainingDurationSeconds = chosen.expectedTravelTimeSeconds
+            prewarmFreewayTunnelCacheIfNeeded(for: chosen)
         } else {
             selectedPreviewRouteID = nil
             activeRoute = nil
@@ -475,6 +476,7 @@ public final class NavSessionController {
             activeRoute = first
             remainingDistanceMeters = first.totalDistanceMeters
             remainingDurationSeconds = first.expectedTravelTimeSeconds
+            prewarmFreewayTunnelCacheIfNeeded(for: first)
         } else {
             selectedPreviewRouteID = nil
             activeRoute = nil
@@ -774,6 +776,20 @@ public final class NavSessionController {
         } else {
             distanceToNextManeuverMeters = route.steps.first?.distanceMeters ?? 0
         }
+        prewarmFreewayTunnelCacheIfNeeded(for: route)
+    }
+
+    /// Shared voice trigger lead-time distance compensation (speech duration + BT wake + GNSS filter lag),
+    /// reused by both `NavVoiceGuidanceEngine` and `NavSession+FreewayLaneSpeed` so Top Banner tunnel lane speeds
+    /// and P3 tunnel voice preview stay strictly synchronized!
+    func currentVoiceLagPredictMeters() -> Double {
+        guard currentSpeedKmh >= 8.0 else { return 0.0 }
+        let speedMps = max(0.0, currentSpeedKmh / 3.6)
+        let btLeadSec = Double(audioManager.bluetoothLeadInSilenceMs) / 1000.0
+        let voiceLeadSec: Double = isSimulating
+            ? min(3.0, max(2.2, 2.35 + btLeadSec))
+            : min(4.0, max(3.0, 3.05 + btLeadSec))
+        return speedMps * voiceLeadSec
     }
 
     // Waypoints management & multi-leg chaining extracted to `NavSession+Waypoints.swift` (Audit #9, v1.0.25)
@@ -1979,11 +1995,7 @@ public final class NavSessionController {
         let hudLagPredictM: Double = (currentSpeedKmh >= 10.0 && !isSimulating) ? (speedMps * 0.55) : 0.0
         // Speech duration lead-time compensation: average navigation sentence takes ~2.5-3.2s (+ BT wake + 0.55s GNSS filter lag),
         // so advancing trigger & spoken distance by ~3.1-3.5s ensures speech finishes BEFORE the driver reaches the maneuver point!
-        let btLeadSec = Double(audioManager.bluetoothLeadInSilenceMs) / 1000.0
-        let voiceLeadSec: Double = isSimulating
-            ? min(3.0, max(2.2, 2.35 + btLeadSec))
-            : min(4.0, max(3.0, 3.05 + btLeadSec))
-        let voiceLagPredictM: Double = (currentSpeedKmh >= 8.0) ? (speedMps * voiceLeadSec) : 0.0
+        let voiceLagPredictM = currentVoiceLagPredictMeters()
         let distToStopLine = max(0.0, rawDistToTurn - stopLineOffset - hudLagPredictM)
         distanceToNextManeuverMeters = distToStopLine
 

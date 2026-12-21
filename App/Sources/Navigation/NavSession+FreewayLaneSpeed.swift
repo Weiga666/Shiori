@@ -21,20 +21,77 @@ extension NavSessionController {
         return LiveFreewayLaneSpeedService.existingVoiceLaneSlot(for: adv)
     }
 
-    /// Exact P3 maneuver-preview display distance `D_preview(v)` (`min(800m, max(300m, v * 22s))`).
+    /// Eagerly warms `cachedFreewayVDSnapshot` during Route Preview / Navigation Start / Simulation Start
+    /// whenever the route passes through ANY VD-equipped freeway tunnel so live internal tunnel lane speeds
+    /// are ALREADY in RAM long before the driver reaches `D_preview(v)` ahead of the entrance portal!
+    func prewarmFreewayTunnelCacheIfNeeded(for route: SHCalculatedRoute?) {
+        guard themeManager.enableFreewayLaneSpeedAdvisory, let route else { return }
+        let hasCatalogTunnel = route.steps.contains(where: {
+            ($0.maneuver == .enterTunnel || $0.voiceKey == "enter_tunnel") &&
+            LiveFreewayLaneSpeedService.matchTunnelSpec(byName: $0.roadName) != nil
+        })
+        guard hasCatalogTunnel else { return }
+        if let cached = cachedFreewayVDSnapshot,
+           Date().timeIntervalSince(cached.observedAt) < LiveFreewayLaneSpeedService.cacheTTLSeconds {
+            return
+        }
+        guard freewayLaneRefreshTask == nil else { return }
+        freewayLaneRefreshTask = Task { @MainActor [weak self] in
+            defer { self?.freewayLaneRefreshTask = nil }
+            if let snapshot = await LiveFreewayLaneSpeedService.shared.latestSnapshot() {
+                self?.cachedFreewayVDSnapshot = snapshot
+            }
+        }
+    }
+
+    /// Exact P3 maneuver-preview display distance synchronized with `NavSessionActor`'s voice lead compensation:
+    /// `D_preview(v) + voiceLagPredictM + 30m` (~600–800m at 85–110 km/h) so BOTH the Top Banner strip AND the
+    /// P3 existing-slot voice preview (`「600 公尺後，請行駛右側車道，進入隧道」`) fire BEFORE entering the tunnel!
     private func tunnelPreviewDisplayDistanceMeters() -> Double {
         let effectiveSpeedMps = Swift.max(
             Swift.max(0.0, currentSpeedKmh / 3.6),
             voiceGuidanceEngine.smoothedSpeedMps
         )
-        return NavVoiceGuidanceEngine.dPreview(speedMps: effectiveSpeedMps)
+        let dPreview = NavVoiceGuidanceEngine.dPreview(speedMps: effectiveSpeedMps)
+        let voiceLeadM = Swift.max(
+            currentVoiceLagPredictMeters(),
+            effectiveSpeedMps >= (8.0 / 3.6) ? (effectiveSpeedMps * 3.0) : 0.0
+        )
+        return Swift.min(950.0, dPreview + voiceLeadM + 30.0)
     }
 
-    /// Evaluates exact tunnel state (`inside` / `approaching <= D_preview(v)` / `none`) on every real/sim tick:
+    /// Returns true if the cache should be kept warm in the background (without displaying anything yet):
+    /// - Active Navigation: ANY catalog VD tunnel within 5 km ahead (scanning past intervening non-VD tunnels like 烏塗隧道!), OR
+    /// - Cruise Radar: vehicle is currently driving on any freeway that has catalog VD tunnels (`N3`/`N3A`/`N4`/`N5`/`N6`).
+    private func shouldKeepFreewayTunnelCacheWarm() -> Bool {
+        if driveMode == .activeNavigation,
+           let route = activeRoute,
+           currentStepIndex < route.steps.count {
+            let startIdx = Swift.max(0, currentStepIndex - 1)
+            let peekEnd = Swift.min(route.steps.count - 1, currentStepIndex + 8)
+            for sIdx in startIdx...peekEnd {
+                let st = route.steps[sIdx]
+                guard (st.maneuver == .enterTunnel || st.voiceKey == "enter_tunnel"),
+                      LiveFreewayLaneSpeedService.matchTunnelSpec(byName: st.roadName) != nil else {
+                    continue
+                }
+                let vtx = Swift.min(st.polylineVertexIndex, Swift.max(0, cumulativeRemainingMeters.count - 1))
+                let rawDistM: Double = (vtx < cumulativeRemainingMeters.count)
+                    ? (remainingDistanceMeters - cumulativeRemainingMeters[vtx])
+                    : Self.planarApproxDistanceMeters(currentCoordinate, st.coordinate)
+                if rawDistM > -25.0 && rawDistM <= 5_000.0 {
+                    return true
+                }
+            }
+        }
+        return LiveFreewayLaneSpeedService.highwayCode(routeNumber: currentRouteNumber, roadName: currentRoadName) != nil
+    }
+
+    /// Evaluates exact tunnel state (`inside` / `approaching <= D_preview(v) + voiceLead` / `none`) on every tick:
     /// - Exiting a tunnel (`isInTunnel` flips `true -> false`) IMMEDIATELY clears `freewayLaneSpeedAdvisory = nil`!
     /// - Inside a tunnel (`isInTunnel == true`): shows ONLY the exact current tunnel's internal speeds (or `nil` if non-VD tunnel).
-    /// - Outside a tunnel (`isInTunnel == false`): silently pre-fetches within 3 km of the immediate next VD tunnel,
-    ///   and displays ONLY when strictly within `0 < rawDistM <= D_preview(v)` of its entrance portal!
+    /// - Outside a tunnel (`isInTunnel == false`): displays the tunnel's internal speeds starting at P3 preview distance
+    ///   BEFORE the entrance portal so the driver can pick the faster lane before double white lines!
     func updateFreewayLaneSpeedAdvisory(sampleTimestamp: TimeInterval) {
         guard themeManager.enableFreewayLaneSpeedAdvisory, driveMode != .idle, driveMode != .routePreview else {
             if freewayLaneSpeedAdvisory != nil {
@@ -59,17 +116,8 @@ extension NavSessionController {
         }
 
         let displayRadiusM = tunnelPreviewDisplayDistanceMeters()
-        let prefetchRadiusM = Swift.max(3_000.0, displayRadiusM + 1_200.0)
 
-        // 1. Determine if we should silently pre-fetch VDLive.xml (within 3 km ahead or inside a VD tunnel)
-        guard let prefetchQuery = resolveTunnelQuery(maxApproachMeters: prefetchRadiusM, sampleTimestamp: sampleTimestamp) else {
-            if freewayLaneSpeedAdvisory != nil {
-                freewayLaneSpeedAdvisory = nil
-            }
-            return
-        }
-
-        // 2. Determine if we are inside the ACTUAL display state (`inside` OR strictly `<= D_preview(v)` before portal)
+        // 1. Evaluate ACTUAL display state (`inside` OR strictly approaching portal within `D_preview(v) + voiceLead`)
         let displayQuery = resolveTunnelQuery(maxApproachMeters: displayRadiusM, sampleTimestamp: sampleTimestamp)
         if let dq = displayQuery, let snap = cachedFreewayVDSnapshot {
             let syncResolved = LiveFreewayLaneSpeedService.resolveAdvisory(
@@ -87,7 +135,10 @@ extension NavSessionController {
             }
         }
 
-        // 3. Background cache refresh (60s TTL inside service actor, check at most once every 2s unless cache is empty)
+        // 2. Keep cache silently warm when approaching (<= 5 km) or cruising on a VD-tunnel freeway
+        let needsWarmCache = (displayQuery != nil) || shouldKeepFreewayTunnelCacheWarm()
+        guard needsWarmCache else { return }
+
         let needsInitialFetch = (cachedFreewayVDSnapshot == nil)
         guard needsInitialFetch || lastFreewayLaneEvalTimestamp == 0 || (sampleTimestamp - lastFreewayLaneEvalTimestamp) >= 2.0 else {
             return
@@ -95,7 +146,6 @@ extension NavSessionController {
         lastFreewayLaneEvalTimestamp = sampleTimestamp
 
         guard freewayLaneRefreshTask == nil else { return }
-        _ = prefetchQuery
         freewayLaneRefreshTask = Task { @MainActor [weak self] in
             defer { self?.freewayLaneRefreshTask = nil }
             let snapshot = await LiveFreewayLaneSpeedService.shared.latestSnapshot()
@@ -132,7 +182,7 @@ extension NavSessionController {
     /// - When `isInTunnel == true`: ONLY matches the EXACT tunnel the vehicle is physically inside (`currentRoadName`,
     ///   with exact-mileage fallback only for unnamed sub-links while `isInTunnel == true`). NEVER peeks ahead!
     /// - When `isInTunnel == false`: ONLY matches an upcoming tunnel strictly ahead within `maxApproachMeters`
-    ///   (from active route's immediate next `enter_tunnel` step, or verified mileage in Cruise Radar).
+    ///   (from active route's immediate next `enter_tunnel` step, or exact portal GPS geometry in Cruise Radar).
     private func resolveTunnelQuery(
         maxApproachMeters: Double,
         sampleTimestamp: TimeInterval
@@ -159,12 +209,14 @@ extension NavSessionController {
         }
 
         // CASE B: OUTSIDE ANY TUNNEL (`snap.isTunnel == false`)
-        // B1. Active Navigation: inspect the IMMEDIATE next `enter_tunnel` step strictly ahead (`rawDistM > 0`)!
+        // B1. Active Navigation: inspect the IMMEDIATE next `enter_tunnel` step strictly ahead (`rawDistM > -25m`
+        //     to prevent a 1-tick portal-boundary flicker right as `currentStepIndex` advances into the tunnel!).
         if driveMode == .activeNavigation,
            let route = activeRoute,
            currentStepIndex < route.steps.count {
+            let startIdx = Swift.max(0, currentStepIndex - 1)
             let peekEnd = Swift.min(route.steps.count - 1, currentStepIndex + 4)
-            for sIdx in currentStepIndex...peekEnd {
+            for sIdx in startIdx...peekEnd {
                 let st = route.steps[sIdx]
                 guard st.maneuver == .enterTunnel || st.voiceKey == "enter_tunnel" else {
                     continue
@@ -176,8 +228,8 @@ extension NavSessionController {
                 } else {
                     rawDistM = Self.planarApproxDistanceMeters(currentCoordinate, st.coordinate)
                 }
-                // Ignore any enter_tunnel step already behind the vehicle!
-                guard rawDistM > 5.0 else { continue }
+                // Ignore any enter_tunnel step already behind the vehicle (keep -25m seamless portal handoff!)
+                guard rawDistM > -25.0 else { continue }
 
                 // Stop at the VERY FIRST upcoming tunnel ahead (never skip over an intervening tunnel to show a farther one!)
                 guard rawDistM <= maxApproachMeters,
@@ -191,36 +243,27 @@ extension NavSessionController {
                     return nil
                 }
                 let dir = resolveStableDirection(for: spec, routeStepVertexIndex: st.polylineVertexIndex)
-                return (.approaching(spec: spec, portalDistanceMeters: rawDistM), dir.code, dir.label)
+                return (.approaching(spec: spec, portalDistanceMeters: Swift.max(0.0, rawDistM)), dir.code, dir.label)
             }
             return nil
         }
 
-        // B2. Cruise Radar (free-drive without route): strictly approaching portal within `0.02 km .. maxApproachMeters`
-        if let hw = LiveFreewayLaneSpeedService.highwayCode(routeNumber: currentRouteNumber, roadName: currentRoadName),
-           let km = currentRouteMileageKm {
-            // Determine direction from routeDirection or heading
-            let probeSpec = LiveFreewayLaneSpeedService.tunnelCatalog.first(where: { $0.highwayCode == hw })
-            guard let probe = probeSpec else { return nil }
-            let dir = LiveFreewayLaneSpeedService.resolveDirection(
-                for: probe,
-                routeDirection: currentRouteDirection,
-                headingDegrees: currentHeading
-            )
-            guard let hit = LiveFreewayLaneSpeedService.matchApproachingTunnelForCruise(
+        // B2. Cruise Radar (free-drive without route): exact GPS entrance-portal matching (sub-10m precision,
+        //     immune to 1-km quantized or missing mileage markers on short approach links!).
+        if let hw = LiveFreewayLaneSpeedService.highwayCode(routeNumber: currentRouteNumber, roadName: currentRoadName) {
+            if let hit = LiveFreewayLaneSpeedService.matchApproachingTunnelForCruiseByCoordinate(
                 highwayCode: hw,
-                directionCode: dir.code,
-                mileageKm: km,
+                coordinate: currentCoordinate,
+                headingDegrees: currentHeading,
                 maxApproachMeters: maxApproachMeters
-            ) else {
-                return nil
+            ) {
+                if hit.spec.name == recentlyExitedTunnelName,
+                   (sampleTimestamp - recentlyExitedTunnelTimestamp) >= 0.0,
+                   (sampleTimestamp - recentlyExitedTunnelTimestamp) < 15.0 {
+                    return nil
+                }
+                return (.approaching(spec: hit.spec, portalDistanceMeters: hit.portalDistanceMeters), hit.directionCode, hit.directionLabel)
             }
-            if hit.spec.name == recentlyExitedTunnelName,
-               (sampleTimestamp - recentlyExitedTunnelTimestamp) >= 0.0,
-               (sampleTimestamp - recentlyExitedTunnelTimestamp) < 15.0 {
-                return nil
-            }
-            return (.approaching(spec: hit.spec, portalDistanceMeters: hit.portalDistanceMeters), dir.code, dir.label)
         }
 
         return nil
