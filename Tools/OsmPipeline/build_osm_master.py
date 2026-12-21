@@ -2076,6 +2076,15 @@ def resolve_osm_turn_restrictions(
                 for tlid, tfwd in to_matches:
                     if tlid == flid:
                         continue
+                    # Guard against bad OSM permanent same-road straight-ahead blocks on non-turn-bay links
+                    if not is_cond and days in ("", "all"):
+                        l0, l1 = links[flid], links[tlid]
+                        if l0["road_form"] != "turn_bay" and l0["name_norm"] and l0["name_norm"] == l1["name_norm"]:
+                            p0, p1 = l0["pts97"], l1["pts97"]
+                            b0 = bearing_deg(p0[-2][0], p0[-2][1], p0[-1][0], p0[-1][1]) if ffwd else bearing_deg(p0[1][0], p0[1][1], p0[0][0], p0[0][1])
+                            b1 = bearing_deg(p1[0][0], p1[0][1], p1[1][0], p1[1][1]) if tfwd else bearing_deg(p1[-1][0], p1[-1][1], p1[-2][0], p1[-2][1])
+                            if abs((b1 - b0 + 540.0) % 360.0 - 180.0) < 35.0:
+                                continue
                     t_tok = f"{'+' if tfwd else '-'}{tlid}"
                     path = f"{f_tok},{t_tok}"
                     key = (path, r["applies_car"], r["applies_bigbike"], r["applies_scooter"], days, tw_ids)
@@ -2089,6 +2098,14 @@ def resolve_osm_turn_restrictions(
                 for olid, ofwd, _, _ in adj.get(via_id, ()):
                     if (olid, ofwd) in allowed_to or olid == flid:
                         continue
+                    if not is_cond and days in ("", "all"):
+                        l0, l1 = links[flid], links[olid]
+                        if l0["road_form"] != "turn_bay" and l0["name_norm"] and l0["name_norm"] == l1["name_norm"]:
+                            p0, p1 = l0["pts97"], l1["pts97"]
+                            b0 = bearing_deg(p0[-2][0], p0[-2][1], p0[-1][0], p0[-1][1]) if ffwd else bearing_deg(p0[1][0], p0[1][1], p0[0][0], p0[0][1])
+                            b1 = bearing_deg(p1[0][0], p1[0][1], p1[1][0], p1[1][1]) if ofwd else bearing_deg(p1[-1][0], p1[-1][1], p1[-2][0], p1[-2][1])
+                            if abs((b1 - b0 + 540.0) % 360.0 - 180.0) < 35.0:
+                                continue
                     t_tok = f"{'+' if ofwd else '-'}{olid}"
                     path = f"{f_tok},{t_tok}"
                     key = (path, r["applies_car"], r["applies_bigbike"], r["applies_scooter"], days, tw_ids)
@@ -5276,6 +5293,651 @@ def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "", l
     return res
 
 
+def harden_existing_osm_gpkg_legacy_primary(osm_gpkg: str, legacy_gpkg: str) -> dict:
+    """Comprehensive Legacy-Primary hardening pass on ShioriOsmMaster.gpkg fixing systemic OSM defects:
+      1) Split mid-viaduct ghost grade-separation snaps (elevated FW/EXP mainline touching surface lanes/tracks)
+      2) Enforce dedicated bus-only & motorcycle-only lane restrictions, restore Legacy car-drivable roads,
+         and enforce Taiwan BigBike car-parity (`allow_car=0` -> `allow_bigbike=0`)
+      3) Align scooter access (`allow_scooter`) with Legacy on surface/slow-lane roads & divided fast lanes
+      4) Correct single-carriageway missing/reversed oneways & bidirectional FW/EXP ramps from Legacy
+         using chain-atomic sink/source-free graph validation
+      5) Remove uncorroborated OSM-only permanent same-road straight-ahead turn restrictions
+      6) Repair disconnected signposts, missed tunnels, ASCII/empty major road names, and arterial/elevated speed leaks.
+    """
+    t0 = time.time()
+    ocon = sqlite3.connect(osm_gpkg)
+    ocur = ocon.cursor()
+    lcon = sqlite3.connect(f"file:{legacy_gpkg}?mode=ro", uri=True)
+
+    # Load OSM nodes & links into mutable dictionaries
+    onodes = {
+        nid: [x, y, g]
+        for nid, x, y, g in ocur.execute("SELECT node_id, x_twd97, y_twd97, geom FROM road_nodes")
+    }
+    max_nid = max(onodes.keys(), default=0)
+    olinks: dict[int, list] = {}
+    # cols: [0:lid, 1:fn, 2:tn, 3:name, 4:rref, 5:rcls, 6:rform, 7:ow, 8:len_m,
+    #        9:sp_f, 10:sp_b, 11:ac, 12:ab, 13:asc, 14:elev, 15:tun, 16:ramp, 17:fw_conn]
+    for r in ocur.execute("""
+        SELECT link_id, from_node, to_node, name, route_ref, road_class, road_form, oneway,
+               length_m, speed_fwd_kmh, speed_bwd_kmh, allow_car, allow_bigbike, allow_scooter,
+               is_elevated, is_tunnel, is_ramp, freeway_connected
+        FROM road_links
+    """):
+        olinks[r[0]] = list(r)
+
+    # Load Legacy spatial index (40m grid)
+    lnodes = {nid: (x, y) for nid, x, y in lcon.execute("SELECT node_id, x_twd97, y_twd97 FROM road_nodes")}
+    lgrid: dict[tuple[int, int], list] = collections.defaultdict(list)
+    llinks_mini: dict[int, tuple] = {}
+    for lr in lcon.execute("""
+        SELECT link_id, from_node, to_node, name, route_ref, road_class, road_form, oneway,
+               length_m, speed_fwd_kmh, allow_car, allow_bigbike, allow_scooter, is_elevated, is_tunnel, is_ramp
+        FROM road_links
+    """):
+        p0, p1 = lnodes.get(lr[1]), lnodes.get(lr[2])
+        if not p0 or not p1:
+            continue
+        mx, my = 0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])
+        lb = bearing_deg(p0[0], p0[1], p1[0], p1[1])
+        llinks_mini[lr[0]] = (lr[1], lr[2], lr[3] or "")
+        lgrid[(int(mx // 40), int(my // 40))].append((lr, mx, my, lb))
+
+    # Index Legacy car TRs for Pass 5 corroboration
+    ltr_grid: dict[tuple[int, int], list] = collections.defaultdict(list)
+    for _rid, lp in lcon.execute("SELECT restriction_id, link_path FROM turn_restrictions WHERE applies_car = 1"):
+        toks = [t.strip() for t in lp.split(",") if t.strip()]
+        if len(toks) < 2:
+            continue
+        l0, f0 = int(toks[0].lstrip("+-")), not toks[0].startswith("-")
+        l1, f1 = int(toks[-1].lstrip("+-")), not toks[-1].startswith("-")
+        e0, e1 = llinks_mini.get(l0), llinks_mini.get(l1)
+        if not e0 or not e1:
+            continue
+        s0, t0n = (e0[0], e0[1]) if f0 else (e0[1], e0[0])
+        s1, t1n = (e1[0], e1[1]) if f1 else (e1[1], e1[0])
+        ps0, pt0, ps1, pt1 = lnodes.get(s0), lnodes.get(t0n), lnodes.get(s1), lnodes.get(t1n)
+        if ps0 and pt0 and ps1 and pt1:
+            ltr_grid[(int(pt0[0] // 40), int(pt0[1] // 40))].append(
+                (pt0[0], pt0[1], bearing_deg(ps0[0], ps0[1], pt0[0], pt0[1]), bearing_deg(ps1[0], ps1[1], pt1[0], pt1[1]))
+            )
+    lcon.close()
+
+    # Build OSM spatial index (40m grid)
+    ogrid: dict[tuple[int, int], list] = collections.defaultdict(list)
+    undir: dict[int, list[int]] = collections.defaultdict(list)
+    for lid, r in olinks.items():
+        undir[r[1]].append(lid)
+        undir[r[2]].append(lid)
+        p0, p1 = onodes[r[1]], onodes[r[2]]
+        mx, my = 0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])
+        ob = bearing_deg(p0[0], p0[1], p1[0], p1[1])
+        ogrid[(int(mx // 40), int(my // 40))].append((r, mx, my, ob))
+
+    def _has_parallel_opposite(grid, mx, my, b, nm, own_ow, rad=28.0) -> bool:
+        gx, gy = int(mx // 40), int(my // 40)
+        own_dir = b if own_ow == "forward" else (b + 180.0) % 360.0
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for rec in grid.get((gx + dx, gy + dy), ()):
+                    rr, rx, ry, rb = rec
+                    if math.hypot(mx - rx, my - ry) > rad:
+                        continue
+                    if nm and rr[3] and rr[3] != nm:
+                        continue
+                    if rr[7] == "both":
+                        continue
+                    r_dir = rb if rr[7] == "forward" else (rb + 180.0) % 360.0
+                    if angle_diff_deg(r_dir, (own_dir + 180.0) % 360.0) <= 25.0:
+                        return True
+        return False
+
+    def _has_parallel_scooter(mx, my, b, nm, rad=25.0) -> bool:
+        gx, gy = int(mx // 40), int(my // 40)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for rr, rx, ry, rb in ogrid.get((gx + dx, gy + dy), ()):
+                    if rr[13] != 1:
+                        continue
+                    if math.hypot(mx - rx, my - ry) > rad:
+                        continue
+                    if nm and rr[3] and rr[3] != nm:
+                        continue
+                    if min(angle_diff_deg(b, rb), angle_diff_deg(b, (rb + 180.0) % 360.0)) <= 22.0:
+                        return True
+        return False
+
+    def _match_legacy(r, max_d=6.0, same_layer=True, require_name=False, max_ang=18.0):
+        p0, p1 = onodes[r[1]], onodes[r[2]]
+        mx, my = 0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])
+        b = bearing_deg(p0[0], p0[1], p1[0], p1[1])
+        gx, gy = int(mx // 40), int(my // 40)
+        nm = r[3] or ""
+        best = None
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for lr, lmx, lmy, lb in lgrid.get((gx + dx, gy + dy), ()):
+                    if same_layer and (lr[13] != r[14] or lr[14] != r[15]):
+                        continue
+                    d = math.hypot(mx - lmx, my - lmy)
+                    if d > max_d:
+                        continue
+                    ad_f = angle_diff_deg(b, lb)
+                    ad_r = angle_diff_deg(b, (lb + 180.0) % 360.0)
+                    min_ad = min(ad_f, ad_r)
+                    if min_ad > max_ang:
+                        continue
+                    lnm = lr[3] or ""
+                    if require_name and (not nm or not lnm or nm != lnm):
+                        continue
+                    score = d + min_ad * 0.15 + (0.0 if (nm and nm == lnm) else 2.5)
+                    if best is None or score < best[0]:
+                        best = (score, d, ad_f <= ad_r, lr, b, mx, my)
+        return best
+
+    # -------------------------------------------------------------------------
+    # Pass 1: Split Mid-Viaduct Ghost Grade-Separation Snaps (elev_deg >= 2)
+    # -------------------------------------------------------------------------
+    new_nodes_sql: list[tuple[int, float, float, bytes]] = []
+    node_relink_sql: list[tuple[int, int, int]] = []
+    ghost_split_nodes = 0
+    ghost_detached_links: set[int] = set()
+    for nid, lids in list(undir.items()):
+        if len(lids) < 3:
+            continue
+        elev_main = [lid for lid in lids if olinks[lid][14] == 1 and olinks[lid][5] in ("freeway", "expressway") and olinks[lid][16] == 0]
+        surf_cross = [lid for lid in lids if olinks[lid][14] == 0 and olinks[lid][15] == 0 and olinks[lid][16] == 0 and olinks[lid][5] in ("lane", "track", "alley", "local")]
+        if len(elev_main) < 2 or not surf_cross:
+            continue
+        enms = {olinks[x][3] for x in elev_main if olinks[x][3]}
+        snms = {olinks[x][3] for x in surf_cross if olinks[x][3]}
+        if enms & snms:
+            continue
+        max_nid += 1
+        nx_id = max_nid
+        x97, y97, gblob = onodes[nid]
+        onodes[nx_id] = [x97, y97, gblob]
+        new_nodes_sql.append((nx_id, x97, y97, gblob))
+        ghost_split_nodes += 1
+        for slid in surf_cross:
+            sr = olinks[slid]
+            if sr[1] == nid:
+                sr[1] = nx_id
+            if sr[2] == nid:
+                sr[2] = nx_id
+            node_relink_sql.append((sr[1], sr[2], slid))
+            ghost_detached_links.add(slid)
+
+    # -------------------------------------------------------------------------
+    # Pass 2 & 3: Bus-only / Moto-only / Legacy Car Restore / BigBike Parity / Scooter Alignment
+    # -------------------------------------------------------------------------
+    bus_fixed = 0
+    moto_fixed = 0
+    car_restored = 0
+    bigbike_parity_fixed = 0
+    scooter_restored = 0
+    scooter_fastlane_blocked = 0
+    allzero_fixed = 0
+    dirty_links: set[int] = set()
+
+    BUS_KWS = ("公車專用", "大客車專用", "BRT專用", "公車道")
+    MOTO_STRICT_KWS = ("機車專用", "機車引道", "機車道")
+
+    for lid, r in olinks.items():
+        nm = r[3] or ""
+        # 2A. Dedicated Bus-Only Lanes
+        if any(k in nm for k in BUS_KWS):
+            if r[11] != 0 or r[12] != 0 or r[13] != 0:
+                r[11], r[12], r[13] = 0, 0, 0
+                bus_fixed += 1
+                dirty_links.add(lid)
+            continue
+
+        # 2B. Dedicated Motorcycle-Only Lanes
+        is_moto_strict = ("機車專用" in nm) or ("機車引道" in nm)
+        is_moto_name = is_moto_strict or ("機車道" in nm) or ("機慢車道" in nm)
+        if is_moto_name:
+            leg_car_ok = False
+            if not is_moto_strict:
+                m = _match_legacy(r, max_d=6.0, same_layer=True, require_name=False, max_ang=20.0)
+                leg_car_ok = bool(m and m[3][10] == 1)
+            if not leg_car_ok and (r[11] != 0 or r[12] != 0 or r[13] != 1):
+                r[11], r[12], r[13] = 0, 0, 1
+                moto_fixed += 1
+                dirty_links.add(lid)
+                continue
+
+        # 2C. All-zero (0,0,0) collector/ramp links (not bus-only)
+        if r[11] == 0 and r[12] == 0 and r[13] == 0:
+            m = _match_legacy(r, max_d=18.0, same_layer=False, require_name=False, max_ang=25.0)
+            if m:
+                lr = m[3]
+                r[11], r[12], r[13] = int(lr[10]), int(lr[11]), int(lr[12])
+                if r[11] == 0 and r[12] == 0 and r[13] == 0:
+                    r[13] = 1
+                allzero_fixed += 1
+                dirty_links.add(lid)
+                continue
+
+        # 2D. Legacy-primary Car Access Restoration (e.g. Kaohsiung 楠梓新路 arterial dead-ends & falsely blocked streets)
+        if r[11] == 0 and not is_moto_name and r[5] in ("freeway", "expressway", "arterial", "major_road", "minor_road", "collector", "local", "lane", "alley", "track"):
+            is_major_cls = r[5] in ("arterial", "major_road")
+            m = _match_legacy(r, max_d=(12.5 if is_major_cls else 4.0), same_layer=True, require_name=(not is_major_cls), max_ang=20.0)
+            if m and m[3][10] == 1:
+                lr = m[3]
+                # Require matching class tier for unnamed arterial links so we never copy from a side alley
+                if is_major_cls and lr[5] not in ("arterial", "major_road", "expressway"):
+                    pass
+                else:
+                    r[11] = 1
+                    r[12] = 0 if (r[17] == 1 and "3甲" not in (r[4] or "") and "3甲" not in nm) else 1
+                    r[13] = int(lr[12])
+                    car_restored += 1
+                    dirty_links.add(lid)
+
+        # 2E. Taiwan BigBike Legal Parity: if car is forbidden, BigBike is ALWAYS forbidden!
+        if r[11] == 0 and r[12] == 1:
+            r[12] = 0
+            bigbike_parity_fixed += 1
+            dirty_links.add(lid)
+
+        # 3A. Scooter access restoration on surface/slow-lane roads where OSM wrongly set allow_scooter=0
+        if r[11] == 1 and r[13] == 0 and r[5] not in ("freeway", "expressway") and r[17] == 0 and r[15] == 0 and r[6] != "fast_lane":
+            m = _match_legacy(r, max_d=4.0, same_layer=True, require_name=True, max_ang=18.0)
+            if m and m[3][12] == 1:
+                r[13] = 1
+                scooter_restored += 1
+                dirty_links.add(lid)
+
+        # 3B. Scooter fast_lane restriction alignment (ONLY when parallel scooter-drivable lane exists within 25m!)
+        if r[11] == 1 and r[13] == 1 and r[8] >= 20.0:
+            m = _match_legacy(r, max_d=4.0, same_layer=True, require_name=True, max_ang=16.0)
+            if m and m[3][12] == 0 and m[3][10] == 1 and m[3][6] == "fast_lane":
+                _, _, _, _, ob, mx, my = m
+                if r[6] == "fast_lane" or _has_parallel_scooter(mx, my, ob, nm, 25.0):
+                    r[13] = 0
+                    scooter_fastlane_blocked += 1
+                    dirty_links.add(lid)
+
+    # -------------------------------------------------------------------------
+    # Pass 4: Legacy-Primary One-Way Correction (Chain-Atomic & Sink/Source-Safe!)
+    # -------------------------------------------------------------------------
+    # Compute baseline car in/out degrees per node
+    car_in_cnt: dict[int, int] = collections.Counter()
+    car_out_cnt: dict[int, int] = collections.Counter()
+    for lid, r in olinks.items():
+        if r[11] != 1:
+            continue
+        fn, tn, ow = r[1], r[2], r[7]
+        if ow in ("both", "forward"):
+            car_out_cnt[fn] += 1
+            car_in_cnt[tn] += 1
+        if ow in ("both", "backward"):
+            car_out_cnt[tn] += 1
+            car_in_cnt[fn] += 1
+
+    def _is_trap(nid: int, cin: int, cout: int) -> bool:
+        return (cin > 0 and cout == 0) or (cout > 0 and cin == 0)
+
+    ow_proposals: dict[int, tuple[str, str]] = {}  # lid -> (target_ow, reason)
+    for lid, r in olinks.items():
+        if r[11] != 1:
+            continue
+        nm, rcls, ow, l_m, ramp = r[3] or "", r[5], r[7], r[8], r[16]
+        # 4A. FW/EXP ramps marked oneway='both' in OSM vs strict oneway in Legacy
+        if ramp == 1 and ow == "both" and rcls in ("freeway", "expressway"):
+            m = _match_legacy(r, max_d=5.0, same_layer=False, require_name=False, max_ang=20.0)
+            if m and m[3][7] in ("forward", "backward"):
+                l_ow = m[3][7]
+                if not m[2]:
+                    l_ow = "backward" if l_ow == "forward" else "forward"
+                ow_proposals[lid] = (l_ow, "ramp")
+            continue
+
+        # 4B. Single-carriageway streets (NO parallel opposite carriageway in OSM or Legacy within 28m!)
+        if l_m < 12.0 or not nm:
+            continue
+        m = _match_legacy(r, max_d=4.0, same_layer=True, require_name=True, max_ang=16.0)
+        if not m:
+            continue
+        _, d, same_dir, lr, ob, mx, my = m
+        l_ow = lr[7]
+        if l_ow == "both":
+            continue
+        if not same_dir:
+            l_ow = "backward" if l_ow == "forward" else "forward"
+        if ow in ("forward", "backward") and ow != l_ow:
+            if not _has_parallel_opposite(ogrid, mx, my, ob, nm, ow, 28.0) and not _has_parallel_opposite(lgrid, mx, my, ob, lr[3], l_ow, 28.0):
+                ow_proposals[lid] = (l_ow, "reversed")
+        elif ow == "both" and d <= 2.5 and l_m >= 18.0:
+            if not _has_parallel_opposite(lgrid, mx, my, ob, lr[3], l_ow, 28.0) and not _has_parallel_opposite(ogrid, mx, my, ob, nm, l_ow, 28.0):
+                ow_proposals[lid] = (l_ow, "missing")
+
+    # Group proposed oneway updates into connected components sharing nodes so multi-link streets flip atomically!
+    prop_by_node: dict[int, list[int]] = collections.defaultdict(list)
+    for lid in ow_proposals:
+        prop_by_node[olinks[lid][1]].append(lid)
+        prop_by_node[olinks[lid][2]].append(lid)
+
+    visited_prop: set[int] = set()
+    ow_ramp_fixed = 0
+    ow_rev_fixed = 0
+    ow_miss_fixed = 0
+    ow_rejected_trap = 0
+    flipped_lids: set[int] = set()
+
+    for start_lid in list(ow_proposals.keys()):
+        if start_lid in visited_prop:
+            continue
+        comp = []
+        q = [start_lid]
+        visited_prop.add(start_lid)
+        while q:
+            cur_l = q.pop()
+            comp.append(cur_l)
+            for ep in (olinks[cur_l][1], olinks[cur_l][2]):
+                for nb in prop_by_node.get(ep, ()):
+                    if nb not in visited_prop:
+                        visited_prop.add(nb)
+                        q.append(nb)
+
+        # Simulate applying entire component and check for ANY newly-created car sink/source node!
+        delta_in: dict[int, int] = collections.Counter()
+        delta_out: dict[int, int] = collections.Counter()
+        touched_nodes: set[int] = set()
+        for clid in comp:
+            r = olinks[clid]
+            fn, tn, old_ow = r[1], r[2], r[7]
+            new_ow = ow_proposals[clid][0]
+            touched_nodes.add(fn)
+            touched_nodes.add(tn)
+            if old_ow in ("both", "forward"):
+                delta_out[fn] -= 1
+                delta_in[tn] -= 1
+            if old_ow in ("both", "backward"):
+                delta_out[tn] -= 1
+                delta_in[fn] -= 1
+            if new_ow in ("both", "forward"):
+                delta_out[fn] += 1
+                delta_in[tn] += 1
+            if new_ow in ("both", "backward"):
+                delta_out[tn] += 1
+                delta_in[fn] += 1
+
+        creates_new_trap = False
+        for tn_id in touched_nodes:
+            old_trap = _is_trap(tn_id, car_in_cnt[tn_id], car_out_cnt[tn_id])
+            new_trap = _is_trap(tn_id, car_in_cnt[tn_id] + delta_in[tn_id], car_out_cnt[tn_id] + delta_out[tn_id])
+            if new_trap and not old_trap:
+                creates_new_trap = True
+                break
+
+        if creates_new_trap:
+            ow_rejected_trap += len(comp)
+            continue
+
+        # Accept component atomically!
+        for tn_id in touched_nodes:
+            car_in_cnt[tn_id] += delta_in[tn_id]
+            car_out_cnt[tn_id] += delta_out[tn_id]
+        for clid in comp:
+            new_ow, reason = ow_proposals[clid]
+            olinks[clid][7] = new_ow
+            dirty_links.add(clid)
+            flipped_lids.add(clid)
+            if reason == "ramp":
+                ow_ramp_fixed += 1
+            elif reason == "reversed":
+                ow_rev_fixed += 1
+            else:
+                ow_miss_fixed += 1
+
+    # -------------------------------------------------------------------------
+    # Pass 5: Clean Wrong-Way/Disconnected TRs (from Pass 1/4) + OSM Straight-Ahead Mainline Blocks
+    # -------------------------------------------------------------------------
+    all_day_wids = {
+        w for w, t0s, t1s in ocur.execute("SELECT window_id, time_from, time_to FROM time_windows")
+        if t0s == "00:00" and t1s in ("24:00", "23:59")
+    }
+    tr_del_invalid = []
+    tr_del_straight = []
+    for rid, lp, ac, days, tw, src in ocur.execute(
+        "SELECT restriction_id, link_path, applies_car, days, time_window_ids, source FROM turn_restrictions"
+    ):
+        toks = [t.strip() for t in lp.split(",") if t.strip()]
+        if len(toks) < 2:
+            tr_del_invalid.append((rid,))
+            continue
+        parsed = [(int(t.lstrip("+-")), not t.startswith("-")) for t in toks]
+        bad = False
+        for idx, (plid, pfwd) in enumerate(parsed):
+            pr = olinks.get(plid)
+            if not pr:
+                bad = True
+                break
+            if (pfwd and pr[7] == "backward") or (not pfwd and pr[7] == "forward"):
+                bad = True
+                break
+            if idx > 0:
+                prev_lid, prev_fwd = parsed[idx - 1]
+                prev_r = olinks[prev_lid]
+                p_end = prev_r[2] if prev_fwd else prev_r[1]
+                c_start = pr[1] if pfwd else pr[2]
+                if p_end != c_start:
+                    bad = True
+                    break
+        if bad:
+            tr_del_invalid.append((rid,))
+            continue
+
+        # Check OSM-only permanent same-road straight-ahead blocks on non-turn-bay links
+        if src == "osm" and ac == 1 and len(parsed) == 2:
+            wids = [int(x) for x in (tw or "").split(",") if x.isdigit()]
+            is_t = bool(wids and not all(w in all_day_wids for w in wids)) or (days not in ("", "all", None))
+            if not is_t:
+                r0, r1 = olinks[parsed[0][0]], olinks[parsed[1][0]]
+                if r0[6] != "turn_bay" and r0[3] and r0[3] == r1[3]:
+                    s0, t0n = (r0[1], r0[2]) if parsed[0][1] else (r0[2], r0[1])
+                    s1, t1n = (r1[1], r1[2]) if parsed[1][1] else (r1[2], r1[1])
+                    ps0, pt0, ps1, pt1 = onodes[s0], onodes[t0n], onodes[s1], onodes[t1n]
+                    b0 = bearing_deg(ps0[0], ps0[1], pt0[0], pt0[1])
+                    b1 = bearing_deg(ps1[0], ps1[1], pt1[0], pt1[1])
+                    delta = (b1 - b0 + 540.0) % 360.0 - 180.0
+                    if abs(delta) < 35.0:
+                        # Confirm NOT corroborated by Legacy
+                        gx, gy = int(pt0[0] // 40), int(pt0[1] // 40)
+                        corroborated = False
+                        for dx in (-1, 0, 1):
+                            for dy in (-1, 0, 1):
+                                for lx, ly, lb0, lb1 in ltr_grid.get((gx + dx, gy + dy), ()):
+                                    if math.hypot(pt0[0] - lx, pt0[1] - ly) <= 28.0 and angle_diff_deg(b0, lb0) <= 32.0 and angle_diff_deg(b1, lb1) <= 32.0:
+                                        corroborated = True
+                                        break
+                                if corroborated:
+                                    break
+                        if not corroborated:
+                            tr_del_straight.append((rid,))
+
+    # -------------------------------------------------------------------------
+    # Pass 6: Signposts + Missed Tunnels + Garbage/Missing Names + Speed Outliers
+    # -------------------------------------------------------------------------
+    # 6A. Disconnected signposts
+    sp_updates = []
+    sp_deletes = []
+    out_by_node: dict[int, list[tuple[int, bool, int]]] = collections.defaultdict(list)
+    for lid, r in olinks.items():
+        if r[7] in ("both", "forward"):
+            out_by_node[r[1]].append((lid, True, r[2]))
+        if r[7] in ("both", "backward"):
+            out_by_node[r[2]].append((lid, False, r[1]))
+
+    for sid, lp in ocur.execute("SELECT signpost_id, link_path FROM signposts"):
+        toks = [t.strip() for t in (lp or "").split(",") if t.strip()]
+        if len(toks) < 2:
+            continue
+        parsed = [(int(t.lstrip("+-")), not t.startswith("-")) for t in toks]
+        bad_hop = False
+        for i in range(1, len(parsed)):
+            pl, pf = parsed[i - 1]
+            cl, cf = parsed[i]
+            p_end = olinks[pl][2] if pf else olinks[pl][1]
+            c_start = olinks[cl][1] if cf else olinks[cl][2]
+            if p_end != c_start:
+                bad_hop = True
+                break
+        if bad_hop:
+            # Try to repair 2-link signpost by finding the unique car-drivable outgoing link from first link's end
+            fl, ff = parsed[0]
+            f_end = olinks[fl][2] if ff else olinks[fl][1]
+            cands = [(nl, nf) for nl, nf, _ in out_by_node.get(f_end, ()) if nl != fl and olinks[nl][11] == 1]
+            if len(cands) == 1:
+                nl, nf = cands[0]
+                new_lp = f"{toks[0]},{'+' if nf else '-'}{nl}"
+                sp_updates.append((new_lp, sid))
+            elif len(cands) > 1:
+                # Pick closest to original target link
+                orig_t = olinks[parsed[-1][0]]
+                tx = 0.5 * (onodes[orig_t[1]][0] + onodes[orig_t[2]][0])
+                ty = 0.5 * (onodes[orig_t[1]][1] + onodes[orig_t[2]][1])
+                best_c = min(
+                    cands,
+                    key=lambda c: math.hypot(
+                        0.5 * (onodes[olinks[c[0]][1]][0] + onodes[olinks[c[0]][2]][0]) - tx,
+                        0.5 * (onodes[olinks[c[0]][1]][1] + onodes[olinks[c[0]][2]][1]) - ty,
+                    ),
+                )
+                new_lp = f"{toks[0]},{'+' if best_c[1] else '-'}{best_c[0]}"
+                sp_updates.append((new_lp, sid))
+            else:
+                sp_deletes.append((sid,))
+
+    # 6B. Missed tunnels + Garbage ASCII names + Unnamed FW/EXP mainlines + Arterial/Elevated speed leaks
+    tunnels_fixed = 0
+    names_fixed = 0
+    speeds_fixed = 0
+    for lid, r in olinks.items():
+        nm, rref, rcls, l_m, sp_f, ac, elev, tun, ramp = r[3] or "", r[4] or "", r[5], r[8], r[9], r[11], r[14], r[15], r[16]
+        # Missed tunnel
+        if tun == 0 and l_m >= 30.0 and nm:
+            m = _match_legacy(r, max_d=5.0, same_layer=False, require_name=True, max_ang=18.0)
+            if m and m[3][14] == 1:
+                r[15] = 1
+                tunnels_fixed += 1
+                dirty_links.add(lid)
+
+        # Garbage ASCII-only name on major+ roads OR unnamed & un-ref'd FW/EXP mainline
+        is_ascii_garbage = bool(rcls in ("freeway", "expressway", "arterial", "major_road") and nm and all(ord(c) < 128 for c in nm))
+        is_unnamed_hw = bool(rcls in ("freeway", "expressway") and ramp == 0 and not nm.strip() and not rref.strip())
+        if is_ascii_garbage or is_unnamed_hw:
+            m = _match_legacy(r, max_d=25.0, same_layer=False, require_name=False, max_ang=25.0)
+            if m and (m[3][3] or m[3][4]):
+                lnm, lref = m[3][3] or "", m[3][4] or ""
+                if lnm and not all(ord(c) < 128 for c in lnm):
+                    r[3] = lnm
+                elif is_ascii_garbage:
+                    r[3] = ""
+                if not r[4] and lref:
+                    r[4] = lref
+                names_fixed += 1
+                dirty_links.add(lid)
+            elif is_ascii_garbage:
+                r[3] = ""
+                names_fixed += 1
+                dirty_links.add(lid)
+
+        # Arterial mainline speed < 35 when Legacy same-name arterial/major mainline >= 40
+        if rcls == "arterial" and ramp == 0 and ac == 1 and sp_f < 35:
+            m = _match_legacy(r, max_d=20.0, same_layer=False, require_name=bool(nm), max_ang=25.0)
+            if m and m[3][5] in ("arterial", "major_road", "expressway") and m[3][15] == 0 and m[3][10] == 1 and m[3][9] >= 40:
+                new_sp = int(m[3][9])
+                r[9] = new_sp
+                r[10] = new_sp
+                speeds_fixed += 1
+                dirty_links.add(lid)
+
+        # Elevated expressway mainline speed <= 40 leaked from surface road below
+        if rcls == "expressway" and elev == 1 and ramp == 0 and ac == 1 and sp_f <= 40:
+            m = _match_legacy(r, max_d=15.0, same_layer=True, require_name=False, max_ang=22.0)
+            if m and m[3][5] == "expressway" and m[3][9] >= 60:
+                new_sp = int(m[3][9])
+                r[9] = new_sp
+                r[10] = new_sp
+                speeds_fixed += 1
+                dirty_links.add(lid)
+            elif not (m and m[3][5] == "expressway" and m[3][9] <= 40):
+                # Inherit from connected elevated same-route expressway neighbors
+                nb_spds = []
+                for ep in (r[1], r[2]):
+                    for nl in undir.get(ep, ()):
+                        if nl != lid and olinks[nl][5] == "expressway" and olinks[nl][14] == 1 and olinks[nl][16] == 0 and olinks[nl][9] >= 60:
+                            nb_spds.append(olinks[nl][9])
+                if nb_spds:
+                    nb_spds.sort()
+                    new_sp = int(nb_spds[len(nb_spds) // 2])
+                    r[9] = new_sp
+                    r[10] = new_sp
+                    speeds_fixed += 1
+                    dirty_links.add(lid)
+
+    # -------------------------------------------------------------------------
+    # Commit all changes atomically
+    # -------------------------------------------------------------------------
+    ocur.execute("PRAGMA synchronous = OFF")
+    ocur.execute("PRAGMA journal_mode = WAL")
+    if new_nodes_sql:
+        ocur.executemany("INSERT INTO road_nodes (node_id, x_twd97, y_twd97, geom) VALUES (?,?,?,?)", new_nodes_sql)
+    if node_relink_sql:
+        ocur.executemany("UPDATE road_links SET from_node = ?, to_node = ? WHERE link_id = ?", node_relink_sql)
+    if dirty_links:
+        link_updates = [
+            (olinks[lid][3], olinks[lid][4], olinks[lid][7], olinks[lid][9], olinks[lid][10],
+             olinks[lid][11], olinks[lid][12], olinks[lid][13], olinks[lid][15], lid)
+            for lid in dirty_links
+        ]
+        ocur.executemany(
+            "UPDATE road_links SET name=?, route_ref=?, oneway=?, speed_fwd_kmh=?, speed_bwd_kmh=?, "
+            "allow_car=?, allow_bigbike=?, allow_scooter=?, is_tunnel=? WHERE link_id=?",
+            link_updates,
+        )
+    if tr_del_invalid:
+        ocur.executemany("DELETE FROM turn_restrictions WHERE restriction_id = ?", tr_del_invalid)
+    if tr_del_straight:
+        ocur.executemany("DELETE FROM turn_restrictions WHERE restriction_id = ?", tr_del_straight)
+    if sp_updates:
+        ocur.executemany("UPDATE signposts SET link_path = ? WHERE signpost_id = ?", sp_updates)
+    if sp_deletes:
+        ocur.executemany("DELETE FROM signposts WHERE signpost_id = ?", sp_deletes)
+
+    ocon.commit()
+    ocon.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    ocon.close()
+    res = {
+        "ghost_viaduct_nodes_split": ghost_split_nodes,
+        "ghost_surface_links_detached": len(ghost_detached_links),
+        "bus_lanes_blocked": bus_fixed,
+        "moto_lanes_car_blocked": moto_fixed,
+        "allzero_access_fixed": allzero_fixed,
+        "legacy_car_access_restored": car_restored,
+        "bigbike_parity_fixed": bigbike_parity_fixed,
+        "scooter_surface_restored": scooter_restored,
+        "scooter_fastlane_blocked": scooter_fastlane_blocked,
+        "oneway_ramps_fixed": ow_ramp_fixed,
+        "oneway_reversed_fixed": ow_rev_fixed,
+        "oneway_missing_fixed": ow_miss_fixed,
+        "oneway_rejected_trap_guard": ow_rejected_trap,
+        "tr_invalid_cleaned": len(tr_del_invalid),
+        "tr_osm_straight_blocks_removed": len(tr_del_straight),
+        "signposts_repaired": len(sp_updates),
+        "tunnels_restored": tunnels_fixed,
+        "names_repaired": names_fixed,
+        "speed_outliers_repaired": speeds_fixed,
+        "total_links_updated": len(dirty_links),
+        "elapsed_sec": round(time.time() - t0, 2),
+    }
+    print(f"[HardenLegacyPrimary] Done: {json.dumps(res, ensure_ascii=False)}", flush=True)
+    return res
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build ShioriOsmMaster.gpkg from OSM PBF + Overture 3D + rule migration.")
     parser.add_argument("--osm", default="", help="Input taiwan-latest.osm.pbf")
@@ -5289,7 +5951,17 @@ def main() -> None:
     parser.add_argument("--enrich-speeds-only", action="store_true", help="Fast in-place legacy-primary speed update on --out using --legacy")
     parser.add_argument("--rebuild-lanes-and-speeds", action="store_true", help="Fast in-place legacy-primary lane_connections + speed_fwd/bwd rebuild on --out using --legacy")
     parser.add_argument("--fix-timed-restrictions-only", action="store_true", help="Fast in-place fix for timed turn restrictions (weekday shift, BigBike parity, OSM hour_on/hour_off)")
+    parser.add_argument("--harden-legacy-primary", action="store_true", help="Comprehensive in-place Legacy-primary hardening pass (ghost snaps, access, oneway, TRs, signposts, tunnels, names, speed outliers)")
     args = parser.parse_args()
+
+    if args.harden_legacy_primary:
+        if not args.legacy or not os.path.exists(args.legacy) or not os.path.exists(args.out):
+            raise SystemExit("--harden-legacy-primary requires existing --out (ShioriOsmMaster.gpkg) and --legacy (ShioriMaster.gpkg)")
+        res = harden_existing_osm_gpkg_legacy_primary(args.out, args.legacy)
+        if args.stats_json:
+            with open(args.stats_json, "w", encoding="utf-8") as f:
+                json.dump(res, f, ensure_ascii=False, indent=2)
+        return
 
     if args.rebuild_lanes_and_speeds:
         if not args.legacy or not os.path.exists(args.legacy) or not os.path.exists(args.out):
