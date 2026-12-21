@@ -1032,7 +1032,12 @@ public final class NavSessionController {
             // Stationary / low-speed (< 4.5 km/h): always honor live compass heading instead of freezing at 0 deg!
             currentHeading = compassFallback
         }
-        if !snap.roadName.isEmpty && currentRoadName != snap.roadName { currentRoadName = snap.roadName }
+        if !snap.roadName.isEmpty {
+            if currentRoadName != snap.roadName { currentRoadName = snap.roadName }
+        } else if currentRoadName.contains("匝道") && !snap.isElevated {
+            // Avoid freezing a stale highway exit-ramp name (e.g. 長安東路出口匝道) after moving onto an unnamed surface slip lane
+            currentRoadName = snap.isRamp ? "聯絡道" : ""
+        }
         if currentLaneLabel != snap.laneLabel { currentLaneLabel = snap.laneLabel }
         if currentRouteNumber != snap.routeNumber { currentRouteNumber = snap.routeNumber }
         if currentRouteDirection != snap.routeDirection { currentRouteDirection = snap.routeDirection }
@@ -1851,20 +1856,66 @@ public final class NavSessionController {
             return (!curStepRoad.isEmpty && snap.roadName == curStepRoad) ||
                    (!prevStepRoad.isEmpty && snap.roadName == prevStepRoad)
         }()
+        let verticalLayerDiverged: Bool = {
+            guard !route.linkIDs.isEmpty, !route.steps.isEmpty else { return false }
+            let checkSnap = effectiveSnap ?? rawMatchedSnap
+            guard let snap = checkSnap, snap.distanceMeters <= 16.0 else { return false }
+            guard !snap.isRamp, !snap.isTunnel else { return false }
+            guard !route.linkIDs.contains(snap.globalLinkID) else { return false }
+            // Resolve the route step currently active at `proj.segmentIndex`
+            var curLegIdx = 0
+            for idx in 0..<route.steps.count {
+                if route.steps[idx].polylineVertexIndex <= proj.segmentIndex {
+                    curLegIdx = idx
+                } else {
+                    break
+                }
+            }
+            let curLeg = route.steps[curLegIdx]
+            guard !curLeg.isTunnel else { return false }
+            // Trigger ONLY when the vehicle's committed vertical tier strictly disagrees with the active route leg
+            // (e.g. driving on surface 建國南路一段 16m beside an active elevated route on 建國快速道路!)
+            guard snap.isElevated != curLeg.isElevated else { return false }
+            let curRemM = (proj.segmentIndex < cumulativeRemainingMeters.count)
+                ? cumulativeRemainingMeters[proj.segmentIndex]
+                : remainingDistanceMeters
+            let isRampOrLayerStep: (SHRouteStep) -> Bool = { st in
+                st.maneuver == .enterRamp || st.maneuver == .enterRampLeft ||
+                st.maneuver == .exitRamp || st.maneuver == .exitRampLeft ||
+                st.isElevated != curLeg.isElevated
+            }
+            if isRampOrLayerStep(curLeg) {
+                let v = min(curLeg.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+                if v < cumulativeRemainingMeters.count && Swift.abs(cumulativeRemainingMeters[v] - curRemM) < 85.0 {
+                    return false
+                }
+            }
+            if curLegIdx + 1 < route.steps.count {
+                let nxt = route.steps[curLegIdx + 1]
+                if isRampOrLayerStep(nxt) {
+                    let v = min(nxt.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+                    if v < cumulativeRemainingMeters.count && Swift.abs(curRemM - cumulativeRemainingMeters[v]) < 85.0 {
+                        return false
+                    }
+                }
+            }
+            return effectiveOffRouteDist >= 8.0 || snap.hasParallelElevatedOrSurface
+        }()
         let isStrongOffRoute =
             (effectiveOffRouteDist > max(45.0, gpsAcc * 2.2 + 16.0)) ||
             (snappedOffRouteLink && !sameRoadParallelSnap && routeSegHeadingDivergence >= 55.0 && effectiveOffRouteDist > 20.0) ||
             (effectiveOffRouteDist > 26.0 && routeSegHeadingDivergence >= 75.0)
         let isClearlyOffRoute = gpsTrustworthyForReroute && (
             isStrongOffRoute ||
+            verticalLayerDiverged ||
             (effectiveOffRouteDist > lateralOffRouteThreshold) ||
             (snappedOffRouteLink && (!sameRoadParallelSnap || effectiveOffRouteDist > max(26.0, lateralOffRouteThreshold * 0.85)))
         )
         // Always require >= 2 consecutive real GPS samples (never a 1-tick single multipath spike!),
-        // and require 3–4 samples for parallel / same-road drift.
+        // and require 3–4 samples for parallel / same-road / vertical-layer drift.
         let requiredOffRouteSamples: Int = isStrongOffRoute
             ? 2
-            : (sameRoadParallelSnap ? 4 : 3)
+            : (verticalLayerDiverged ? 3 : (sameRoadParallelSnap ? 4 : 3))
 
         // Bug #130 & #138 (v1.0.65): Center arrival detection on the road-snapped destination endpoint
         // (`route.coordinates.last`, projected onto the road) rather than an off-road building pin, and
@@ -2165,20 +2216,29 @@ public final class NavSessionController {
                         (s.roadFRC <= 1 && s.maneuver != .straight && s.maneuver != .depart && s.maneuver != .arrive)
                     guard explicitAssetKey != nil || isComplexFallbackCandidate else { continue }
 
-                    // If an approach `go_straight` step triggered via a legacy asset key while the actual turn/fork
-                    // is immediately ahead (<=55m), center & display the REAL turn/fork step instead of showing "↑"!
+                    // If an approach `go_straight` (<=55m) OR ultra-short `slightLeft/slightRight` transition (<=20m,
+                    // e.g. 6m keep-right on 新生北路一段 right into a 125° turn onto 吉林路6巷) is immediately followed
+                    // by a real turn, center & display the REAL turn step so the icon & drawn bend never contradict!
                     var targetStep = s
                     var carriedSignpost: String? = s.signpostText
                     var carriedBoardStyle: UInt8 = s.signpostBoardStyle
-                    if s.maneuver == .straight && sIdx + 1 < route.steps.count {
+                    if (s.maneuver == .straight || s.maneuver == .slightLeft || s.maneuver == .slightRight),
+                       sIdx + 1 < route.steps.count {
                         let nxt = route.steps[sIdx + 1]
-                        if nxt.maneuver != .straight && nxt.maneuver != .arrive && nxt.maneuver != .depart {
+                        let isMajorTurnNxt =
+                            nxt.maneuver == .left || nxt.maneuver == .right ||
+                            nxt.maneuver == .sharpLeft || nxt.maneuver == .sharpRight ||
+                            nxt.maneuver == .uTurn
+                        let allowMerge = (s.maneuver == .straight && nxt.maneuver != .straight && nxt.maneuver != .arrive && nxt.maneuver != .depart)
+                            || (s.maneuver != .straight && isMajorTurnNxt)
+                        if allowMerge {
                             let sVtx = min(s.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
                             let nVtx = min(nxt.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
                             let gapM = (sVtx < cumulativeRemainingMeters.count && nVtx < cumulativeRemainingMeters.count)
                                 ? Swift.abs(cumulativeRemainingMeters[sVtx] - cumulativeRemainingMeters[nVtx])
                                 : Self.planarApproxDistanceMeters(s.coordinate, nxt.coordinate)
-                            if gapM <= 55.0 {
+                            let mergeCapM: Double = (s.maneuver == .straight) ? 55.0 : 22.0
+                            if gapM <= mergeCapM {
                                 targetStep = nxt
                                 if let ns = nxt.signpostText, !ns.isEmpty {
                                     carriedSignpost = ns

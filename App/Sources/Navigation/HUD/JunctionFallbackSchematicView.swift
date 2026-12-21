@@ -271,15 +271,13 @@ public struct JunctionFallbackSchematicView: View {
                 userIsClampedApproach = false
             } else if rawPx.y > puckSafeBox.maxY && Double(localUser.y) > -(radius * 3.0) {
                 // Still approaching from further back than the card bottom:
-                // Pick the route crossing CLOSEST to rawPx.x (never blindly the first crossing of an earlier leg!)
-                let clampedX: CGFloat = {
-                    if let nearX = nearestRouteCrossingX(mappedRoute, atY: puckSafeBox.maxY, nearX: rawPx.x, maxDeltaX: 48.0) {
-                        return min(max(puckSafeBox.minX + 10, nearX), puckSafeBox.maxX - 10)
-                    }
-                    return min(max(puckSafeBox.minX + 10, rawPx.x), puckSafeBox.maxX - 10)
-                }()
-                userScreenPt = CGPoint(x: clampedX, y: puckSafeBox.maxY)
-                userIsClampedApproach = true
+                // Only clamp onto the bottom edge when genuinely aligned within 48pt of the approach route crossing
+                // (never float a detached puck in empty background space when the vehicle is on an off-route slip lane!).
+                if let nearX = nearestRouteCrossingX(mappedRoute, atY: puckSafeBox.maxY, nearX: rawPx.x, maxDeltaX: 48.0) {
+                    let clampedX = min(max(puckSafeBox.minX + 10, nearX), puckSafeBox.maxX - 10)
+                    userScreenPt = CGPoint(x: clampedX, y: puckSafeBox.maxY)
+                    userIsClampedApproach = true
+                }
             }
         }
 

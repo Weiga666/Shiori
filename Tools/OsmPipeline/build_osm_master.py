@@ -343,9 +343,9 @@ ROAD_CLASS_RANK = {
 }
 
 DEFAULT_SPEED = {
-    "freeway": 100, "expressway": 80, "highway": 60, "arterial": 50,
+    "freeway": 100, "expressway": 70, "highway": 60, "arterial": 50,
     "major_road": 50, "minor_road": 40, "collector": 40, "local": 30,
-    "alley": 20, "lane": 20, "track": 20,
+    "alley": 30, "lane": 30, "track": 30,
 }
 
 _SPEED_RE = re.compile(r"(\d+)")
@@ -626,8 +626,8 @@ def classify_osm_way(tags) -> dict:
         else:
             allow_scooter = 1
 
-    # Speed limits (pre-parsed above)
-    def_spd = 45 if is_ramp else (15 if is_private_or_driveway else DEFAULT_SPEED.get(road_class, 40))
+    # Speed limits (pre-parsed above; Taiwan standard ramp default = 40, alleys/lanes = 30)
+    def_spd = 40 if is_ramp else (15 if is_private_or_driveway else DEFAULT_SPEED.get(road_class, 40))
     if spd_fwd == 0:
         spd_fwd = def_spd
     if spd_bwd == 0:
@@ -1177,6 +1177,9 @@ class OsmSpatialIndex:
         require_name_beyond_m: float = 999.0,
         forbid_elevated_hwy: bool = False,
         prefer_elevated: bool | None = None,
+        prefer_tunnel: bool | None = None,
+        prefer_ramp: bool | None = None,
+        prefer_car: bool | None = None,
     ) -> tuple[int, str] | None:
         inv = 1.0 / self.cell_m
         gx = int(math.floor(x * inv))
@@ -1206,9 +1209,17 @@ class OsmSpatialIndex:
                     name_match = bool(pref_norm and l["name_norm"] and (pref_norm in l["name_norm"] or l["name_norm"] in pref_norm))
                     if dist > require_name_beyond_m and not name_match:
                         continue
-                    layer_pen = 16.0 if (prefer_elevated is not None and bool(l["is_elevated"]) != prefer_elevated) else 0.0
+                    layer_pen = 0.0
+                    if prefer_elevated is not None and bool(l["is_elevated"]) != prefer_elevated:
+                        layer_pen += 18.0
+                    if prefer_tunnel is not None and bool(l["is_tunnel"]) != prefer_tunnel:
+                        layer_pen += 18.0
+                    if prefer_ramp is not None and bool(l["is_ramp"]) != prefer_ramp:
+                        layer_pen += 10.0
+                    if prefer_car is True and not l["allow_car"]:
+                        layer_pen += 24.0
                     score = dist + 0.5 * adiff - (14.0 if name_match else 0.0) + layer_pen
-                    if l["road_form"] == "slow_lane":
+                    if require_scooter is True and l["road_form"] == "slow_lane":
                         score -= 4.0
                     if score < best_score:
                         best_score = score
@@ -2168,7 +2179,7 @@ def build_osm_lanes_and_signposts(
                             by_dir["U"].append(olid)
                     arrows_str = "|".join(arrows)
                     all_tgts = sorted({o[0] for o in outs})
-                    # Emit one clean grouped entry per target direction for Shiori lane guidance
+                    # Emit one clean row per single outgoing target link (to_link_ids is a sequential path in SNET, NOT sibling CSV!)
                     emitted_dir = False
                     for dir_code in ("L", "S", "R"):
                         tgts = by_dir[dir_code]
@@ -2180,10 +2191,12 @@ def build_osm_lanes_and_signposts(
                         first_lane = matching_idx[0] + 1
                         lane_cnt = matching_idx[-1] - matching_idx[0] + 1
                         sub_arrows = "|".join(arrows[matching_idx[0] : matching_idx[-1] + 1])
-                        lane_rows.append((lid, first_lane, lane_cnt, sub_arrows, ",".join(str(x) for x in tgts), "osm"))
+                        for t_lid in sorted(set(tgts)):
+                            lane_rows.append((lid, first_lane, lane_cnt, sub_arrows, str(t_lid), "osm"))
                         emitted_dir = True
                     if not emitted_dir:
-                        lane_rows.append((lid, 1, len(arrows), arrows_str, ",".join(str(x) for x in all_tgts), "osm"))
+                        for t_lid in all_tgts:
+                            lane_rows.append((lid, 1, len(arrows), arrows_str, str(t_lid), "osm"))
 
         # 2. Signposts from OSM destination / destination:ref on ramps & highway exits
         dest = l["dest"]
@@ -2311,6 +2324,7 @@ def migrate_from_legacy(
     leg_geom_mini: dict[int, tuple[float, float, float, float, float, float, str]] = {}
     leg_oneway: dict[int, str] = {}
     leg_layer: dict[int, tuple[int, int]] = {}  # lid -> (is_elevated, is_tunnel)
+    leg_lane_flags: dict[int, tuple[int, int, int, int]] = {}  # lid -> (is_elevated, is_tunnel, is_ramp, allow_car)
     leg_cam_meta: dict[int, tuple[str, str, int, int]] = {}  # lid -> (name, rclass, is_elevated, is_tunnel)
 
     sig_added = 0
@@ -2332,11 +2346,11 @@ def migrate_from_legacy(
     }
 
     for (
-        lid, name, rclass, rform, ow, spd_f, spd_b, allow_sc, is_rmp, is_elev, is_tun, sig_f, sig_b, hlim,
+        lid, name, rclass, rform, ow, spd_f, spd_b, allow_car_l, allow_sc, is_rmp, is_elev, is_tun, sig_f, sig_b, hlim,
         tt_f, tt_b, t_tier, t_slot, gblob
     ) in lcur.execute(
         "SELECT link_id, name, road_class, road_form, oneway, speed_fwd_kmh, speed_bwd_kmh,"
-        " allow_scooter, is_ramp, is_elevated, is_tunnel, signal_fwd, signal_bwd, height_limit_m,"
+        " allow_car, allow_scooter, is_ramp, is_elevated, is_tunnel, signal_fwd, signal_bwd, height_limit_m,"
         " traffic_tracked_fwd, traffic_tracked_bwd, traffic_region_tier, traffic_profile_slot, geom FROM road_links"
     ):
         if not gblob:
@@ -2359,6 +2373,7 @@ def migrate_from_legacy(
         nm_norm = norm_road_name(name or "")
         leg_oneway[lid] = ow or "both"
         leg_layer[lid] = (int(is_elev or 0), int(is_tun or 0))
+        leg_lane_flags[lid] = (int(is_elev or 0), int(is_tun or 0), int(is_rmp or 0), int(allow_car_l if allow_car_l is not None else 1))
         leg_cam_meta[lid] = (name or "", rclass or "", int(is_elev or 0), int(is_tun or 0))
         if not need_full:
             u_x, u_y = wgs84_to_twd97(wgs[0][0], wgs[0][1])
@@ -2899,9 +2914,15 @@ def migrate_from_legacy(
                 ep_x, ep_y, arr_brg = ux, uy, (brg_u_dep + 180.0) % 360.0
             max_d = 52.0 if (wide_named and rname) else 38.0
             req_nm_beyond = 38.0 if (wide_named and rname) else 999.0
+            lf = leg_lane_flags.get(old_lid)
+            p_elev = bool(lf[0]) if lf else None
+            p_tun = bool(lf[1]) if lf else None
+            p_rmp = bool(lf[2]) if lf else None
+            p_car = bool(lf[3]) if lf else None
             m = sidx.match_approach_endpoint(
                 ep_x, ep_y, arr_brg, max_dist_m=max_d, max_angle_deg=42.0,
                 prefer_name=rname, require_name_beyond_m=req_nm_beyond,
+                prefer_elevated=p_elev, prefer_tunnel=p_tun, prefer_ramp=p_rmp, prefer_car=p_car,
             )
             if m:
                 res = (m[0], m[1] == "forward")
@@ -2910,6 +2931,7 @@ def migrate_from_legacy(
                 ml = sidx.match_link(
                     ep_x - 10.0 * math.sin(rad_b), ep_y - 10.0 * math.cos(rad_b),
                     arr_brg, max_dist_m=38.0, max_angle_deg=38.0, prefer_name=rname,
+                    prefer_elevated=p_elev, prefer_tunnel=p_tun,
                 )
                 if ml:
                     res = (ml[0], ml[1] == "forward")
@@ -2945,12 +2967,14 @@ def migrate_from_legacy(
         entry_end_cache[key] = res
         return res
 
-    # 13. Lane connections migration (APPROACH-ENDPOINT matching + 1..2 hop crossover target matching!)
+    # 13. Lane connections migration — LEGACY-PRIMARY (true sequential multi-hop walking + vertical-layer lock;
+    #     OSM turn:lanes used strictly as fallback ONLY for links with zero legacy lane connections!)
     t_lc = time.time()
-    lanes_out = list(osm_lanes)
-    osm_native_lane_links = {r[0] for r in osm_lanes}
+    lanes_out: list[tuple] = []
+    legacy_lane_links: set[int] = set()
     seen_lane_keys: set[tuple[int, int, int, str, str]] = set()
     migrated_lanes = 0
+    migrated_multihop = 0
     for (old_from, first_lane, lane_cnt, arrows, to_csv) in lcur.execute(
         "SELECT from_link_id, first_lane, lane_count, lane_arrows, to_link_ids FROM lane_connections"
     ):
@@ -2981,63 +3005,86 @@ def migrate_from_legacy(
         else:
             osm_from, osm_fwd = fm
 
-        if osm_from in osm_native_lane_links:
-            continue
         ol = links[osm_from]
-        exit_node = ol["to_node"] if osm_fwd else ol["from_node"]
-        outs = [o for o in adj.get(exit_node, ()) if o[0] != osm_from]
-        if not outs:
-            continue
-        ex_pt = ol["pts97"][-1] if osm_fwd else ol["pts97"][0]
-        ex_x, ex_y = ex_pt[0], ex_pt[1]
+        cur_lid = osm_from
+        cur_node = ol["to_node"] if osm_fwd else ol["from_node"]
+        cur_pt = ol["pts97"][-1] if osm_fwd else ol["pts97"][0]
 
-        # Pre-collect 2-hop outgoing branches through short median-crossover links (<= 65m)
-        outs_2hop: list[tuple[int, int, float]] = []  # (first_hop_olid, second_hop_olid, second_brg)
-        for o1_lid, _, o1_nxt, _ in outs:
-            if links[o1_lid]["length_m"] <= 65:
-                for o2_lid, _, _, o2_brg in adj.get(o1_nxt, ()):
-                    if o2_lid != o1_lid and o2_lid != osm_from:
-                        outs_2hop.append((o1_lid, o2_lid, o2_brg))
-
+        # Walk sequentially along `to_lids` so 2-hop divided-intersection targets (e.g. `334,316` vs `334,331`)
+        # resolve BOTH the intersection crossover link AND the outgoing turn leg accurately!
         mapped_tgts: list[int] = []
-        for old_to in to_lids:
+        for step_idx, old_to in enumerate(to_lids):
+            cur_outs = [o for o in adj.get(cur_node, ()) if o[0] != cur_lid]
+            if not cur_outs:
+                break
+            cx, cy = cur_pt[0], cur_pt[1]
             gm = leg_geom_mini.get(old_to)
-            matched_olid = -1
+            tlf = leg_lane_flags.get(old_to)
+            matched_step: list[tuple[int, bool, int]] = []  # [(olid, ofwd, next_node), ...]
+
             if gm:
                 ux, uy, vx, vy, brg_u_dep, brg_v_arr, tname = gm
-                du = (ux - ex_x) ** 2 + (uy - ex_y) ** 2
-                dv = (vx - ex_x) ** 2 + (vy - ex_y) ** 2
-                if min(du, dv) <= 3600.0:  # within 60m
+                du = (ux - cx) ** 2 + (uy - cy) ** 2
+                dv = (vx - cx) ** 2 + (vy - cy) ** 2
+                max_d2 = 3600.0 if step_idx == 0 else 4900.0  # 60m first hop, 70m subsequent hop
+                if min(du, dv) <= max_d2:
                     dep_brg = brg_u_dep if du <= dv else (brg_v_arr + 180.0) % 360.0
-                    # Try 1-hop direct outgoing bearing match first
-                    best_ad = 34.0
-                    for olid, _, _, obrg in outs:
+                    best_ad = 36.0
+                    best_1hop = None
+                    for olid, ofwd, onxt, obrg in cur_outs:
                         ad = angle_diff_deg(dep_brg, obrg)
                         if tname and links[olid]["name_norm"] and (tname in links[olid]["name_norm"] or links[olid]["name_norm"] in tname):
                             ad -= 6.0
+                        if tlf:
+                            if bool(links[olid]["is_elevated"]) != bool(tlf[0]):
+                                ad += 14.0
+                            if bool(links[olid]["is_tunnel"]) != bool(tlf[1]):
+                                ad += 14.0
                         if ad < best_ad:
                             best_ad = ad
-                            matched_olid = olid
-                    # Fallback to 2-hop through short median crossover (emit the first-hop link that leads into that turn!)
-                    if matched_olid < 0 and outs_2hop:
-                        best_ad = 32.0
-                        for first_lid, sec_lid, sbrg in outs_2hop:
-                            ad = angle_diff_deg(dep_brg, sbrg)
-                            if tname and links[sec_lid]["name_norm"] and (tname in links[sec_lid]["name_norm"] or links[sec_lid]["name_norm"] in tname):
-                                ad -= 6.0
-                            if ad < best_ad:
-                                best_ad = ad
-                                matched_olid = first_lid
-            if matched_olid < 0:
+                            best_1hop = (olid, ofwd, onxt)
+                    if best_1hop is not None:
+                        matched_step = [best_1hop]
+                    else:
+                        # 2-hop through short median-crossover / intersection link (<= 65m)
+                        best_ad2 = 32.0
+                        best_2hop = None
+                        for o1_lid, o1_fwd, o1_nxt, _ in cur_outs:
+                            if links[o1_lid]["length_m"] <= 65:
+                                for o2_lid, o2_fwd, o2_nxt, o2_brg in adj.get(o1_nxt, ()):
+                                    if o2_lid == o1_lid or o2_lid == cur_lid:
+                                        continue
+                                    ad = angle_diff_deg(dep_brg, o2_brg)
+                                    if tname and links[o2_lid]["name_norm"] and (tname in links[o2_lid]["name_norm"] or links[o2_lid]["name_norm"] in tname):
+                                        ad -= 6.0
+                                    if tlf:
+                                        if bool(links[o2_lid]["is_elevated"]) != bool(tlf[0]):
+                                            ad += 14.0
+                                        if bool(links[o2_lid]["is_tunnel"]) != bool(tlf[1]):
+                                            ad += 14.0
+                                    if ad < best_ad2:
+                                        best_ad2 = ad
+                                        best_2hop = [(o1_lid, o1_fwd, o1_nxt), (o2_lid, o2_fwd, o2_nxt)]
+                        if best_2hop is not None:
+                            matched_step = best_2hop
+
+            if not matched_step:
                 tm = leg_to_osm.get(old_to)
                 if tm:
                     cand_olid = tm[0]
-                    for olid, _, _, _ in outs:
+                    for olid, ofwd, onxt, _ in cur_outs:
                         if olid == cand_olid:
-                            matched_olid = olid
+                            matched_step = [(olid, ofwd, onxt)]
                             break
-            if matched_olid >= 0 and matched_olid not in mapped_tgts:
-                mapped_tgts.append(matched_olid)
+
+            if not matched_step:
+                break
+            for olid, ofwd, onxt in matched_step:
+                if olid not in mapped_tgts:
+                    mapped_tgts.append(olid)
+                cur_lid = olid
+                cur_node = onxt
+                cur_pt = links[olid]["pts97"][-1] if ofwd else links[olid]["pts97"][0]
 
         if mapped_tgts:
             tgt_str = ",".join(str(x) for x in mapped_tgts)
@@ -3045,9 +3092,30 @@ def migrate_from_legacy(
             if lkey not in seen_lane_keys:
                 seen_lane_keys.add(lkey)
                 lanes_out.append((osm_from, int(first_lane), int(lane_cnt), arrows, tgt_str, "migrated"))
+                legacy_lane_links.add(osm_from)
                 migrated_lanes += 1
+                if len(mapped_tgts) >= 2:
+                    migrated_multihop += 1
+
+    # Append OSM turn:lanes strictly as fallback ONLY for links with zero legacy lane connections
+    osm_fallback_lanes = 0
+    for row in osm_lanes:
+        if row[0] not in legacy_lane_links:
+            lkey = (row[0], int(row[1]), int(row[2]), row[3], row[4])
+            if lkey not in seen_lane_keys:
+                seen_lane_keys.add(lkey)
+                lanes_out.append(row)
+                osm_fallback_lanes += 1
+
     stats["lane_connections_migrated"] = migrated_lanes
-    print(f"[Migrate] Lane connections migrated: +{migrated_lanes:,} (total={len(lanes_out):,}) in {time.time()-t_lc:.1f}s", flush=True)
+    stats["lane_connections_multihop"] = migrated_multihop
+    stats["lane_connections_osm_fallback"] = osm_fallback_lanes
+    print(
+        f"[Migrate] Legacy-primary lane connections: migrated={migrated_lanes:,} "
+        f"(multi-hop={migrated_multihop:,}, links={len(legacy_lane_links):,}), "
+        f"osm_fallback=+{osm_fallback_lanes:,}, total={len(lanes_out):,} in {time.time()-t_lc:.1f}s",
+        flush=True,
+    )
 
     # 14. Time windows (legacy 288 + OSM conditional windows), traffic_time_overrides (105), and FULL turn_restrictions
     t_tr = time.time()
@@ -3931,9 +3999,10 @@ def migrate_speeds_from_legacy_primary(legacy_path: str, links: list[dict]) -> d
     leg_grid: dict[tuple[int, int], list[int]] = collections.defaultdict(list)
 
     for (
-        rclass, ow, spd_f, spd_b, is_rmp, is_elev, is_tun, name, gblob
+        rclass, rform, ow, spd_f, spd_b, allow_car_l, is_rmp, is_elev, is_tun, name, gblob
     ) in lcur.execute(
-        "SELECT road_class, oneway, speed_fwd_kmh, speed_bwd_kmh, is_ramp, is_elevated, is_tunnel, name, geom "
+        "SELECT road_class, road_form, oneway, speed_fwd_kmh, speed_bwd_kmh, allow_car, "
+        "is_ramp, is_elevated, is_tunnel, name, geom "
         "FROM road_links WHERE speed_fwd_kmh > 0 OR speed_bwd_kmh > 0"
     ):
         if not gblob:
@@ -3958,9 +4027,11 @@ def migrate_speeds_from_legacy_primary(legacy_path: str, links: list[dict]) -> d
         leg_records.append((
             pts97,
             rclass or "local",
+            rform or "normal",
             ow or "both",
             sf,
             sb,
+            1 if (allow_car_l is None or allow_car_l) else 0,
             1 if is_rmp else 0,
             1 if is_elev else 0,
             1 if is_tun else 0,
@@ -4010,6 +4081,8 @@ def migrate_speeds_from_legacy_primary(legacy_path: str, links: list[dict]) -> d
         ol: dict, x: float, y: float, mbrg: float
     ) -> tuple[int, int] | None:
         ocls = ol["road_class"]
+        oform = ol.get("road_form", "normal")
+        o_car = int(ol.get("allow_car", 1))
         o_rmp = 1 if ol["is_ramp"] else 0
         o_elev = 1 if ol["is_elevated"] else 0
         o_tun = 1 if ol["is_tunnel"] else 0
@@ -4017,24 +4090,24 @@ def migrate_speeds_from_legacy_primary(legacy_path: str, links: list[dict]) -> d
         o_nm = ol["name_norm"]
 
         if ocls == "freeway" and not o_rmp:
-            max_dist, max_ang = 32.0, 35.0
-            min_spd, max_spd = 40, 110
+            max_dist, max_ang = 34.0, 35.0
+            min_spd, max_spd = 50, 110
             group = 0
         elif ocls == "expressway" and not o_rmp:
-            max_dist, max_ang = 30.0, 35.0
+            max_dist, max_ang = 32.0, 35.0
             min_spd, max_spd = 40, 100
             group = 1
         elif o_rmp:
-            max_dist, max_ang = 30.0, 40.0
-            min_spd, max_spd = 20, 80
+            max_dist, max_ang = 32.0, 42.0
+            min_spd, max_spd = 30, 70
             group = 2
         elif ocls in SURFACE_MAJOR:
-            max_dist, max_ang = 26.0, 35.0
+            max_dist, max_ang = 28.0, 36.0
             min_spd = 15
             max_spd = 70 if ocls in ("minor_road", "collector") else 90
             group = 3
         else:
-            max_dist, max_ang = 20.0, 35.0
+            max_dist, max_ang = 22.0, 36.0
             min_spd = 10
             max_spd = 60 if ocls == "local" else 50
             group = 4
@@ -4054,29 +4127,45 @@ def migrate_speeds_from_legacy_primary(legacy_path: str, links: list[dict]) -> d
                     if idx in seen:
                         continue
                     seen.add(idx)
-                    lpts, lcls, low, lsf, lsb, lrmp, lelev, ltun, lnm, minx, maxx, miny, maxy = leg_records[idx]
+                    lpts, lcls, lform, low, lsf, lsb, lcar, lrmp, lelev, ltun, lnm, minx, maxx, miny, maxy = leg_records[idx]
                     if x < minx - max_dist or x > maxx + max_dist or y < miny - max_dist or y > maxy + max_dist:
                         continue
 
-                    # Strict class / vertical-layer compatibility guards
+                    # Prevent motorcycle-only lanes (`allow_car=0`, e.g. 大度橋機車道 40km/h) from leaking onto car mainlines!
+                    if o_car == 1 and lcar == 0:
+                        continue
+
+                    # Strict class / vertical-layer / road_form compatibility guards
                     class_pen = 0.0
                     layer_pen = 0.0
+                    form_pen = 0.0
                     if group == 0:  # Freeway mainline
                         if lcls != "freeway" or lrmp:
                             continue
                         if o_tun != ltun:
                             layer_pen += 22.0
-                    elif group == 1:  # Expressway mainline
+                    elif group == 1:  # Expressway mainline (also match Legacy major_road/collector for riverfront viaducts like 新北環快!)
                         if lrmp:
                             continue
-                        if lcls not in ("expressway", "freeway", "highway", "arterial"):
+                        if lcls not in ("expressway", "freeway", "highway", "arterial", "major_road", "collector"):
                             continue
-                        if o_elev and not lelev and lcls not in ("expressway", "freeway"):
-                            layer_pen += 18.0
+                        if lcls in ("expressway", "freeway"):
+                            # OSM sometimes omits bridge=yes on elevated viaducts (e.g. 建國快速道路); only minor pen if elev differs
+                            if o_elev != lelev:
+                                layer_pen += 5.0
+                        else:
+                            if o_elev and not lelev:
+                                layer_pen += 22.0
+                            elif not o_elev and lelev:
+                                layer_pen += 10.0
+                            if lcls == "arterial":
+                                class_pen += 7.0
+                            elif lcls == "major_road":
+                                class_pen += 11.0
+                            elif lcls == "collector":
+                                class_pen += 14.0
                         if o_tun != ltun:
                             layer_pen += 20.0
-                        if lcls == "arterial":
-                            class_pen += 6.0
                     elif group == 2:  # Ramps
                         if lcls == "freeway" and not lrmp and lsf >= 80:
                             continue
@@ -4096,14 +4185,33 @@ def migrate_speeds_from_legacy_primary(legacy_path: str, links: list[dict]) -> d
                         if o_tun != ltun:
                             layer_pen += 18.0
                         if lcls in LOCAL_CLASSES:
-                            class_pen += 8.0
+                            class_pen += 12.0
                     else:  # Local / alley / lane / track
                         if lcls in ("freeway", "expressway") or lelev or lrmp:
                             continue
                         if ltun and not o_tun:
                             continue
                         if lcls in ("arterial", "major_road", "highway"):
-                            class_pen += 12.0
+                            class_pen += 14.0
+
+                    # Road-form guard: stop slow_lane / restricted_lane / junction_connector from polluting mainline speeds!
+                    if oform == "slow_lane":
+                        if lform == "slow_lane":
+                            form_pen -= 10.0
+                        elif lform == "fast_lane":
+                            form_pen += 24.0
+                    elif oform == "fast_lane":
+                        if lform == "fast_lane":
+                            form_pen -= 10.0
+                        elif lform in ("slow_lane", "restricted_lane"):
+                            form_pen += 30.0
+                    else:
+                        if lform in ("slow_lane", "restricted_lane"):
+                            form_pen += 24.0
+                        elif lform == "lane_connector":
+                            form_pen += 14.0
+                        elif lform == "junction_connector":
+                            form_pen += 10.0
 
                     dist, lbrg = _project_point_to_pts97(x, y, lpts)
                     if dist > max_dist:
@@ -4151,13 +4259,14 @@ def migrate_speeds_from_legacy_primary(legacy_path: str, links: list[dict]) -> d
                         continue
 
                     name_bonus = 12.0 if (o_nm and lnm and (o_nm in lnm or lnm in o_nm)) else 0.0
-                    score = dist + 0.40 * best_ad + class_pen + layer_pen - name_bonus
+                    score = dist + 0.40 * best_ad + class_pen + layer_pen + form_pen - name_bonus
                     if score < best_score:
                         best_score = score
                         best_pair = (cand_fwd, cand_bwd)
 
         return best_pair
 
+    matched_lids: set[int] = set()
     for ol in links:
         ocls = ol["road_class"]
         total_by_class[ocls] += 1
@@ -4172,7 +4281,7 @@ def migrate_speeds_from_legacy_primary(legacy_path: str, links: list[dict]) -> d
 
         mx, my, mbrg = _arc_point_and_bearing(pts, 0.5)
         res = _match_at_point(ol, mx, my, mbrg)
-        if res is None and ol["length_m"] >= 220:
+        if res is None and ol["length_m"] >= 160:
             for frac in (0.25, 0.75):
                 px, py, pbrg = _arc_point_and_bearing(pts, frac)
                 res = _match_at_point(ol, px, py, pbrg)
@@ -4186,15 +4295,120 @@ def migrate_speeds_from_legacy_primary(legacy_path: str, links: list[dict]) -> d
                 ol["speed_bwd_kmh"] = nb
                 changed_total += 1
             matched_total += 1
+            matched_lids.add(ol["link_id"])
             matched_by_class[ocls] += 1
         else:
             fallback_osm_total += 1
 
+    # Pass 2: Topological same-corridor propagation (up to 3 hops) for unmatched OSM splits
+    propagated_total = 0
+    if any("from_node" in ol for ol in links):
+        node_to_links: dict[int, list[dict]] = collections.defaultdict(list)
+        for ol in links:
+            fn = ol.get("from_node")
+            tn = ol.get("to_node")
+            if fn is not None:
+                node_to_links[fn].append(ol)
+            if tn is not None:
+                node_to_links[tn].append(ol)
+
+        for _hop in range(3):
+            newly_matched: list[tuple[dict, int, int]] = []
+            for ol in links:
+                lid = ol["link_id"]
+                if lid in matched_lids:
+                    continue
+                if ol["road_form"] == "restricted_lane" and not ol["name_norm"]:
+                    continue
+                cand_spds: list[int] = []
+                for nd in (ol.get("from_node"), ol.get("to_node")):
+                    if nd is None:
+                        continue
+                    for nb in node_to_links.get(nd, ()):
+                        if nb["link_id"] == lid or nb["link_id"] not in matched_lids:
+                            continue
+                        if (
+                            nb["road_class"] == ol["road_class"]
+                            and nb["is_ramp"] == ol["is_ramp"]
+                            and nb["is_elevated"] == ol["is_elevated"]
+                            and nb["is_tunnel"] == ol["is_tunnel"]
+                        ):
+                            if ol["name_norm"] and nb["name_norm"] and ol["name_norm"] != nb["name_norm"]:
+                                continue
+                            cand_spds.append(nb["speed_fwd_kmh"])
+                if cand_spds:
+                    # Pick median/mode speed from verified legacy neighbors
+                    cand_spds.sort()
+                    med = cand_spds[len(cand_spds) // 2]
+                    newly_matched.append((ol, med, med))
+            if not newly_matched:
+                break
+            for ol, nf, nb_s in newly_matched:
+                if ol["speed_fwd_kmh"] != nf or ol["speed_bwd_kmh"] != nb_s:
+                    ol["speed_fwd_kmh"] = nf
+                    ol["speed_bwd_kmh"] = nb_s
+                    changed_total += 1
+                matched_lids.add(ol["link_id"])
+                matched_total += 1
+                propagated_total += 1
+                fallback_osm_total = max(0, fallback_osm_total - 1)
+                matched_by_class[ol["road_class"]] += 1
+
+    # Pass 3: Sanitize remaining truly-unmatched OSM fallback speeds to valid Taiwan standards
+    # (eliminates non-Taiwan 45 km/h ramps, 20 km/h alleys/lanes, and bogus OSM maxspeed outliers like 100/40 collectors!)
+    sanitized_total = 0
+    for ol in links:
+        if ol["link_id"] in matched_lids:
+            continue
+        if ol["road_form"] == "restricted_lane":
+            continue
+        ocls = ol["road_class"]
+        o_rmp = ol["is_ramp"]
+        sf = int(ol["speed_fwd_kmh"])
+        sb = int(ol["speed_bwd_kmh"])
+
+        def _sanitize(v: int) -> int:
+            if o_rmp:
+                if v == 45 or v < 40:
+                    return 40
+                if v > 60:
+                    return 60
+                return v
+            if ocls == "freeway":
+                return 100 if (v < 60 or v > 110) else v
+            if ocls == "expressway":
+                if v < 50 or v > 90:
+                    return 70
+                return v
+            if ocls in ("highway", "arterial", "major_road"):
+                if v < 40 or v > 70 or v % 10 != 0:
+                    return 50
+                return v
+            if ocls in ("minor_road", "collector"):
+                if v < 30 or v > 60 or v % 10 != 0:
+                    return 40
+                return v
+            # local / alley / lane / track (normal Taiwan alleys/lanes = 30 km/h, never 20 km/h default!)
+            if v < 30 or v > 50 or v % 10 != 0:
+                return 30
+            return v
+
+        nsf = _sanitize(sf)
+        nsb = _sanitize(sb)
+        # Never allow wild >20 km/h asymmetry on unmatched two-way OSM fallbacks (e.g. 100/40 collector)
+        if ol["oneway"] == "both" and abs(nsf - nsb) > 10:
+            nsf = nsb = min(nsf, nsb)
+        if nsf != sf or nsb != sb:
+            ol["speed_fwd_kmh"] = nsf
+            ol["speed_bwd_kmh"] = nsb
+            sanitized_total += 1
+            changed_total += 1
+
     pct = (matched_total * 100.0 / max(1, len(links)))
     print(
         f"[Speeds] Legacy-primary match done in {time.time()-t1:.1f}s: "
-        f"matched={matched_total:,}/{len(links):,} ({pct:.1f}%), "
-        f"changed={changed_total:,}, osm_fallback={fallback_osm_total:,}",
+        f"matched={matched_total:,}/{len(links):,} ({pct:.1f}%, propagated=+{propagated_total:,}), "
+        f"changed={changed_total:,}, osm_fallback={fallback_osm_total:,} (sanitized={sanitized_total:,})",
         flush=True,
     )
     for cls in sorted(total_by_class.keys()):
@@ -4204,8 +4418,10 @@ def migrate_speeds_from_legacy_primary(legacy_path: str, links: list[dict]) -> d
 
     return {
         "speeds_legacy_matched": matched_total,
+        "speeds_legacy_propagated": propagated_total,
         "speeds_legacy_changed": changed_total,
         "speeds_osm_fallback": fallback_osm_total,
+        "speeds_osm_sanitized": sanitized_total,
         "speeds_matched_pct": round(pct, 2),
         "speeds_matched_by_class": dict(matched_by_class),
     }
@@ -4219,16 +4435,18 @@ def enrich_existing_osm_gpkg_speeds(osm_gpkg: str, legacy_gpkg: str) -> dict:
     ocur = ocon.cursor()
     links: list[dict] = []
     for (
-        lid, name, rclass, rform, ow, lm, sf, sb, is_elev, is_tun, is_rmp, gblob
+        lid, fn, tn, name, rclass, rform, ow, lm, sf, sb, acar, is_elev, is_tun, is_rmp, gblob
     ) in ocur.execute(
-        "SELECT link_id, name, road_class, road_form, oneway, length_m, "
-        "speed_fwd_kmh, speed_bwd_kmh, is_elevated, is_tunnel, is_ramp, geom "
+        "SELECT link_id, from_node, to_node, name, road_class, road_form, oneway, length_m, "
+        "speed_fwd_kmh, speed_bwd_kmh, allow_car, is_elevated, is_tunnel, is_ramp, geom "
         "FROM road_links ORDER BY link_id"
     ):
         wgs = decode_linestring(gblob) if gblob else []
         pts97 = [wgs84_to_twd97(lon, lat) for lon, lat in wgs]
         links.append({
             "link_id": lid,
+            "from_node": fn,
+            "to_node": tn,
             "name": name or "",
             "name_norm": norm_road_name(name or ""),
             "road_class": rclass or "local",
@@ -4237,6 +4455,7 @@ def enrich_existing_osm_gpkg_speeds(osm_gpkg: str, legacy_gpkg: str) -> dict:
             "length_m": int(lm or 0),
             "speed_fwd_kmh": int(sf or 0),
             "speed_bwd_kmh": int(sb or 0),
+            "allow_car": int(acar if acar is not None else 1),
             "is_elevated": int(is_elev or 0),
             "is_tunnel": int(is_tun or 0),
             "is_ramp": int(is_rmp or 0),
@@ -4264,6 +4483,314 @@ def enrich_existing_osm_gpkg_speeds(osm_gpkg: str, legacy_gpkg: str) -> dict:
     ocon.close()
     print(f"[SpeedsInPlace] Updated {len(updates):,} rows in {osm_gpkg} in {time.time()-tw:.1f}s", flush=True)
     return res
+
+
+def rebuild_existing_osm_gpkg_lanes_and_speeds(osm_gpkg: str, legacy_gpkg: str) -> dict:
+    """Fast in-place Legacy-Primary rebuild of BOTH `lane_connections` AND `speed_fwd_kmh/speed_bwd_kmh`."""
+    t0 = time.time()
+    print(f"[Lanes+Speeds] Loading OSM road_links & existing OSM fallback lanes from {osm_gpkg}...", flush=True)
+    ocon = sqlite3.connect(osm_gpkg)
+    ocur = ocon.cursor()
+    links: list[dict] = []
+    for (
+        lid, fn, tn, name, rclass, rform, ow, lm, sf, sb, acar, asc, is_elev, is_tun, is_rmp, gblob
+    ) in ocur.execute(
+        "SELECT link_id, from_node, to_node, name, road_class, road_form, oneway, length_m, "
+        "speed_fwd_kmh, speed_bwd_kmh, allow_car, allow_scooter, is_elevated, is_tunnel, is_ramp, geom "
+        "FROM road_links ORDER BY link_id"
+    ):
+        wgs = decode_linestring(gblob) if gblob else []
+        pts97 = [wgs84_to_twd97(lon, lat) for lon, lat in wgs]
+        links.append({
+            "link_id": lid,
+            "from_node": fn,
+            "to_node": tn,
+            "name": name or "",
+            "name_norm": norm_road_name(name or ""),
+            "road_class": rclass or "local",
+            "road_form": rform or "normal",
+            "oneway": ow or "both",
+            "length_m": int(lm or 0),
+            "speed_fwd_kmh": int(sf or 0),
+            "speed_bwd_kmh": int(sb or 0),
+            "allow_car": int(acar if acar is not None else 1),
+            "allow_scooter": int(asc if asc is not None else 1),
+            "is_elevated": int(is_elev or 0),
+            "is_tunnel": int(is_tun or 0),
+            "is_ramp": int(is_rmp or 0),
+            "pts97": pts97,
+        })
+    # Preserve existing OSM turn:lanes rows normalized to single-target per row as fallback ONLY
+    existing_osm_lanes: list[tuple] = []
+    for (flid, flane, lcnt, arrows, to_csv) in ocur.execute(
+        "SELECT from_link_id, first_lane, lane_count, lane_arrows, to_link_ids FROM lane_connections WHERE source='osm'"
+    ):
+        for tok in str(to_csv or "").split(","):
+            tok = tok.strip()
+            if tok.isdigit():
+                existing_osm_lanes.append((int(flid), int(flane), int(lcnt), arrows, tok, "osm"))
+    print(
+        f"[Lanes+Speeds] Loaded {len(links):,} OSM links + {len(existing_osm_lanes):,} single-target OSM fallback lane rows in {time.time()-t0:.1f}s",
+        flush=True,
+    )
+
+    # 1. Build adjacency & spatial index
+    adj = build_directed_adj(links)
+    tsidx = time.time()
+    sidx = OsmSpatialIndex(links, cell_m=100.0)
+    print(f"[Lanes+Speeds] Spatial index built in {time.time()-tsidx:.1f}s", flush=True)
+
+    # 2. Load legacy link geometry & flags + migrate legacy lane_connections (100% Legacy-Primary!)
+    t_leg = time.time()
+    lcon = sqlite3.connect(f"file:{legacy_gpkg}?mode=ro", uri=True)
+    lcur = lcon.cursor()
+    leg_geom_mini: dict[int, tuple[float, float, float, float, float, float, str]] = {}
+    leg_lane_flags: dict[int, tuple[int, int, int, int]] = {}
+    leg_to_osm: dict[int, tuple[int, bool]] = {}
+    MAJOR_CLASSES = {"freeway", "expressway", "highway", "arterial", "major_road", "minor_road", "collector"}
+    for (lid, name, rclass, acar, is_rmp, is_elev, is_tun, gblob) in lcur.execute(
+        "SELECT link_id, name, road_class, allow_car, is_ramp, is_elevated, is_tunnel, geom FROM road_links"
+    ):
+        if not gblob:
+            continue
+        wgs = decode_linestring(gblob)
+        if len(wgs) < 2:
+            continue
+        u_x, u_y = wgs84_to_twd97(wgs[0][0], wgs[0][1])
+        v_x, v_y = wgs84_to_twd97(wgs[-1][0], wgs[-1][1])
+        p1_x, p1_y = wgs84_to_twd97(wgs[1][0], wgs[1][1])
+        pm_x, pm_y = wgs84_to_twd97(wgs[-2][0], wgs[-2][1])
+        nm_norm = norm_road_name(name or "")
+        leg_geom_mini[lid] = (u_x, u_y, v_x, v_y, bearing_deg(u_x, u_y, p1_x, p1_y), bearing_deg(pm_x, pm_y, v_x, v_y), nm_norm)
+        leg_lane_flags[lid] = (int(is_elev or 0), int(is_tun or 0), int(is_rmp or 0), int(acar if acar is not None else 1))
+        if rclass in MAJOR_CLASSES:
+            mid_i = max(1, len(wgs) // 2)
+            mx0, my0 = wgs84_to_twd97(wgs[mid_i - 1][0], wgs[mid_i - 1][1])
+            mx1, my1 = wgs84_to_twd97(wgs[mid_i][0], wgs[mid_i][1])
+            ml = sidx.match_link(
+                0.5 * (mx0 + mx1), 0.5 * (my0 + my1), bearing_deg(mx0, my0, mx1, my1),
+                max_dist_m=28.0, max_angle_deg=35.0, prefer_name=name or "",
+                prefer_elevated=bool(is_elev), prefer_tunnel=bool(is_tun),
+            )
+            if ml:
+                leg_to_osm[lid] = (ml[0], ml[1] == "forward")
+    print(f"[Lanes+Speeds] Loaded {len(leg_geom_mini):,} legacy geometries in {time.time()-t_leg:.1f}s", flush=True)
+
+    exit_end_cache: dict[tuple[int, bool, bool], tuple[int, bool] | None] = {}
+
+    def map_legacy_exit_end(old_lid: int, leg_fwd: bool, wide_named: bool = False) -> tuple[int, bool] | None:
+        key = (old_lid, leg_fwd, wide_named)
+        if key in exit_end_cache:
+            return exit_end_cache[key]
+        gm = leg_geom_mini.get(old_lid)
+        res = None
+        if gm:
+            ux, uy, vx, vy, brg_u_dep, brg_v_arr, rname = gm
+            if leg_fwd:
+                ep_x, ep_y, arr_brg = vx, vy, brg_v_arr
+            else:
+                ep_x, ep_y, arr_brg = ux, uy, (brg_u_dep + 180.0) % 360.0
+            max_d = 52.0 if (wide_named and rname) else 38.0
+            req_nm_beyond = 38.0 if (wide_named and rname) else 999.0
+            lf = leg_lane_flags.get(old_lid)
+            p_elev = bool(lf[0]) if lf else None
+            p_tun = bool(lf[1]) if lf else None
+            p_rmp = bool(lf[2]) if lf else None
+            p_car = bool(lf[3]) if lf else None
+            m = sidx.match_approach_endpoint(
+                ep_x, ep_y, arr_brg, max_dist_m=max_d, max_angle_deg=42.0,
+                prefer_name=rname, require_name_beyond_m=req_nm_beyond,
+                prefer_elevated=p_elev, prefer_tunnel=p_tun, prefer_ramp=p_rmp, prefer_car=p_car,
+            )
+            if m:
+                res = (m[0], m[1] == "forward")
+            else:
+                rad_b = math.radians(arr_brg)
+                ml = sidx.match_link(
+                    ep_x - 10.0 * math.sin(rad_b), ep_y - 10.0 * math.cos(rad_b),
+                    arr_brg, max_dist_m=38.0, max_angle_deg=38.0, prefer_name=rname,
+                    prefer_elevated=p_elev, prefer_tunnel=p_tun,
+                )
+                if ml:
+                    res = (ml[0], ml[1] == "forward")
+        exit_end_cache[key] = res
+        return res
+
+    t_lc = time.time()
+    lanes_out: list[tuple] = []
+    legacy_lane_links: set[int] = set()
+    seen_lane_keys: set[tuple[int, int, int, str, str]] = set()
+    migrated_lanes = 0
+    migrated_multihop = 0
+    for (old_from, first_lane, lane_cnt, arrows, to_csv) in lcur.execute(
+        "SELECT from_link_id, first_lane, lane_count, lane_arrows, to_link_ids FROM lane_connections"
+    ):
+        gm_from = leg_geom_mini.get(old_from)
+        if not gm_from:
+            continue
+        f_ux, f_uy, f_vx, f_vy, f_brg_u, f_brg_v, f_name = gm_from
+        to_lids = [int(t.strip()) for t in to_csv.split(",") if t.strip().isdigit()]
+        if not to_lids:
+            continue
+        gm_t0 = leg_geom_mini.get(to_lids[0])
+        if gm_t0:
+            tux, tuy, tvx, tvy = gm_t0[0], gm_t0[1], gm_t0[2], gm_t0[3]
+            d_v = min((f_vx - tux) ** 2 + (f_vy - tuy) ** 2, (f_vx - tvx) ** 2 + (f_vy - tvy) ** 2)
+            d_u = min((f_ux - tux) ** 2 + (f_uy - tuy) ** 2, (f_ux - tvx) ** 2 + (f_uy - tvy) ** 2)
+            leg_fwd = (d_v <= d_u)
+        else:
+            leg_fwd = True
+
+        fm = map_legacy_exit_end(old_from, leg_fwd, wide_named=bool(f_name))
+        if not fm:
+            fm_mid = leg_to_osm.get(old_from)
+            if not fm_mid:
+                continue
+            osm_from, osm_fwd = fm_mid[0], (fm_mid[1] if leg_fwd else (not fm_mid[1]))
+        else:
+            osm_from, osm_fwd = fm
+
+        ol = links[osm_from]
+        cur_lid = osm_from
+        cur_node = ol["to_node"] if osm_fwd else ol["from_node"]
+        cur_pt = ol["pts97"][-1] if osm_fwd else ol["pts97"][0]
+
+        mapped_tgts: list[int] = []
+        for step_idx, old_to in enumerate(to_lids):
+            cur_outs = [o for o in adj.get(cur_node, ()) if o[0] != cur_lid]
+            if not cur_outs:
+                break
+            cx, cy = cur_pt[0], cur_pt[1]
+            gm = leg_geom_mini.get(old_to)
+            tlf = leg_lane_flags.get(old_to)
+            matched_step: list[tuple[int, bool, int]] = []
+            if gm:
+                ux, uy, vx, vy, brg_u_dep, brg_v_arr, tname = gm
+                du = (ux - cx) ** 2 + (uy - cy) ** 2
+                dv = (vx - cx) ** 2 + (vy - cy) ** 2
+                max_d2 = 3600.0 if step_idx == 0 else 4900.0
+                if min(du, dv) <= max_d2:
+                    dep_brg = brg_u_dep if du <= dv else (brg_v_arr + 180.0) % 360.0
+                    best_ad = 36.0
+                    best_1hop = None
+                    for olid, ofwd, onxt, obrg in cur_outs:
+                        ad = angle_diff_deg(dep_brg, obrg)
+                        if tname and links[olid]["name_norm"] and (tname in links[olid]["name_norm"] or links[olid]["name_norm"] in tname):
+                            ad -= 6.0
+                        if tlf:
+                            if bool(links[olid]["is_elevated"]) != bool(tlf[0]):
+                                ad += 14.0
+                            if bool(links[olid]["is_tunnel"]) != bool(tlf[1]):
+                                ad += 14.0
+                        if ad < best_ad:
+                            best_ad = ad
+                            best_1hop = (olid, ofwd, onxt)
+                    if best_1hop is not None:
+                        matched_step = [best_1hop]
+                    else:
+                        best_ad2 = 32.0
+                        best_2hop = None
+                        for o1_lid, o1_fwd, o1_nxt, _ in cur_outs:
+                            if links[o1_lid]["length_m"] <= 65:
+                                for o2_lid, o2_fwd, o2_nxt, o2_brg in adj.get(o1_nxt, ()):
+                                    if o2_lid == o1_lid or o2_lid == cur_lid:
+                                        continue
+                                    ad = angle_diff_deg(dep_brg, o2_brg)
+                                    if tname and links[o2_lid]["name_norm"] and (tname in links[o2_lid]["name_norm"] or links[o2_lid]["name_norm"] in tname):
+                                        ad -= 6.0
+                                    if tlf:
+                                        if bool(links[o2_lid]["is_elevated"]) != bool(tlf[0]):
+                                            ad += 14.0
+                                        if bool(links[o2_lid]["is_tunnel"]) != bool(tlf[1]):
+                                            ad += 14.0
+                                    if ad < best_ad2:
+                                        best_ad2 = ad
+                                        best_2hop = [(o1_lid, o1_fwd, o1_nxt), (o2_lid, o2_fwd, o2_nxt)]
+                        if best_2hop is not None:
+                            matched_step = best_2hop
+            if not matched_step:
+                tm = leg_to_osm.get(old_to)
+                if tm:
+                    cand_olid = tm[0]
+                    for olid, ofwd, onxt, _ in cur_outs:
+                        if olid == cand_olid:
+                            matched_step = [(olid, ofwd, onxt)]
+                            break
+            if not matched_step:
+                break
+            for olid, ofwd, onxt in matched_step:
+                if olid not in mapped_tgts:
+                    mapped_tgts.append(olid)
+                cur_lid = olid
+                cur_node = onxt
+                cur_pt = links[olid]["pts97"][-1] if ofwd else links[olid]["pts97"][0]
+
+        if mapped_tgts:
+            tgt_str = ",".join(str(x) for x in mapped_tgts)
+            lkey = (osm_from, int(first_lane), int(lane_cnt), arrows, tgt_str)
+            if lkey not in seen_lane_keys:
+                seen_lane_keys.add(lkey)
+                lanes_out.append((osm_from, int(first_lane), int(lane_cnt), arrows, tgt_str, "migrated"))
+                legacy_lane_links.add(osm_from)
+                migrated_lanes += 1
+                if len(mapped_tgts) >= 2:
+                    migrated_multihop += 1
+    lcon.close()
+
+    osm_fallback_lanes = 0
+    for row in existing_osm_lanes:
+        if row[0] not in legacy_lane_links:
+            lkey = (row[0], int(row[1]), int(row[2]), row[3], row[4])
+            if lkey not in seen_lane_keys:
+                seen_lane_keys.add(lkey)
+                lanes_out.append(row)
+                osm_fallback_lanes += 1
+    print(
+        f"[Lanes+Speeds] Legacy-primary lanes rebuilt in {time.time()-t_lc:.1f}s: "
+        f"migrated={migrated_lanes:,} (multi-hop={migrated_multihop:,}, links={len(legacy_lane_links):,}), "
+        f"osm_fallback={osm_fallback_lanes:,}, total={len(lanes_out):,}",
+        flush=True,
+    )
+
+    # Free heavy spatial index before speed matching
+    del sidx, adj, leg_geom_mini, leg_lane_flags, leg_to_osm, exit_end_cache
+
+    # 3. Run upgraded Legacy-Primary Speed Limit Matcher + neighbor propagation + Taiwan fallback sanitizer
+    orig_speeds = [(l["speed_fwd_kmh"], l["speed_bwd_kmh"]) for l in links]
+    speed_res = migrate_speeds_from_legacy_primary(legacy_gpkg, links)
+    speed_updates = [
+        (l["speed_fwd_kmh"], l["speed_bwd_kmh"], l["link_id"])
+        for l, (osf, osb) in zip(links, orig_speeds)
+        if l["speed_fwd_kmh"] != osf or l["speed_bwd_kmh"] != osb
+    ]
+
+    # 4. Write BOTH lane_connections and updated speeds atomically
+    tw = time.time()
+    ocon.execute("PRAGMA synchronous = OFF")
+    ocon.execute("PRAGMA journal_mode = WAL")
+    ocon.execute("DELETE FROM lane_connections")
+    ocon.executemany(
+        "INSERT INTO lane_connections (from_link_id, first_lane, lane_count, lane_arrows, to_link_ids, source) VALUES (?,?,?,?,?,?)",
+        lanes_out,
+    )
+    ocon.executemany(
+        "UPDATE road_links SET speed_fwd_kmh = ?, speed_bwd_kmh = ? WHERE link_id = ?",
+        speed_updates,
+    )
+    ocon.commit()
+    ocon.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    ocon.close()
+    print(
+        f"[Lanes+Speeds] Wrote {len(lanes_out):,} lane_connections & updated {len(speed_updates):,} speeds "
+        f"in {time.time()-tw:.1f}s (total {time.time()-t0:.1f}s)",
+        flush=True,
+    )
+    speed_res["lane_connections_migrated"] = migrated_lanes
+    speed_res["lane_connections_multihop"] = migrated_multihop
+    speed_res["lane_connections_osm_fallback"] = osm_fallback_lanes
+    speed_res["lane_connections_total"] = len(lanes_out)
+    speed_res["speeds_rows_updated"] = len(speed_updates)
+    return speed_res
 
 
 def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "") -> dict:
@@ -4452,8 +4979,18 @@ def main() -> None:
     parser.add_argument("--epoch", default="", help="Network epoch label (default: osm-YYYY.MM.DD)")
     parser.add_argument("--stats-json", default="", help="Optional JSON summary report path")
     parser.add_argument("--enrich-speeds-only", action="store_true", help="Fast in-place legacy-primary speed update on --out using --legacy")
+    parser.add_argument("--rebuild-lanes-and-speeds", action="store_true", help="Fast in-place legacy-primary lane_connections + speed_fwd/bwd rebuild on --out using --legacy")
     parser.add_argument("--fix-timed-restrictions-only", action="store_true", help="Fast in-place fix for timed turn restrictions (weekday shift, BigBike parity, OSM hour_on/hour_off)")
     args = parser.parse_args()
+
+    if args.rebuild_lanes_and_speeds:
+        if not args.legacy or not os.path.exists(args.legacy) or not os.path.exists(args.out):
+            raise SystemExit("--rebuild-lanes-and-speeds requires existing --out (ShioriOsmMaster.gpkg) and --legacy (ShioriMaster.gpkg)")
+        res = rebuild_existing_osm_gpkg_lanes_and_speeds(args.out, args.legacy)
+        if args.stats_json:
+            with open(args.stats_json, "w", encoding="utf-8") as f:
+                json.dump(res, f, ensure_ascii=False, indent=2)
+        return
 
     if args.fix_timed_restrictions_only:
         if not os.path.exists(args.out):
