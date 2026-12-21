@@ -604,9 +604,12 @@ bool SnetRoadGraph::isTimeDomainActive(uint16_t td_id, uint16_t mmdd, uint16_t h
                              ? (mmdd >= td.start_mmdd && mmdd <= td.end_mmdd)
                              : (mmdd >= td.start_mmdd || mmdd <= td.end_mmdd);
     if (!date_ok) return false;
-    return (td.start_hhmm <= td.end_hhmm)
-               ? (hhmm >= td.start_hhmm && hhmm <= td.end_hhmm)
-               : (hhmm >= td.start_hhmm || hhmm <= td.end_hhmm);
+    // Standard half-open [start, end) so e.g. 07:00-09:00 expires cleanly at 09:00; keep 24:00 inclusive.
+    if (td.start_hhmm <= td.end_hhmm) {
+        if (td.end_hhmm >= 2400u) return hhmm >= td.start_hhmm && hhmm <= td.end_hhmm;
+        return hhmm >= td.start_hhmm && hhmm < td.end_hhmm;
+    }
+    return hhmm >= td.start_hhmm || hhmm < td.end_hhmm;
 }
 
 bool SnetRoadGraph::isRuleActiveForVehicleAndTime(
@@ -1619,8 +1622,13 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
                     }
                 }
                 if (!disc_grade && !div_sib && active_route_links != nullptr &&
-                    dist <= 16.0 && heading_err <= 45.0 && active_route_links->count(gl_id) > 0) {
-                    eff_score -= fwd_conn ? 3.5 : 1.0;
+                    heading_err <= 55.0 && active_route_links->count(gl_id) > 0) {
+                    const double route_win = std::clamp(clamped_acc * 1.35, 22.0, 34.0);
+                    if (dist <= route_win) {
+                        const double base_bonus = fwd_conn ? 7.5 : 4.5;
+                        const double decay = (dist <= 16.0) ? 1.0 : std::max(0.0, (route_win - dist) / (route_win - 16.0));
+                        eff_score -= base_bonus * decay;
+                    }
                 }
             }
 

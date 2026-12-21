@@ -1274,12 +1274,13 @@ public final class NavSessionController {
                 let clearlyOffActiveRouteCand: Bool = {
                     guard !disconnectedLayerOrRampJump && !exitingTunnelWithoutPortal else { return false }
                     guard driveMode == .activeNavigation, let r = activeRoute, !r.linkIDs.isEmpty else { return false }
+                    guard sample.horizontalAccuracyMeters <= 25.0 else { return false }
                     let candOff = !r.linkIDs.contains(candidate.globalLinkID)
-                    let headingDivergedFromPrev = effectiveHeadingHint.map {
-                        Self.angleDifferenceDegrees($0, prevSnap.roadHeadingDegrees) > 50.0
-                    } ?? false
+                    let headingDivergedFromPrev = (sample.speedKmh >= 12.0) && (effectiveHeadingHint.map {
+                        Self.angleDifferenceDegrees($0, prevSnap.roadHeadingDegrees) > 55.0
+                    } ?? false)
                     return candOff && candidate.distanceMeters <= 12.0 &&
-                        (headingDivergedFromPrev || candidate.distanceMeters + 6.0 < prevSnap.distanceMeters)
+                        (headingDivergedFromPrev || candidate.distanceMeters + 10.0 < prevSnap.distanceMeters)
                 }()
                 let liveDistFromPrevSnap = Self.planarApproxDistanceMeters(sample.coordinate, prevSnap.snappedCoordinate)
                 let escapedDistantPrevSnap = !candidate.isWrongWay &&
@@ -1798,37 +1799,72 @@ public final class NavSessionController {
             hintIndex: activePolylineSegmentIndex,
             headingDegrees: effectiveHeadingHint ?? currentHeading
         )
-        activePolylineSegmentIndex = proj.segmentIndex
-        activePolylineSegmentFraction = proj.segmentFraction
+        // Only commit monotonic polyline index progress on real GPS ticks (never let 4 Hz predicted sub-ticks
+        // overshoot ahead while braking, which previously stranded the next real GPS tick behind `winStart`!).
+        if !sample.isPredictedSubTick || isSimulating {
+            activePolylineSegmentIndex = proj.segmentIndex
+            activePolylineSegmentFraction = proj.segmentFraction
+        }
 
-        // Bug #47 + Bug #112 (v1.0.42): Responsive multi-tier off-route detection (no more 5–6s sticky delay!)
-        // Computes active route segment bearing divergence and inspects both committed & fresh raw snaps!
+        // Cross-check raw GPS position against the active route polyline so a brief sideways snap onto an
+        // adjacent parallel lane / alley stub NEVER triggers a false reroute while real GPS stays on-route!
+        let rawGPSProj = Self.projectAlongPolyline(
+            point: rawGPSCoordinate,
+            polyline: route.coordinates,
+            hintIndex: activePolylineSegmentIndex,
+            headingDegrees: effectiveHeadingHint ?? currentHeading
+        )
+        let effectiveOffRouteDist = min(proj.perpendicularDistanceMeters, rawGPSProj.perpendicularDistanceMeters)
+
+        // Compute macro chord bearing (~25m along route) instead of a single 2–5m OSM vertex micro-segment
+        // so normal curved intersections never spike false 45°–70° heading divergence!
         let routeSegHeadingDivergence: Double = {
-            guard proj.segmentIndex + 1 < route.coordinates.count else { return 0.0 }
-            let a = route.coordinates[proj.segmentIndex]
-            let b = route.coordinates[proj.segmentIndex + 1]
-            let segBrg = Self.bearingDegrees(from: a, to: b)
+            guard sample.speedKmh >= 12.0, proj.segmentIndex + 1 < route.coordinates.count else { return 0.0 }
+            let startPt = route.coordinates[proj.segmentIndex]
+            var endIdx = proj.segmentIndex + 1
+            var accDist = Self.planarApproxDistanceMeters(startPt, route.coordinates[endIdx])
+            while endIdx + 1 < route.coordinates.count && accDist < 25.0 {
+                endIdx += 1
+                accDist += Self.planarApproxDistanceMeters(route.coordinates[endIdx - 1], route.coordinates[endIdx])
+            }
+            guard accDist >= 6.0 else { return 0.0 }
+            let segBrg = Self.bearingDegrees(from: startPt, to: route.coordinates[endIdx])
             let hdg = effectiveHeadingHint ?? currentHeading
             return Self.angleDifferenceDegrees(hdg, segBrg)
         }()
+        let gpsAcc = max(8.0, sample.horizontalAccuracyMeters)
+        let gpsTrustworthyForReroute = (sample.horizontalAccuracyMeters <= 35.0)
+        let lateralOffRouteThreshold = max(28.0, min(50.0, gpsAcc * 1.6 + 10.0))
         let snappedOffRouteLink: Bool = {
             guard !route.linkIDs.isEmpty else { return false }
             let checkSnap = effectiveSnap ?? rawMatchedSnap
-            guard let snap = checkSnap, snap.distanceMeters <= 18.0 else { return false }
+            guard let snap = checkSnap, snap.distanceMeters <= 16.0 else { return false }
             guard !route.linkIDs.contains(snap.globalLinkID) else { return false }
-            // Bug #128 (v1.0.55): Detect both standard off-route turns (> 14m) AND tight parallel surface vs on-ramp
-            // forks (e.g. 建國北路一段 8–13m parallel to 建國高架入口匝道) once firmly committed to the non-route link!
-            return proj.perpendicularDistanceMeters > 14.0 ||
-                (snap.distanceMeters <= 8.0 && proj.perpendicularDistanceMeters > 6.5)
+            // Require genuine lateral separation from BOTH snapped & raw GPS (never 6.5m parallel-lane drift!)
+            let minOffRouteSep = max(16.0, min(28.0, gpsAcc * 0.95 + 6.0))
+            return effectiveOffRouteDist > minOffRouteSep
         }()
-        let isImmediateOffRoute =
-            (proj.perpendicularDistanceMeters > 32.0) ||
-            (snappedOffRouteLink && (routeSegHeadingDivergence >= 45.0 || proj.perpendicularDistanceMeters > 22.0)) ||
-            (proj.perpendicularDistanceMeters > 18.0 && routeSegHeadingDivergence >= 70.0)
-        let isClearlyOffRoute = isImmediateOffRoute || (proj.perpendicularDistanceMeters > 24.0) || snappedOffRouteLink
-        let requiredOffRouteSamples: Int = isImmediateOffRoute
-            ? 1
-            : ((proj.perpendicularDistanceMeters <= 14.0 && snappedOffRouteLink) ? 3 : 2)
+        let sameRoadParallelSnap: Bool = {
+            guard snappedOffRouteLink, let snap = effectiveSnap ?? rawMatchedSnap, !snap.roadName.isEmpty else { return false }
+            let curStepRoad = (currentStepIndex < route.steps.count) ? route.steps[currentStepIndex].roadName : ""
+            let prevStepRoad = (currentStepIndex > 0 && currentStepIndex - 1 < route.steps.count) ? route.steps[currentStepIndex - 1].roadName : ""
+            return (!curStepRoad.isEmpty && snap.roadName == curStepRoad) ||
+                   (!prevStepRoad.isEmpty && snap.roadName == prevStepRoad)
+        }()
+        let isStrongOffRoute =
+            (effectiveOffRouteDist > max(45.0, gpsAcc * 2.2 + 16.0)) ||
+            (snappedOffRouteLink && !sameRoadParallelSnap && routeSegHeadingDivergence >= 55.0 && effectiveOffRouteDist > 20.0) ||
+            (effectiveOffRouteDist > 26.0 && routeSegHeadingDivergence >= 75.0)
+        let isClearlyOffRoute = gpsTrustworthyForReroute && (
+            isStrongOffRoute ||
+            (effectiveOffRouteDist > lateralOffRouteThreshold) ||
+            (snappedOffRouteLink && (!sameRoadParallelSnap || effectiveOffRouteDist > max(26.0, lateralOffRouteThreshold * 0.85)))
+        )
+        // Always require >= 2 consecutive real GPS samples (never a 1-tick single multipath spike!),
+        // and require 3–4 samples for parallel / same-road drift.
+        let requiredOffRouteSamples: Int = isStrongOffRoute
+            ? 2
+            : (sameRoadParallelSnap ? 4 : 3)
 
         // Bug #130 & #138 (v1.0.65): Center arrival detection on the road-snapped destination endpoint
         // (`route.coordinates.last`, projected onto the road) rather than an off-road building pin, and
@@ -1853,11 +1889,11 @@ public final class NavSessionController {
             remainingDistanceMeters <= NavVoiceGuidanceEngine.arrivalTriggerRadiusMeters + 6.0
         )
 
-        if !sample.isPredictedSubTick && !isSimulating && !isInTunnel && !nearFinalDestination && sample.speedKmh > 3.5 && isClearlyOffRoute {
+        if !sample.isPredictedSubTick && !isSimulating && !isInTunnel && !nearFinalDestination && sample.speedKmh > 6.0 && isClearlyOffRoute {
             consecutiveOffRouteSamples += 1
             if consecutiveOffRouteSamples >= requiredOffRouteSamples &&
                !isRerouting &&
-               (sample.timestamp - lastRerouteTimestamp) >= 2.5,
+               (sample.timestamp - lastRerouteTimestamp) >= 4.0,
                let dest = destinationCoordinate {
                 isRerouting = true
                 lastRerouteTimestamp = sample.timestamp
@@ -2582,10 +2618,12 @@ public final class NavSessionController {
         headingDegrees: Double? = nil
     ) -> PolylineProjection {
         let segCount = polyline.count - 1
-        // Bug #27 Fix: Keep forward search monotonic from `hintIndex` so parallel opposite legs at a U-turn
-        // never pull the active segment index backward and flicker!
-        let winStart = min(max(0, hintIndex), segCount - 1)
-        let winEnd = min(segCount - 1, winStart + 40)
+        // Allow small bounded backward recovery (`-6` segments) so a slight GPS lag or deceleration never strands
+        // the vehicle behind `hintIndex` and causes false off-route distance, while heading penalty still prevents
+        // flipping onto opposite-direction U-turn legs. Extend forward lookahead to `+80` for dense OSM curves.
+        let clampedHint = min(max(0, hintIndex), segCount - 1)
+        let winStart = max(0, clampedHint - 6)
+        let winEnd = min(segCount - 1, clampedHint + 80)
 
         let localBest = scanSegments(
             point: point,
@@ -2593,7 +2631,7 @@ public final class NavSessionController {
             range: winStart...winEnd,
             headingDegrees: headingDegrees
         )
-        if localBest.perpendicularDistanceMeters <= 78.0 || segCount <= 45 {
+        if localBest.perpendicularDistanceMeters <= 78.0 || segCount <= 85 {
             return localBest
         }
         return scanSegments(

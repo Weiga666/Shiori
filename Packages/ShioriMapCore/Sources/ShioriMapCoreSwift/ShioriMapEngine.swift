@@ -1474,6 +1474,17 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
             opts.has_origin_heading = true
             opts.origin_heading_deg = hdg
         }
+        // Explicitly supply live iOS Calendar.current local date/time/weekday so timed turn restrictions
+        // and offline traffic NEVER depend on POSIX TZ / localtime_r sandbox caching!
+        let nowComps = Calendar.current.dateComponents([.month, .day, .hour, .minute, .weekday], from: Date())
+        if let mo = nowComps.month, let dy = nowComps.day,
+           let hr = nowComps.hour, let mn = nowComps.minute,
+           let wd = nowComps.weekday, wd >= 1 && wd <= 7 {
+            opts.has_eval_time = true
+            opts.eval_mmdd = UInt16(mo * 100 + dy)
+            opts.eval_hhmm = UInt16(hr * 100 + mn)
+            opts.eval_weekday_bit = UInt8(1 << (wd - 1)) // Calendar.weekday: 1=Sun..7=Sat -> bit0=Sun..bit6=Sat
+        }
 
         let orig = Self.makeWgs(origin)
         let dest = Self.makeWgs(destination)

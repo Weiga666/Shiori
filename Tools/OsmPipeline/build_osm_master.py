@@ -682,6 +682,47 @@ def classify_osm_way(tags) -> dict:
 # =============================================================================
 # Pass 1A & 1B: C++-filtered pyosmium Taiwan Road Graph Extraction (25x faster!)
 # =============================================================================
+_LEGACY_DAY_ROTATE = {
+    "sun": "mon", "mon": "tue", "tue": "wed", "wed": "thu",
+    "thu": "fri", "fri": "sat", "sat": "sun",
+}
+_CANON_DAY_ORDER = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+
+
+def fix_migrated_weekday_shift(days: str | None) -> str:
+    """Fix the -1 day ISO bitmask decode shift in legacy ShioriMaster.gpkg (`sun..thu` -> `mon..fri`, `fri,sat` -> `sat,sun`)."""
+    if not days or days == "all":
+        return "all"
+    toks = [t.strip().lower() for t in days.split(",") if t.strip()]
+    rotated = {_LEGACY_DAY_ROTATE.get(t, t) for t in toks}
+    ordered = [d for d in _CANON_DAY_ORDER if d in rotated]
+    if not ordered or len(ordered) == 7:
+        return "all"
+    return ",".join(ordered)
+
+
+def parse_osm_time_intervals(raw_val: str) -> tuple[str, list[tuple[str, str]]]:
+    """Parse OSM opening_hours / hour_on / hour_off / conditional time expressions into (days, [(HH:MM, HH:MM), ...])."""
+    if not raw_val:
+        return "all", []
+    cl = raw_val.lower()
+    days = "all"
+    if "mo-fr" in cl or "mon-fri" in cl:
+        days = "mon,tue,wed,thu,fri"
+    elif "mo-sa" in cl or "mon-sat" in cl:
+        days = "mon,tue,wed,thu,fri,sat"
+    elif "sa-su" in cl or "sa,su" in cl or "sat-sun" in cl:
+        days = "sat,sun"
+    elif "su" in cl and "mo" not in cl and "sa" not in cl:
+        days = "sun"
+    intervals: list[tuple[str, str]] = []
+    for m in re.finditer(r"(\d{1,2}):(\d{2})\s*[-~～]\s*(\d{1,2}):(\d{2})", raw_val):
+        h0, m0, h1, m1 = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
+        if 0 <= h0 <= 24 and 0 <= h1 <= 24 and 0 <= m0 < 60 and 0 <= m1 < 60:
+            intervals.append((f"{h0:02d}:{m0:02d}", f"{h1:02d}:{m1:02d}"))
+    return days, intervals
+
+
 def parse_osm_conditional_restriction(raw_val: str) -> tuple[str, str, list[tuple[str, str]]] | None:
     """Parse OSM restriction:conditional like 'no_left_turn @ (Mo-Fr 07:00-09:00, 17:00-19:00)' -> (rtype, days, [(t0, t1), ...])."""
     if not raw_val or "@" not in raw_val:
@@ -691,26 +732,43 @@ def parse_osm_conditional_restriction(raw_val: str) -> tuple[str, str, list[tupl
     if not (rtype.startswith("no_") or rtype.startswith("only_")):
         return None
     cond = right.strip().strip("()")
-    # Parse weekday scope
-    days = "all"
-    cl = cond.lower()
-    if "mo-fr" in cl:
-        days = "mon,tue,wed,thu,fri"
-    elif "mo-sa" in cl:
-        days = "mon,tue,wed,thu,fri,sat"
-    elif "sa-su" in cl or "sa,su" in cl:
-        days = "sat,sun"
-    elif "su" in cl and "mo" not in cl and "sa" not in cl:
-        days = "sun"
-    # Extract all HH:MM-HH:MM intervals
-    intervals: list[tuple[str, str]] = []
-    for m in re.finditer(r"(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})", cond):
-        h0, m0, h1, m1 = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
-        if 0 <= h0 <= 24 and 0 <= h1 <= 24 and 0 <= m0 < 60 and 0 <= m1 < 60:
-            intervals.append((f"{h0:02d}:{m0:02d}", f"{h1:02d}:{m1:02d}"))
+    days, intervals = parse_osm_time_intervals(cond)
     if not intervals:
         return None
     return rtype, days, intervals
+
+
+def parse_osm_hour_on_off(tags) -> tuple[str, list[tuple[str, str]]]:
+    """Parse legacy OSM Taiwan restriction tags (`hour_on`/`hour_off`/`opening_hours`/`day_on`/`day_off`)."""
+    oh = tags.get("opening_hours") or ""
+    if oh:
+        days, ivs = parse_osm_time_intervals(oh)
+        if ivs:
+            return days, ivs
+    hon = (tags.get("hour_on") or "").strip()
+    hoff = (tags.get("hour_off") or "").strip()
+    if hon:
+        # Case 1: hour_on itself holds full ranges like '7:00~9:00,17:00~19:00' or '07:00-09:00,17:00-19:00'
+        days, ivs = parse_osm_time_intervals(hon)
+        if ivs:
+            return days, ivs
+        # Case 2: paired hour_on='07:00;17:00' & hour_off='09:00;19:00'
+        if hoff:
+            ons = [t.strip() for t in re.split(r"[;,\s]+", hon) if t.strip()]
+            offs = [t.strip() for t in re.split(r"[;,\s]+", hoff) if t.strip()]
+            paired: list[tuple[str, str]] = []
+            for a, b in zip(ons, offs):
+                ma = re.match(r"^(\d{1,2}):(\d{2})$", a)
+                mb = re.match(r"^(\d{1,2}):(\d{2})$", b)
+                if ma and mb:
+                    h0, m0, h1, m1 = int(ma.group(1)), int(ma.group(2)), int(mb.group(1)), int(mb.group(2))
+                    if 0 <= h0 <= 24 and 0 <= h1 <= 24 and 0 <= m0 < 60 and 0 <= m1 < 60:
+                        paired.append((f"{h0:02d}:{m0:02d}", f"{h1:02d}:{m1:02d}"))
+            if paired:
+                day_str = f"{tags.get('day_on', '')}-{tags.get('day_off', '')}"
+                days, _ = parse_osm_time_intervals(day_str)
+                return days, paired
+    return "all", []
 
 
 def simplify_ring_deg(ring: list[tuple[float, float]], min_step_deg: float = 0.00004) -> list[tuple[float, float]]:
@@ -777,6 +835,13 @@ def run_pass_1a(pbf_path: str) -> tuple[set[int], set[int], list[dict], int]:
                     continue
                 restr, days, intervals = parsed_c
                 cond_restrictions_cnt += 1
+            elif restr:
+                # Also parse Taiwan OSM `hour_on`/`hour_off`/`opening_hours` timed restrictions so they
+                # are NEVER mistakenly stored as 24/7 permanent bans!
+                h_days, h_ivs = parse_osm_hour_on_off(obj.tags)
+                if h_ivs:
+                    days, intervals = h_days, h_ivs
+                    cond_restrictions_cnt += 1
             if not restr:
                 continue
             from_ways, to_ways, via_nodes, via_ways = [], [], [], []
@@ -794,15 +859,19 @@ def run_pass_1a(pbf_path: str) -> tuple[set[int], set[int], list[dict], int]:
             exc = (obj.tags.get("except") or "").lower()
             only_car = ("restriction:motorcar" in obj.tags or "restriction:motorcar:conditional" in obj.tags) and "restriction" not in obj.tags and "restriction:conditional" not in obj.tags
             only_moto = ("restriction:motorcycle" in obj.tags or "restriction:motorcycle:conditional" in obj.tags) and "restriction" not in obj.tags and "restriction:conditional" not in obj.tags
+            applies_car = 0 if (only_moto or "motorcar" in exc) else 1
+            # Taiwan traffic law: BigBike (>=250cc) follows all car turn restrictions!
+            applies_bigbike = 1 if applies_car else (0 if ("motorcycle" in exc) else 1)
+            applies_scooter = 0 if (only_car or "motorcycle" in exc or "moped" in exc) else 1
             restrictions.append({
                 "restriction": restr,
                 "from_ways": from_ways,
                 "to_ways": to_ways,
                 "via_nodes": via_nodes,
                 "via_ways": via_ways,
-                "applies_car": 0 if (only_moto or "motorcar" in exc) else 1,
-                "applies_bigbike": 0 if (only_car or "motorcycle" in exc) else 1,
-                "applies_scooter": 0 if (only_car or "motorcycle" in exc or "moped" in exc) else 1,
+                "applies_car": applies_car,
+                "applies_bigbike": applies_bigbike,
+                "applies_scooter": applies_scooter,
                 "days": days,
                 "intervals": intervals,
             })
@@ -2996,7 +3065,8 @@ def migrate_from_legacy(
         ow_osm = links[osm_lid]["oneway"]
         if (ow_osm == "forward" and new_dir == "backward") or (ow_osm == "backward" and new_dir == "forward"):
             continue
-        traffic_td_out.append((osm_lid, new_dir, int(spd), d_from, d_to, t_from, t_to, days, int(xflags)))
+        fixed_days = fix_migrated_weekday_shift(days)
+        traffic_td_out.append((osm_lid, new_dir, int(spd), d_from, d_to, t_from, t_to, fixed_days, int(xflags)))
 
     # Identify all-day 24/7 time windows (e.g. window_id=26: 01-01..12-31, 00:00..24:00) so permanent 24/7 rules
     # are NEVER misclassified as rush-hour/timed restrictions (which previously disabled straight-ahead protection!)
@@ -3129,10 +3199,14 @@ def migrate_from_legacy(
                 tr_rejected_angle += 1
                 continue
         new_path = ",".join(f"{'+' if f else '-'}{lid}" for lid, f in osm_seq)
-        tkey = (new_path, int(ac), int(ab), int(asc), days or "all", tw_ids or "")
+        fixed_days = fix_migrated_weekday_shift(days)
+        eff_car = int(ac)
+        eff_bigbike = 1 if eff_car else int(ab)
+        eff_scooter = int(asc)
+        tkey = (new_path, eff_car, eff_bigbike, eff_scooter, fixed_days, tw_ids or "")
         if tkey not in seen_tr:
             seen_tr.add(tkey)
-            tr_out.append((rtype, new_path, int(ac), int(ab), int(asc), days or "all", tw_ids or "", "migrated"))
+            tr_out.append((rtype, new_path, eff_car, eff_bigbike, eff_scooter, fixed_days, tw_ids or "", "migrated"))
             tr_migrated += 1
             if is_timed:
                 tr_timed_migrated += 1
@@ -4173,6 +4247,164 @@ def enrich_existing_osm_gpkg_speeds(osm_gpkg: str, legacy_gpkg: str) -> dict:
     return res
 
 
+def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "") -> dict:
+    """In-place fix on ShioriOsmMaster.gpkg for:
+      1) Migrated weekday shift (`sun..thu` -> `mon..fri`, `fri,sat` -> `sat,sun`) in turn_restrictions & traffic_time_overrides
+      2) Taiwan BigBike car-parity (`applies_car=1` -> `applies_bigbike=1`) in turn_restrictions
+      3) Re-attaching timed windows from OSM `hour_on`/`hour_off`/`opening_hours` restriction relations (if --osm provided).
+    """
+    t0 = time.time()
+    con = sqlite3.connect(osm_gpkg)
+    cur = con.cursor()
+
+    # 1. Fix migrated weekday shift + BigBike car-parity in turn_restrictions
+    tr_updates = []
+    days_fixed = 0
+    bb_fixed = 0
+    for rid, ac, ab, days, src in cur.execute(
+        "SELECT restriction_id, applies_car, applies_bigbike, days, source FROM turn_restrictions"
+    ):
+        new_days = fix_migrated_weekday_shift(days) if src == "migrated" else days
+        new_bb = 1 if ac else ab
+        if new_days != days or new_bb != ab:
+            tr_updates.append((new_bb, new_days, rid))
+            if new_days != days:
+                days_fixed += 1
+            if new_bb != ab:
+                bb_fixed += 1
+    if tr_updates:
+        cur.executemany(
+            "UPDATE turn_restrictions SET applies_bigbike = ?, days = ? WHERE restriction_id = ?",
+            tr_updates,
+        )
+
+    # 2. Fix migrated weekday shift in traffic_time_overrides
+    ttd_updates = []
+    for rowid, days in cur.execute("SELECT rowid, days FROM traffic_time_overrides"):
+        nd = fix_migrated_weekday_shift(days)
+        if nd != days:
+            ttd_updates.append((nd, rowid))
+    if ttd_updates:
+        cur.executemany("UPDATE traffic_time_overrides SET days = ? WHERE rowid = ?", ttd_updates)
+
+    # 3. Attach time windows to OSM `hour_on`/`hour_off`/`opening_hours` restrictions previously saved as permanent
+    osm_hour_fixed = 0
+    if osm_pbf and os.path.exists(osm_pbf):
+        tw_map: dict[tuple[str, str], int] = {}
+        max_wid = 0
+        for wid, d0, d1, t0s, t1s in cur.execute("SELECT window_id, date_from, date_to, time_from, time_to FROM time_windows"):
+            if wid > max_wid:
+                max_wid = wid
+            if d0 == "01-01" and d1 == "12-31":
+                tw_map[(t0s, t1s)] = wid
+
+        new_tws: list[tuple[int, str, str, str, str]] = []
+        def intern_ivs(ivs: list[tuple[str, str]]) -> str:
+            nonlocal max_wid
+            wids = []
+            for a, b in ivs:
+                w = tw_map.get((a, b))
+                if w is None:
+                    max_wid += 1
+                    w = max_wid
+                    tw_map[(a, b)] = w
+                    new_tws.append((w, "01-01", "12-31", a, b))
+                if w not in wids:
+                    wids.append(w)
+            return ",".join(str(x) for x in wids)
+
+        # Collect OSM relations having plain `restriction` + `hour_on`/`hour_off`/`opening_hours`
+        timed_rels = []
+        need_nodes: set[int] = set()
+        for obj in (
+            osmium.FileProcessor(osm_pbf)
+            .with_filter(osmium.filter.EntityFilter(osmium.osm.RELATION))
+            .with_filter(osmium.filter.TagFilter(("type", "restriction")))
+        ):
+            r_plain = obj.tags.get("restriction") or obj.tags.get("restriction:motorcar") or obj.tags.get("restriction:motorcycle") or ""
+            if not r_plain:
+                continue
+            h_days, h_ivs = parse_osm_hour_on_off(obj.tags)
+            if not h_ivs:
+                continue
+            via_n = [m.ref for m in obj.members if m.role == "via" and m.type == "n"]
+            if via_n:
+                need_nodes.add(via_n[0])
+                timed_rels.append((via_n[0], h_days, h_ivs))
+
+        # Lookup via_node coordinates from PBF
+        node_xy: dict[int, tuple[float, float]] = {}
+        if need_nodes:
+            for obj in (
+                osmium.FileProcessor(osm_pbf)
+                .with_filter(osmium.filter.EntityFilter(osmium.osm.NODE))
+                .with_filter(osmium.filter.IdFilter(need_nodes))
+            ):
+                if obj.location.valid():
+                    node_xy[obj.id] = wgs84_to_twd97(obj.location.lon, obj.location.lat)
+
+        # Map existing OSM permanent restrictions by their junction node coordinate
+        node_coords = {}
+        for nid, x97, y97 in cur.execute("SELECT node_id, x_twd97, y_twd97 FROM road_nodes"):
+            node_coords[nid] = (x97, y97)
+        link_ends = {}
+        for lid, fn, tn in cur.execute("SELECT link_id, from_node, to_node FROM road_links"):
+            link_ends[lid] = (fn, tn)
+
+        osm_perm_by_cell: dict[tuple[int, int], list[tuple[int, float, float]]] = collections.defaultdict(list)
+        for rid, lp in cur.execute(
+            "SELECT restriction_id, link_path FROM turn_restrictions WHERE source = 'osm' AND (time_window_ids = '' OR time_window_ids IS NULL)"
+        ):
+            toks = [t.strip() for t in lp.split(",") if t.strip()]
+            if len(toks) < 2:
+                continue
+            t0_s = toks[0]
+            bwd0 = t0_s.startswith("-")
+            lid0 = int(t0_s.lstrip("+-"))
+            ends = link_ends.get(lid0)
+            if not ends:
+                continue
+            jnode = ends[0] if bwd0 else ends[1]
+            xy = node_coords.get(jnode)
+            if xy:
+                osm_perm_by_cell[(int(xy[0] // 50), int(xy[1] // 50))].append((rid, xy[0], xy[1]))
+
+        hour_updates = []
+        seen_rids = set()
+        for vn, h_days, h_ivs in timed_rels:
+            xy = node_xy.get(vn)
+            if not xy:
+                continue
+            tw_csv = intern_ivs(h_ivs)
+            gx, gy = int(xy[0] // 50), int(xy[1] // 50)
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for rid, rx, ry in osm_perm_by_cell.get((gx + dx, gy + dy), ()):
+                        if rid in seen_rids:
+                            continue
+                        if math.hypot(xy[0] - rx, xy[1] - ry) <= 8.0:
+                            seen_rids.add(rid)
+                            hour_updates.append((h_days, tw_csv, rid))
+        if new_tws:
+            cur.executemany("INSERT INTO time_windows (window_id, date_from, date_to, time_from, time_to) VALUES (?,?,?,?,?)", new_tws)
+        if hour_updates:
+            cur.executemany("UPDATE turn_restrictions SET days = ?, time_window_ids = ? WHERE restriction_id = ?", hour_updates)
+            osm_hour_fixed = len(hour_updates)
+
+    con.commit()
+    con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    con.close()
+    res = {
+        "tr_days_rotated": days_fixed,
+        "tr_bigbike_synced": bb_fixed,
+        "traffic_td_days_rotated": len(ttd_updates),
+        "osm_hour_on_off_fixed": osm_hour_fixed,
+        "elapsed_sec": round(time.time() - t0, 2),
+    }
+    print(f"[FixTimedTR] Done: {json.dumps(res, ensure_ascii=False)}", flush=True)
+    return res
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build ShioriOsmMaster.gpkg from OSM PBF + Overture 3D + rule migration.")
     parser.add_argument("--osm", default="", help="Input taiwan-latest.osm.pbf")
@@ -4184,7 +4416,17 @@ def main() -> None:
     parser.add_argument("--epoch", default="", help="Network epoch label (default: osm-YYYY.MM.DD)")
     parser.add_argument("--stats-json", default="", help="Optional JSON summary report path")
     parser.add_argument("--enrich-speeds-only", action="store_true", help="Fast in-place legacy-primary speed update on --out using --legacy")
+    parser.add_argument("--fix-timed-restrictions-only", action="store_true", help="Fast in-place fix for timed turn restrictions (weekday shift, BigBike parity, OSM hour_on/hour_off)")
     args = parser.parse_args()
+
+    if args.fix_timed_restrictions_only:
+        if not os.path.exists(args.out):
+            raise SystemExit("--fix-timed-restrictions-only requires existing --out (ShioriOsmMaster.gpkg)")
+        res = fix_existing_osm_gpkg_timed_restrictions(args.out, args.osm)
+        if args.stats_json:
+            with open(args.stats_json, "w", encoding="utf-8") as f:
+                json.dump(res, f, ensure_ascii=False, indent=2)
+        return
 
     if args.enrich_speeds_only:
         if not args.legacy or not os.path.exists(args.legacy) or not os.path.exists(args.out):
