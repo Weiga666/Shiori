@@ -706,6 +706,9 @@ def parse_osm_time_intervals(raw_val: str) -> tuple[str, list[tuple[str, str]]]:
     if not raw_val:
         return "all", []
     cl = raw_val.lower()
+    # Ignore 24/7 permanent tags and heavy-vehicle dimensional conditionals (weight>6.5t, weightrating>15, height, etc.)
+    if any(k in cl for k in ("24/7", "weight", "height", "width", "length", "axle")):
+        return "all", []
     days = "all"
     if "mo-fr" in cl or "mon-fri" in cl:
         days = "mon,tue,wed,thu,fri"
@@ -713,13 +716,22 @@ def parse_osm_time_intervals(raw_val: str) -> tuple[str, list[tuple[str, str]]]:
         days = "mon,tue,wed,thu,fri,sat"
     elif "sa-su" in cl or "sa,su" in cl or "sat-sun" in cl:
         days = "sat,sun"
-    elif "su" in cl and "mo" not in cl and "sa" not in cl:
+    elif re.search(r"\b(su|sun)\b", cl) and "mo" not in cl and "sa" not in cl:
         days = "sun"
     intervals: list[tuple[str, str]] = []
     for m in re.finditer(r"(\d{1,2}):(\d{2})\s*[-~～]\s*(\d{1,2}):(\d{2})", raw_val):
         h0, m0, h1, m1 = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
         if 0 <= h0 <= 24 and 0 <= h1 <= 24 and 0 <= m0 < 60 and 0 <= m1 < 60:
             intervals.append((f"{h0:02d}:{m0:02d}", f"{h1:02d}:{m1:02d}"))
+    # Support shorthand integer hour ranges like `7-9`, `7-21`, `6-22`, `17-19`, `07-09,17-19`
+    if not intervals:
+        for m in re.finditer(r"(?<![:\d])(\d{1,2})\s*[-~～]\s*(\d{1,2})(?![:\d])", raw_val):
+            h0, h1 = int(m.group(1)), int(m.group(2))
+            if 0 <= h0 < h1 <= 24:
+                intervals.append((f"{h0:02d}:00", f"{h1:02d}:00"))
+    # Weekday-only conditional (e.g. `Mo-Fr;PH off`, `Sa-Su, PH`, `Su`) -> all-day on those weekdays
+    if not intervals and days != "all":
+        intervals.append(("00:00", "24:00"))
     return days, intervals
 
 
@@ -758,10 +770,11 @@ def parse_osm_hour_on_off(tags) -> tuple[str, list[tuple[str, str]]]:
             offs = [t.strip() for t in re.split(r"[;,\s]+", hoff) if t.strip()]
             paired: list[tuple[str, str]] = []
             for a, b in zip(ons, offs):
-                ma = re.match(r"^(\d{1,2}):(\d{2})$", a)
-                mb = re.match(r"^(\d{1,2}):(\d{2})$", b)
+                ma = re.match(r"^(\d{1,2})(?::(\d{2}))?$", a)
+                mb = re.match(r"^(\d{1,2})(?::(\d{2}))?$", b)
                 if ma and mb:
-                    h0, m0, h1, m1 = int(ma.group(1)), int(ma.group(2)), int(mb.group(1)), int(mb.group(2))
+                    h0, m0 = int(ma.group(1)), int(ma.group(2) or 0)
+                    h1, m1 = int(mb.group(1)), int(mb.group(2) or 0)
                     if 0 <= h0 <= 24 and 0 <= h1 <= 24 and 0 <= m0 < 60 and 0 <= m1 < 60:
                         paired.append((f"{h0:02d}:{m0:02d}", f"{h1:02d}:{m1:02d}"))
             if paired:
@@ -3281,23 +3294,63 @@ def migrate_from_legacy(
             if len(osm_seq) > 2:
                 tr_multihop_migrated += 1
 
-    # Deduplicate: if a link_path has a genuine timed restriction (non-all-day window or specific weekdays),
-    # drop any conflicting 24/7 permanent duplicate on the exact same link_path so the timed rule is never shadowed!
-    timed_paths = {
-        r[1] for r in tr_out
-        if (r[6] and not all(int(x) in all_day_wids for x in r[6].split(",") if x.isdigit()))
-        or (r[5] not in ("", "all"))
-    }
-    if timed_paths:
+    # Deduplicate: if a maneuver has a genuine timed restriction (non-all-day window or specific weekdays),
+    # drop any conflicting 24/7 permanent duplicate whose link_path is identical OR a contiguous subpath/superpath
+    # with the same entry/exit maneuver bearings (<=35 deg) and same vehicle class so timed rules are never shadowed!
+    def _tr_path_brgs(lp: str) -> tuple[tuple[str, ...], float, float] | None:
+        toks = tuple(t.strip() for t in lp.split(",") if t.strip())
+        if len(toks) < 2:
+            return None
+        l0, f0 = int(toks[0].lstrip("+-")), not toks[0].startswith("-")
+        l1, f1 = int(toks[-1].lstrip("+-")), not toks[-1].startswith("-")
+        p0, p1 = links[l0]["pts97"], links[l1]["pts97"]
+        b0 = bearing_deg(p0[-2][0], p0[-2][1], p0[-1][0], p0[-1][1]) if f0 else bearing_deg(p0[1][0], p0[1][1], p0[0][0], p0[0][1])
+        b1 = bearing_deg(p1[0][0], p1[0][1], p1[1][0], p1[1][1]) if f1 else bearing_deg(p1[-1][0], p1[-1][1], p1[-2][0], p1[-2][1])
+        return toks, b0, b1
+
+    def _is_contig_sub(a: tuple[str, ...], b: tuple[str, ...]) -> bool:
+        la, lb = len(a), len(b)
+        if la > lb:
+            return False
+        return any(b[i : i + la] == a for i in range(lb - la + 1))
+
+    timed_by_2g: dict[tuple[str, str], list[tuple[tuple[str, ...], float, float, int, int]]] = collections.defaultdict(list)
+    for r in tr_out:
+        is_t = bool(r[6] and not all(int(x) in all_day_wids for x in r[6].split(",") if x.isdigit())) or (r[5] not in ("", "all"))
+        if not is_t:
+            continue
+        info = _tr_path_brgs(r[1])
+        if not info:
+            continue
+        toks, b0, b1 = info
+        for i in range(len(toks) - 1):
+            timed_by_2g[(toks[i], toks[i + 1])].append((toks, b0, b1, int(r[2]), int(r[4])))
+
+    if timed_by_2g:
         before_dedup = len(tr_out)
-        tr_out = [
-            r for r in tr_out
-            if not (
-                r[1] in timed_paths
-                and r[5] in ("", "all")
-                and (not r[6] or all(int(x) in all_day_wids for x in r[6].split(",") if x.isdigit()))
-            )
-        ]
+        filtered_tr = []
+        for r in tr_out:
+            is_perm = (r[5] in ("", "all")) and (not r[6] or all(int(x) in all_day_wids for x in r[6].split(",") if x.isdigit()))
+            shadowed = False
+            if is_perm:
+                info = _tr_path_brgs(r[1])
+                if info:
+                    ptoks, pb0, pb1 = info
+                    pcar, psc = int(r[2]), int(r[4])
+                    for i in range(len(ptoks) - 1):
+                        for ttoks, tb0, tb1, tcar, tsc in timed_by_2g.get((ptoks[i], ptoks[i + 1]), ()):
+                            if not (_is_contig_sub(ptoks, ttoks) or _is_contig_sub(ttoks, ptoks)):
+                                continue
+                            if angle_diff_deg(pb0, tb0) > 35.0 or angle_diff_deg(pb1, tb1) > 35.0:
+                                continue
+                            if (pcar == 1 and tcar == 1) or (pcar == 0 and tcar == 0 and psc == 1 and tsc == 1):
+                                shadowed = True
+                                break
+                        if shadowed:
+                            break
+            if not shadowed:
+                filtered_tr.append(r)
+        tr_out = filtered_tr
         stats["turn_restrictions_unshadowed"] = before_dedup - len(tr_out)
 
     stats["turn_restrictions_migrated"] = tr_migrated
@@ -4793,7 +4846,7 @@ def rebuild_existing_osm_gpkg_lanes_and_speeds(osm_gpkg: str, legacy_gpkg: str) 
     return speed_res
 
 
-def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "") -> dict:
+def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "", legacy_gpkg: str = "") -> dict:
     """In-place fix on ShioriOsmMaster.gpkg for:
       1) Migrated weekday shift (`sun..thu` -> `mon..fri`, `fri,sat` -> `sat,sun`) in turn_restrictions & traffic_time_overrides
       2) Taiwan BigBike car-parity (`applies_car=1` -> `applies_bigbike=1`) in turn_restrictions
@@ -4836,8 +4889,33 @@ def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "") -
             cur.executemany("UPDATE traffic_time_overrides SET days = ? WHERE rowid = ?", ttd_updates)
         cur.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('timed_tr_weekday_fixed', '1')")
 
-    # 3. Attach time windows to OSM `hour_on`/`hour_off`/`opening_hours` restrictions previously saved as permanent
+    # 3. Attach time windows to ALL OSM timed restrictions (via_node AND via_ways, hour_on/hours_on/hour_off/
+    #    opening_hours/restriction:conditional) previously saved as permanent, using exact via-junction & from/to bearings!
     osm_hour_fixed = 0
+    truck_cond_removed = 0
+    node_coords = {nid: (x97, y97) for nid, x97, y97 in cur.execute("SELECT node_id, x_twd97, y_twd97 FROM road_nodes")}
+    link_ends = {lid: (fn, tn) for lid, fn, tn in cur.execute("SELECT link_id, from_node, to_node FROM road_links")}
+    all_day_wids = {
+        wid for wid, t0s, t1s in cur.execute("SELECT window_id, time_from, time_to FROM time_windows")
+        if t0s == "00:00" and t1s in ("24:00", "23:59")
+    }
+
+    def _lp_geo(lp: str) -> tuple[tuple[str, ...], tuple[float, float], float, float] | None:
+        toks = tuple(t.strip() for t in lp.split(",") if t.strip())
+        if len(toks) < 2:
+            return None
+        l0, f0 = int(toks[0].lstrip("+-")), not toks[0].startswith("-")
+        l1, f1 = int(toks[-1].lstrip("+-")), not toks[-1].startswith("-")
+        e0, e1 = link_ends.get(l0), link_ends.get(l1)
+        if not e0 or not e1:
+            return None
+        s0, t0n = (e0[0], e0[1]) if f0 else (e0[1], e0[0])
+        s1, t1n = (e1[0], e1[1]) if f1 else (e1[1], e1[0])
+        ps0, pt0, ps1, pt1 = node_coords.get(s0), node_coords.get(t0n), node_coords.get(s1), node_coords.get(t1n)
+        if not (ps0 and pt0 and ps1 and pt1):
+            return None
+        return toks, pt0, bearing_deg(ps0[0], ps0[1], pt0[0], pt0[1]), bearing_deg(ps1[0], ps1[1], pt1[0], pt1[1])
+
     if osm_pbf and os.path.exists(osm_pbf):
         tw_map: dict[tuple[str, str], int] = {}
         max_wid = 0
@@ -4848,6 +4926,7 @@ def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "") -
                 tw_map[(t0s, t1s)] = wid
 
         new_tws: list[tuple[int, str, str, str, str]] = []
+
         def intern_ivs(ivs: list[tuple[str, str]]) -> str:
             nonlocal max_wid
             wids = []
@@ -4862,8 +4941,9 @@ def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "") -
                     wids.append(w)
             return ",".join(str(x) for x in wids)
 
-        # Collect OSM relations having plain `restriction` + EITHER `restriction:conditional` OR `hour_on`/`hours_on`/`opening_hours`
         timed_rels = []
+        truck_only_rels = []
+        need_ways: set[int] = set()
         need_nodes: set[int] = set()
         for obj in (
             osmium.FileProcessor(osm_pbf)
@@ -4876,29 +4956,54 @@ def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "") -
                 or obj.tags.get("restriction:motorcycle")
                 or ""
             ).strip().lower()
-            if not r_plain:
-                continue
             cond_raw = (
                 obj.tags.get("restriction:conditional")
                 or obj.tags.get("restriction:motorcar:conditional")
                 or obj.tags.get("restriction:motorcycle:conditional")
                 or ""
-            )
+            ).strip()
+            fws = [m.ref for m in obj.members if m.role == "from" and m.type == "w"]
+            tws_m = [m.ref for m in obj.members if m.role == "to" and m.type == "w"]
+            vns = [m.ref for m in obj.members if m.role == "via" and m.type == "n"]
+            vws = [m.ref for m in obj.members if m.role == "via" and m.type == "w"]
+            if not fws or not tws_m or (not vns and not vws):
+                continue
+
+            # Detect heavy-vehicle weight/height-gated conditional-only relations (e.g. `weight>6.5t`)
+            if cond_raw and not r_plain and any(k in cond_raw.lower() for k in ("weight", "height", "width", "length", "axle")):
+                need_ways.update(fws)
+                need_ways.update(tws_m)
+                need_ways.update(vws)
+                need_nodes.update(vns)
+                truck_only_rels.append((fws[0], tws_m[0], vns, vws))
+                continue
+
             h_days, h_ivs = "all", []
             rtype_eff = r_plain
             parsed_c = parse_osm_conditional_restriction(cond_raw) if cond_raw else None
             if parsed_c:
                 rtype_eff, h_days, h_ivs = parsed_c
-            else:
+            elif r_plain:
                 h_days, h_ivs = parse_osm_hour_on_off(obj.tags)
             if not h_ivs:
                 continue
-            via_n = [m.ref for m in obj.members if m.role == "via" and m.type == "n"]
-            if via_n:
-                need_nodes.add(via_n[0])
-                timed_rels.append((via_n[0], rtype_eff, h_days, h_ivs))
+            need_ways.update(fws)
+            need_ways.update(tws_m)
+            need_ways.update(vws)
+            need_nodes.update(vns)
+            timed_rels.append((rtype_eff, h_days, h_ivs, fws[0], tws_m[0], vns, vws))
 
-        # Lookup via_node coordinates from PBF
+        way_nodes: dict[int, list[int]] = {}
+        if need_ways:
+            for obj in (
+                osmium.FileProcessor(osm_pbf)
+                .with_filter(osmium.filter.EntityFilter(osmium.osm.WAY))
+                .with_filter(osmium.filter.IdFilter(need_ways))
+            ):
+                nds = [nr.ref for nr in obj.nodes]
+                way_nodes[obj.id] = nds
+                need_nodes.update(nds)
+
         node_xy: dict[int, tuple[float, float]] = {}
         if need_nodes:
             for obj in (
@@ -4909,82 +5014,250 @@ def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "") -
                 if obj.location.valid():
                     node_xy[obj.id] = wgs84_to_twd97(obj.location.lon, obj.location.lat)
 
-        # Map existing OSM permanent restrictions by their junction node coordinate + signed turn angle
-        node_coords = {}
-        for nid, x97, y97 in cur.execute("SELECT node_id, x_twd97, y_twd97 FROM road_nodes"):
-            node_coords[nid] = (x97, y97)
-        link_ends = {}
-        for lid, fn, tn in cur.execute("SELECT link_id, from_node, to_node FROM road_links"):
-            link_ends[lid] = (fn, tn)
+        def _rel_anchor_and_brgs(fw: int, tw_w: int, vns: list[int], vws: list[int]):
+            fnds = way_nodes.get(fw, [])
+            tnds = way_nodes.get(tw_w, [])
+            if len(fnds) < 2 or len(tnds) < 2:
+                return None
+            if vns:
+                vn = vns[0]
+                if vn not in node_xy or vn not in fnds or vn not in tnds:
+                    return None
+                tn = vn
+            else:
+                v_all: set[int] = set()
+                for vw in vws:
+                    v_all.update(way_nodes.get(vw, []))
+                fj = [n for n in fnds if n in v_all]
+                tj = [n for n in tnds if n in v_all]
+                if not fj or not tj or fj[0] not in node_xy or tj[0] not in node_xy:
+                    return None
+                vn, tn = fj[0], tj[0]
+            fi, ti = fnds.index(vn), tnds.index(tn)
+            p_vn, p_tn = node_xy[vn], node_xy[tn]
+            f_brgs = []
+            if fi > 0 and fnds[fi - 1] in node_xy:
+                f_brgs.append(bearing_deg(node_xy[fnds[fi - 1]][0], node_xy[fnds[fi - 1]][1], p_vn[0], p_vn[1]))
+            if fi + 1 < len(fnds) and fnds[fi + 1] in node_xy:
+                f_brgs.append(bearing_deg(node_xy[fnds[fi + 1]][0], node_xy[fnds[fi + 1]][1], p_vn[0], p_vn[1]))
+            t_brgs = []
+            if ti > 0 and tnds[ti - 1] in node_xy:
+                t_brgs.append(bearing_deg(p_tn[0], p_tn[1], node_xy[tnds[ti - 1]][0], node_xy[tnds[ti - 1]][1]))
+            if ti + 1 < len(tnds) and tnds[ti + 1] in node_xy:
+                t_brgs.append(bearing_deg(p_tn[0], p_tn[1], node_xy[tnds[ti + 1]][0], node_xy[tnds[ti + 1]][1]))
+            return p_vn, f_brgs, t_brgs
 
-        def _turn_angle_matches(rtype_name: str, delta_deg: float) -> bool:
-            if "right" in rtype_name:
-                return 25.0 <= delta_deg <= 155.0
-            if "left" in rtype_name:
-                return -155.0 <= delta_deg <= -25.0
-            if "u_turn" in rtype_name:
-                return abs(delta_deg) >= 135.0
-            if "straight" in rtype_name:
-                return abs(delta_deg) <= 45.0
-            return True
-
-        osm_perm_by_cell: dict[tuple[int, int], list[tuple[int, float, float, float]]] = collections.defaultdict(list)
-        for rid, lp in cur.execute(
-            "SELECT restriction_id, link_path FROM turn_restrictions WHERE source = 'osm' AND (time_window_ids = '' OR time_window_ids IS NULL)"
+        osm_perm_by_cell: dict[tuple[int, int], list[tuple[int, float, float, float, float]]] = collections.defaultdict(list)
+        osm_all_by_cell: dict[tuple[int, int], list[tuple[int, float, float, float, float]]] = collections.defaultdict(list)
+        for rid, lp, days, tw in cur.execute(
+            "SELECT restriction_id, link_path, days, time_window_ids FROM turn_restrictions WHERE source = 'osm'"
         ):
-            toks = [t.strip() for t in lp.split(",") if t.strip()]
-            if len(toks) < 2:
+            geo = _lp_geo(lp)
+            if not geo:
                 continue
-            t0_s, t1_s = toks[0], toks[-1]
-            bwd0, bwd1 = t0_s.startswith("-"), t1_s.startswith("-")
-            lid0, lid1 = int(t0_s.lstrip("+-")), int(t1_s.lstrip("+-"))
-            ends0, ends1 = link_ends.get(lid0), link_ends.get(lid1)
-            if not ends0 or not ends1:
+            _, xy, b0, b1 = geo
+            cell = (int(xy[0] // 30), int(xy[1] // 30))
+            osm_all_by_cell[cell].append((rid, xy[0], xy[1], b0, b1))
+            wids = [int(x) for x in (tw or "").split(",") if x.isdigit()]
+            is_t = bool(wids and not all(w in all_day_wids for w in wids)) or (days not in ("", "all", None))
+            if not is_t:
+                osm_perm_by_cell[cell].append((rid, xy[0], xy[1], b0, b1))
+
+        # Remove any car-tagged OSM rows mistakenly created from heavy-vehicle `weight>6.5t` conditionals
+        truck_del_rids = set()
+        for fw, tw_w, vns, vws in truck_only_rels:
+            anc = _rel_anchor_and_brgs(fw, tw_w, vns, vws)
+            if not anc:
                 continue
-            s0, e0 = (ends0[1], ends0[0]) if bwd0 else (ends0[0], ends0[1])
-            s1, e1 = (ends1[1], ends1[0]) if bwd1 else (ends1[0], ends1[1])
-            p_s0, p_e0 = node_coords.get(s0), node_coords.get(e0)
-            p_s1, p_e1 = node_coords.get(s1), node_coords.get(e1)
-            if p_s0 and p_e0 and p_s1 and p_e1:
-                b0 = bearing_deg(p_s0[0], p_s0[1], p_e0[0], p_e0[1])
-                b1 = bearing_deg(p_s1[0], p_s1[1], p_e1[0], p_e1[1])
-                delta = (b1 - b0 + 540.0) % 360.0 - 180.0
-                osm_perm_by_cell[(int(p_e0[0] // 50), int(p_e0[1] // 50))].append((rid, p_e0[0], p_e0[1], delta))
+            xy, f_brgs, t_brgs = anc
+            gx, gy = int(xy[0] // 30), int(xy[1] // 30)
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for rid, rx, ry, b0, b1 in osm_all_by_cell.get((gx + dx, gy + dy), ()):
+                        if math.hypot(xy[0] - rx, xy[1] - ry) <= 2.5:
+                            if any(angle_diff_deg(fb, b0) <= 20.0 for fb in f_brgs) and any(angle_diff_deg(tb, b1) <= 20.0 for tb in t_brgs):
+                                truck_del_rids.add(rid)
+        if truck_del_rids:
+            cur.executemany("DELETE FROM turn_restrictions WHERE restriction_id = ?", [(r,) for r in truck_del_rids])
+            truck_cond_removed = len(truck_del_rids)
 
         hour_updates = []
         seen_rids = set()
-        for vn, rtype_eff, h_days, h_ivs in timed_rels:
-            xy = node_xy.get(vn)
-            if not xy:
+        for rtype_eff, h_days, h_ivs, fw, tw_w, vns, vws in timed_rels:
+            anc = _rel_anchor_and_brgs(fw, tw_w, vns, vws)
+            if not anc:
                 continue
+            xy, f_brgs, t_brgs = anc
             tw_csv = intern_ivs(h_ivs)
-            gx, gy = int(xy[0] // 50), int(xy[1] // 50)
+            gx, gy = int(xy[0] // 30), int(xy[1] // 30)
             for dx in (-1, 0, 1):
                 for dy in (-1, 0, 1):
-                    for rid, rx, ry, delta in osm_perm_by_cell.get((gx + dx, gy + dy), ()):
-                        if rid in seen_rids:
+                    for rid, rx, ry, b0, b1 in osm_perm_by_cell.get((gx + dx, gy + dy), ()):
+                        if rid in seen_rids or rid in truck_del_rids:
                             continue
-                        if math.hypot(xy[0] - rx, xy[1] - ry) <= 8.0 and _turn_angle_matches(rtype_eff, delta):
-                            seen_rids.add(rid)
-                            hour_updates.append((h_days, tw_csv, rid))
+                        if math.hypot(xy[0] - rx, xy[1] - ry) <= 2.5:
+                            if any(angle_diff_deg(fb, b0) <= 20.0 for fb in f_brgs) and any(angle_diff_deg(tb, b1) <= 20.0 for tb in t_brgs):
+                                seen_rids.add(rid)
+                                hour_updates.append((h_days, tw_csv, rid))
         if new_tws:
             cur.executemany("INSERT INTO time_windows (window_id, date_from, date_to, time_from, time_to) VALUES (?,?,?,?,?)", new_tws)
         if hour_updates:
             cur.executemany("UPDATE turn_restrictions SET days = ?, time_window_ids = ? WHERE restriction_id = ?", hour_updates)
             osm_hour_fixed = len(hour_updates)
 
-    # 4. Remove 24/7 permanent duplicates on any link_path that has a genuine timed restriction (unshadow timed rules!)
-    cur.execute("""
-        DELETE FROM turn_restrictions
-        WHERE days IN ('', 'all')
-          AND (time_window_ids = '' OR time_window_ids IS NULL OR time_window_ids = '26')
-          AND link_path IN (
-              SELECT DISTINCT link_path FROM turn_restrictions
-              WHERE (time_window_ids != '' AND time_window_ids IS NOT NULL AND time_window_ids != '26')
-                 OR (days NOT IN ('', 'all'))
-          )
-    """)
-    unshadowed = cur.rowcount
+    # 3B. Legacy cross-check: if a non-slow_lane `source='osm'` car permanent TR matches a car-applicable Legacy
+    #     timed TR at <=12m with identical entry/exit bearings (<=22 deg) and matching road name, upgrade it to timed!
+    legacy_timed_upgraded = 0
+    if legacy_gpkg and os.path.exists(legacy_gpkg):
+        lcon = sqlite3.connect(f"file:{legacy_gpkg}?mode=ro", uri=True)
+        lnodes = {nid: (x, y) for nid, x, y in lcon.execute("SELECT node_id, x_twd97, y_twd97 FROM road_nodes")}
+        llinks = {
+            lid: (fn, tn, nm or "", rf or "")
+            for lid, fn, tn, nm, rf in lcon.execute("SELECT link_id, from_node, to_node, name, road_form FROM road_links")
+        }
+        lad = {
+            w for w, t0s, t1s in lcon.execute("SELECT window_id, time_from, time_to FROM time_windows")
+            if t0s == "00:00" and t1s in ("24:00", "23:59")
+        }
+        ltw_lookup = {
+            w: (d0, d1, t0s, t1s)
+            for w, d0, d1, t0s, t1s in lcon.execute("SELECT window_id, date_from, date_to, time_from, time_to FROM time_windows")
+        }
+        lgrid: dict[tuple[int, int], list] = collections.defaultdict(list)
+        for _lrid, lp, ldays, ltw in lcon.execute(
+            "SELECT restriction_id, link_path, days, time_window_ids FROM turn_restrictions WHERE applies_car = 1"
+        ):
+            wids = [int(x) for x in (ltw or "").split(",") if x.isdigit()]
+            is_t = bool(wids and not all(w in lad for w in wids)) or (ldays not in ("", "all", None))
+            if not is_t:
+                continue
+            toks = [t.strip() for t in lp.split(",") if t.strip()]
+            if len(toks) < 2:
+                continue
+            l0, f0 = int(toks[0].lstrip("+-")), not toks[0].startswith("-")
+            l1, f1 = int(toks[-1].lstrip("+-")), not toks[-1].startswith("-")
+            e0, e1 = llinks.get(l0), llinks.get(l1)
+            if not e0 or not e1:
+                continue
+            s0, t0n = (e0[0], e0[1]) if f0 else (e0[1], e0[0])
+            s1, t1n = (e1[0], e1[1]) if f1 else (e1[1], e1[0])
+            ps0, pt0, ps1, pt1 = lnodes.get(s0), lnodes.get(t0n), lnodes.get(s1), lnodes.get(t1n)
+            if not (ps0 and pt0 and ps1 and pt1):
+                continue
+            b0 = bearing_deg(ps0[0], ps0[1], pt0[0], pt0[1])
+            b1 = bearing_deg(ps1[0], ps1[1], pt1[0], pt1[1])
+            fixed_d = fix_migrated_weekday_shift(ldays)
+            lgrid[(int(pt0[0] // 30), int(pt0[1] // 30))].append((pt0, b0, b1, e0[2], e1[2], fixed_d, wids))
+        lcon.close()
+
+        link_meta = {
+            lid: (nm or "", rf or "")
+            for lid, nm, rf in cur.execute("SELECT link_id, name, road_form FROM road_links")
+        }
+        cur_tw_map = {
+            (d0, d1, t0s, t1s): wid
+            for wid, d0, d1, t0s, t1s in cur.execute("SELECT window_id, date_from, date_to, time_from, time_to FROM time_windows")
+        }
+        max_wid2 = max(cur_tw_map.values(), default=0)
+        extra_tws: list[tuple[int, str, str, str, str]] = []
+        leg_updates: list[tuple[str, str, int]] = []
+        for rid, lp, days, tw in cur.execute(
+            "SELECT restriction_id, link_path, days, time_window_ids FROM turn_restrictions WHERE source = 'osm' AND applies_car = 1"
+        ):
+            wids = [int(x) for x in (tw or "").split(",") if x.isdigit()]
+            is_t = bool(wids and not all(w in all_day_wids for w in wids)) or (days not in ("", "all", None))
+            if is_t:
+                continue
+            geo = _lp_geo(lp)
+            if not geo:
+                continue
+            toks, xy, b0, b1 = geo
+            l0 = int(toks[0].lstrip("+-"))
+            l1 = int(toks[-1].lstrip("+-"))
+            onm0, orf0 = link_meta.get(l0, ("", ""))
+            onm1, _ = link_meta.get(l1, ("", ""))
+            if orf0 == "slow_lane":
+                continue
+            gx, gy = int(xy[0] // 30), int(xy[1] // 30)
+            best = None
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for lpt, lb0, lb1, ln0, ln1, fdays, lwids in lgrid.get((gx + dx, gy + dy), ()):
+                        d = math.hypot(xy[0] - lpt[0], xy[1] - lpt[1])
+                        if d <= 12.0 and angle_diff_deg(b0, lb0) <= 22.0 and angle_diff_deg(b1, lb1) <= 22.0:
+                            name_ok = bool((onm0 and ln0 and onm0 == ln0) or (onm1 and ln1 and onm1 == ln1))
+                            if name_ok and (best is None or d < best[0]):
+                                best = (d, fdays, lwids)
+            if best:
+                _, fdays, lwids = best
+                mapped_wids = []
+                for lw in lwids:
+                    spec = ltw_lookup.get(lw)
+                    if not spec:
+                        continue
+                    ow = cur_tw_map.get(spec)
+                    if ow is None:
+                        max_wid2 += 1
+                        ow = max_wid2
+                        cur_tw_map[spec] = ow
+                        extra_tws.append((ow, spec[0], spec[1], spec[2], spec[3]))
+                    if ow not in mapped_wids:
+                        mapped_wids.append(ow)
+                leg_updates.append((fdays, ",".join(str(x) for x in mapped_wids), rid))
+        if extra_tws:
+            cur.executemany("INSERT INTO time_windows (window_id, date_from, date_to, time_from, time_to) VALUES (?,?,?,?,?)", extra_tws)
+        if leg_updates:
+            cur.executemany("UPDATE turn_restrictions SET days = ?, time_window_ids = ? WHERE restriction_id = ?", leg_updates)
+            legacy_timed_upgraded = len(leg_updates)
+
+    # 4. Remove 24/7 permanent duplicates shadowing ANY timed restriction on the same maneuver:
+    #    contiguous link_path overlap (exact, subpath, or superpath) + matching entry/exit bearings (<=35 deg)
+    #    + matching vehicle applicability (car-to-car or scooter-only-to-scooter-only).
+    def _is_contig_sub(a: tuple[str, ...], b: tuple[str, ...]) -> bool:
+        la, lb = len(a), len(b)
+        if la > lb:
+            return False
+        return any(b[i : i + la] == a for i in range(lb - la + 1))
+
+    all_tr_rows = list(
+        cur.execute(
+            "SELECT restriction_id, link_path, applies_car, applies_scooter, days, time_window_ids FROM turn_restrictions"
+        )
+    )
+    timed_by_2g: dict[tuple[str, str], list[tuple[tuple[str, ...], float, float, int, int]]] = collections.defaultdict(list)
+    perm_items: list[tuple[int, tuple[str, ...], float, float, int, int]] = []
+    for rid, lp, ac, asc, days, tw in all_tr_rows:
+        geo = _lp_geo(lp)
+        if not geo:
+            continue
+        toks, _, b0, b1 = geo
+        wids = [int(x) for x in (tw or "").split(",") if x.isdigit()]
+        is_t = bool(wids and not all(w in all_day_wids for w in wids)) or (days not in ("", "all", None))
+        if is_t:
+            for i in range(len(toks) - 1):
+                timed_by_2g[(toks[i], toks[i + 1])].append((toks, b0, b1, int(ac), int(asc)))
+        else:
+            perm_items.append((rid, toks, b0, b1, int(ac), int(asc)))
+
+    shadow_del_rids = []
+    for rid, ptoks, pb0, pb1, pcar, psc in perm_items:
+        shadowed = False
+        for i in range(len(ptoks) - 1):
+            for ttoks, tb0, tb1, tcar, tsc in timed_by_2g.get((ptoks[i], ptoks[i + 1]), ()):
+                if not (_is_contig_sub(ptoks, ttoks) or _is_contig_sub(ttoks, ptoks)):
+                    continue
+                if angle_diff_deg(pb0, tb0) > 35.0 or angle_diff_deg(pb1, tb1) > 35.0:
+                    continue
+                if (pcar == 1 and tcar == 1) or (pcar == 0 and tcar == 0 and psc == 1 and tsc == 1):
+                    shadowed = True
+                    break
+            if shadowed:
+                break
+        if shadowed:
+            shadow_del_rids.append((rid,))
+    if shadow_del_rids:
+        cur.executemany("DELETE FROM turn_restrictions WHERE restriction_id = ?", shadow_del_rids)
+    unshadowed = len(shadow_del_rids)
 
     con.commit()
     con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -4994,6 +5267,8 @@ def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "") -
         "tr_bigbike_synced": bb_fixed,
         "traffic_td_days_rotated": len(ttd_updates),
         "osm_hour_on_off_fixed": osm_hour_fixed,
+        "legacy_timed_upgraded": legacy_timed_upgraded,
+        "truck_conditional_removed": truck_cond_removed,
         "tr_permanent_unshadowed": unshadowed,
         "elapsed_sec": round(time.time() - t0, 2),
     }
@@ -5028,7 +5303,7 @@ def main() -> None:
     if args.fix_timed_restrictions_only:
         if not os.path.exists(args.out):
             raise SystemExit("--fix-timed-restrictions-only requires existing --out (ShioriOsmMaster.gpkg)")
-        res = fix_existing_osm_gpkg_timed_restrictions(args.out, args.osm)
+        res = fix_existing_osm_gpkg_timed_restrictions(args.out, args.osm, args.legacy)
         if args.stats_json:
             with open(args.stats_json, "w", encoding="utf-8") as f:
                 json.dump(res, f, ensure_ascii=False, indent=2)
