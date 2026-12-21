@@ -141,7 +141,65 @@ public enum GoogleMapsLinkParser {
 
     // MARK: - Coordinate & Title Extraction
 
-    private static func extractCoordinatesFromURLString(_ text: String) -> CLLocationCoordinate2D? {
+    /// Extracts destination info from a live embedded Google Maps `WKWebView` URL without network fetching.
+    /// Strictly rejects `/maps/search/<query>/@<lat>,<lon>` viewport centers (which start at the user's current
+    /// location!) so searching a place NEVER falsely sets the destination pin to the user's current location!
+    public static func resolveEmbeddedWebURL(
+        _ urlString: String,
+        domTitle: String? = nil,
+        initialCenter: CLLocationCoordinate2D? = nil
+    ) -> SHResolvedSharedDestination? {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let decoded = trimmed.removingPercentEncoding ?? trimmed
+        let lower = decoded.lowercased()
+
+        // 1. Clean title: prefer live DOM <h1> place heading when valid, else URL `/maps/place/<name>`
+        let cleanedDomTitle: String? = {
+            guard let raw = domTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty,
+                  raw.lowercased() != "google maps",
+                  raw != "Google 地圖",
+                  raw != "結果",
+                  raw != "Results" else { return nil }
+            return raw
+        }()
+        let urlPlaceName = extractPlaceName(from: trimmed) ?? extractPlaceName(from: decoded)
+        let title = nonEmptyFirst([cleanedDomTitle, urlPlaceName]) ?? "Google 地圖選點"
+
+        // 2. Always trust EXACT POI pin coordinates (`!3d<lat>!4d<lon>`, `!2d<lon>!3d<lat>`, explicit coord params, `/maps/place/lat,lon`)
+        for candidate in [trimmed, decoded] {
+            if let exactPin = extractExactPinCoordinatesFromURLString(candidate) {
+                return SHResolvedSharedDestination(title: title, coordinate: exactPin)
+            }
+        }
+
+        // 3. NEVER treat `/maps/search/.../@<lat>,<lon>` as a selected destination pin!
+        //    Its `@lat,lon` is only the search viewport center (initially the user's current GPS position).
+        if lower.contains("/maps/search/") {
+            return nil
+        }
+
+        // 4. On a `/maps/place/<name>/@<lat>,<lon>` detail page without `!3d...!4d...` yet, accept `@<lat>,<lon>`
+        //    ONLY if it is genuinely distinct from `initialCenter` (> 45m away), preventing stale current-location locks!
+        if lower.contains("/maps/place/") {
+            for candidate in [trimmed, decoded] {
+                if let atCoord = matchLatLon(pattern: #"@(-?\d+\.\d+),\s*(-?\d+\.\d+)"#, in: candidate) {
+                    if let origin = initialCenter {
+                        let dLat = (atCoord.latitude - origin.latitude) * 111_320.0
+                        let dLon = (atCoord.longitude - origin.longitude) * 111_320.0 * cos(origin.latitude * .pi / 180.0)
+                        if hypot(dLat, dLon) < 45.0 {
+                            return nil
+                        }
+                    }
+                    return SHResolvedSharedDestination(title: title, coordinate: atCoord)
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func extractExactPinCoordinatesFromURLString(_ text: String) -> CLLocationCoordinate2D? {
         // Priority 1: Exact POI pin `!3d<lat>!4d<lon>`
         if let pin = matchLatLon(pattern: #"!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)"#, in: text) {
             return pin
@@ -164,7 +222,14 @@ public enum GoogleMapsLinkParser {
         ) {
             return pathCoord
         }
-        // Priority 5: Viewport center `@<lat>,<lon>`
+        return nil
+    }
+
+    private static func extractCoordinatesFromURLString(_ text: String) -> CLLocationCoordinate2D? {
+        if let exact = extractExactPinCoordinatesFromURLString(text) {
+            return exact
+        }
+        // Priority 5: Viewport center `@<lat>,<lon>` (used only for external shared links, NOT live WebView search URLs)
         if let atCoord = matchLatLon(pattern: #"@(-?\d+\.\d+),\s*(-?\d+\.\d+)"#, in: text) {
             return atCoord
         }

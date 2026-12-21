@@ -22,6 +22,7 @@ public struct EmbeddedGoogleMapSearchView: View {
     @State private var submittedSearchURL: URL?
     @State private var currentWebTitle: String = ""
     @State private var detectedPinCoordinate: CLLocationCoordinate2D?
+    @State private var isAwaitingPinSelection: Bool = false
 
     public init(
         initialCenter: CLLocationCoordinate2D,
@@ -82,6 +83,12 @@ public struct EmbeddedGoogleMapSearchView: View {
                     onDetectedPlace: { title, coord in
                         currentWebTitle = title
                         detectedPinCoordinate = coord
+                        isAwaitingPinSelection = false
+                    },
+                    onClearedPlace: {
+                        detectedPinCoordinate = nil
+                        currentWebTitle = ""
+                        isAwaitingPinSelection = true
                     }
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -126,6 +133,24 @@ public struct EmbeddedGoogleMapSearchView: View {
                     .padding(14)
                     .shLiquidGlass(theme, cornerRadius: 22, prominent: true)
                     .padding(12)
+                } else if isAwaitingPinSelection {
+                    HStack(spacing: 8) {
+                        Image(systemName: "mappin.and.ellipse")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(theme.routeGlowColor)
+                        Text(theme.tr(
+                            "請點選搜尋結果或地圖地標以鎖定準確座標",
+                            "Tap a search result or map pin to lock exact destination",
+                            "検索結果または地図上のピンをタップして目的地を確定"
+                        ))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .shLiquidGlass(theme, cornerRadius: 18, prominent: true)
+                    .padding(12)
                 }
             }
         }
@@ -151,6 +176,10 @@ public struct EmbeddedGoogleMapSearchView: View {
             }
             return
         }
+        // Clear previous pin so stale coordinates (or initialCenter) NEVER leak into Route Preview!
+        detectedPinCoordinate = nil
+        currentWebTitle = ""
+        isAwaitingPinSelection = true
         let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? trimmed
         let hl = theme.appLanguage.googleMapsHlCode
         let urlStr = String(
@@ -171,17 +200,26 @@ private struct GoogleMapsInteractiveWebView: UIViewRepresentable {
     let languageCode: String
     let requestedURL: URL?
     var onDetectedPlace: @MainActor (String, CLLocationCoordinate2D) -> Void
+    var onClearedPlace: @MainActor () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onDetectedPlace: onDetectedPlace)
+        Coordinator(
+            initialCenter: initialCenter,
+            onDetectedPlace: onDetectedPlace,
+            onClearedPlace: onClearedPlace
+        )
     }
 
     func makeUIView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
         cfg.allowsInlineMediaPlayback = true
+        cfg.userContentController.add(context.coordinator, name: Coordinator.placeMessageName)
 
-        // Inject lightweight script to prevent JS redirects to comgooglemaps:// and notify SPA URL changes
-        let blockAppJumpJS = """
+        // Inject lightweight script to:
+        // 1) Prevent JS redirects to comgooglemaps:// / App Store
+        // 2) Hook history.pushState / history.replaceState / popstate + DOM place card updates so we
+        //    IMMEDIATELY receive Google Maps SPA `!3d<lat>!4d<lon>` exact pin URLs & real <h1> place titles!
+        let bridgeJS = """
         (function() {
             const origOpen = window.open;
             window.open = function(url) {
@@ -190,9 +228,43 @@ private struct GoogleMapsInteractiveWebView: UIViewRepresentable {
                 }
                 return null;
             };
+            let lastSent = '';
+            function reportPlace() {
+                try {
+                    const href = window.location.href || '';
+                    const h1 = document.querySelector('h1.DUwDvf') || document.querySelector('h1');
+                    const domTitle = h1 ? (h1.innerText || '').trim() : '';
+                    const key = href + '||' + domTitle;
+                    if (key === lastSent) return;
+                    lastSent = key;
+                    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(Coordinator.placeMessageName)) {
+                        window.webkit.messageHandlers.\(Coordinator.placeMessageName).postMessage({
+                            url: href,
+                            title: domTitle
+                        });
+                    }
+                } catch (e) {}
+            }
+            const wrapHistory = function(fn) {
+                return function() {
+                    const res = fn.apply(this, arguments);
+                    setTimeout(reportPlace, 60);
+                    setTimeout(reportPlace, 350);
+                    return res;
+                };
+            };
+            history.pushState = wrapHistory(history.pushState);
+            history.replaceState = wrapHistory(history.replaceState);
+            window.addEventListener('popstate', function() { setTimeout(reportPlace, 80); });
+            window.addEventListener('hashchange', function() { setTimeout(reportPlace, 80); });
+            document.addEventListener('click', function() {
+                setTimeout(reportPlace, 250);
+                setTimeout(reportPlace, 900);
+            }, true);
+            setInterval(reportPlace, 800);
         })();
         """
-        let userScript = WKUserScript(source: blockAppJumpJS, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        let userScript = WKUserScript(source: bridgeJS, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         cfg.userContentController.addUserScript(userScript)
 
         let webView = WKWebView(frame: .zero, configuration: cfg)
@@ -216,7 +288,9 @@ private struct GoogleMapsInteractiveWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
+        context.coordinator.initialCenter = initialCenter
         context.coordinator.onDetectedPlace = onDetectedPlace
+        context.coordinator.onClearedPlace = onClearedPlace
         if let reqURL = requestedURL, reqURL != context.coordinator.lastLoadedRequestedURL {
             context.coordinator.lastLoadedRequestedURL = reqURL
             uiView.load(URLRequest(url: reqURL))
@@ -224,25 +298,58 @@ private struct GoogleMapsInteractiveWebView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: Coordinator.placeMessageName)
         coordinator.teardown()
     }
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+        static let placeMessageName = "shioriMapPlace"
+
+        var initialCenter: CLLocationCoordinate2D
         var onDetectedPlace: @MainActor (String, CLLocationCoordinate2D) -> Void
+        var onClearedPlace: @MainActor () -> Void
         var lastLoadedRequestedURL: URL?
         private var urlObservation: NSKeyValueObservation?
-        private var resolveTask: Task<Void, Never>?
+        private var lastReportedURL: String = ""
 
-        init(onDetectedPlace: @escaping @MainActor (String, CLLocationCoordinate2D) -> Void) {
+        init(
+            initialCenter: CLLocationCoordinate2D,
+            onDetectedPlace: @escaping @MainActor (String, CLLocationCoordinate2D) -> Void,
+            onClearedPlace: @escaping @MainActor () -> Void
+        ) {
+            self.initialCenter = initialCenter
             self.onDetectedPlace = onDetectedPlace
+            self.onClearedPlace = onClearedPlace
         }
 
         func teardown() {
             urlObservation?.invalidate()
             urlObservation = nil
-            resolveTask?.cancel()
-            resolveTask = nil
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == Self.placeMessageName,
+                  let dict = message.body as? [String: Any],
+                  let urlStr = dict["url"] as? String else { return }
+            let domTitle = dict["title"] as? String
+            handleLiveWebURL(urlStr, domTitle: domTitle)
+        }
+
+        private func handleLiveWebURL(_ urlStr: String, domTitle: String?) {
+            if domTitle == nil && urlStr == lastReportedURL { return }
+            if let resolved = GoogleMapsLinkParser.resolveEmbeddedWebURL(
+                urlStr,
+                domTitle: domTitle,
+                initialCenter: initialCenter
+            ) {
+                lastReportedURL = urlStr
+                onDetectedPlace(resolved.title, resolved.coordinate)
+            } else if urlStr.lowercased().contains("/maps/search/"), urlStr != lastReportedURL {
+                // User is browsing a search list without an exact pin yet — clear any stale pin instead of using @initialCenter!
+                lastReportedURL = urlStr
+                onClearedPlace()
+            }
         }
 
         private static func isBlockedExternalAppURL(_ url: URL) -> Bool {
@@ -295,13 +402,7 @@ private struct GoogleMapsInteractiveWebView: UIViewRepresentable {
             urlObservation = webView.observe(\.url, options: [.new]) { [weak self] wv, _ in
                 MainActor.assumeIsolated {
                     guard let self, let urlStr = wv.url?.absoluteString else { return }
-                    self.resolveTask?.cancel()
-                    self.resolveTask = Task { @MainActor [weak self] in
-                        // For live WKWebView URL bar changes, parse coordinates directly without re-fetching HTML
-                        guard let resolved = await GoogleMapsLinkParser.resolveSharedInput(urlStr, allowNetworkFetch: false),
-                              !Task.isCancelled else { return }
-                        self?.onDetectedPlace(resolved.title, resolved.coordinate)
-                    }
+                    self.handleLiveWebURL(urlStr, domTitle: nil)
                 }
             }
         }
