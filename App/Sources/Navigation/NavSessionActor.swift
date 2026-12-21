@@ -1881,7 +1881,6 @@ public final class NavSessionController {
                 : remainingDistanceMeters
             let isRampOrLayerStep: (SHRouteStep) -> Bool = { st in
                 st.maneuver == .enterRamp || st.maneuver == .enterRampLeft ||
-                st.maneuver == .exitRamp || st.maneuver == .exitRampLeft ||
                 st.isElevated != curLeg.isElevated
             }
             if isRampOrLayerStep(curLeg) {
@@ -2226,7 +2225,7 @@ public final class NavSessionController {
                        sIdx + 1 < route.steps.count {
                         let nxt = route.steps[sIdx + 1]
                         let isMajorTurnNxt =
-                            nxt.maneuver == .left || nxt.maneuver == .right ||
+                            nxt.maneuver == .turnLeft || nxt.maneuver == .turnRight ||
                             nxt.maneuver == .sharpLeft || nxt.maneuver == .sharpRight ||
                             nxt.maneuver == .uTurn
                         let allowMerge = (s.maneuver == .straight && nxt.maneuver != .straight && nxt.maneuver != .arrive && nxt.maneuver != .depart)
