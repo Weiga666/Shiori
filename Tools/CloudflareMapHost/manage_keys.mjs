@@ -82,8 +82,19 @@ if (cmd === "issue") {
   const label = getArg("--label", "tester");
   const channel = getArg("--channel", "").replace(/^\/+|\/+$/g, "");
   const daysStr = getArg("--days", "");
-  const days = daysStr ? Number(daysStr) : 0;
-  const expiresAt = days > 0 ? new Date(Date.now() + days * 86400 * 1000).toISOString() : null;
+  const expiresArg = getArg("--expires", "");
+  let expiresAt = null;
+  if (expiresArg) {
+    const parsed = new Date(expiresArg);
+    if (Number.isNaN(parsed.getTime())) {
+      console.error("Invalid --expires date:", expiresArg);
+      process.exit(1);
+    }
+    expiresAt = parsed.toISOString();
+  } else {
+    const days = daysStr ? Number(daysStr) : 0;
+    expiresAt = days > 0 ? new Date(Date.now() + days * 86400 * 1000).toISOString() : null;
+  }
   const keyId = `k_${crypto.randomBytes(6).toString("hex")}`;
   const secret = crypto.randomBytes(32).toString("base64url");
   const secretHash = crypto.createHash("sha256").update(secret, "utf8").digest("hex");
