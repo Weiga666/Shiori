@@ -3,7 +3,7 @@ import CoreLocation
 import ShioriMapCoreSwift
 
 /// Recommended faster lane derived from official Taiwan Freeway Bureau (TISVCloud `VDLive.xml`)
-/// real-time per-lane vehicle detector speeds (with `tw.live` JSON automatic fallback for Freeway 5).
+/// real-time per-lane vehicle detector speeds inside the tunnel itself.
 public enum SHFreewayRecommendedLane: String, Sendable, Equatable {
     case inner    // 內側（最左）
     case middle   // 中線（3+ 車道隧道）
@@ -11,11 +11,27 @@ public enum SHFreewayRecommendedLane: String, Sendable, Equatable {
     case balanced // 車速相當 / 順暢
 }
 
-/// Live per-lane speed snapshot for an approaching or active Taiwan national freeway tunnel.
+/// Explicit geometric query mode driven strictly by map-matching (`snap.isTunnel` + `snap.roadName`)
+/// and active-route `enter_tunnel` steps — NEVER guessed from approximate mileage ranges!
+public enum SHTunnelQueryMode: Sendable, Equatable {
+    /// Vehicle is outside (`isInTunnel == false`) and strictly within `D_preview(v)` ahead of `spec`'s entrance portal.
+    case approaching(spec: SHFreewayTunnelSpec, portalDistanceMeters: Double)
+    /// Vehicle is physically inside (`isInTunnel == true`) `spec`.
+    case inside(spec: SHFreewayTunnelSpec)
+
+    public var spec: SHFreewayTunnelSpec {
+        switch self {
+        case .approaching(let s, _), .inside(let s): return s
+        }
+    }
+}
+
+/// Live per-lane speed snapshot for an approaching (`<= D_preview(v)`) or active (`isInTunnel == true`)
+/// Taiwan national freeway tunnel. Strictly queries VDs INSIDE the tunnel itself (never open-road approach traffic).
 public struct SHFreewayLaneSpeedAdvisory: Sendable, Equatable {
     public let highwayCode: String               // e.g. "N5", "N3", "N4", "N6"
     public let highwayDisplayName: String        // e.g. "國道5號", "國道3號"
-    public let tunnelName: String                // e.g. "雪山隧道", "彭山隧道", "木柵隧道"
+    public let tunnelName: String                // e.g. "雪山隧道", "彭山隧道", "石碇隧道"
     public let directionCode: String             // "N", "S", "E", "W"
     public let directionLabel: String            // "北上", "南下", "東向", "西向"
     public let sectionTitle: String              // e.g. "前方雪山隧道", "雪山隧道內"
@@ -77,7 +93,7 @@ public struct SHFreewayLaneSpeedAdvisory: Sendable, Equatable {
 
 /// One parsed mainline Vehicle Detector station from `tisvcloud.freeway.gov.tw/history/motc20/VDLive.xml`.
 public struct SHMainlineVDSample: Sendable, Equatable {
-    public let highwayCode: String   // e.g. "N5", "N3", "N4", "N6"
+    public let highwayCode: String   // e.g. "N5", "N3", "N3A", "N4", "N6"
     public let directionCode: String // "N", "S", "E", "W"
     public let mileageKm: Double     // e.g. 15.478
     public let innerSpeedKmh: Int?
@@ -115,24 +131,26 @@ public struct SHFreewayVDLiveSnapshot: Sendable, Equatable {
     }
 }
 
-/// Static specification of major Taiwan national freeway tunnels equipped with per-lane VD sensors.
+/// Geometrically verified specification of Taiwan national freeway tunnels equipped with per-lane VD sensors.
+/// `vdStartKm ... vdEndKm` were verified directly by intersecting official TISV `VD.xml` coordinates
+/// against OSM tunnel geometries in `ShioriOsmMaster.gpkg`.
 public struct SHFreewayTunnelSpec: Sendable, Equatable {
     public let name: String
     public let highwayCode: String
     public let highwayDisplayName: String
     public let isEastWest: Bool
-    public let startKm: Double
-    public let endKm: Double
-    public let approachWindowKm: Double
+    /// Exact start/end km of TISV VD sensors located INSIDE this tunnel (never approach road VDs!).
+    public let vdStartKm: Double
+    public let vdEndKm: Double
     public let isHsuehshan: Bool
     public let noLaneChangeInside: Bool
 }
 
 /// Serverless, zero-API-key Taiwan Freeway Tunnel per-lane speed service:
 /// 1. Primary: Official Freeway Bureau TISVCloud `VDLive.xml` (per-lane `LaneID=0/1/2...`, updated every 1 min)
-///    covering ALL 15 major VD-equipped Taiwan freeway tunnels (雪山、彭山、石碇、木柵、福德、新店、安坑、蘭潭、中寮、國姓1/2號、埔里、豐原1/3號、基隆隧道).
-/// 2. Fallback (Freeway 5): `https://tw.live/national-highway/5/guide/?act=get_traffic` JSON if TISVCloud is unreachable.
-/// Strictly scoped to TUNNELS ONLY (returns `nil` on open non-tunnel freeway stretches).
+///    covering ALL 25 geometrically verified VD-equipped Taiwan freeway tunnels.
+/// 2. Fallback (Hsuehshan Tunnel only): `https://tw.live/national-highway/5/guide/?act=get_traffic` (`pinglin_toucheng`
+///    inside-tunnel section ONLY — never approach road traffic!).
 public actor LiveFreewayLaneSpeedService {
     public static let shared = LiveFreewayLaneSpeedService()
 
@@ -144,27 +162,38 @@ public actor LiveFreewayLaneSpeedService {
     /// Minimum interval between network refreshes while approaching/inside a freeway tunnel.
     public static let cacheTTLSeconds: TimeInterval = 60
 
-    /// Official Taiwan freeway tunnels confirmed to carry live per-lane VD sensors in Freeway Bureau `VDLive.xml`.
+    /// All 25 Taiwan national freeway tunnels with geometrically verified internal TISV VD mileage bounds.
     public static let tunnelCatalog: [SHFreewayTunnelSpec] = [
-        // 國道5號 (蔣渭水高速公路)
-        SHFreewayTunnelSpec(name: "雪山隧道",   highwayCode: "N5", highwayDisplayName: "國道5號", isEastWest: false, startKm: 15.2,  endKm: 28.2,  approachWindowKm: 12.0, isHsuehshan: true,  noLaneChangeInside: true),
-        SHFreewayTunnelSpec(name: "彭山隧道",   highwayCode: "N5", highwayDisplayName: "國道5號", isEastWest: false, startKm: 8.0,   endKm: 11.9,  approachWindowKm: 3.5,  isHsuehshan: false, noLaneChangeInside: true),
-        SHFreewayTunnelSpec(name: "石碇隧道",   highwayCode: "N5", highwayDisplayName: "國道5號", isEastWest: false, startKm: 4.6,   endKm: 7.4,   approachWindowKm: 3.5,  isHsuehshan: false, noLaneChangeInside: true),
+        // 國道5號 (蔣渭水高速公路) — verified against tisv_vd.xml x OSM geometries!
+        SHFreewayTunnelSpec(name: "南港隧道",   highwayCode: "N5",  highwayDisplayName: "國道5號", isEastWest: false, vdStartKm: 0.17,   vdEndKm: 0.71,   isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "石碇隧道",   highwayCode: "N5",  highwayDisplayName: "國道5號", isEastWest: false, vdStartKm: 0.71,   vdEndKm: 3.51,   isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "彭山隧道",   highwayCode: "N5",  highwayDisplayName: "國道5號", isEastWest: false, vdStartKm: 9.33,   vdEndKm: 13.35,  isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "雪山隧道",   highwayCode: "N5",  highwayDisplayName: "國道5號", isEastWest: false, vdStartKm: 15.13,  vdEndKm: 28.25,  isHsuehshan: true,  noLaneChangeInside: true),
         // 國道3號 (福爾摩沙高速公路)
-        SHFreewayTunnelSpec(name: "基隆隧道",   highwayCode: "N3", highwayDisplayName: "國道3號", isEastWest: false, startKm: 4.2,   endKm: 5.5,   approachWindowKm: 3.5,  isHsuehshan: false, noLaneChangeInside: true),
-        SHFreewayTunnelSpec(name: "福德隧道",   highwayCode: "N3", highwayDisplayName: "國道3號", isEastWest: false, startKm: 17.0,  endKm: 18.8,  approachWindowKm: 3.5,  isHsuehshan: false, noLaneChangeInside: true),
-        SHFreewayTunnelSpec(name: "木柵隧道",   highwayCode: "N3", highwayDisplayName: "國道3號", isEastWest: false, startKm: 21.8,  endKm: 23.7,  approachWindowKm: 3.5,  isHsuehshan: false, noLaneChangeInside: true),
-        SHFreewayTunnelSpec(name: "新店隧道",   highwayCode: "N3", highwayDisplayName: "國道3號", isEastWest: false, startKm: 29.3,  endKm: 30.6,  approachWindowKm: 3.5,  isHsuehshan: false, noLaneChangeInside: true),
-        SHFreewayTunnelSpec(name: "安坑隧道",   highwayCode: "N3", highwayDisplayName: "國道3號", isEastWest: false, startKm: 33.4,  endKm: 34.0,  approachWindowKm: 3.5,  isHsuehshan: false, noLaneChangeInside: true),
-        SHFreewayTunnelSpec(name: "蘭潭隧道",   highwayCode: "N3", highwayDisplayName: "國道3號", isEastWest: false, startKm: 292.9, endKm: 294.2, approachWindowKm: 3.5,  isHsuehshan: false, noLaneChangeInside: true),
-        SHFreewayTunnelSpec(name: "中寮隧道",   highwayCode: "N3", highwayDisplayName: "國道3號", isEastWest: false, startKm: 378.0, endKm: 379.9, approachWindowKm: 3.5,  isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "基隆隧道",   highwayCode: "N3",  highwayDisplayName: "國道3號", isEastWest: false, vdStartKm: 0.60,   vdEndKm: 2.10,   isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "七堵隧道",   highwayCode: "N3",  highwayDisplayName: "國道3號", isEastWest: false, vdStartKm: 5.49,   vdEndKm: 6.31,   isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "汐止隧道",   highwayCode: "N3",  highwayDisplayName: "國道3號", isEastWest: false, vdStartKm: 7.95,   vdEndKm: 8.74,   isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "福德隧道",   highwayCode: "N3",  highwayDisplayName: "國道3號", isEastWest: false, vdStartKm: 18.40,  vdEndKm: 19.74,  isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "木柵隧道",   highwayCode: "N3",  highwayDisplayName: "國道3號", isEastWest: false, vdStartKm: 21.72,  vdEndKm: 23.04,  isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "景美隧道",   highwayCode: "N3",  highwayDisplayName: "國道3號", isEastWest: false, vdStartKm: 24.12,  vdEndKm: 24.30,  isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "新店隧道",   highwayCode: "N3",  highwayDisplayName: "國道3號", isEastWest: false, vdStartKm: 27.11,  vdEndKm: 27.73,  isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "碧潭隧道",   highwayCode: "N3",  highwayDisplayName: "國道3號", isEastWest: false, vdStartKm: 28.68,  vdEndKm: 29.11,  isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "安坑隧道",   highwayCode: "N3",  highwayDisplayName: "國道3號", isEastWest: false, vdStartKm: 32.53,  vdEndKm: 33.22,  isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "中和隧道",   highwayCode: "N3",  highwayDisplayName: "國道3號", isEastWest: false, vdStartKm: 34.41,  vdEndKm: 35.31,  isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "埔頂1號隧道", highwayCode: "N3", highwayDisplayName: "國道3號", isEastWest: false, vdStartKm: 59.68,  vdEndKm: 59.90,  isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "埔頂2號隧道", highwayCode: "N3", highwayDisplayName: "國道3號", isEastWest: false, vdStartKm: 60.46,  vdEndKm: 60.51,  isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "蘭潭隧道",   highwayCode: "N3",  highwayDisplayName: "國道3號", isEastWest: false, vdStartKm: 293.39, vdEndKm: 294.28, isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "中寮隧道",   highwayCode: "N3",  highwayDisplayName: "國道3號", isEastWest: false, vdStartKm: 379.68, vdEndKm: 380.75, isHsuehshan: false, noLaneChangeInside: true),
+        // 國道3甲
+        SHFreewayTunnelSpec(name: "台北1號隧道", highwayCode: "N3A", highwayDisplayName: "國道3甲", isEastWest: true, vdStartKm: 2.14,   vdEndKm: 2.29,   isHsuehshan: false, noLaneChangeInside: true),
         // 國道4號 (台中環線)
-        SHFreewayTunnelSpec(name: "豐原1號隧道", highwayCode: "N4", highwayDisplayName: "國道4號", isEastWest: true,  startKm: 19.3,  endKm: 21.2,  approachWindowKm: 3.5,  isHsuehshan: false, noLaneChangeInside: true),
-        SHFreewayTunnelSpec(name: "豐原3號隧道", highwayCode: "N4", highwayDisplayName: "國道4號", isEastWest: true,  startKm: 24.1,  endKm: 25.7,  approachWindowKm: 3.5,  isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "豐原1號隧道", highwayCode: "N4", highwayDisplayName: "國道4號", isEastWest: true,  vdStartKm: 18.34,  vdEndKm: 20.14,  isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "豐原2號隧道", highwayCode: "N4", highwayDisplayName: "國道4號", isEastWest: true,  vdStartKm: 19.99,  vdEndKm: 20.70,  isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "豐原3號隧道", highwayCode: "N4", highwayDisplayName: "國道4號", isEastWest: true,  vdStartKm: 20.65,  vdEndKm: 22.56,  isHsuehshan: false, noLaneChangeInside: true),
         // 國道6號 (水沙連高速公路)
-        SHFreewayTunnelSpec(name: "國姓1號隧道", highwayCode: "N6", highwayDisplayName: "國道6號", isEastWest: true,  startKm: 17.5,  endKm: 20.1,  approachWindowKm: 3.5,  isHsuehshan: false, noLaneChangeInside: true),
-        SHFreewayTunnelSpec(name: "國姓2號隧道", highwayCode: "N6", highwayDisplayName: "國道6號", isEastWest: true,  startKm: 24.4,  endKm: 25.0,  approachWindowKm: 3.5,  isHsuehshan: false, noLaneChangeInside: true),
-        SHFreewayTunnelSpec(name: "埔里隧道",   highwayCode: "N6", highwayDisplayName: "國道6號", isEastWest: true,  startKm: 27.6,  endKm: 29.0,  approachWindowKm: 3.5,  isHsuehshan: false, noLaneChangeInside: true)
+        SHFreewayTunnelSpec(name: "國姓1號隧道", highwayCode: "N6", highwayDisplayName: "國道6號", isEastWest: true,  vdStartKm: 17.59,  vdEndKm: 19.83,  isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "國姓2號隧道", highwayCode: "N6", highwayDisplayName: "國道6號", isEastWest: true,  vdStartKm: 24.39,  vdEndKm: 25.09,  isHsuehshan: false, noLaneChangeInside: true),
+        SHFreewayTunnelSpec(name: "埔里隧道",   highwayCode: "N6",  highwayDisplayName: "國道6號", isEastWest: true,  vdStartKm: 27.58,  vdEndKm: 28.82,  isHsuehshan: false, noLaneChangeInside: true)
     ]
 
     private var cachedSnapshot: SHFreewayVDLiveSnapshot?
@@ -174,7 +203,7 @@ public actor LiveFreewayLaneSpeedService {
     public init() {}
 
     /// Fetches (or returns cached <= 60s) official Freeway Bureau `VDLive.xml`,
-    /// automatically falling back to `tw.live` N5 JSON if TISVCloud is unavailable.
+    /// automatically merging `tw.live` Hsuehshan Tunnel JSON if N5 is missing or TISVCloud is unreachable.
     public func latestSnapshot(forceRefresh: Bool = false, now: Date = Date()) async -> SHFreewayVDLiveSnapshot? {
         if !forceRefresh,
            let cached = cachedSnapshot,
@@ -195,9 +224,10 @@ public actor LiveFreewayLaneSpeedService {
         lastFetchAttempt = now
         let task = Task<SHFreewayVDLiveSnapshot?, Never> {
             if let official = await Self.downloadAndParseVDLive(), !official.stations.isEmpty {
-                // If official VDLive succeeded, verify N5 has valid stations; if not, merge tw.live N5 fallback!
-                let hasN5 = official.stations.contains(where: { $0.highwayCode == "N5" })
-                if !hasN5, let tw = await Self.downloadAndParseTwLiveN5Fallback() {
+                let hasHsuehshan = official.stations.contains(where: {
+                    $0.highwayCode == "N5" && $0.mileageKm >= 15.13 && $0.mileageKm <= 28.25
+                })
+                if !hasHsuehshan, let tw = await Self.downloadAndParseTwLiveN5Fallback() {
                     return SHFreewayVDLiveSnapshot(
                         observedAt: official.observedAt,
                         stations: official.stations + tw.stations
@@ -226,8 +256,7 @@ public actor LiveFreewayLaneSpeedService {
         var req = URLRequest(url: vdLiveEndpoint)
         req.timeoutInterval = 12.0
         // CRITICAL (iOS URLSession): Do NOT manually set "Accept-Encoding: gzip"!
-        // URLSession automatically sends Accept-Encoding: gzip AND transparently decompresses the body
-        // ONLY when that header is not manually overridden.
+        // URLSession automatically requests gzip and transparently decompresses ONLY when not overridden.
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
         do {
             let (data, response) = try await URLSession.shared.data(for: req)
@@ -241,7 +270,7 @@ public actor LiveFreewayLaneSpeedService {
         }
     }
 
-    /// Fallback source for Freeway 5 (Hsuehshan / Pengshan / Shiding tunnels) using `tw.live` live JSON.
+    /// Fallback source strictly for Hsuehshan Tunnel (`pinglin_toucheng` ONLY — never approach road sections!).
     private static func downloadAndParseTwLiveN5Fallback() async -> SHFreewayVDLiveSnapshot? {
         var req = URLRequest(url: twLiveN5FallbackEndpoint)
         req.timeoutInterval = 8.0
@@ -260,7 +289,7 @@ public actor LiveFreewayLaneSpeedService {
 
     // MARK: - Deterministic Parsers (Testable Offline)
 
-    /// Parses `https://tw.live/national-highway/5/guide/?act=get_traffic` JSON into synthetic N5 tunnel samples.
+    /// Parses `https://tw.live/national-highway/5/guide/?act=get_traffic` JSON strictly for Hsuehshan Tunnel (`pinglin_toucheng`).
     public static func parseTwLiveN5JSON(data: Data, fallbackDate: Date = Date()) -> SHFreewayVDLiveSnapshot? {
         struct DirPayload: Decodable {
             let avgL: Int?
@@ -273,40 +302,35 @@ public actor LiveFreewayLaneSpeedService {
         }
         guard let decoded = try? JSONDecoder().decode(Response.self, from: data),
               decoded.data_mode == "live",
-              let sections = decoded.route_sections else {
+              let sections = decoded.route_sections,
+              let dirMap = sections["pinglin_toucheng"] else {
             return nil
         }
         let obsDate = decoded.observed_at.map { Date(timeIntervalSince1970: $0) } ?? fallbackDate
         var stations: [SHMainlineVDSample] = []
 
-        func appendSamples(sectionKey: String, mileages: [Double]) {
-            guard let dirMap = sections[sectionKey] else { return }
-            for dir in ["N", "S"] {
-                guard let d = dirMap[dir] else { continue }
-                let l = (d.avgL ?? 0) > 0 ? d.avgL : nil
-                let r = (d.avgR ?? 0) > 0 ? d.avgR : nil
-                guard l != nil || r != nil else { continue }
-                for km in mileages {
-                    stations.append(SHMainlineVDSample(
-                        highwayCode: "N5",
-                        directionCode: dir,
-                        mileageKm: km,
-                        innerSpeedKmh: l,
-                        middleSpeedKmh: nil,
-                        outerSpeedKmh: r,
-                        laneCount: 2
-                    ))
-                }
+        for dir in ["N", "S"] {
+            guard let d = dirMap[dir] else { continue }
+            let l = (d.avgL ?? 0) > 0 ? d.avgL : nil
+            let r = (d.avgR ?? 0) > 0 ? d.avgR : nil
+            guard l != nil || r != nil else { continue }
+            for km in [16.0, 21.5, 27.0] {
+                stations.append(SHMainlineVDSample(
+                    highwayCode: "N5",
+                    directionCode: dir,
+                    mileageKm: km,
+                    innerSpeedKmh: l,
+                    middleSpeedKmh: nil,
+                    outerSpeedKmh: r,
+                    laneCount: 2
+                ))
             }
         }
-
-        // Map tw.live sections onto official N5 tunnel mileages (Hsuehshan 15.2..28.2K, Pengshan 8.0..11.9K, Shiding 4.6..7.4K)
-        appendSamples(sectionKey: "pinglin_toucheng", mileages: [16.0, 21.5, 27.0])
-        appendSamples(sectionKey: "shiding_pinglin",  mileages: [6.0, 9.5, 11.0])
         return stations.isEmpty ? nil : SHFreewayVDLiveSnapshot(observedAt: obsDate, stations: stations)
     }
 
-    /// Parses official MOTC/Freeway Bureau `VDLive.xml` into mainline-only per-lane speed samples.
+    /// Parses official MOTC/Freeway Bureau `VDLive.xml` into mainline-only per-lane speed samples,
+    /// strictly ignoring nested `<Vehicles><Vehicle><Speed>` (e.g. banned trailer trucks `T` reporting `Speed=0`!).
     public static func parseVDLiveXML(data: Data, fallbackDate: Date = Date()) -> SHFreewayVDLiveSnapshot {
         final class Delegate: NSObject, XMLParserDelegate {
             var observedAt: Date?
@@ -359,8 +383,6 @@ public actor LiveFreewayLaneSpeedService {
                 }
 
                 if inVehicle {
-                    // CRITICAL (MOTC VDLive.xml): Ignore nested <Vehicles><Vehicle><Speed> (e.g. trailer trucks 'T'
-                    // have Speed=0 inside tunnels where trucks are banned!) so it NEVER overwrites <Lane><Speed>!
                     if elementName == "Vehicle" {
                         inVehicle = false
                     }
@@ -460,256 +482,112 @@ public actor LiveFreewayLaneSpeedService {
         return iso.date(from: raw)
     }
 
-    // MARK: - Taiwan Freeway Identification & Tunnel Matching
+    // MARK: - Exact Tunnel Name & Highway Helpers
 
-    public struct FreewayContext: Sendable, Equatable {
-        public let highwayCode: String
-        public let displayName: String
-        public let directionCode: String
-        public let directionLabel: String
-        public let mileageKm: Double?
-        public let explicitTunnelSpec: SHFreewayTunnelSpec?
-        public let explicitPortalDistanceMeters: Double?
-    }
-
-    /// Looks up a known VD-equipped freeway tunnel by road/step name (e.g. "雪山隧道", "木柵隧道", "國姓1號隧道").
+    /// Looks up a known VD-equipped freeway tunnel strictly by its exact name in `tunnelCatalog`.
     public static func matchTunnelSpec(byName roadName: String) -> SHFreewayTunnelSpec? {
         let trimmed = roadName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         return tunnelCatalog.first(where: { trimmed.contains($0.name) })
     }
 
-    /// Maps Shiori road telemetry to a canonical Taiwan national freeway context (only for highways with VD tunnels or explicit tunnel steps).
-    public static func identifyFreewayContext(
-        routeNumber: String,
-        roadName: String,
-        routeDirection: String,
-        mileageKm: Double?,
-        headingDegrees: Double,
-        coordinate: CLLocationCoordinate2D,
-        explicitTunnel: SHFreewayTunnelSpec? = nil,
-        explicitPortalDistanceMeters: Double? = nil
-    ) -> FreewayContext? {
+    /// Maps a route number / road name to one of the freeway codes in `tunnelCatalog` (`N5`, `N3`, `N3A`, `N4`, `N6`).
+    public static func highwayCode(routeNumber: String, roadName: String) -> String? {
+        if let t = matchTunnelSpec(byName: roadName) { return t.highwayCode }
         let rn = routeNumber.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = roadName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matchedTunnel = explicitTunnel ?? matchTunnelSpec(byName: name)
+        if rn == "國道5號" || name.contains("蔣渭水") || name.contains("國道5號") || name.contains("國道五號") { return "N5" }
+        if rn == "國道3甲" || name.contains("國道3甲") { return "N3A" }
+        if rn == "國道3號" || name.contains("福爾摩沙") || name.contains("國道3號") { return "N3" }
+        if rn == "國道4號" || name.contains("台中環線") || name.contains("臺中環線") || name.contains("國道4號") { return "N4" }
+        if rn == "國道6號" || name.contains("水沙連") || name.contains("國道6號") { return "N6" }
+        return nil
+    }
 
-        let matched: (code: String, label: String, isEastWest: Bool)? = {
-            if let t = matchedTunnel {
-                return (t.highwayCode, t.highwayDisplayName, t.isEastWest)
-            }
-            if rn == "國道5號" || name.contains("蔣渭水") || name.contains("國道5號") || name.contains("國道五號") {
-                return ("N5", "國道5號", false)
-            }
-            if rn == "國道3號" || name.contains("福爾摩沙") || name.contains("國道3號") {
-                return ("N3", "國道3號", false)
-            }
-            if rn == "國道4號" || name.contains("台中環線") || name.contains("臺中環線") || name.contains("國道4號") {
-                return ("N4", "國道4號", true)
-            }
-            if rn == "國道6號" || name.contains("水沙連") || name.contains("國道6號") {
-                return ("N6", "國道6號", true)
-            }
-            return nil
-        }()
-
-        guard let m = matched else { return nil }
-
-        let dirCode: String
-        let dirLabel: String
-        if routeDirection.contains("北") {
-            dirCode = "N"; dirLabel = "北上"
-        } else if routeDirection.contains("南") {
-            dirCode = "S"; dirLabel = "南下"
-        } else if routeDirection.contains("東") {
-            dirCode = "E"; dirLabel = "東向"
-        } else if routeDirection.contains("西") {
-            dirCode = "W"; dirLabel = "西向"
+    /// Resolves canonical direction (`N`/`S` or `E`/`W`) for a tunnel spec from route direction or travel heading.
+    public static func resolveDirection(
+        for spec: SHFreewayTunnelSpec,
+        routeDirection: String,
+        headingDegrees: Double
+    ) -> (code: String, label: String) {
+        if spec.isEastWest {
+            if routeDirection.contains("東") { return ("E", "東向") }
+            if routeDirection.contains("西") { return ("W", "西向") }
+            let norm = ((headingDegrees.truncatingRemainder(dividingBy: 360.0)) + 360.0).truncatingRemainder(dividingBy: 360.0)
+            return (norm >= 0.0 && norm < 180.0) ? ("E", "東向") : ("W", "西向")
         } else {
-            let normHdg = ((headingDegrees.truncatingRemainder(dividingBy: 360.0)) + 360.0).truncatingRemainder(dividingBy: 360.0)
-            if m.isEastWest {
-                if normHdg >= 0.0 && normHdg < 180.0 {
-                    dirCode = "E"; dirLabel = "東向"
-                } else {
-                    dirCode = "W"; dirLabel = "西向"
-                }
-            } else {
-                if normHdg >= 90.0 && normHdg < 270.0 {
-                    dirCode = "S"; dirLabel = "南下"
-                } else {
-                    dirCode = "N"; dirLabel = "北上"
-                }
-            }
+            if routeDirection.contains("北") { return ("N", "北上") }
+            if routeDirection.contains("南") { return ("S", "南下") }
+            let norm = ((headingDegrees.truncatingRemainder(dividingBy: 360.0)) + 360.0).truncatingRemainder(dividingBy: 360.0)
+            return (norm >= 90.0 && norm < 270.0) ? ("S", "南下") : ("N", "北上")
         }
-
-        let resolvedKm: Double? = mileageKm ?? (m.code == "N5" ? estimateFreeway5MileageKm(coordinate: coordinate) : nil)
-        return FreewayContext(
-            highwayCode: m.code,
-            displayName: m.label,
-            directionCode: dirCode,
-            directionLabel: dirLabel,
-            mileageKm: resolvedKm,
-            explicitTunnelSpec: matchedTunnel,
-            explicitPortalDistanceMeters: explicitPortalDistanceMeters
-        )
     }
 
-    /// Reference coordinate-to-mileage estimator for Freeway 5 (Nangang 0K -> Pinglin 14.5K -> Hsuehshan Tunnel 15.2K..28.2K -> Suao 54K).
-    public static func estimateFreeway5MileageKm(coordinate: CLLocationCoordinate2D) -> Double? {
-        guard coordinate.latitude >= 24.55 && coordinate.latitude <= 25.08 &&
-              coordinate.longitude >= 121.55 && coordinate.longitude <= 121.90 else {
-            return nil
-        }
-        let anchors: [(km: Double, lat: Double, lon: Double)] = [
-            (0.0,  25.0344, 121.6254), // 南港系統
-            (4.0,  24.9960, 121.6480), // 石碇
-            (14.5, 24.9405, 121.7130), // 坪林
-            (15.3, 24.9368, 121.7190), // 雪山隧道北口
-            (21.7, 24.8920, 121.7620), // 雪山隧道中段
-            (28.2, 24.8470, 121.8050), // 雪山隧道南口
-            (30.0, 24.8325, 121.8020), // 頭城
-            (38.0, 24.7650, 121.7870), // 宜蘭
-            (46.0, 24.6880, 121.7970), // 羅東
-            (54.0, 24.6180, 121.8320)  // 蘇澳
-        ]
-        var bestKm = 0.0
-        var bestDist = Double.greatestFiniteMagnitude
-        let cosLat = cos(coordinate.latitude * .pi / 180.0)
-        for i in 0..<(anchors.count - 1) {
-            let a = anchors[i]
-            let b = anchors[i + 1]
-            let ax = a.lon * 111_320.0 * cosLat, ay = a.lat * 111_132.0
-            let bx = b.lon * 111_320.0 * cosLat, by = b.lat * 111_132.0
-            let px = coordinate.longitude * 111_320.0 * cosLat, py = coordinate.latitude * 111_132.0
-            let vx = bx - ax, vy = by - ay
-            let lenSq = vx * vx + vy * vy
-            let t = lenSq > 1.0 ? Swift.max(0.0, Swift.min(1.0, ((px - ax) * vx + (py - ay) * vy) / lenSq)) : 0.0
-            let projX = ax + vx * t, projY = ay + vy * t
-            let d = hypot(px - projX, py - projY)
-            if d < bestDist {
-                bestDist = d
-                bestKm = a.km + (b.km - a.km) * t
-            }
-        }
-        return bestDist <= 3_500.0 ? bestKm : nil
+    /// Fallback lookup ONLY while `isInTunnel == true` on an unnamed tunnel sub-link (e.g. a 200m `蔣渭水高速公路` link
+    /// with `isTunnel == true` right between 南港隧道 and 石碇隧道). NEVER called when `isInTunnel == false`!
+    public static func matchInsideTunnelByMileage(highwayCode: String, mileageKm: Double) -> SHFreewayTunnelSpec? {
+        tunnelCatalog.first(where: {
+            $0.highwayCode == highwayCode &&
+            mileageKm >= ($0.vdStartKm - 0.20) &&
+            mileageKm <= ($0.vdEndKm + 0.20)
+        })
     }
 
-    /// Finds the active or nearest approaching VD-equipped freeway tunnel for the given context.
-    /// - `maxApproachMeters`: Strict upper bound for approaching display (e.g. `NavVoiceGuidanceEngine.dPreview(speedMps:)`
-    ///   for UI display, or `3000m` for silent background pre-fetch).
-    /// - `isCurrentlyInTunnel`: Actual map-matched tunnel flag (`snap.isTunnel`), ensuring immediate dismissal
-    ///   upon exiting the tunnel portal even if mileage markers lag by 100-300m!
-    /// Returns `nil` on open non-tunnel freeway stretches or immediately after exiting a tunnel.
-    public static func matchActiveOrApproachingTunnel(
-        context: FreewayContext,
-        maxApproachMeters: Double? = nil,
-        isCurrentlyInTunnel: Bool? = nil
-    ) -> (spec: SHFreewayTunnelSpec, isInside: Bool, portalDistMeters: Double?)? {
-        let increasingKm = (context.directionCode == "S" || context.directionCode == "E")
-
-        func effectiveApproachLimitKm(for spec: SHFreewayTunnelSpec) -> Double {
-            if let capM = maxApproachMeters {
-                return Swift.min(spec.approachWindowKm, Swift.max(0.0, capM / 1000.0))
-            }
-            return spec.approachWindowKm
-        }
-
-        func isInsideSpec(_ spec: SHFreewayTunnelSpec, km: Double) -> Bool {
-            // If real map-matching explicitly reports we have exited to open sky near the exit portal
-            // (last 350m of tunnel or past it), immediately treat as EXITED so the banner collapses cleanly!
-            if let inTun = isCurrentlyInTunnel, !inTun {
-                let pastExitThresholdKm = increasingKm ? (spec.endKm - 0.35) : (spec.startKm + 0.35)
-                if increasingKm ? (km >= pastExitThresholdKm) : (km <= pastExitThresholdKm) {
-                    return false
-                }
-            }
-            return km >= spec.startKm + 0.05 && km <= spec.endKm - 0.05
-        }
-
-        if let explicit = context.explicitTunnelSpec {
-            let limitKm = effectiveApproachLimitKm(for: explicit)
-            if let km = context.mileageKm {
-                // Strictly reject if vehicle has already exited past this tunnel! (NEVER fall through to explicitPortalDistanceMeters!)
-                let exitedPast = increasingKm ? (km > explicit.endKm - 0.02) : (km < explicit.startKm + 0.02)
-                if exitedPast {
-                    return nil
-                }
-                if isInsideSpec(explicit, km: km) {
-                    return (explicit, true, nil)
-                }
-                let portalKm = increasingKm ? explicit.startKm : explicit.endKm
-                let distKm = increasingKm ? (portalKm - km) : (km - portalKm)
-                if distKm >= -0.05 && distKm <= limitKm {
-                    return (explicit, false, Swift.max(0.0, distKm * 1000.0))
-                }
-                return nil
-            }
-            if let distM = context.explicitPortalDistanceMeters {
-                let capM = maxApproachMeters ?? (explicit.approachWindowKm * 1000.0)
-                if distM >= -30.0 && distM <= capM {
-                    return (explicit, false, Swift.max(0.0, distM))
-                }
-            }
-            return nil
-        }
-
-        guard let km = context.mileageKm else { return nil }
-        let highwayTunnels = tunnelCatalog.filter { $0.highwayCode == context.highwayCode }
-        guard !highwayTunnels.isEmpty else { return nil }
-
-        // 1. Check if currently inside any tunnel (honoring real snap.isTunnel exit!)
-        if let insideTunnel = highwayTunnels.first(where: { isInsideSpec($0, km: km) }) {
-            return (insideTunnel, true, nil)
-        }
-
-        // 2. Find nearest approaching tunnel within its effective approach window in travel direction
+    /// Cruise-radar (free-drive, no active route) upcoming tunnel lookup strictly within `0.02 km .. maxApproachMeters`
+    /// ahead of the tunnel entrance portal (NEVER returns `inside`!).
+    public static func matchApproachingTunnelForCruise(
+        highwayCode: String,
+        directionCode: String,
+        mileageKm: Double,
+        maxApproachMeters: Double
+    ) -> (spec: SHFreewayTunnelSpec, portalDistanceMeters: Double)? {
+        let increasingKm = (directionCode == "S" || directionCode == "E")
+        let maxKm = Swift.max(0.0, maxApproachMeters / 1000.0)
         var best: (spec: SHFreewayTunnelSpec, distKm: Double)? = nil
-        for t in highwayTunnels {
-            let limitKm = effectiveApproachLimitKm(for: t)
-            let portalKm = increasingKm ? t.startKm : t.endKm
-            let distKm = increasingKm ? (portalKm - km) : (km - portalKm)
-            guard distKm >= -0.05 && distKm <= limitKm else { continue }
+        for t in tunnelCatalog where t.highwayCode == highwayCode {
+            let portalKm = increasingKm ? t.vdStartKm : t.vdEndKm
+            let distKm = increasingKm ? (portalKm - mileageKm) : (mileageKm - portalKm)
+            // Strictly ahead of entrance portal (`0.02 km .. maxKm`), NEVER inside or behind!
+            guard distKm >= 0.02 && distKm <= maxKm else { continue }
             if best == nil || distKm < best!.distKm {
                 best = (t, distKm)
             }
         }
-        if let picked = best {
-            return (picked.spec, false, Swift.max(0.0, picked.distKm * 1000.0))
-        }
-        return nil
+        return best.map { ($0.spec, $0.distKm * 1000.0) }
     }
 
-    // MARK: - Core Tunnel-Only Lane Speed Advisory Engine
+    // MARK: - Core Tunnel-Only Lane Speed Advisory Resolver
 
-    /// Computes a real-time lane-speed advisory ONLY when within `maxApproachMeters` (`D_preview(v)`) before
-    /// or inside a VD-equipped Taiwan freeway tunnel. Returns `nil` on non-tunnel roads, past exit, or stale data.
+    /// Computes a live per-lane speed advisory strictly from VD sensors INSIDE `mode.spec` (`vdStartKm ... vdEndKm`).
+    /// - `mode == .inside`: vehicle is physically inside the tunnel (`isInsideNoLaneChangeTunnel = true`).
+    /// - `mode == .approaching`: vehicle is within `D_preview(v)` ahead of the tunnel portal (`isInsideNoLaneChangeTunnel = false`).
     public static func resolveAdvisory(
         snapshot: SHFreewayVDLiveSnapshot,
-        context: FreewayContext,
-        maxApproachMeters: Double? = nil,
-        isCurrentlyInTunnel: Bool? = nil,
+        mode: SHTunnelQueryMode,
+        directionCode: String,
+        directionLabel: String,
         now: Date = Date()
     ) -> SHFreewayLaneSpeedAdvisory? {
         let age = now.timeIntervalSince(snapshot.observedAt)
         guard age >= -120.0 && age <= maxObservationAgeSeconds else { return nil }
 
-        guard let tunnelMatch = matchActiveOrApproachingTunnel(
-            context: context,
-            maxApproachMeters: maxApproachMeters,
-            isCurrentlyInTunnel: isCurrentlyInTunnel
-        ) else {
-            return nil
+        let spec = mode.spec
+        let isInside: Bool
+        let portalDistanceMeters: Double?
+        switch mode {
+        case .inside:
+            isInside = true
+            portalDistanceMeters = nil
+        case .approaching(_, let distM):
+            isInside = false
+            portalDistanceMeters = Swift.max(0.0, distM)
         }
 
-        let spec = tunnelMatch.spec
-        let isInside = tunnelMatch.isInside
-        let portalDistanceMeters = tunnelMatch.portalDistMeters
-        let sectionTitle = isInside ? "\(spec.name)內" : "前方\(spec.name)"
-
-        let windowRange = (spec.startKm - 0.25)...(spec.endKm + 0.25)
+        // Query strictly VDs located INSIDE this exact tunnel (never open-road VDs before/after!)
+        let windowRange = (spec.vdStartKm - 0.05)...(spec.vdEndKm + 0.05)
         let matched = snapshot.stations.filter {
             $0.highwayCode == spec.highwayCode &&
-            $0.directionCode == context.directionCode &&
+            $0.directionCode == directionCode &&
             windowRange.contains($0.mileageKm)
         }
         guard !matched.isEmpty else { return nil }
@@ -758,9 +636,9 @@ public actor LiveFreewayLaneSpeedService {
             highwayCode: spec.highwayCode,
             highwayDisplayName: spec.highwayDisplayName,
             tunnelName: spec.name,
-            directionCode: context.directionCode,
-            directionLabel: context.directionLabel,
-            sectionTitle: sectionTitle,
+            directionCode: directionCode,
+            directionLabel: directionLabel,
+            sectionTitle: isInside ? "\(spec.name)內" : "前方\(spec.name)",
             innerSpeedKmh: innerAvg,
             middleSpeedKmh: middleAvg,
             outerSpeedKmh: outerAvg,
@@ -777,8 +655,7 @@ public actor LiveFreewayLaneSpeedService {
     // MARK: - Existing Voice Slot Mapper (Zero New TTS Phrases!)
 
     /// Maps a live tunnel lane speed recommendation strictly to an EXISTING `SHVoiceSlotCatalog` lane slot
-    /// (`lane_left` = 「請行駛左側車道」 / `lane_middle` = 「請行駛中間車道」 / `lane_right` = 「請行駛右側車道」)
-    /// so custom `.svoice` voice packs, VOICEVOX, and System TTS all work with ZERO newly added phrases.
+    /// (`lane_left` / `lane_middle` / `lane_right`) — zero newly invented voice phrases!
     public static func existingVoiceLaneSlot(
         for advisory: SHFreewayLaneSpeedAdvisory
     ) -> (slotID: String, text: String)? {

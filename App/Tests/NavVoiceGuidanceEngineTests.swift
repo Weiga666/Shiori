@@ -1440,16 +1440,15 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
 
         let now = snap.observedAt.addingTimeInterval(60)
 
-        // 1. Approaching Hsuehshan Tunnel Southbound at 13.8K -> recommends outer (right) lane -> existing slot `lane_right`
-        let n5ApproachCtx = LiveFreewayLaneSpeedService.identifyFreewayContext(
-            routeNumber: "國道5號",
-            roadName: "蔣渭水高速公路",
-            routeDirection: "南下",
-            mileageKm: 13.8,
-            headingDegrees: 140.0,
-            coordinate: CLLocationCoordinate2D(latitude: 24.942, longitude: 121.710)
+        // 1. Approaching Hsuehshan Tunnel Southbound (`D_preview`) -> recommends outer (right) lane -> existing slot `lane_right`
+        let hsuehshanSpec = LiveFreewayLaneSpeedService.matchTunnelSpec(byName: "雪山隧道")!
+        let n5Adv = LiveFreewayLaneSpeedService.resolveAdvisory(
+            snapshot: snap,
+            mode: .approaching(spec: hsuehshanSpec, portalDistanceMeters: 500.0),
+            directionCode: "S",
+            directionLabel: "南下",
+            now: now
         )
-        let n5Adv = LiveFreewayLaneSpeedService.resolveAdvisory(snapshot: snap, context: n5ApproachCtx!, now: now)
         XCTAssertNotNil(n5Adv)
         XCTAssertEqual(n5Adv?.sectionTitle, "前方雪山隧道")
         XCTAssertEqual(n5Adv?.innerSpeedKmh, 69)
@@ -1466,14 +1465,12 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         )
         var engine = NavVoiceGuidanceEngine()
         engine.reset(steps: [tunnelStep], initialSpeedKmh: 90.0)
-        // Far away (1200m) -> silent (no P4)
         XCTAssertNil(engine.evaluateWithCurrentSpeed(
             remainingDistanceToStep: { _ in 1200.0 },
             currentRouteStepIndex: 1,
             trafficLightsAheadCount: { _ in 0 },
             tunnelLaneOverrideForStep: { _ in slot }
         ))
-        // Preview distance (500m <= D_preview) -> speaks existing slots: "500 公尺後，請行駛右側車道，進入隧道"
         let p3Emit = engine.evaluateWithCurrentSpeed(
             remainingDistanceToStep: { _ in 500.0 },
             currentRouteStepIndex: 1,
@@ -1483,7 +1480,6 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(p3Emit?.priority, .p3Preview)
         XCTAssertEqual(p3Emit?.tokens.map(\.slotID), ["dist_500m", "lane_right", "enter_tunnel"])
         XCTAssertEqual(p3Emit?.renderedDefaultText, "500 公尺後，請行駛右側車道，進入隧道")
-        // Pre-maneuver distance (150m <= D_pre) -> normal P2 "前方進入隧道" (no repeat lane prompt)
         let p2Emit = engine.evaluateWithCurrentSpeed(
             remainingDistanceToStep: { _ in 150.0 },
             currentRouteStepIndex: 1,
@@ -1493,86 +1489,69 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(p2Emit?.priority, .p2PreManeuver)
         XCTAssertEqual(p2Emit?.tokens.map(\.slotID), ["prefix_ahead", "enter_tunnel"])
 
-        // 3. Inside Hsuehshan Tunnel (17.0K) -> shows live speeds, sets no-lane-change flag, returns nil voice slot
-        let n5InsideCtx = LiveFreewayLaneSpeedService.identifyFreewayContext(
-            routeNumber: "國道5號", roadName: "雪山隧道", routeDirection: "南下",
-            mileageKm: 17.0, headingDegrees: 140.0,
-            coordinate: CLLocationCoordinate2D(latitude: 24.920, longitude: 121.735)
+        // 3. Physically INSIDE Hsuehshan Tunnel -> shows live speeds, sets no-lane-change flag, returns nil voice slot
+        let insideAdv = LiveFreewayLaneSpeedService.resolveAdvisory(
+            snapshot: snap,
+            mode: .inside(spec: hsuehshanSpec),
+            directionCode: "S",
+            directionLabel: "南下",
+            now: now
         )
-        let insideAdv = LiveFreewayLaneSpeedService.resolveAdvisory(snapshot: snap, context: n5InsideCtx!, now: now)
         XCTAssertNotNil(insideAdv)
+        XCTAssertEqual(insideAdv?.sectionTitle, "雪山隧道內")
         XCTAssertTrue(insideAdv?.isInsideNoLaneChangeTunnel ?? false)
         XCTAssertNil(LiveFreewayLaneSpeedService.existingVoiceLaneSlot(for: insideAdv!))
 
-        // 4. Approaching Freeway 3 Muzha Tunnel (20.5K Southbound) -> 3-lane tunnel advisory recommending inner (`lane_left`)
-        let muzhaCtx = LiveFreewayLaneSpeedService.identifyFreewayContext(
-            routeNumber: "國道3號", roadName: "福爾摩沙高速公路", routeDirection: "南下",
-            mileageKm: 20.5, headingDegrees: 170.0,
-            coordinate: CLLocationCoordinate2D(latitude: 25.00, longitude: 121.60)
+        // 4. Approaching Freeway 3 Muzha Tunnel -> 3-lane tunnel advisory recommending inner (`lane_left`)
+        let muzhaSpec = LiveFreewayLaneSpeedService.matchTunnelSpec(byName: "木柵隧道")!
+        let muzhaAdv = LiveFreewayLaneSpeedService.resolveAdvisory(
+            snapshot: snap,
+            mode: .approaching(spec: muzhaSpec, portalDistanceMeters: 450.0),
+            directionCode: "S",
+            directionLabel: "南下",
+            now: now
         )
-        let muzhaAdv = LiveFreewayLaneSpeedService.resolveAdvisory(snapshot: snap, context: muzhaCtx!, now: now)
         XCTAssertEqual(muzhaAdv?.sectionTitle, "前方木柵隧道")
         XCTAssertEqual(muzhaAdv?.recommendedLane, .inner)
         XCTAssertEqual(LiveFreewayLaneSpeedService.existingVoiceLaneSlot(for: muzhaAdv!)?.slotID, "lane_left")
 
-        // 5. Open non-tunnel freeway stretch (Freeway 3 at 150K) -> MUST return nil (tunnel-only!)
-        let openCtx = LiveFreewayLaneSpeedService.identifyFreewayContext(
-            routeNumber: "國道3號", roadName: "福爾摩沙高速公路", routeDirection: "南下",
-            mileageKm: 150.0, headingDegrees: 190.0,
-            coordinate: CLLocationCoordinate2D(latitude: 24.45, longitude: 120.68)
+        // 5. Verified geometric VD mileage checks (Shiding 0.71..3.51K, Pengshan 9.33..13.35K, Hsuehshan 15.13..28.25K):
+        //    - Exiting Shiding at 3.6K (outside tunnel) -> cruise lookup MUST NOT match Shiding (already behind!)
+        //    - Driving open highway 5.0K..8.0K (between Shiding & Pengshan) -> MUST return nil!
+        //    - Approaching Pengshan at 8.9K (430m before 9.33K <= D_preview 550m) -> matches Pengshan!
+        //    - Non-VD tunnel ("烏塗隧道") -> matchTunnelSpec MUST return nil!
+        let dPreview90 = NavVoiceGuidanceEngine.dPreview(speedMps: 90.0 / 3.6) // 550m
+        XCTAssertNil(LiveFreewayLaneSpeedService.matchTunnelSpec(byName: "烏塗隧道"))
+        XCTAssertNil(LiveFreewayLaneSpeedService.matchApproachingTunnelForCruise(
+            highwayCode: "N5", directionCode: "S", mileageKm: 3.6, maxApproachMeters: dPreview90
+        ))
+        XCTAssertNil(LiveFreewayLaneSpeedService.matchApproachingTunnelForCruise(
+            highwayCode: "N5", directionCode: "S", mileageKm: 6.0, maxApproachMeters: dPreview90
+        ))
+        let pengshanCruise = LiveFreewayLaneSpeedService.matchApproachingTunnelForCruise(
+            highwayCode: "N5", directionCode: "S", mileageKm: 8.9, maxApproachMeters: dPreview90
         )
-        XCTAssertNil(LiveFreewayLaneSpeedService.resolveAdvisory(snapshot: snap, context: openCtx!, now: now))
+        XCTAssertEqual(pengshanCruise?.spec.name, "彭山隧道")
+        // Exiting Hsuehshan Southbound at 28.3K -> MUST return nil!
+        XCTAssertNil(LiveFreewayLaneSpeedService.matchApproachingTunnelForCruise(
+            highwayCode: "N5", directionCode: "S", mileageKm: 28.3, maxApproachMeters: dPreview90
+        ))
 
-        // 6. tw.live N5 fallback JSON parses cleanly into Hsuehshan Tunnel speeds
+        // 6. tw.live N5 fallback JSON parses strictly into Hsuehshan Tunnel speeds (pinglin_toucheng only!)
         let twJson = """
         {"observed_at":1797786994,"data_mode":"live","route_sections":{"pinglin_toucheng":{"S":{"avgL":72,"avgR":91},"N":{"avgL":88,"avgR":96}}}}
         """
         let twSnap = LiveFreewayLaneSpeedService.parseTwLiveN5JSON(data: Data(twJson.utf8))
         XCTAssertNotNil(twSnap)
         let twAdv = LiveFreewayLaneSpeedService.resolveAdvisory(
-            snapshot: twSnap!, context: n5ApproachCtx!, now: twSnap!.observedAt.addingTimeInterval(30)
+            snapshot: twSnap!,
+            mode: .approaching(spec: hsuehshanSpec, portalDistanceMeters: 500.0),
+            directionCode: "S",
+            directionLabel: "南下",
+            now: twSnap!.observedAt.addingTimeInterval(30)
         )
         XCTAssertEqual(twAdv?.innerSpeedKmh, 72)
         XCTAssertEqual(twAdv?.outerSpeedKmh, 91)
         XCTAssertEqual(twAdv?.recommendedLane, .outer)
-
-        // 7. Strict D_preview(v) display distance gating & immediate tunnel-exit dismissal!
-        let dPreview90 = NavVoiceGuidanceEngine.dPreview(speedMps: 90.0 / 3.6) // 550m
-        // At 13.8K (1400m before 15.2K portal) -> MUST NOT display yet when gated by D_preview(90) = 550m!
-        XCTAssertNil(LiveFreewayLaneSpeedService.resolveAdvisory(
-            snapshot: snap, context: n5ApproachCtx!, maxApproachMeters: dPreview90, isCurrentlyInTunnel: false, now: now
-        ))
-        // At 14.7K (500m before 15.2K portal <= 550m) -> MUST display right at D_preview(90)!
-        let n5PreviewCtx = LiveFreewayLaneSpeedService.identifyFreewayContext(
-            routeNumber: "國道5號", roadName: "蔣渭水高速公路", routeDirection: "南下",
-            mileageKm: 14.7, headingDegrees: 140.0,
-            coordinate: CLLocationCoordinate2D(latitude: 24.939, longitude: 121.715)
-        )
-        let previewAdv = LiveFreewayLaneSpeedService.resolveAdvisory(
-            snapshot: snap, context: n5PreviewCtx!, maxApproachMeters: dPreview90, isCurrentlyInTunnel: false, now: now
-        )
-        XCTAssertNotNil(previewAdv)
-        XCTAssertEqual(previewAdv?.tunnelName, "雪山隧道")
-
-        // Exiting South Portal: at 28.05K with snap.isTunnel == false (already open sky!) -> MUST dismiss immediately (nil)!
-        let n5ExitPortalCtx = LiveFreewayLaneSpeedService.identifyFreewayContext(
-            routeNumber: "國道5號", roadName: "蔣渭水高速公路", routeDirection: "南下",
-            mileageKm: 28.05, headingDegrees: 140.0,
-            coordinate: CLLocationCoordinate2D(latitude: 24.848, longitude: 121.805)
-        )
-        XCTAssertNil(LiveFreewayLaneSpeedService.resolveAdvisory(
-            snapshot: snap, context: n5ExitPortalCtx!, maxApproachMeters: dPreview90, isCurrentlyInTunnel: false, now: now
-        ))
-        // Past South Portal (28.5K) EVEN IF explicitTunnelSpec was passed -> MUST return nil (never stick!)
-        let n5PastPortalCtx = LiveFreewayLaneSpeedService.identifyFreewayContext(
-            routeNumber: "國道5號", roadName: "雪山隧道", routeDirection: "南下",
-            mileageKm: 28.5, headingDegrees: 140.0,
-            coordinate: CLLocationCoordinate2D(latitude: 24.844, longitude: 121.806),
-            explicitTunnel: LiveFreewayLaneSpeedService.matchTunnelSpec(byName: "雪山隧道"),
-            explicitPortalDistanceMeters: 0.0
-        )
-        XCTAssertNil(LiveFreewayLaneSpeedService.resolveAdvisory(
-            snapshot: snap, context: n5PastPortalCtx!, maxApproachMeters: dPreview90, isCurrentlyInTunnel: false, now: now
-        ))
     }
 }
