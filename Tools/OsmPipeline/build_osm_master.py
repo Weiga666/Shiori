@@ -6342,6 +6342,9 @@ def apply_floating_building_heights_in_gpkg(gpkg_path: str, osm_pbf_path: str, o
     if "min_height_m" not in cols:
         con.execute("ALTER TABLE basemap_buildings ADD COLUMN min_height_m REAL NOT NULL DEFAULT 0.0")
         con.commit()
+    else:
+        con.execute("UPDATE basemap_buildings SET min_height_m = 0.0 WHERE min_height_m != 0.0")
+        con.commit()
 
     # 1. Index non-tunnel major/arterial/expressway road points so we know which above-ground stations straddle roads
     MAJOR_CLASSES = {"freeway", "expressway", "arterial", "major_road", "minor_road"}
@@ -6491,10 +6494,13 @@ def apply_floating_building_heights_in_gpkg(gpkg_path: str, osm_pbf_path: str, o
                     top_h = min_h + 4.2
             elif is_station:
                 # Only float stations that explicitly sit elevated OR straddle a non-tunnel major/arterial road!
-                # Off-street ground terminals (THSR Taichung/Zuoying, Kaohsiung Main) stay grounded (min_height=0).
+                # Use TRUE shoelace polygon area so diagonal 140m x 25m MRT stations (Xihu, Taichung City Hall) aren't rejected by AABB!
                 r_in = _road_pts_inside(minx, miny, maxx, maxy, poly)
-                area_est = (maxx - minx) * (maxy - miny) * 111195.0 * (111195.0 * 0.9135)
-                if area_est <= 9000.0 and (r_in >= 3 or mh >= 2.5 or ml >= 1.0 or (layer_v is not None and layer_v >= 1 and r_in >= 1)):
+                a2 = 0.0
+                for idx_p in range(len(poly) - 1):
+                    a2 += poly[idx_p][0] * poly[idx_p + 1][1] - poly[idx_p + 1][0] * poly[idx_p][1]
+                poly_area = abs(a2) * 0.5 * 111195.0 * (111195.0 * 0.9135)
+                if poly_area <= 9000.0 and (r_in >= 3 or mh >= 2.5 or ml >= 1.0 or (layer_v is not None and layer_v >= 1 and r_in >= 1)):
                     kind = "elevated_station"
                     if mh >= 2.5:
                         min_h = mh
@@ -6510,15 +6516,19 @@ def apply_floating_building_heights_in_gpkg(gpkg_path: str, osm_pbf_path: str, o
                         top_h = max(min_h + 7.5, lv_raw * 3.2)
                     else:
                         top_h = min_h + 9.5
-            elif b and (mh >= 2.5 or ml >= 1.0):
-                kind = "floating_building"
-                min_h = mh if mh >= 2.5 else (ml * 3.2)
-                if h_raw > min_h + 2.0:
-                    top_h = h_raw
-                elif lv_raw > 0:
-                    top_h = max(min_h + 3.2, lv_raw * 3.2)
-                else:
-                    top_h = min_h + 4.0
+            elif b and b != "roof" and (mh >= 2.5 or ml >= 1.0):
+                # Cap general floating buildings at <= 18m base so skyscraper rooftop penthouses (e.g. min_level=30)
+                # never erase the grounded tower underneath!
+                cand_min = mh if mh >= 2.5 else (ml * 3.2)
+                if 2.5 <= cand_min <= 18.0:
+                    kind = "floating_building"
+                    min_h = cand_min
+                    if h_raw > min_h + 2.0:
+                        top_h = min(h_raw, min_h + 18.0)
+                    elif lv_raw > 0:
+                        top_h = min(max(min_h + 3.2, lv_raw * 3.2), min_h + 18.0)
+                    else:
+                        top_h = min_h + 4.0
 
             if kind:
                 spec_counts[kind] += 1
