@@ -191,6 +191,10 @@ public final class NavSessionController {
     var sectionLastCoord: CLLocationCoordinate2D?
     var sawSectionEndGateAhead: Bool = false
     var announcedSectionEndApproaching: Bool = false
+    var sectionStartedIsElevated: Bool = false
+    var sectionStartedIsTunnel: Bool = false
+    var sectionStartedRoadName: String = ""
+    var sectionOffCorridorSamples: Int = 0
     // Req #53 (v1.0.24): Section speed overspeed recovery target speed cadence state
     var lastSectionOverspeedVoiceTimestamp: TimeInterval = 0
     var lastSectionTargetSpeedKmh: Int?
@@ -198,6 +202,7 @@ public final class NavSessionController {
     // Off-route debounce & reroute guard (DEF-06)
     var consecutiveOffRouteSamples: Int = 0
     var isRerouting: Bool = false
+    var isSwitchingRoadLayer: Bool = false
     var lastRerouteTimestamp: TimeInterval = 0
 
     // Simulation Mode (realistic 1x / 2x arc-length speed + Bug #93 custom km/h override)
@@ -968,41 +973,122 @@ public final class NavSessionController {
     }
 
     public func selectRoadLayerLock(_ lock: SHRoadLayerLock) async {
+        isSwitchingRoadLayer = true
+        isRerouting = true
+        defer {
+            isSwitchingRoadLayer = false
+            isRerouting = false
+        }
+
+        let prevElevated = isOnElevatedRoad
+        let prevTunnel = isInTunnel
         sensorFusion.setManualLayerLock(lock)
+        if lock != .elevatedOnly {
+            sensorFusion.clearUnderpassBarometerLatch()
+            sensorFusion.clearElevatedBarometerLatch()
+        }
         preferences.startLayer = lock
         // Reset Bug #17 hysteresis immediately so the user's explicit lane/layer choice takes effect at once
         lastSnappedLinkID = nil
         lastCommittedSnap = nil
         pendingSwitchLinkID = nil
         pendingSwitchCount = 0
+        consecutiveOffRouteSamples = 0
         lastDoorplateUpdateTimestamp = 0
 
-        if let freshSnap = await routingClient.snapLocation(
+        let snapHeading: Double? = lastReliableTravelHeadingDeg ?? (currentSpeedKmh > 3.5 ? currentHeading : nil)
+        let freshSnap = await routingClient.snapLocation(
             rawGPSCoordinate,
-            headingDegrees: currentSpeedKmh > 4.0 ? currentHeading : nil,
+            headingDegrees: snapHeading,
             vehicle: preferences.vehicle,
             layerLock: lock,
             unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
             previousLinkID: nil,
-            activeRouteToken: 0
-        ) {
-            applyCommittedSnap(freshSnap, isDeadReckoningInTunnel: isDeadReckoningInTunnel, speedKmh: currentSpeedKmh)
+            activeRouteToken: 0,
+            verticalLayerHint: (lock == .elevatedOnly) ? 1 : 0,
+            horizontalAccuracyMeters: 10.0
+        )
+        if let freshSnap {
+            applyCommittedSnap(
+                freshSnap,
+                isDeadReckoningInTunnel: false,
+                speedKmh: currentSpeedKmh,
+                travelHeadingFallback: snapHeading
+            )
+        }
+
+        // v3.1.21: If the user manually corrected out of an elevated expressway or underpass (e.g. 台64線 -> 景平路平面,
+        // or 辛亥路地下道 -> 慢車道), immediately stop any falsely triggered Section Speed Zone from the wrong layer!
+        if activeSectionSpeedZone != nil || pendingSectionStartCam != nil {
+            let switchedOutOfElevated = (sectionStartedIsElevated || prevElevated) &&
+                (lock == .surfaceOnly || lock == .slowLaneOnly || lock == .fastLaneOnly || (freshSnap != nil && !freshSnap!.isElevated))
+            let switchedOutOfTunnel = (sectionStartedIsTunnel || prevTunnel) &&
+                (lock == .surfaceOnly || lock == .slowLaneOnly || lock == .fastLaneOnly || (freshSnap != nil && !freshSnap!.isTunnel))
+            let switchedIntoElevated = !sectionStartedIsElevated &&
+                (lock == .elevatedOnly || (freshSnap?.isElevated == true))
+            let switchedRoadNameChanged: Bool = {
+                guard let newRoad = freshSnap?.roadName, !newRoad.isEmpty, !sectionStartedRoadName.isEmpty else { return false }
+                return newRoad != sectionStartedRoadName &&
+                    !newRoad.contains(sectionStartedRoadName) &&
+                    !sectionStartedRoadName.contains(newRoad)
+            }()
+            if switchedOutOfElevated || switchedOutOfTunnel || switchedIntoElevated || switchedRoadNameChanged || lock != .automatic {
+                cancelActiveSectionSpeedZone()
+            }
         }
 
         if driveMode == .activeNavigation, let dest = destinationCoordinate {
+            lastRerouteTimestamp = Date().timeIntervalSince1970
             if themeManager.canSpeakReroute {
                 audioManager.enqueuePrompt(slotID: "reroute")
             }
-            if let rerouted = await routingClient.calculateRoute(
-                from: currentCoordinate,
+            let rerouteOrigin = freshSnap?.snappedCoordinate ?? rawGPSCoordinate
+            let rerouteHeading = freshSnap?.roadHeadingDegrees ?? snapHeading
+            var reroutePrefs = preferences
+            reroutePrefs.startLayer = lock
+            var rerouted = await computeMultiLegRoute(
+                from: rerouteOrigin,
+                waypoints: waypoints,
                 to: dest,
-                originHeadingDegrees: currentSpeedKmh > 5.0 ? currentHeading : nil,
-                preferences: preferences,
-                strategyLabel: lock.displayBadge
-            ) {
+                originHeadingDegrees: rerouteHeading,
+                preferences: reroutePrefs,
+                strategyLabel: lock.displayBadge,
+                isReroute: false,
+                rerouteBufferMeters: 0.0
+            )
+            // Fallback: if strict fastLaneOnly / slowLaneOnly failed to find a route at this exact coordinate,
+            // retry on .surfaceOnly (and then .automatic) so manual road correction ALWAYS recalculates!
+            if rerouted == nil && (lock == .fastLaneOnly || lock == .slowLaneOnly) {
+                reroutePrefs.startLayer = .surfaceOnly
+                rerouted = await computeMultiLegRoute(
+                    from: rerouteOrigin,
+                    waypoints: waypoints,
+                    to: dest,
+                    originHeadingDegrees: rerouteHeading,
+                    preferences: reroutePrefs,
+                    strategyLabel: lock.displayBadge,
+                    isReroute: false,
+                    rerouteBufferMeters: 0.0
+                )
+            }
+            if rerouted == nil && reroutePrefs.startLayer != .automatic {
+                reroutePrefs.startLayer = .automatic
+                rerouted = await computeMultiLegRoute(
+                    from: rerouteOrigin,
+                    waypoints: waypoints,
+                    to: dest,
+                    originHeadingDegrees: rerouteHeading,
+                    preferences: reroutePrefs,
+                    strategyLabel: lock.displayBadge,
+                    isReroute: false,
+                    rerouteBufferMeters: 0.0
+                )
+            }
+            if let rerouted {
                 applyNewActiveRoute(rerouted)
             }
         }
+        await refreshParallelRoadOptions()
     }
 
     public func switchParallelRoadLayer() async {
@@ -1132,6 +1218,17 @@ public final class NavSessionController {
     }
 
     private func executeTelemetrySample(_ sample: SHFusedTelemetrySample) async {
+        // Never fight an in-flight manual road-layer correction & route recalculation
+        if isSwitchingRoadLayer {
+            rawGPSCoordinate = sample.coordinate
+            currentSpeedKmh = sample.speedKmh
+            return
+        }
+        // Sync preferences.startLayer back to .automatic once SensorFusion auto-releases a temporary elevated/surface lock
+        if (preferences.startLayer == .elevatedOnly || preferences.startLayer == .surfaceOnly) &&
+           sample.inferredLayerLock == .automatic {
+            preferences.startLayer = .automatic
+        }
 
         rawGPSCoordinate = sample.coordinate
         currentSpeedKmh = sample.speedKmh
@@ -1189,8 +1286,10 @@ public final class NavSessionController {
             }
         }
         let currentlyLockedInTunnel = (lastCommittedSnap?.isTunnel == true)
-        let allowStatelessFallback = !currentlyLockedInTunnel ||
-            (sample.horizontalAccuracyMeters <= 10.0 && sample.verticalLayerHint >= 0 && !sample.isDeadReckoningInTunnel)
+        let crispOpenSkyOnSurface = !sample.isDeadReckoningInTunnel &&
+            sample.horizontalAccuracyMeters <= 10.0 &&
+            sample.relativeClimb8sMeters > -1.5
+        let allowStatelessFallback = !currentlyLockedInTunnel || crispOpenSkyOnSurface
         if allowStatelessFallback,
            let curSnap = rawMatchedSnap,
            (curSnap.isWrongWay || (preferences.startLayer == .automatic && curSnap.distanceMeters > 20.0)),
@@ -1306,6 +1405,12 @@ public final class NavSessionController {
                     if candTier > 0 { return barometerConfirmsElevated }
                     if candTier < 0 { return sample.verticalLayerHint < 0 }
                     if prevSnap.isTunnel {
+                        let candOnActiveRoute = (driveMode == .activeNavigation) &&
+                            (activeRoute?.linkIDs.contains(candidate.globalLinkID) == true)
+                        if crispOpenSkyOnSurface && !candidate.isTunnel &&
+                           (candOnActiveRoute || candidate.distanceMeters <= 10.0) {
+                            return true
+                        }
                         return sample.verticalLayerHint >= 0 && sample.relativeClimb8sMeters >= 1.5 && sample.horizontalAccuracyMeters <= 12.0
                     }
                     return sample.inferredLayerLock == .surfaceOnly
@@ -1342,9 +1447,10 @@ public final class NavSessionController {
                         sensorFusion.clearUnderpassBarometerLatch()
                     }
                 } else if exitingTunnelWithoutPortal &&
-                          (sample.isDeadReckoningInTunnel || sample.horizontalAccuracyMeters > 12.0 || sample.verticalLayerHint < 0) {
+                          (sample.isDeadReckoningInTunnel || sample.horizontalAccuracyMeters > 12.0 || (sample.verticalLayerHint < 0 && !crispOpenSkyOnSurface)) {
                     // Concrete-wall protection: never allow degraded multipath GPS or DR inside an underpass
-                    // to teleport the vehicle sideways onto a non-connected surface street!
+                    // to teleport the vehicle sideways onto a non-connected surface street, while allowing clean
+                    // escape when crisp open-sky GPS proves the driver stayed on the surface road!
                     pendingSwitchLinkID = nil
                     pendingSwitchCount = 0
                     effectiveSnap = prevSnap
@@ -1788,7 +1894,8 @@ public final class NavSessionController {
             rawCams: rawCams,
             gateEvents: gateEvents,
             snap: effectiveSnap,
-            timestamp: sample.timestamp
+            timestamp: sample.timestamp,
+            isPredictedSubTick: sample.isPredictedSubTick
         )
 
         // Req #52, #53 (v1.0.24) + Bug #95 (v1.0.31): Highest-Priority `P0` Continuous Overspeed Beep

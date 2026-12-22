@@ -424,11 +424,16 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         if lock == .elevatedOnly {
             hmmLockedOnElevated = true
             hmmLockedOnUnderpass = false
+            currentRoadIsTunnel = false
+            tunnelReferenceHeadingDeg = nil
         } else {
-            // Bug #140 (v1.0.65): Explicitly switching to .automatic ("智慧自動判別") OR any surface/lane mode
-            // MUST clear any stale elevated/underpass barometer latch & climb history so the next tick won't yank back!
+            // Bug #140 (v1.0.65) + v3.1.21: Explicitly switching to .automatic ("智慧自動判別") OR any surface/lane mode
+            // MUST clear any stale elevated/underpass barometer latch, tunnel flag & climb history so the next tick won't yank back!
             hmmLockedOnElevated = false
             hmmLockedOnUnderpass = false
+            currentRoadIsTunnel = false
+            tunnelReferenceHeadingDeg = nil
+            consecutiveTunnelMultipathOutliers = 0
             motionState.mutex.withLock { $0.altitudeWindow.removeAll() }
         }
     }
@@ -479,9 +484,20 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         }
 
         let pitchTiltMag = Swift.abs(deltaPitch)
+        let now = Date().timeIntervalSince1970
+        let gpsSilenceSec = lastGPSTimestamp > 0 ? (now - lastGPSTimestamp) : 0.0
+        let hasCrispOpenSkyGPS = lastGPSTimestamp > 0 && gpsSilenceSec < 1.2 && lastHorizontalAccuracyMeters <= 10.0
         if currentRoadIsTunnel {
-            hmmLockedOnUnderpass = true
+            // Only latch underpass barometer state when genuinely underground (descended, degraded GPS, or GPS silence),
+            // NEVER create a circular deadlock when a surface vehicle briefly touches an adjacent underpass link in open sky!
+            if dh <= -1.5 || !hasCrispOpenSkyGPS {
+                hmmLockedOnUnderpass = true
+            } else if dh > -1.0 {
+                hmmLockedOnUnderpass = false
+            }
             hmmLockedOnElevated = false
+        } else if hmmLockedOnUnderpass && hasCrispOpenSkyGPS && dh > -1.2 {
+            hmmLockedOnUnderpass = false
         }
 
         if isMoving {

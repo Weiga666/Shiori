@@ -5,18 +5,30 @@ import ShioriMapCoreSwift
 // MARK: - Section Speed Enforcement Zone Monitor (Bug #43/#44, Req #53, Audit #5 & #8)
 
 extension NavSessionController {
+    func cancelActiveSectionSpeedZone() {
+        activeSectionSpeedZone = nil
+        pendingSectionStartCam = nil
+        sectionLastCoord = nil
+        sawSectionEndGateAhead = false
+        announcedSectionEndApproaching = false
+        sectionStartedIsElevated = false
+        sectionStartedIsTunnel = false
+        sectionStartedRoadName = ""
+        sectionOffCorridorSamples = 0
+        lastSectionOverspeedVoiceTimestamp = 0
+        lastSectionTargetSpeedKmh = nil
+        tripRecorder.syncActiveSectionZoneAverage(nil)
+    }
+
     func updateSectionSpeedZoneMonitor(
         rawCams: [SHSpeedCameraAlert],
         gateEvents: [SHVirtualGateEvent],
         snap: SHRoadSnapInfo?,
-        timestamp: TimeInterval
+        timestamp: TimeInterval,
+        isPredictedSubTick: Bool = false
     ) {
         guard driveMode != .idle else {
-            activeSectionSpeedZone = nil
-            pendingSectionStartCam = nil
-            sawSectionEndGateAhead = false
-            announcedSectionEndApproaching = false
-            tripRecorder.syncActiveSectionZoneAverage(nil)
+            cancelActiveSectionSpeedZone()
             return
         }
 
@@ -28,11 +40,39 @@ extension NavSessionController {
             pendingSectionStartCam = startCandidate
         }
 
-        // Bug #43 & #44 Fix: Strictly stay active from Start Gate until paired section_end gate is crossed!
+        // Bug #43 & #44 Fix: Strictly stay active from Start Gate until paired section_end gate is crossed,
+        // OR cleanly cancel if the vehicle exited/switched off the section corridor's vertical layer or road!
         if var zone = activeSectionSpeedZone {
             let endCam = rawCams.first(where: { $0.id == zone.endCameraID })
             if endCam != nil {
                 sawSectionEndGateAhead = true
+                sectionOffCorridorSamples = 0
+            } else if !isPredictedSubTick, let s = snap {
+                let verticalLayerExited: Bool =
+                    (sectionStartedIsElevated && !s.isElevated && !s.isRamp && s.distanceMeters <= 16.0) ||
+                    (sectionStartedIsTunnel && !s.isTunnel && !isDeadReckoningInTunnel && s.distanceMeters <= 14.0) ||
+                    (!sectionStartedIsElevated && !sectionStartedIsTunnel && s.isElevated && s.distanceMeters <= 16.0)
+                let roadNameDiverged: Bool = {
+                    guard !sawSectionEndGateAhead, sectionTraveledMeters >= 80.0 else { return false }
+                    guard !s.roadName.isEmpty, !sectionStartedRoadName.isEmpty else { return false }
+                    return s.roadName != sectionStartedRoadName &&
+                        !s.roadName.contains(sectionStartedRoadName) &&
+                        !sectionStartedRoadName.contains(s.roadName)
+                }()
+                let openSkyNoEndGateAhead = !sawSectionEndGateAhead &&
+                    !isDeadReckoningInTunnel &&
+                    !s.isTunnel &&
+                    sectionTraveledMeters >= 280.0
+                if verticalLayerExited || roadNameDiverged || openSkyNoEndGateAhead {
+                    sectionOffCorridorSamples += 1
+                    let cancelThreshold = verticalLayerExited ? 3 : 4
+                    if sectionOffCorridorSamples >= cancelThreshold {
+                        cancelActiveSectionSpeedZone()
+                        return
+                    }
+                } else {
+                    sectionOffCorridorSamples = 0
+                }
             }
             // User Request #7 (v1.0.26): Do NOT announce "前方即將通過區間測速終點" before the end gate.
 
@@ -72,13 +112,7 @@ extension NavSessionController {
                 } else {
                     tripRecorder.syncActiveSectionZoneAverage(nil)
                 }
-                activeSectionSpeedZone = nil
-                pendingSectionStartCam = nil
-                sectionLastCoord = nil
-                sawSectionEndGateAhead = false
-                announcedSectionEndApproaching = false
-                lastSectionOverspeedVoiceTimestamp = 0
-                lastSectionTargetSpeedKmh = nil
+                cancelActiveSectionSpeedZone()
                 return
             }
 
@@ -195,7 +229,8 @@ extension NavSessionController {
                 zoneLengthMeters: pending.sectionLengthMeters,
                 roadName: pending.roadName.isEmpty ? currentRoadName : pending.roadName,
                 coordinate: pending.coordinate,
-                timestamp: timestamp
+                timestamp: timestamp,
+                snap: snap
             )
             pendingSectionStartCam = nil
             return
@@ -219,7 +254,8 @@ extension NavSessionController {
                 zoneLengthMeters: pending.sectionLengthMeters,
                 roadName: pending.roadName.isEmpty ? currentRoadName : pending.roadName,
                 coordinate: pending.coordinate,
-                timestamp: timestamp
+                timestamp: timestamp,
+                snap: snap
             )
             pendingSectionStartCam = nil
         }
@@ -232,13 +268,18 @@ extension NavSessionController {
         zoneLengthMeters: Int,
         roadName: String,
         coordinate: CLLocationCoordinate2D,
-        timestamp: TimeInterval
+        timestamp: TimeInterval,
+        snap: SHRoadSnapInfo? = nil
     ) {
         sectionStartTimestamp = timestamp
         sectionTraveledMeters = 0.0
         sectionLastCoord = currentCoordinate
         sawSectionEndGateAhead = false
         announcedSectionEndApproaching = false
+        sectionStartedIsElevated = snap?.isElevated ?? isOnElevatedRoad
+        sectionStartedIsTunnel = snap?.isTunnel ?? isInTunnel
+        sectionStartedRoadName = !(snap?.roadName.isEmpty ?? true) ? (snap?.roadName ?? roadName) : roadName
+        sectionOffCorridorSamples = 0
         lastSectionOverspeedVoiceTimestamp = 0
         lastSectionTargetSpeedKmh = nil
         activeSectionSpeedZone = SHSectionSpeedZoneState(

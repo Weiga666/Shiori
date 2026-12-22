@@ -1530,7 +1530,7 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
             }
 
             if (active_filter == RoadLayerFilter::ElevatedOnly && !cl.isElevated()) continue;
-            if (active_filter == RoadLayerFilter::SurfaceOnly && cl.isElevated()) continue;
+            if (active_filter == RoadLayerFilter::SurfaceOnly && (cl.isElevated() || cl.isTunnel())) continue;
             if (active_filter == RoadLayerFilter::FastLaneOnly && !cl.isFastLane()) continue;
             if (active_filter == RoadLayerFilter::SlowLaneOnly && !cl.isSlowLane()) continue;
 
@@ -1577,16 +1577,22 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
                 }
 
                 bool fwd_conn = false, disc_grade = false, div_sib = false;
+                const bool cand_on_route = (active_route_links != nullptr && active_route_links->count(gl_id) > 0);
+                const bool prev_on_route = (active_route_links != nullptr && previous_link_id.has_value() &&
+                                            active_route_links->count(*previous_link_id) > 0);
+                const bool off_route_prev_bias = (active_route_links != nullptr && !prev_on_route);
                 if (previous_link_id.has_value() && *previous_link_id < links_.size()) {
                     const auto& pcl = links_[*previous_link_id];
                     const int8_t prev_tier = verticalTier(pcl);
                     if (gl_id == *previous_link_id) {
                         fwd_conn = true;
                         if (prev_tier < 0) {
+                            const double stay_bonus = off_route_prev_bias ? 5.5 : 11.5;
                             if (dist <= 38.0 && heading_err <= 60.0)
-                                eff_score -= (dist <= 18.0) ? 11.5 : (11.5 * (38.0 - dist) / 20.0);
+                                eff_score -= (dist <= 18.0) ? stay_bonus : (stay_bonus * (38.0 - dist) / 20.0);
                         } else if (dist <= 24.0 && heading_err <= 55.0) {
-                            eff_score -= (dist <= 12.0) ? 6.5 : (6.5 * (24.0 - dist) / 12.0);
+                            const double stay_bonus = off_route_prev_bias ? 2.5 : 6.5;
+                            eff_score -= (dist <= 12.0) ? stay_bonus : (stay_bonus * (24.0 - dist) / 12.0);
                         }
                     } else {
                         const bool fc = prev_dir_known
@@ -1595,9 +1601,9 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
                         if (fc) {
                             fwd_conn = true;
                             if (prev_tier < 0) {
-                                if (dist <= 35.0 && heading_err <= 60.0) eff_score -= 9.5;
+                                if (dist <= 35.0 && heading_err <= 60.0) eff_score -= off_route_prev_bias ? 4.5 : 9.5;
                             } else if (dist <= 24.0 && heading_err <= 55.0) {
-                                eff_score -= 5.0;
+                                eff_score -= (off_route_prev_bias && !cand_on_route) ? 2.0 : 5.0;
                             }
                         } else {
                             if (prev_dir_known) {
@@ -1606,9 +1612,14 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
                                 if (pt == ct) div_sib = true;
                             }
                             if (prev_tier < 0 && cand_tier >= 0) {
-                                // Concrete-wall barrier: never teleport out of an underpass/tunnel onto a non-connected surface road!
+                                // Concrete-wall barrier: protect genuine underground travel, but allow escaping a
+                                // false underpass snap onto a planned surface lane when barometer is neutral/surface!
                                 disc_grade = true;
-                                eff_score += 28.0;
+                                if (cand_tier == 0 && cand_on_route && off_route_prev_bias && vertical_layer_hint >= 0) {
+                                    eff_score += 8.0;
+                                } else {
+                                    eff_score += (vertical_layer_hint < 0) ? 28.0 : 18.0;
+                                }
                             } else if (prev_tier >= 0 && cand_tier < 0) {
                                 disc_grade = true;
                                 eff_score += (vertical_layer_hint < 0) ? 6.0 : 18.0;
@@ -1629,11 +1640,10 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
                         }
                     }
                 }
-                if (!disc_grade && !div_sib && active_route_links != nullptr &&
-                    heading_err <= 55.0 && active_route_links->count(gl_id) > 0) {
+                if (!disc_grade && !div_sib && cand_on_route && heading_err <= 55.0) {
                     const double route_win = std::clamp(clamped_acc * 1.35, 22.0, 34.0);
                     if (dist <= route_win) {
-                        const double base_bonus = fwd_conn ? 7.5 : 4.5;
+                        const double base_bonus = (fwd_conn || off_route_prev_bias) ? 7.5 : 4.5;
                         const double decay = (dist <= 16.0) ? 1.0 : std::max(0.0, (route_win - dist) / (route_win - 16.0));
                         eff_score -= base_bonus * decay;
                     }
@@ -1670,6 +1680,9 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
     if ((!res.has_value() || res->distance_m > 45.0) &&
         (layer_filter == RoadLayerFilter::FastLaneOnly || layer_filter == RoadLayerFilter::SlowLaneOnly)) {
         if (auto fb = runPass(RoadLayerFilter::SurfaceOnly)) return fb;
+    }
+    if ((!res.has_value() || res->distance_m > 45.0) && layer_filter == RoadLayerFilter::SurfaceOnly) {
+        if (auto fb = runPass(RoadLayerFilter::Auto)) return fb;
     }
     return res;
 }
@@ -1708,6 +1721,7 @@ std::vector<ParallelRoadOption> SnetRoadGraph::collectParallelRoadOptions(
         RoadLayerFilter target = RoadLayerFilter::SurfaceOnly;
         std::string lbl = "平面道路";
         if (cl.isElevated()) { target = RoadLayerFilter::ElevatedOnly; lbl = "高架道路"; }
+        else if (cl.isTunnel()) { continue; }
         else if (cl.isFastLane()) { target = RoadLayerFilter::FastLaneOnly; lbl = "快車道"; }
         else if (cl.isSlowLane()) { target = RoadLayerFilter::SlowLaneOnly; lbl = "慢車道"; }
         else if (cl.isRamp()) continue;
