@@ -461,8 +461,8 @@ inline double linkChordBearingDeg(const SnetRoadGraph& net, const SnetLink& cl, 
     return GeoProjection::planarBearingDeg(n0.x, n0.y, n1.x, n1.y);
 }
 
-// Bug #4 Fix: Turn & road-hierarchy transition penalty between consecutive directed edges
-// Prevents zig-zagging through side alleys and models Taiwan left-turn / U-turn / two-stage hook-turn intersection cost!
+// Market-mainstream turn & hierarchy transition cost (Valhalla / OSRM style, in real driving seconds).
+// Clean, physically interpretable costs without stacked defensive magic multipliers.
 inline float turnTransitionPenaltySec(const SnetRoadGraph& net,
                                       uint32_t in_gl,
                                       const SnetLink& in_cl, bool in_se,
@@ -476,60 +476,51 @@ inline float turnTransitionPenaltySec(const SnetRoadGraph& net,
     while (delta < -180.0) delta += 360.0;
     const double abs_d = std::abs(delta);
 
-    const auto& rc = net.routingParams();
     float real_turn = 0.0f;
     float routing_extra = 0.0f;
     if (abs_d >= 135.0) {
         real_turn = 14.0f;
-        // Bug #23 + Req #85 (v1.0.42): Strongly deter gratuitous U-turns on both start and reroute!
-        routing_extra = opts.is_reroute
-            ? std::max(115.0f, rc.reroute_uturn_cost_add_sec * 1.45f)
-            : std::max(60.0f, rc.uturn_cost_sec * 0.85f);
-
-        // Bug #125 (v1.0.54): Strictly forbid acute V-hairpin gore reversals (e.g. driving past an intersection on an
-        // off-ramp / fast lane at 台64 板橋交流道 and doing an impossible ~175° needle reversal back down the adjacent
-        // slip/slow lane!). True median-cutout U-turns go through a perpendicular ~90°+90° cutout, NOT a single 150°+ gore spike!
-        const bool is_ramp_gore_hairpin = (in_cl.isRamp() || out_cl.isRamp()) && abs_d >= 145.0;
+        // Standard mainstream U-turn deterrence (~30s normal, ~49s on reroute)
+        routing_extra = opts.is_reroute ? 35.0f : 16.0f;
+        // Deter geometrically implausible >=150° parallel fast<->slow or layer gore hairpin spikes
         const bool is_layer_gore_hairpin = (in_cl.isElevated() != out_cl.isElevated()) && abs_d >= 135.0;
         const bool is_parallel_lane_gore_hairpin = abs_d >= 150.0 && (
             (in_cl.isFastLane() && out_cl.isSlowLane()) ||
             (in_cl.isSlowLane() && out_cl.isFastLane()) ||
             ((in_cl.isFastLane() || in_cl.isSlowLane() || out_cl.isFastLane() || out_cl.isSlowLane()) &&
              in_cl.name_str_off != 0u && in_cl.name_str_off == out_cl.name_str_off));
-        if (is_ramp_gore_hairpin || is_layer_gore_hairpin || is_parallel_lane_gore_hairpin) {
-            routing_extra += 600.0f;
+        if (is_layer_gore_hairpin || is_parallel_lane_gore_hairpin) {
+            routing_extra += 180.0f;
         }
     } else if (delta <= -45.0) {
-        real_turn = 8.0f;  // Left turn across oncoming traffic
-        routing_extra = (opts.vehicle == VehicleType::Scooter) ? 8.0f : 5.0f;
-        // Apply two-stage hook-turn waiting penalty ONLY when a white-plate scooter actually turns LEFT
-        // from an approach link flagged in `scooter_two_stage_turns` (never on straight or right turns!).
+        real_turn = 8.0f;  // Left turn yielding to oncoming traffic
+        routing_extra = (opts.vehicle == VehicleType::Scooter) ? 4.0f : 2.0f;
+        // White-plate scooter two-stage left turn adds ~1 signal cycle (~22s real + 3s routing)
         if (opts.vehicle == VehicleType::Scooter &&
             !in_cl.isElevated() && in_cl.frc >= 2u &&
             !out_cl.isRamp() && !out_cl.isRoundabout() &&
             net.hasHookTurn(in_gl, in_se)) {
-            real_turn += 20.0f;
-            routing_extra += 5.0f;
+            real_turn += 22.0f;
+            routing_extra += 3.0f;
         }
     } else if (delta >= 55.0) {
-        real_turn = 4.0f;  // Right turn yielding to crosswalk/scooters
-        routing_extra = 2.0f;
+        real_turn = 4.0f;  // Right turn yielding to crosswalk
+        routing_extra = 1.0f;
     } else if (abs_d >= 25.0) {
-        real_turn = 1.5f;
-        routing_extra = 0.5f;
+        real_turn = 1.0f;
     }
 
-    // Deter dipping off a major arterial into narrow alleys just to shortcut one block
+    // Mainstream hierarchy transition cost (Valhalla standard): deter residential/alley rat-running off major roads
     if (in_cl.frc <= 4 && out_cl.frc >= 7) {
-        routing_extra += 16.0f;
+        routing_extra += 14.0f;
     }
-    // v1.0.22 (NET/SNET routing params): Prevent gratuitous freeway exit-and-reenter shortcuts through service areas/ramps
+    // Deter gratuitous freeway exit-and-reenter shortcuts through service areas/ramps
     if (in_cl.frc == 0 && !in_cl.isRamp() && out_cl.isRamp()) {
-        routing_extra += std::min(25.0f, rc.add_cost_freeway_exit_sec * 0.15f);
+        routing_extra += 10.0f;
     }
-    // Slight continuity bonus when staying on the same road name
-    if (in_cl.name_str_off != 0 && in_cl.name_str_off != out_cl.name_str_off && abs_d >= 20.0) {
-        routing_extra += 3.0f;
+    // Gentle straight-corridor tie-breaker when turning onto a different street name
+    if (in_cl.name_str_off != 0 && in_cl.name_str_off != out_cl.name_str_off && abs_d >= 25.0) {
+        routing_extra += 2.0f;
     }
 
     if (out_real_turn_sec) *out_real_turn_sec = real_turn;
@@ -678,51 +669,39 @@ inline bool isGenuineStraightLaneTrap(
 double ShioriRouter::edgeCostSeconds(uint32_t global_link_id, const SnetLink& cl, bool forward_se,
                                const RouteOptions& opts,
                                uint16_t eval_mmdd, uint16_t eval_hhmm, uint8_t eval_wday_bit) const noexcept {
-    uint8_t traffic_los = 0u;
+    // Market-mainstream ETA-primary cost model (Valhalla / OSRM / Google Maps):
+    // realisticEdgeTravelSeconds() already accounts for road-class speed, signal wait, and offline traffic
+    // speed + queue delay. Keep hierarchy factors >= 1.00 so ALT lower bounds remain 100% admissible.
     double cost = realisticEdgeTravelSeconds(
-        net_, global_link_id, cl, forward_se, opts, eval_mmdd, eval_hhmm, eval_wday_bit, nullptr, &traffic_los);
+        net_, global_link_id, cl, forward_se, opts, eval_mmdd, eval_hhmm, eval_wday_bit);
 
-    // Bug #4 Fix: Road-hierarchy preference (FRC weighting) so routes prefer highways & major boulevards
-    // instead of cutting through narrow residential alleys!
-    double frc_weight = 1.0;
-    if (cl.frc == 0) {
-        frc_weight = 0.92;
-    } else if (cl.frc == 1) {
-        frc_weight = 0.96;
-    } else if (cl.frc <= 3) {
-        frc_weight = 1.02;
+    double frc_weight = 1.00;
+    if (cl.frc <= 2) {
+        frc_weight = 1.00; // Freeway / Expressway / Highway: pure ETA
+    } else if (cl.frc <= 4) {
+        frc_weight = 1.03; // Arterial / County Road
     } else if (cl.frc <= 6) {
-        frc_weight = 1.12;
+        frc_weight = 1.08; // Urban Main / Collector
     } else if (cl.frc == 7) {
-        frc_weight = 1.45;
+        frc_weight = 1.28; // Local Street
     } else {
-        frc_weight = 2.15;
+        frc_weight = 1.75; // Narrow Alley / Track (Valhalla standard alley_factor)
     }
     cost *= frc_weight;
 
-    // v1.0.29 (Req #67): Congestion reliability penalty so A* naturally routes around heavy rush-hour jams
-    if (opts.use_offline_traffic) {
-        if (traffic_los >= 5u) {
-            cost *= 1.24;
-        } else if (traffic_los == 4u) {
-            cost *= 1.12;
-        }
-    }
-
-    // Penalize restricted / narrow lanes
     if (cl.isRestrictedLane()) {
-        cost *= 1.6;
+        cost *= 1.35;
     }
     if (opts.avoid_tolls && cl.frc == 0) {
-        cost *= 6.5;
+        cost *= 4.0;
     }
     if (opts.avoid_narrow_alleys && (cl.width_dm <= 1 || cl.frc >= 7)) {
-        cost *= 2.8;
+        cost *= 1.6;
     }
 
     const bool has_tl = forward_se ? cl.hasTrafficLightSE() : cl.hasTrafficLightES();
     if (has_tl && opts.fewer_traffic_lights && cl.frc >= 2) {
-        cost += 24.0;
+        cost += 15.0;
     }
     return cost;
 }
@@ -862,13 +841,13 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
     auto h_fwd = [&](uint32_t node_id) -> float {
         const auto& nd = net_.node(node_id);
         const float euclid = static_cast<float>(std::hypot(nd.x - dest_twd.x, nd.y - dest_twd.y) / max_mps);
-        const float alt = net_.altLowerBoundSec(node_id, alt_dest_node) * 0.96f;
+        const float alt = net_.altLowerBoundSec(node_id, alt_dest_node) * 0.98f;
         return std::max(euclid, alt);
     };
     auto h_bwd = [&](uint32_t node_id) -> float {
         const auto& nd = net_.node(node_id);
         const float euclid = static_cast<float>(std::hypot(nd.x - orig_twd.x, nd.y - orig_twd.y) / max_mps);
-        const float alt = net_.altLowerBoundSec(alt_orig_node, node_id) * 0.96f;
+        const float alt = net_.altLowerBoundSec(alt_orig_node, node_id) * 0.98f;
         return std::max(euclid, alt);
     };
 
@@ -888,9 +867,9 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         ? GeoProjection::planarBearingDeg(s_poly.front().x, s_poly.front().y, s_poly.back().x, s_poly.back().y)
         : 0.0;
 
-    // Req #85 / Bug #111 / Bug #134 (v1.0.60): Strongly prefer continuing forward along the driver's current road
-    // at navigation start & reroute instead of asking for immediate U-turns!
-    const float reverse_start_pen = opts.is_reroute ? 520.0f : 220.0f;
+    // Market-mainstream heading continuity bias (Valhalla / OSRM): prefer continuing forward at start/reroute
+    // without forcing absurd multi-kilometer detours when a simple turn-around is clearly best.
+    const float reverse_start_pen = opts.is_reroute ? 75.0f : 35.0f;
     if (s_link.allowSE()) {
         const uint32_t st_se = (s_gl << 1) | 0u;
         const float rem_se_m = static_cast<float>((1.0 - s_snap->fraction_along_link) * static_cast<double>(s_link.length_m));
@@ -1002,12 +981,12 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                     const double vs_origin = angleDiffDeg(opts.origin_heading_deg, nxt_brg);
                     const double turn_abs = std::abs(signedAngleDeltaDeg(cur_brg, nxt_brg));
                     if (vs_origin >= 120.0) {
-                        runway_pen += 480.0f;
+                        runway_pen += 65.0f;
                         break;
                     }
                     const uint32_t cur_head = cur_se ? cur_cl.v_node : cur_cl.u_node;
                     if (turn_abs >= 40.0 && hasStraightContinuationAt(cur_gl, cur_head, cur_brg)) {
-                        runway_pen += 160.0f;
+                        runway_pen += 22.0f;
                     }
                     acc_d += static_cast<float>(nxt_cl.length_m);
                     cur = nxt;
@@ -1101,25 +1080,14 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                         continue;
                     }
                     float turn_pen = turnTransitionPenaltySec(net_, in_gl, in_cl, in_se, out_cl, ed.forward_se, opts);
-                    if (in_initial_departure_zone) {
+                    if (in_reroute_runway) {
                         const double out_brg = linkChordBearingDeg(net_, out_cl, ed.forward_se);
                         const double turn_abs = std::abs(signedAngleDeltaDeg(start_in_brg, out_brg));
                         const double vs_origin = angleDiffDeg(opts.origin_heading_deg, out_brg);
-                        if (in_reroute_runway) {
-                            if (vs_origin >= 120.0) {
-                                // Heavy deterrence against U-turns / reversals anywhere inside the reroute runway
-                                turn_pen += 480.0f;
-                            } else if (has_straight_continuation && turn_abs >= 40.0) {
-                                // Keep vehicle flowing straight past immediate side-street turns inside runway
-                                turn_pen += 160.0f;
-                            }
-                        } else {
-                            if (has_straight_continuation && prev_cnt <= 2 && turn_abs >= 35.0) {
-                                turn_pen += opts.is_reroute ? 22.0f : 14.0f;
-                            }
-                            if (vs_origin >= 135.0) {
-                                turn_pen += opts.is_reroute ? 150.0f : 95.0f;
-                            }
+                        if (vs_origin >= 120.0) {
+                            turn_pen += 65.0f;
+                        } else if (has_straight_continuation && turn_abs >= 40.0) {
+                            turn_pen += 22.0f;
                         }
                     }
                     const float cand = base_g + turn_pen + fullStateCost(st_next);
@@ -1530,12 +1498,12 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         const auto& prev_cl = prev_exists ? net_.link(prev_gl) : cl;
 
         // Check whether the APPROACH link entering this intersection (`prev_gl`, NOT outgoing `gl_id`!)
-        // is flagged for scooter two-stage left turns (also tolerating a <= 25m straight intersection-box stub).
+        // is flagged for scooter two-stage left turns (tolerating a <= 32m straight intersection-box/crosswalk stub).
         // Actual promotion to `TwoStageLeftTurn` happens ONLY below when the maneuver is a genuine LEFT turn!
         bool approach_has_hook = false;
         if (prev_exists && opts.vehicle == VehicleType::Scooter && !prev_cl.isElevated() && prev_cl.frc >= 2u) {
             approach_has_hook = net_.hasHookTurn(prev_gl, prev_forward_se);
-            if (!approach_has_hook && i >= 2 && (prev_cl.isJunctionConnector() || prev_cl.length_m <= 25u)) {
+            if (!approach_has_hook && i >= 2 && (prev_cl.isJunctionConnector() || prev_cl.length_m <= 32u)) {
                 const uint32_t prev2_st = state_seq[i - 2];
                 const uint32_t prev2_gl = prev2_st >> 1;
                 const bool prev2_se = ((prev2_st & 1u) == 0);

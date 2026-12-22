@@ -2676,13 +2676,14 @@ def migrate_from_legacy(
         if not info:
             continue
         pts97, _, rname, old_ow = info
-        # On one-way legacy links, enforce the legal travel direction (fixes legacy inverted direction on 13,250 oneway links!)
+        # Legacy GeoPackage stored inverted bit31 on ALL scooter_two_stage_turns rows (13,250 oneway + 7,217 twoway):
+        # forward<->backward is flipped, so enforce legal direction on oneway links and un-flip on two-way links!
         if old_ow == "forward":
             use_bwd = False
         elif old_ow == "backward":
             use_bwd = True
         else:
-            use_bwd = (old_dir == "backward")
+            use_bwd = (old_dir == "forward")
         if use_bwd:
             p1, p2 = pts97[1], pts97[0]
         else:
@@ -8063,6 +8064,560 @@ def harden_safety_audit_v23_in_gpkg(gpkg_path: str, legacy_path: str) -> dict:
     return res
 
 
+def harden_hook_speed_prohibitions_v25_in_gpkg(gpkg_path: str, legacy_path: str) -> dict:
+    """Island-wide non-overfitting v25 data fix pass against Reference ground truth:
+    1. Rebuild scooter_two_stage_turns un-flipping the inverted bit31 on all 7,217 two-way links
+       (+ parallel scooter-legal slow-lane/crosswalk-stub alignment & stripping allow_scooter=0).
+    2. Recover genuine routable Reference turn restrictions (perm + timed) using multi-candidate
+       endpoint matching with strict angle, layer, and straight-ahead protection.
+    3. Fix systemic speed limit outliers vs Reference (normal roads <=15 km/h, under-speed freeway/
+       expressway mainlines, and same-name arterial/major/minor/collector severe under-speed drops).
+    4. Restrict verified single-carriageway missing oneway streets with strict no-twin & degree safety.
+    """
+    t0 = time.time()
+    ocon = sqlite3.connect(gpkg_path)
+    lcon = sqlite3.connect(legacy_path)
+    ocon.execute("PRAGMA journal_mode=WAL;")
+    ocon.execute("PRAGMA synchronous=NORMAL;")
+
+    def _dec_ls(blob: bytes) -> list[tuple[float, float]]:
+        if not blob or len(blob) < 10:
+            return []
+        off = 0
+        if blob[:2] == b"GP":
+            off = 8 + {0: 0, 1: 32, 2: 48, 3: 48, 4: 64}.get((blob[3] >> 1) & 0x7, 0)
+        bo = "<" if blob[off] == 1 else ">"
+        gtype, n = struct.unpack_from(bo + "II", blob, off + 1)
+        if (gtype & 0xFF) != 2 or n < 2:
+            return []
+        pts = []
+        pos = off + 9
+        for _ in range(n):
+            pts.append(struct.unpack_from(bo + "dd", blob, pos))
+            pos += 16
+        return pts
+
+    def _hav(p0: tuple[float, float], p1: tuple[float, float]) -> float:
+        dx = (p1[0] - p0[0]) * math.cos(math.radians((p0[1] + p1[1]) * 0.5)) * 111320.0
+        dy = (p1[1] - p0[1]) * 110540.0
+        return math.hypot(dx, dy)
+
+    def _brg_wgs(p0: tuple[float, float], p1: tuple[float, float]) -> float:
+        dx = (p1[0] - p0[0]) * math.cos(math.radians((p0[1] + p1[1]) * 0.5)) * 111320.0
+        dy = (p1[1] - p0[1]) * 110540.0
+        if dx * dx + dy * dy < 1e-4:
+            return -1.0
+        return (math.degrees(math.atan2(dx, dy)) + 360.0) % 360.0
+
+    def _signed_turn(b1: float, b2: float) -> float:
+        return (b2 - b1 + 540.0) % 360.0 - 180.0
+
+    # Load all OSM links & adjacency & endpoint/midpoint spatial grids
+    osm_links: dict[int, list] = {}
+    osm_adj: dict[int, list[tuple[int, bool, int]]] = collections.defaultdict(list)
+    osm_ep_grid: dict[tuple[int, int], list[int]] = collections.defaultdict(list)
+    osm_mid_grid: dict[tuple[int, int], list[int]] = collections.defaultdict(list)
+    for r in ocon.execute(
+        "SELECT link_id, from_node, to_node, name, road_class, road_form, oneway, length_m, "
+        "speed_fwd_kmh, speed_bwd_kmh, allow_car, allow_bigbike, allow_scooter, "
+        "is_elevated, is_tunnel, is_ramp, geom FROM road_links"
+    ):
+        pts = _dec_ls(r[16])
+        if len(pts) < 2:
+            continue
+        b_start = _brg_wgs(pts[0], pts[1])
+        b_end = _brg_wgs(pts[-2], pts[-1])
+        b_chord = _brg_wgs(pts[0], pts[-1])
+        mid = pts[len(pts) // 2]
+        nn = norm_road_name(r[3] or "")
+        # [0:lid, 1:u, 2:v, 3:name, 4:nn, 5:rc, 6:rf, 7:ow, 8:len, 9:sf, 10:sb, 11:car, 12:bb, 13:sc, 14:elev, 15:tun, 16:ramp, 17:p0, 18:p1, 19:mid, 20:bs, 21:be, 22:bc]
+        rec = [r[0], r[1], r[2], r[3] or "", nn, r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15], pts[0], pts[-1], mid, b_start, b_end, b_chord]
+        osm_links[r[0]] = rec
+        if r[6] in ("both", "forward"):
+            osm_adj[r[1]].append((r[0], True, r[2]))
+        if r[6] in ("both", "backward"):
+            osm_adj[r[2]].append((r[0], False, r[1]))
+        for ep in (pts[0], pts[-1]):
+            osm_ep_grid[(int(ep[0] * 1000), int(ep[1] * 1000))].append(r[0])
+        osm_mid_grid[(int(mid[0] * 1000), int(mid[1] * 1000))].append(r[0])
+
+    # Load all Reference links & midpoint spatial grid
+    ref_links: dict[int, tuple] = {}
+    ref_mid_grid: dict[tuple[int, int], list[tuple]] = collections.defaultdict(list)
+    for r in lcon.execute(
+        "SELECT link_id, name, road_class, road_form, oneway, length_m, speed_fwd_kmh, speed_bwd_kmh, "
+        "is_elevated, is_tunnel, is_ramp, geom FROM road_links"
+    ):
+        pts = _dec_ls(r[11])
+        if len(pts) < 2:
+            continue
+        b_start = _brg_wgs(pts[0], pts[1])
+        b_end = _brg_wgs(pts[-2], pts[-1])
+        b_chord = _brg_wgs(pts[0], pts[-1])
+        mid = pts[len(pts) // 2]
+        nn = norm_road_name(r[1] or "")
+        # (0:lid, 1:name, 2:nn, 3:rc, 4:rf, 5:ow, 6:len, 7:sf, 8:sb, 9:elev, 10:tun, 11:ramp, 12:p0, 13:p1, 14:mid, 15:bs, 16:be, 17:bc)
+        info = (r[0], r[1] or "", nn, r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], pts[0], pts[-1], mid, b_start, b_end, b_chord)
+        ref_links[r[0]] = info
+        ref_mid_grid[(int(mid[0] * 1000), int(mid[1] * 1000))].append(info)
+
+    # ------------------------------------------------------------------
+    # [1/4] Rebuild scooter_two_stage_turns (un-flipping inverted bit31 on ALL 20,515 rows!)
+    # ------------------------------------------------------------------
+    new_hooks: set[tuple[int, str]] = set()
+    hooks_ref_total = 0
+    hooks_ref_matched = 0
+    for (old_lid, old_dir) in lcon.execute("SELECT link_id, direction FROM scooter_two_stage_turns"):
+        ri = ref_links.get(old_lid)
+        if not ri:
+            continue
+        hooks_ref_total += 1
+        old_ow = ri[5]
+        # Un-flip migrator_main.cpp:1069 bit31 inversion on BOTH one-way AND two-way links!
+        if old_ow == "forward":
+            use_bwd = False
+        elif old_ow == "backward":
+            use_bwd = True
+        else:
+            use_bwd = (old_dir == "forward")
+        end_pt = ri[12] if use_bwd else ri[13]
+        ref_brg = ((ri[15] + 180.0) % 360.0) if use_bwd else ri[16]
+        if ref_brg < 0:
+            ref_brg = ((ri[17] + 180.0) % 360.0) if use_bwd else ri[17]
+        if ref_brg < 0:
+            continue
+        r_nn = ri[2]
+        gx, gy = int(end_pt[0] * 1000), int(end_pt[1] * 1000)
+
+        cands: list[tuple[float, float, int, bool, bool]] = []
+        seen_ids: set[int] = set()
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for olid in osm_ep_grid.get((gx + dx, gy + dy), ()):
+                    if olid in seen_ids:
+                        continue
+                    seen_ids.add(olid)
+                    o = osm_links[olid]
+                    if not o[13] or o[14] or o[16] or o[5] in ("freeway", "expressway"):
+                        continue
+                    for fwd in (True, False):
+                        if fwd and o[7] == "backward":
+                            continue
+                        if not fwd and o[7] == "forward":
+                            continue
+                        ep = o[18] if fwd else o[17]
+                        d = _hav(end_pt, ep)
+                        if d > 48.0:
+                            continue
+                        ob = o[21] if fwd else ((o[20] + 180.0) % 360.0)
+                        if ob < 0:
+                            ob = o[22] if fwd else ((o[22] + 180.0) % 360.0)
+                        ad = angle_diff_deg(ref_brg, ob)
+                        if ad > 42.0:
+                            continue
+                        same_nm = bool(r_nn and o[4] == r_nn)
+                        if d > 34.0 and not same_nm:
+                            continue
+                        sc = d + ad * 0.25 - (8.0 if same_nm else 0.0) - (4.0 if o[6] == "slow_lane" else 0.0)
+                        cands.append((sc, d, olid, fwd, same_nm))
+
+        if not cands:
+            continue
+        cands.sort(key=lambda x: x[0])
+        hooks_ref_matched += 1
+        best_sc, best_d, best_lid, best_fwd, best_sn = cands[0]
+        picked = [(best_lid, best_fwd)]
+        # Also include a parallel scooter-legal slow/curb lane of the SAME road within 20m of the junction
+        # (handles divided boulevards where Reference drew 1 centerline and OSM drew 2 parallel lanes!)
+        for sc2, d2, lid2, fwd2, sn2 in cands[1:5]:
+            if lid2 == best_lid:
+                continue
+            if d2 <= 22.0 and sn2 and (osm_links[lid2][6] == "slow_lane" or osm_links[best_lid][6] == "slow_lane"):
+                picked.append((lid2, fwd2))
+        # If picked link ends 10..32m upstream of the junction (e.g. OSM crosswalk split), follow 1 straight hop!
+        for plid, pfwd in list(picked):
+            po = osm_links[plid]
+            new_hooks.add((plid, "forward" if pfwd else "backward"))
+            ep = po[18] if pfwd else po[17]
+            d_ep = _hav(end_pt, ep)
+            if 10.0 <= d_ep <= 34.0:
+                end_nd = po[2] if pfwd else po[1]
+                for nl, nf, _ in osm_adj.get(end_nd, ()):
+                    if nl == plid:
+                        continue
+                    no = osm_links[nl]
+                    if not no[13] or no[14] or no[16] or no[8] > 35:
+                        continue
+                    nb = no[21] if nf else ((no[20] + 180.0) % 360.0)
+                    if angle_diff_deg(ref_brg, nb) <= 28.0:
+                        ep2 = no[18] if nf else no[17]
+                        if _hav(end_pt, ep2) < d_ep:
+                            new_hooks.add((nl, "forward" if nf else "backward"))
+
+    ocon.execute("DELETE FROM scooter_two_stage_turns")
+    ocon.executemany(
+        "INSERT INTO scooter_two_stage_turns (link_id, direction, source) VALUES (?,?,?)",
+        [(lid, d, "migrated") for lid, d in sorted(new_hooks)],
+    )
+
+    # ------------------------------------------------------------------
+    # [2/4] Recover genuine routable Reference turn restrictions (perm + timed)
+    # ------------------------------------------------------------------
+    all_day_wids = {
+        wid for (wid, d0, d1, t0, t1) in ocon.execute(
+            "SELECT window_id, date_from, date_to, time_from, time_to FROM time_windows"
+        )
+        if d0 == "01-01" and d1 == "12-31" and t0 == "00:00" and t1 in ("23:59", "24:00")
+    }
+    existing_tr_pairs: set[tuple[str, str]] = set()
+    existing_tr_exact: set[tuple] = set()
+    timed_tr_pairs: set[tuple[str, str]] = set()
+    for lp, ac, ab, asc, days, tw in ocon.execute(
+        "SELECT link_path, applies_car, applies_bigbike, applies_scooter, days, time_window_ids FROM turn_restrictions"
+    ):
+        toks = [t.strip() for t in lp.split(",") if t.strip()]
+        if len(toks) < 2:
+            continue
+        existing_tr_pairs.add((toks[0], toks[-1]))
+        existing_tr_exact.add((lp, int(ac), int(ab), int(asc), days or "", tw or ""))
+        wids = [int(x) for x in (tw or "").split(",") if x.isdigit()]
+        if (wids and not all(w in all_day_wids for w in wids)) or (days not in ("", "all", None)):
+            timed_tr_pairs.add((toks[0], toks[-1]))
+
+    def _match_end_multi(pt, brg, is_exit, elev, tun, r_nn, max_k=3):
+        gx, gy = int(pt[0] * 1000), int(pt[1] * 1000)
+        cands = []
+        seen = set()
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for olid in osm_ep_grid.get((gx + dx, gy + dy), ()):
+                    if olid in seen:
+                        continue
+                    seen.add(olid)
+                    o = osm_links[olid]
+                    if o[14] != elev or o[15] != tun:
+                        continue
+                    if o[5] in ("freeway", "expressway") or o[6] == "roundabout":
+                        continue
+                    for fwd in (True, False):
+                        if fwd and o[7] == "backward":
+                            continue
+                        if not fwd and o[7] == "forward":
+                            continue
+                        ep = (o[18] if fwd else o[17]) if is_exit else (o[17] if fwd else o[18])
+                        d = _hav(pt, ep)
+                        if d > 32.0:
+                            continue
+                        ob = (o[21] if fwd else ((o[20] + 180.0) % 360.0)) if is_exit else (o[20] if fwd else ((o[21] + 180.0) % 360.0))
+                        if ob < 0:
+                            ob = o[22] if fwd else ((o[22] + 180.0) % 360.0)
+                        ad = angle_diff_deg(brg, ob)
+                        if ad > 34.0:
+                            continue
+                        same_nm = bool(r_nn and o[4] == r_nn)
+                        sc = d + ad * 0.30 - (6.0 if same_nm else 0.0)
+                        cands.append((sc, olid, fwd, ob))
+        cands.sort(key=lambda x: x[0])
+        return [(c[1], c[2], c[3]) for c in cands[:max_k]]
+
+    def _bfs_path(l0, f0, l1, f1, max_hops=4, max_mid_m=120.0):
+        start_nd = osm_links[l0][2] if f0 else osm_links[l0][1]
+        target_nd = osm_links[l1][1] if f1 else osm_links[l1][2]
+        if start_nd == target_nd:
+            return [(l0, f0), (l1, f1)]
+        q = collections.deque([(start_nd, [(l0, f0)], 0.0)])
+        vis = {start_nd}
+        while q:
+            nd, path, dist = q.popleft()
+            if len(path) >= max_hops:
+                continue
+            for olid, ofwd, nxt in osm_adj.get(nd, ()):
+                if olid == l0 or olid == l1:
+                    continue
+                o = osm_links[olid]
+                if o[5] in ("freeway", "expressway") or o[6] == "roundabout" or o[16]:
+                    continue
+                if o[14] != osm_links[l0][14] or o[15] != osm_links[l0][15]:
+                    continue
+                ndist = dist + o[8]
+                if ndist > max_mid_m:
+                    continue
+                if nxt == target_nd:
+                    return path + [(olid, ofwd), (l1, f1)]
+                if nxt not in vis:
+                    vis.add(nxt)
+                    q.append((nxt, path + [(olid, ofwd)], ndist))
+        return None
+
+    tr_inserts = []
+    rec_tr_perm = 0
+    rec_tr_timed = 0
+    for (rtype, lpath, ac, ab, asc, days, tw_ids) in lcon.execute(
+        "SELECT rule_type, link_path, applies_car, applies_bigbike, applies_scooter, days, time_window_ids "
+        "FROM turn_restrictions WHERE rule_type = 'no_path'"
+    ):
+        toks = [t.strip() for t in lpath.split(",") if t.strip()]
+        if len(toks) < 2 or len(toks) > 8:
+            continue
+        l0 = int(toks[0].lstrip("+-")); f0 = not toks[0].startswith("-")
+        l1 = int(toks[-1].lstrip("+-")); f1 = not toks[-1].startswith("-")
+        if l0 == l1:
+            continue
+        r0 = ref_links.get(l0); r1 = ref_links.get(l1)
+        if not r0 or not r1:
+            continue
+        if (r0[5] == "forward" and not f0) or (r0[5] == "backward" and f0):
+            continue
+        if (r1[5] == "forward" and not f1) or (r1[5] == "backward" and f1):
+            continue
+        ep0 = r0[13] if f0 else r0[12]
+        ep1 = r1[12] if f1 else r1[13]
+        if ep0[0] < 118.0:
+            continue
+        b0 = r0[16] if f0 else ((r0[15] + 180.0) % 360.0)
+        b1 = r1[15] if f1 else ((r1[16] + 180.0) % 360.0)
+        if b0 < 0 or b1 < 0:
+            continue
+        leg_turn = _signed_turn(b0, b1)
+        wids = [int(x) for x in (tw_ids or "").split(",") if x.isdigit()]
+        is_timed = bool(wids and not all(w in all_day_wids for w in wids)) or (days not in ("", "all", None))
+        # Never fabricate straight-ahead blocks on permanent rules (prevents accidental road closures!)
+        if abs(leg_turn) < 35.0 and not is_timed:
+            continue
+
+        c0s = _match_end_multi(ep0, b0, True, r0[9], r0[10], r0[2], max_k=3)
+        c1s = _match_end_multi(ep1, b1, False, r1[9], r1[10], r1[2], max_k=3)
+        if not c0s or not c1s:
+            continue
+
+        # Check if already covered by any matched candidate pair
+        already = False
+        for o0, of0, _ in c0s:
+            for o1, of1, _ in c1s:
+                if (f"{'+' if of0 else '-'}{o0}", f"{'+' if of1 else '-'}{o1}") in existing_tr_pairs:
+                    already = True
+                    break
+            if already:
+                break
+        if already:
+            continue
+
+        # Find shortest real routable leak among candidate pairs with strict turn-angle agreement
+        best_seq = None
+        for o0, of0, ob0 in c0s:
+            for o1, of1, ob1 in c1s:
+                if o0 == o1:
+                    continue
+                ol0, ol1 = osm_links[o0], osm_links[o1]
+                osm_turn = _signed_turn(ob0, ob1)
+                if angle_diff_deg(leg_turn % 360.0, osm_turn % 360.0) > 30.0:
+                    continue
+                if abs(osm_turn) < 35.0 and not is_timed:
+                    continue
+                allow_slip = (abs(leg_turn) >= 95.0 and abs(osm_turn) >= 95.0)
+                if (ol0[16] or ol1[16]) and not allow_slip and r0[4] != "fast_lane":
+                    continue
+                # Never let a permanent rule shadow an existing timed rule
+                pair_key = (f"{'+' if of0 else '-'}{o0}", f"{'+' if of1 else '-'}{o1}")
+                if not is_timed and pair_key in timed_tr_pairs:
+                    continue
+                seq = _bfs_path(o0, of0, o1, of1, max_hops=4 if is_timed else 3, max_mid_m=120.0 if is_timed else 95.0)
+                if seq and (best_seq is None or len(seq) < len(best_seq)):
+                    best_seq = seq
+        if not best_seq:
+            continue
+        new_lp = ",".join(f"{'+' if f else '-'}{lid}" for lid, f in best_seq)
+        fixed_days = fix_migrated_weekday_shift(days)
+        eff_car = int(ac)
+        eff_bb = 1 if eff_car else int(ab)
+        eff_sc = int(asc)
+        tkey = (new_lp, eff_car, eff_bb, eff_sc, fixed_days, tw_ids or "")
+        if tkey not in existing_tr_exact:
+            existing_tr_exact.add(tkey)
+            existing_tr_pairs.add((f"{'+' if best_seq[0][1] else '-'}{best_seq[0][0]}", f"{'+' if best_seq[-1][1] else '-'}{best_seq[-1][0]}"))
+            tr_inserts.append(("no_path", new_lp, eff_car, eff_bb, eff_sc, fixed_days, tw_ids or "", "migrated"))
+            if is_timed:
+                rec_tr_timed += 1
+            else:
+                rec_tr_perm += 1
+
+    if tr_inserts:
+        ocon.executemany(
+            "INSERT INTO turn_restrictions (rule_type, link_path, applies_car, applies_bigbike, applies_scooter, days, time_window_ids, source) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            tr_inserts,
+        )
+
+    # ------------------------------------------------------------------
+    # [3/4] Systemic speed-limit outlier fixes against Reference
+    # ------------------------------------------------------------------
+    spd_updates = []
+    spd_fix_low15 = 0
+    spd_fix_hwy_low = 0
+    spd_fix_surf_low = 0
+    for lid, o in osm_links.items():
+        rc, rf, sf, sb = o[5], o[6], o[9], o[10]
+        need_check_low15 = (rf == "normal" and rc in ("arterial", "major_road", "minor_road", "collector", "local") and (sf <= 15 or sb <= 15))
+        need_check_hwy = (rc in ("freeway", "expressway") and o[16] == 0 and sf <= 70)
+        need_check_surf = (rc in ("arterial", "major_road", "minor_road", "collector") and rf == "normal" and o[16] == 0 and o[4] != "" and sf <= 30)
+        if not (need_check_low15 or need_check_hwy or need_check_surf):
+            continue
+        mid, ob = o[19], o[22]
+        if ob < 0:
+            continue
+        gx, gy = int(mid[0] * 1000), int(mid[1] * 1000)
+        best_r, best_d, best_sd = None, 999.0, True
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for r in ref_mid_grid.get((gx + dx, gy + dy), ()):
+                    if r[9] != o[14] or r[10] != o[15] or r[11] != o[16]:
+                        continue
+                    if rc == "freeway" and r[3] != "freeway":
+                        continue
+                    if rc == "expressway" and r[3] not in ("expressway", "highway"):
+                        continue
+                    if need_check_surf and not need_check_low15 and (r[2] != o[4] or r[3] in ("lane", "alley", "track")):
+                        continue
+                    d = _hav(mid, r[14])
+                    if d > (30.0 if need_check_hwy else 22.0):
+                        continue
+                    ad = angle_diff_deg(ob, r[17])
+                    if ad <= 22.0 and d < best_d:
+                        best_r, best_d, best_sd = r, d, True
+                    elif ad >= 158.0 and d < best_d:
+                        best_r, best_d, best_sd = r, d, False
+        if not best_r:
+            continue
+        r_sf = best_r[7] if best_sd else (best_r[8] or best_r[7])
+        r_sb = best_r[8] if best_sd else (best_r[7] or best_r[8])
+        if r_sb <= 0:
+            r_sb = r_sf
+        new_sf, new_sb = sf, sb
+        if need_check_low15 and 30 <= r_sf <= 70:
+            new_sf = r_sf if sf <= 15 else sf
+            new_sb = r_sb if sb <= 15 else sb
+            spd_fix_low15 += 1
+        elif need_check_hwy and r_sf >= sf + 15 and 60 <= r_sf <= 110:
+            new_sf = r_sf
+            new_sb = r_sb if o[7] == "both" else r_sf
+            spd_fix_hwy_low += 1
+        elif need_check_surf and r_sf >= sf + 20 and 50 <= r_sf <= 80:
+            new_sf = r_sf
+            new_sb = r_sb if o[7] == "both" else r_sf
+            spd_fix_surf_low += 1
+        if new_sf != sf or new_sb != sb:
+            spd_updates.append((int(new_sf), int(new_sb), lid))
+
+    if spd_updates:
+        ocon.executemany("UPDATE road_links SET speed_fwd_kmh=?, speed_bwd_kmh=? WHERE link_id=?", spd_updates)
+
+    # ------------------------------------------------------------------
+    # [4/4] Restrict verified single-carriageway missing oneway streets
+    # ------------------------------------------------------------------
+    # Precompute car in/out degree per node to guarantee ZERO dead-ends!
+    car_in = collections.Counter()
+    car_out = collections.Counter()
+    for lid, o in osm_links.items():
+        if not o[11]:
+            continue
+        if o[7] in ("both", "forward"):
+            car_out[o[1]] += 1; car_in[o[2]] += 1
+        if o[7] in ("both", "backward"):
+            car_out[o[2]] += 1; car_in[o[1]] += 1
+
+    ow_updates = []
+    for lid, o in osm_links.items():
+        if o[7] != "both" or o[14] or o[15] or o[16] or not o[11]:
+            continue
+        if o[5] not in ("arterial", "major_road", "minor_road", "collector", "local") or not o[4]:
+            continue
+        mid, ob = o[19], o[22]
+        if ob < 0:
+            continue
+        gx, gy = int(mid[0] * 1000), int(mid[1] * 1000)
+        # Check REF links within 45m: must have same-name oneway match <=10m and ZERO opposite REF twin within 45m!
+        best_r, best_d, best_sd = None, 999.0, True
+        has_ref_fwd, has_ref_bwd = False, False
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for r in ref_mid_grid.get((gx + dx, gy + dy), ()):
+                    if r[9] != 0 or r[10] != 0:
+                        continue
+                    d = _hav(mid, r[14])
+                    if d > 45.0:
+                        continue
+                    ad = angle_diff_deg(ob, r[17])
+                    if ad <= 22.0:
+                        sd = True
+                    elif ad >= 158.0:
+                        sd = False
+                    else:
+                        continue
+                    eff_ow = r[5] if sd else ("backward" if r[5] == "forward" else ("forward" if r[5] == "backward" else "both"))
+                    if eff_ow in ("both", "forward"):
+                        has_ref_fwd = True
+                    if eff_ow in ("both", "backward"):
+                        has_ref_bwd = True
+                    if d <= 10.0 and r[2] == o[4] and eff_ow in ("forward", "backward") and d < best_d:
+                        best_r, best_d, best_sd = r, d, sd
+        if not best_r or (has_ref_fwd and has_ref_bwd):
+            continue
+        target_ow = best_r[5] if best_sd else ("backward" if best_r[5] == "forward" else "forward")
+        # Also verify NO parallel OSM twin within 45m
+        has_osm_twin = False
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for ol2 in osm_mid_grid.get((gx + dx, gy + dy), ()):
+                    if ol2 == lid:
+                        continue
+                    o2 = osm_links[ol2]
+                    if o2[14] != 0 or o2[15] != 0 or o2[4] != o[4]:
+                        continue
+                    if _hav(mid, o2[19]) <= 45.0 and (angle_diff_deg(ob, o2[22]) <= 22.0 or angle_diff_deg(ob, o2[22]) >= 158.0):
+                        has_osm_twin = True
+                        break
+                if has_osm_twin:
+                    break
+            if has_osm_twin:
+                break
+        if has_osm_twin:
+            continue
+        # Degree safety check: removing the disallowed direction must leave both u and v with >=1 in and >=1 out!
+        u, v = o[1], o[2]
+        if target_ow == "forward":
+            # Removing v -> u
+            if car_out[v] <= 1 or car_in[u] <= 1:
+                continue
+            car_out[v] -= 1; car_in[u] -= 1
+        else:
+            # Removing u -> v
+            if car_out[u] <= 1 or car_in[v] <= 1:
+                continue
+            car_out[u] -= 1; car_in[v] -= 1
+        ow_updates.append((target_ow, lid))
+
+    if ow_updates:
+        ocon.executemany("UPDATE road_links SET oneway=? WHERE link_id=?", ow_updates)
+
+    ocon.commit()
+    ocon.close()
+    lcon.close()
+    res = {
+        "hooks_ref_total": hooks_ref_total,
+        "hooks_ref_matched": hooks_ref_matched,
+        "hooks_osm_written": len(new_hooks),
+        "trs_recovered_perm": rec_tr_perm,
+        "trs_recovered_timed": rec_tr_timed,
+        "speed_fixed_low15": spd_fix_low15,
+        "speed_fixed_hwy_low": spd_fix_hwy_low,
+        "speed_fixed_surf_low": spd_fix_surf_low,
+        "oneway_fixed_missing": len(ow_updates),
+        "elapsed_sec": round(time.time() - t0, 1),
+    }
+    print(f"[HardenV25] Done in {res['elapsed_sec']}s: {res}", flush=True)
+    return res
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build ShioriOsmMaster.gpkg from OSM PBF + Overture 3D + rule migration.")
     parser.add_argument("--osm", default="", help="Input taiwan-latest.osm.pbf")
@@ -8082,7 +8637,17 @@ def main() -> None:
     parser.add_argument("--fix-fast-lane-trs", action="store_true", help="Fix misclassified surface fast-lane ramps and backfill missing Legacy fast-lane turn restrictions")
     parser.add_argument("--fix-tr-shadow-and-uturns", action="store_true", help="Restore Legacy 24/7 TRs shadowed by stale OSM timed TRs and fix unpaired under-viaduct bidirectional U-turn cutouts")
     parser.add_argument("--harden-safety-audit-v23", action="store_true", help="Comprehensive island-wide safety hardening (ghost freeway nodes, speed outliers, car/scooter access, true oneway, node-anchored TR recovery)")
+    parser.add_argument("--harden-v25", action="store_true", help="Island-wide v25 fix: un-flip 2-way scooter hook turns, recover routable TR leaks, fix speed outliers & verified missing oneways")
     args = parser.parse_args()
+
+    if args.harden_v25:
+        if not os.path.exists(args.out) or not args.legacy or not os.path.exists(args.legacy):
+            raise SystemExit("--harden-v25 requires existing --out (ShioriOsmMaster.gpkg) and --legacy (ShioriMaster.gpkg)")
+        res = harden_hook_speed_prohibitions_v25_in_gpkg(args.out, args.legacy)
+        if args.stats_json:
+            with open(args.stats_json, "w", encoding="utf-8") as f:
+                json.dump(res, f, ensure_ascii=False, indent=2)
+        return
 
     if args.harden_safety_audit_v23:
         if not os.path.exists(args.out) or not args.legacy or not os.path.exists(args.legacy):
