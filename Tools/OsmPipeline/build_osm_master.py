@@ -5938,6 +5938,364 @@ def harden_existing_osm_gpkg_legacy_primary(osm_gpkg: str, legacy_gpkg: str) -> 
     return res
 
 
+def clean_rogue_buildings_in_gpkg(gpkg_path: str, osm_pbf_path: str = "") -> dict:
+    """
+    Island-wide surgical purge of rogue 3D building polygons blocking open-sky roads:
+      R1: Exact-polygon matches (bbox IoU >= 0.65) against OSM underground structures
+          (location=underground, layer<0, negative-only level, tunnel=yes) and skybridges/non-buildings
+          (building=bridge/viaduct/tunnel/underground/bunker/tent, bridge=yes/covered/viaduct).
+      R2: Non-tunnel major/arterial/viaduct road centerline passing strictly INSIDE a building polygon
+          (Point-in-Polygon), capped at area <= 1,500 m^2 (2,500 m^2 for class='other') so giant landmark
+          stations/malls with covered drop-off bays are never touched, and buildings over tunnels are preserved.
+      R3a: Elevated/viaduct/freeway/expressway/ramp deck clearance (<= 10.5m) for class='other' or small (<220 m^2)
+           Overture ML artifacts (including grade-level expressway ramp approaches).
+      R3b: Dual-carriageway median trap: small/unclassified ('other' or <160 m^2) ML phantom pillars sandwiched
+           between opposing road carriageways on opposite sides within <= 13.5m (e.g. Jinshan S Rd / Xinsheng ramps).
+      R4: Tunnel portal clearance (<= 8.5m) strictly for small class='other' (<180 m^2) artifacts blocking portals.
+    """
+    t0 = time.time()
+    print(f"[CleanRogueBuildings] Starting island-wide 3D building audit on {gpkg_path}...", flush=True)
+
+    # 1. Extract OSM underground & skybridge ways (if PBF provided)
+    osm_bad_grid: dict[int, list[tuple[float, float, float, float, float, float, str]]] = collections.defaultdict(list)
+    osm_bad_total = 0
+    if osm_pbf_path and os.path.exists(osm_pbf_path):
+        class _BadOsmHandler(osmium.SimpleHandler):
+            def __init__(self):
+                super().__init__()
+                self.bad = []
+            def way(self, w):
+                t = w.tags
+                b = t.get("building", "")
+                bp = t.get("building:part", "")
+                if not b and not bp:
+                    return
+                reason = None
+                loc = t.get("location", "")
+                layer_s = t.get("layer", "")
+                level_s = t.get("level", "")
+                bridge_s = t.get("bridge", "")
+                tunnel_s = t.get("tunnel", "")
+                layer_v = None
+                if layer_s:
+                    try:
+                        layer_v = int(layer_s)
+                    except ValueError:
+                        pass
+                if loc == "underground" or (layer_v is not None and layer_v < 0) or tunnel_s == "yes":
+                    reason = "osm_underground"
+                elif level_s:
+                    parts = [p.strip() for p in level_s.replace(",", ";").split(";") if p.strip()]
+                    if parts and all(p.startswith("-") for p in parts):
+                        reason = "osm_underground"
+                if not reason and (
+                    b in ("bridge", "viaduct", "tunnel", "underground", "bunker", "tent", "static_caravan")
+                    or bridge_s in ("yes", "covered", "viaduct", "boardwalk")
+                ):
+                    reason = "osm_skybridge_or_nonbld"
+                if not reason:
+                    return
+                try:
+                    pts = [(n.lon, n.lat) for n in w.nodes if n.location.valid()]
+                except Exception:
+                    return
+                if len(pts) < 3:
+                    return
+                xs = [p[0] for p in pts]
+                ys = [p[1] for p in pts]
+                self.bad.append((min(xs), min(ys), max(xs), max(ys), sum(xs) / len(xs), sum(ys) / len(ys), reason))
+
+        bh = _BadOsmHandler()
+        bh.apply_file(osm_pbf_path, locations=True)
+        osm_bad_total = len(bh.bad)
+        for item in bh.bad:
+            minx, miny, maxx, maxy = item[0], item[1], item[2], item[3]
+            gx0, gx1 = int((minx - 0.0001) * 2000.0), int((maxx + 0.0001) * 2000.0)
+            gy0, gy1 = int((miny - 0.0001) * 2000.0), int((maxy + 0.0001) * 2000.0)
+            for gx in range(gx0, gx1 + 1):
+                bk = gx << 20
+                for gy in range(gy0, gy1 + 1):
+                    osm_bad_grid[bk | gy].append(item)
+        print(f"  [OSM] Indexed {osm_bad_total:,} underground/skybridge ways ({time.time()-t0:.1f}s)", flush=True)
+
+    con = sqlite3.connect(gpkg_path)
+    con.execute("PRAGMA temp_store=MEMORY;")
+
+    # 2. Index non-tunnel major/arterial/viaduct road centerlines & tunnel portals
+    MAJOR_CLASSES = {"freeway", "expressway", "arterial", "major_road", "minor_road"}
+    road_pts_grid: dict[int, list[tuple[float, float, int]]] = collections.defaultdict(list)
+    portal_grid: dict[int, list[tuple[float, float]]] = collections.defaultdict(list)
+    node_flags: dict[int, int] = collections.defaultdict(int)
+    node_pos: dict[int, tuple[float, float]] = {}
+
+    unpack_i = struct.unpack_from
+    for lid, u, v, rcls, relev, rtun, rramp, g in con.execute(
+        "SELECT link_id, from_node, to_node, road_class, is_elevated, is_tunnel, is_ramp, geom FROM road_links"
+    ):
+        if not g or len(g) < 25:
+            continue
+        if g[:2] == b"GP":
+            flags = g[3]
+            env_t = (flags >> 1) & 7
+            env_sz = (0, 32, 48, 48, 64)[env_t] if env_t < 5 else 0
+            wkb = g[8 + env_sz :]
+        else:
+            wkb = g
+        if len(wkb) < 25:
+            continue
+        en = "<" if wkb[0] == 1 else ">"
+        npts = unpack_i(en + "I", wkb, 5)[0]
+        if npts < 2 or 9 + npts * 16 > len(wkb):
+            continue
+        pts = [unpack_i(en + "dd", wkb, 9 + i * 16) for i in range(npts)]
+        flag = 2 if rtun else 1
+        node_flags[u] |= flag
+        node_flags[v] |= flag
+        if rtun:
+            node_pos[u] = pts[0]
+            node_pos[v] = pts[-1]
+            continue
+        if rcls not in MAJOR_CLASSES and not rramp and not relev:
+            continue
+        rflag = 2 if (rcls in ("freeway", "expressway") or relev or rramp) else 1
+        for i in range(len(pts) - 1):
+            x0, y0 = pts[i]
+            x1, y1 = pts[i + 1]
+            seg_len = math.hypot((x1 - x0) * 0.9135, y1 - y0)
+            if seg_len < 1e-9:
+                continue
+            steps = max(1, int(seg_len / 0.000035))
+            for s in range(steps + 1):
+                if s == 0 and i > 0:
+                    continue
+                t = s / steps
+                px = x0 + t * (x1 - x0)
+                py = y0 + t * (y1 - y0)
+                key = (int(px * 2000.0) << 20) | int(py * 2000.0)
+                road_pts_grid[key].append((px, py, rflag))
+
+    for nid, fl in node_flags.items():
+        if fl == 3 and nid in node_pos:
+            px, py = node_pos[nid]
+            portal_grid[(int(px * 2000.0) << 20) | int(py * 2000.0)].append((px, py))
+
+    print(f"  [Roads] Indexed {len(road_pts_grid):,} road cells & {len(portal_grid):,} portal cells ({time.time()-t0:.1f}s)", flush=True)
+
+    # 3. Audit all basemap_buildings
+    def _pip(px: float, py: float, poly: list[tuple[float, float]]) -> bool:
+        inside = False
+        n = len(poly)
+        j = n - 1
+        for i in range(n):
+            xi, yi = poly[i]
+            xj, yj = poly[j]
+            if ((yi > py) != (yj > py)) and (px < (xj - xi) * (py - yi) / (yj - yi + 1e-18) + xi):
+                inside = not inside
+            j = i
+        return inside
+
+    AREA_M2_PER_DEG2 = 111195.0 * (111195.0 * 0.9135)
+    r_get = road_pts_grid.get
+    o_get = osm_bad_grid.get
+    p_get = portal_grid.get
+    viaduct_r2 = 0.000095 ** 2     # ~10.5m
+    median_r2 = 0.000122 ** 2      # ~13.5m
+    portal_r2 = 0.000077 ** 2      # ~8.5m
+
+    to_delete: list[int] = []
+    counts = collections.Counter()
+    total_blds = 0
+    cur = con.execute("SELECT fid, building_class, height_m, geom FROM basemap_buildings")
+    while True:
+        rows = cur.fetchmany(100000)
+        if not rows:
+            break
+        for fid, bcls, hm, g in rows:
+            total_blds += 1
+            if not g or len(g) < 29 or g[0] != 1:
+                continue
+            wtype = unpack_i("<I", g, 1)[0]
+            if wtype == 3:
+                npts = unpack_i("<I", g, 9)[0]
+                off = 13
+            elif wtype == 6:
+                if g[9] != 1:
+                    continue
+                npts = unpack_i("<I", g, 18)[0]
+                off = 22
+            else:
+                continue
+            if npts < 3 or off + npts * 16 > len(g):
+                continue
+
+            x0, y0 = unpack_i("<dd", g, off)
+            gx_q = int(x0 * 2000.0)
+            gy_q = int(y0 * 2000.0)
+            has_near = False
+            for dx in (0, -1, 1):
+                bk = (gx_q + dx) << 20
+                for dy in (0, -1, 1):
+                    k = bk | (gy_q + dy)
+                    if k in road_pts_grid or k in osm_bad_grid or k in portal_grid:
+                        has_near = True
+                        break
+                if has_near:
+                    break
+            if not has_near:
+                continue
+
+            k_end = npts - 1 if npts > 3 else npts
+            pts = [(x0, y0)]
+            minx = maxx = x0
+            miny = maxy = y0
+            sx = x0
+            sy = y0
+            px_p, py_p = x0, y0
+            area2 = 0.0
+            o2 = off + 16
+            for _ in range(1, k_end):
+                vx, vy = unpack_i("<dd", g, o2)
+                pts.append((vx, vy))
+                if vx < minx:
+                    minx = vx
+                elif vx > maxx:
+                    maxx = vx
+                if vy < miny:
+                    miny = vy
+                elif vy > maxy:
+                    maxy = vy
+                sx += vx
+                sy += vy
+                area2 += (px_p - x0) * (vy - y0) - (vx - x0) * (py_p - y0)
+                px_p, py_p = vx, vy
+                o2 += 16
+            cx = sx / k_end
+            cy = sy / k_end
+            area_m2 = abs(area2) * 0.5 * AREA_M2_PER_DEG2
+
+            reason = None
+
+            # R1: True-IoU exact match against OSM underground / skybridge polygon
+            gx = int(cx * 2000.0)
+            gy = int(cy * 2000.0)
+            ob = o_get((gx << 20) | gy)
+            if ob:
+                b_bbox_area = max(1e-12, (maxx - minx) * (maxy - miny))
+                for bminx, bminy, bmaxx, bmaxy, bcx, bcy, oreason in ob:
+                    ix = max(0.0, min(maxx, bmaxx) - max(minx, bminx))
+                    iy = max(0.0, min(maxy, bmaxy) - max(miny, bminy))
+                    if ix <= 0.0 or iy <= 0.0:
+                        continue
+                    inter = ix * iy
+                    o_bbox_area = max(1e-12, (bmaxx - bminx) * (bmaxy - bminy))
+                    iou = inter / (b_bbox_area + o_bbox_area - inter)
+                    if iou >= 0.65:
+                        reason = f"R1_{oreason}"
+                        break
+
+            # R2 / R3 / R4: Roadway carriageway & median & portal checks
+            if not reason:
+                gx0 = int((minx - 0.00014) * 2000.0)
+                gx1 = int((maxx + 0.00014) * 2000.0)
+                gy0 = int((miny - 0.00014) * 2000.0)
+                gy1 = int((maxy + 0.00014) * 2000.0)
+                inside_hi = 0
+                inside_maj = 0
+                min_d2_hi = 1e9
+                near_vecs = []
+                for cgx in range(gx0, gx1 + 1):
+                    bk = cgx << 20
+                    for cgy in range(gy0, gy1 + 1):
+                        rpts = r_get(bk | cgy)
+                        if not rpts:
+                            continue
+                        for rx, ry, rflag in rpts:
+                            if minx <= rx <= maxx and miny <= ry <= maxy:
+                                if _pip(rx, ry, pts):
+                                    if rflag == 2:
+                                        inside_hi += 1
+                                    else:
+                                        inside_maj += 1
+                            ddx = (rx - cx) * 0.9135
+                            ddy = ry - cy
+                            d2 = ddx * ddx + ddy * ddy
+                            if rflag == 2 and d2 < min_d2_hi:
+                                min_d2_hi = d2
+                            if d2 <= median_r2:
+                                near_vecs.append((ddx, ddy, d2))
+
+                # R2: Non-tunnel road centerline strictly inside polygon (with landmark area cap)
+                max_r2_area = 2500.0 if bcls == "other" else 1500.0
+                if area_m2 <= max_r2_area:
+                    if inside_hi >= 1:
+                        reason = "R2a_inside_hi_road"
+                    elif inside_maj >= 2:
+                        reason = "R2b_inside_major_road"
+                    elif inside_maj == 1 and (bcls == "other" or area_m2 < 220.0):
+                        reason = "R2c_inside_major_small"
+
+                # R3a: Viaduct / freeway / expressway / ramp deck clearance (<= 10.5m)
+                if not reason and min_d2_hi <= viaduct_r2 and (bcls == "other" or area_m2 < 220.0):
+                    reason = "R3a_viaduct_clearance"
+
+                # R3b: Dual-carriageway median trap (sandwiched on opposite sides within <= 13.5m)
+                if not reason and len(near_vecs) >= 2 and (bcls == "other" or area_m2 < 160.0):
+                    near_vecs.sort(key=lambda v: v[2])
+                    rx0, ry0, _ = near_vecs[0]
+                    l0 = math.hypot(rx0, ry0)
+                    if l0 > 1e-7:
+                        nx0, ny0 = rx0 / l0, ry0 / l0
+                        for rx1, ry1, _ in near_vecs[1:]:
+                            l1 = math.hypot(rx1, ry1)
+                            if l1 > 1e-7 and (nx0 * (rx1 / l1) + ny0 * (ry1 / l1)) < -0.55:
+                                reason = "R3b_median_sandwiched"
+                                break
+
+                # R4: Tunnel portal clearance (small unclassified artifacts within <= 8.5m)
+                if not reason and bcls == "other" and area_m2 < 180.0:
+                    for dpx in (0, -1, 1):
+                        bk = (gx + dpx) << 20
+                        for dpy in (0, -1, 1):
+                            ppts = p_get(bk | (gy + dpy))
+                            if not ppts:
+                                continue
+                            for px_pt, py_pt in ppts:
+                                ddx = (cx - px_pt) * 0.9135
+                                ddy = cy - py_pt
+                                if ddx * ddx + ddy * ddy <= portal_r2:
+                                    reason = "R4_tunnel_portal"
+                                    break
+                            if reason:
+                                break
+                        if reason:
+                            break
+
+            if reason:
+                to_delete.append(fid)
+                counts[reason] += 1
+
+    # 4. Execute batch delete
+    if to_delete:
+        con.execute("BEGIN")
+        for i in range(0, len(to_delete), 5000):
+            chunk = [(f,) for f in to_delete[i : i + 5000]]
+            con.executemany("DELETE FROM basemap_buildings WHERE fid = ?", chunk)
+        con.commit()
+    remaining = con.execute("SELECT COUNT(*) FROM basemap_buildings").fetchone()[0]
+    con.close()
+
+    res = {
+        "total_scanned": total_blds,
+        "deleted_total": len(to_delete),
+        "remaining_buildings": remaining,
+        "osm_bad_ways_indexed": osm_bad_total,
+        "counts_by_rule": dict(counts),
+        "elapsed_sec": round(time.time() - t0, 1),
+    }
+    print(f"[CleanRogueBuildings] Purged {len(to_delete):,} / {total_blds:,} rogue buildings (remaining: {remaining:,}) in {res['elapsed_sec']}s: {dict(counts)}", flush=True)
+    return res
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build ShioriOsmMaster.gpkg from OSM PBF + Overture 3D + rule migration.")
     parser.add_argument("--osm", default="", help="Input taiwan-latest.osm.pbf")
@@ -5952,7 +6310,17 @@ def main() -> None:
     parser.add_argument("--rebuild-lanes-and-speeds", action="store_true", help="Fast in-place legacy-primary lane_connections + speed_fwd/bwd rebuild on --out using --legacy")
     parser.add_argument("--fix-timed-restrictions-only", action="store_true", help="Fast in-place fix for timed turn restrictions (weekday shift, BigBike parity, OSM hour_on/hour_off)")
     parser.add_argument("--harden-legacy-primary", action="store_true", help="Comprehensive in-place Legacy-primary hardening pass (ghost snaps, access, oneway, TRs, signposts, tunnels, names, speed outliers)")
+    parser.add_argument("--clean-rogue-buildings", action="store_true", help="Island-wide in-place purge of underground/skybridge/viaduct/median rogue 3D buildings from basemap_buildings")
     args = parser.parse_args()
+
+    if args.clean_rogue_buildings:
+        if not os.path.exists(args.out):
+            raise SystemExit("--clean-rogue-buildings requires existing --out (ShioriOsmMaster.gpkg)")
+        res = clean_rogue_buildings_in_gpkg(args.out, args.osm)
+        if args.stats_json:
+            with open(args.stats_json, "w", encoding="utf-8") as f:
+                json.dump(res, f, ensure_ascii=False, indent=2)
+        return
 
     if args.harden_legacy_primary:
         if not args.legacy or not os.path.exists(args.legacy) or not os.path.exists(args.out):
@@ -6468,6 +6836,7 @@ def main() -> None:
 
     dst.close()
     os.replace(tmp_out, args.out)
+    rogue_bld_stats = clean_rogue_buildings_in_gpkg(args.out, args.osm)
 
     # Compute road_class & road_form breakdown
     rc_counts = collections.Counter(l["road_class"] for l in links)
@@ -6490,6 +6859,7 @@ def main() -> None:
         "two_stage_left_turns": len(hooks_final),
         "overture_3d_buildings": bld_count,
         "overture_viaduct_filtered": bld_filtered,
+        "rogue_buildings_purged": rogue_bld_stats,
         "overture_height_fused": bld_height_fused,
         "overture_height_area_calibrated": bld_height_area_est,
         "osm_admin_polygons": len(osm_admin_polys),

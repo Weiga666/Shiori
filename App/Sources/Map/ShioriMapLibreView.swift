@@ -42,6 +42,7 @@ public struct ShioriMapLibreView: View {
     public let waypointCoordinates: [CLLocationCoordinate2D]
     public let approachingCameras: [SHSpeedCameraAlert]
     public let activeSectionStartCameraID: Int32?
+    public let isInTunnel: Bool
     public let isRoutePreviewMode: Bool
     public let isLiveStopEditorMode: Bool
     public let alternativeRoutePolylines: [[CLLocationCoordinate2D]]
@@ -72,6 +73,7 @@ public struct ShioriMapLibreView: View {
         waypointCoordinates: [CLLocationCoordinate2D] = [],
         approachingCameras: [SHSpeedCameraAlert] = [],
         activeSectionStartCameraID: Int32? = nil,
+        isInTunnel: Bool = false,
         isRoutePreviewMode: Bool = false,
         isLiveStopEditorMode: Bool = false,
         alternativeRoutePolylines: [[CLLocationCoordinate2D]] = [],
@@ -101,6 +103,7 @@ public struct ShioriMapLibreView: View {
         self.waypointCoordinates = waypointCoordinates
         self.approachingCameras = approachingCameras
         self.activeSectionStartCameraID = activeSectionStartCameraID
+        self.isInTunnel = isInTunnel
         self.isRoutePreviewMode = isRoutePreviewMode
         self.isLiveStopEditorMode = isLiveStopEditorMode
         self.alternativeRoutePolylines = alternativeRoutePolylines
@@ -134,6 +137,7 @@ public struct ShioriMapLibreView: View {
             waypointCoordinates: waypointCoordinates,
             approachingCameras: approachingCameras,
             activeSectionStartCameraID: activeSectionStartCameraID,
+            isInTunnel: isInTunnel,
             isRoutePreviewMode: isRoutePreviewMode,
             isLiveStopEditorMode: isLiveStopEditorMode,
             alternativeRoutePolylines: alternativeRoutePolylines,
@@ -296,6 +300,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
     let waypointCoordinates: [CLLocationCoordinate2D]
     let approachingCameras: [SHSpeedCameraAlert]
     let activeSectionStartCameraID: Int32?
+    let isInTunnel: Bool
     let isRoutePreviewMode: Bool
     let isLiveStopEditorMode: Bool
     let alternativeRoutePolylines: [[CLLocationCoordinate2D]]
@@ -433,6 +438,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         } else {
             context.coordinator.syncTrafficLayerVisibility(on: mapView, visible: showTrafficOverlay)
             context.coordinator.syncActiveSectionZoneHighlight(on: mapView, activeStartCamID: activeSectionStartCameraID)
+            context.coordinator.syncTunnelBuildingOpacity(on: mapView, inTunnel: isInTunnel)
             context.coordinator.syncCustomPuckIfNeeded(on: mapView)
             context.coordinator.syncOverlaysIfNeeded(on: mapView)
         }
@@ -509,6 +515,8 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         private var renderedCameraIDs: [Int32] = []
         private var lastActiveSectionStartCameraID: Int32? = nil
         private var hasSyncedActiveSectionStyle: Bool = false
+        private var lastTunnelBuildingFadeActive: Bool? = nil
+        private var defaultBuildingOpacityExpression: NSExpression? = nil
         private var renderedAltRouteSignature: Int = -1
         private var renderedWasPreviewMode: Bool = false
         private var lastAppliedPreviewFitTrigger: Int = -1
@@ -1287,14 +1295,39 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             }
         }
 
+        func syncTunnelBuildingOpacity(on mapView: MLNMapView, inTunnel: Bool, force: Bool = false) {
+            guard let style = mapView.style,
+                  let bldLayer = style.layer(withIdentifier: "buildings-3d") as? MLNFillExtrusionStyleLayer else {
+                return
+            }
+            if defaultBuildingOpacityExpression == nil {
+                defaultBuildingOpacityExpression = bldLayer.fillExtrusionOpacity
+            }
+            guard force || lastTunnelBuildingFadeActive != inTunnel else { return }
+            lastTunnelBuildingFadeActive = inTunnel
+            bldLayer.fillExtrusionOpacityTransition = MLNTransition(duration: 0.45, delay: 0)
+            if inTunnel {
+                let ghostOpacity: Double = parent.isDarkMap ? 0.16 : 0.14
+                bldLayer.fillExtrusionOpacity = NSExpression(forConstantValue: NSNumber(value: ghostOpacity))
+            } else if let defaultExpr = defaultBuildingOpacityExpression {
+                bldLayer.fillExtrusionOpacity = defaultExpr
+            } else {
+                let normalOpacity: Double = parent.isDarkMap ? 0.80 : 0.68
+                bldLayer.fillExtrusionOpacity = NSExpression(forConstantValue: NSNumber(value: normalOpacity))
+            }
+        }
+
         nonisolated func mapView(_ mapView: MLNMapView, didFinishLoading _: MLNStyle) {
             MainActor.assumeIsolated {
                 if let loadedStyle = mapView.style {
                     registerBuiltinMapIcons(on: loadedStyle)
                 }
+                defaultBuildingOpacityExpression = nil
+                lastTunnelBuildingFadeActive = nil
                 invalidateOverlayCache()
                 applyThermalAwareFrameRate(to: mapView)
                 syncActiveSectionZoneHighlight(on: mapView, activeStartCamID: parent.activeSectionStartCameraID, force: true)
+                syncTunnelBuildingOpacity(on: mapView, inTunnel: parent.isInTunnel, force: true)
                 syncOverlaysIfNeeded(on: mapView, force: true)
                 if parent.isRoutePreviewMode {
                     updatePreviewCameraIfNeeded(on: mapView)

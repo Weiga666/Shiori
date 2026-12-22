@@ -370,6 +370,7 @@ struct CompactRoad {
     int32_t min_x = 0, min_y = 0, max_x = 0, max_y = 0;
     uint32_t name_id = 0; // 0 = unnamed
     uint8_t oneway = 0;   // 0 = two-way / suppressed dual-carriageway, 1 = forward, 2 = backward
+    uint8_t is_tunnel = 0;
 };
 
 struct CompactPoly {
@@ -541,7 +542,7 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
     {
         sqlite3_stmt* st = nullptr;
         const char* sql =
-            "SELECT from_node, to_node, name, road_class, road_form, oneway, is_ramp, signal_fwd, signal_bwd, geom FROM road_links";
+            "SELECT from_node, to_node, name, road_class, road_form, oneway, is_ramp, is_tunnel, signal_fwd, signal_bwd, geom FROM road_links";
         if (sqlite3_prepare_v2(master_db, sql, -1, &st, nullptr) != SQLITE_OK) {
             std::fprintf(stderr, "[PMTiles] Failed preparing road_links query: %s\n", sqlite3_errmsg(master_db));
             return false;
@@ -554,10 +555,11 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
             const std::string form = colText(st, 4);
             const std::string oneway_str = colText(st, 5);
             const bool is_ramp = sqlite3_column_int(st, 6) != 0;
-            const bool tl_se = sqlite3_column_int(st, 7) != 0;
-            const bool tl_es = sqlite3_column_int(st, 8) != 0;
-            const auto* blob = static_cast<const uint8_t*>(sqlite3_column_blob(st, 9));
-            const int blen = sqlite3_column_bytes(st, 9);
+            const bool is_tunnel = sqlite3_column_int(st, 7) != 0;
+            const bool tl_se = sqlite3_column_int(st, 8) != 0;
+            const bool tl_es = sqlite3_column_int(st, 9) != 0;
+            const auto* blob = static_cast<const uint8_t*>(sqlite3_column_blob(st, 10));
+            const int blen = sqlite3_column_bytes(st, 10);
             if (!blob || blen < 16 || !decodeGpkgLineString(blob, static_cast<size_t>(blen), tmp_line) || tmp_line.size() < 2) {
                 continue;
             }
@@ -567,8 +569,9 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
             cr.pt_cnt = static_cast<uint16_t>(std::min<size_t>(tmp_line.size(), 65535));
             cr.rank = mapRoadRank(frc, is_ramp);
             cr.min_zoom = minZoomForRank(cr.rank);
-            // Eligible surface one-way streets (exclude freeways, expressways, ramps, roundabouts, fast/slow lanes, connectors)
-            if (cr.rank >= 3 && (oneway_str == "forward" || oneway_str == "backward") &&
+            cr.is_tunnel = is_tunnel ? 1u : 0u;
+            // Eligible surface one-way streets (exclude tunnels, freeways, expressways, ramps, roundabouts, fast/slow lanes, connectors)
+            if (!is_tunnel && cr.rank >= 3 && (oneway_str == "forward" || oneway_str == "backward") &&
                 (form == "normal" || form == "divided_road" || form == "frontage_road" || form == "under_viaduct")) {
                 cr.oneway = (oneway_str == "backward") ? 2u : 1u;
             }
@@ -592,8 +595,10 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
                 maxx = std::max(maxx, mp.x); maxy = std::max(maxy, mp.y);
             }
             cr.min_x = minx; cr.min_y = miny; cr.max_x = maxx; cr.max_y = maxy;
-            if (tl_se) traffic_lights.emplace(v_node, road_pts[cr.pt_off + cr.pt_cnt - 1]);
-            if (tl_es) traffic_lights.emplace(u_node, road_pts[cr.pt_off]);
+            if (!is_tunnel) {
+                if (tl_se) traffic_lights.emplace(v_node, road_pts[cr.pt_off + cr.pt_cnt - 1]);
+                if (tl_es) traffic_lights.emplace(u_node, road_pts[cr.pt_off]);
+            }
             roads.push_back(cr);
             road_endpoints.emplace_back(u_node, v_node);
         }
@@ -712,7 +717,7 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
             return (l > 1e-3) ? std::make_pair(dx / l, dy / l) : std::make_pair(0.0, 0.0);
         };
 
-        auto pickNext = [&](uint32_t node_id, uint8_t rank, uint32_t name_id,
+        auto pickNext = [&](uint32_t node_id, uint8_t rank, uint8_t is_tunnel, uint32_t name_id,
                             double ref_dx, double ref_dy) -> std::pair<uint32_t, bool> {
             auto it = node_inc.find(node_id);
             if (it == node_inc.end()) return {UINT32_MAX, true};
@@ -722,7 +727,7 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
             for (uint32_t cand : it->second) {
                 if (visited[cand]) continue;
                 const auto& cr = roads[cand];
-                if (cr.rank != rank) continue;
+                if (cr.rank != rank || cr.is_tunnel != is_tunnel) continue;
                 const auto [cu, cv] = road_endpoints[cand];
                 const bool fwd = (cu == node_id);
                 if (!fwd && cv != node_id) continue;
@@ -748,6 +753,7 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
             visited[start_rid] = 1;
             const auto& sr = roads[start_rid];
             const uint8_t rank = sr.rank;
+            const uint8_t is_tunnel = sr.is_tunnel;
             uint32_t chain_name = sr.name_id;
 
             chain.clear();
@@ -762,7 +768,7 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
                 double rdx = static_cast<double>(p2.x - p1.x), rdy = static_cast<double>(p2.y - p1.y);
                 const double rl = std::hypot(rdx, rdy);
                 if (rl > 1e-3) { rdx /= rl; rdy /= rl; }
-                const auto [nxt, fwd] = pickNext(tail_node, rank, chain_name, rdx, rdy);
+                const auto [nxt, fwd] = pickNext(tail_node, rank, is_tunnel, chain_name, rdx, rdy);
                 if (nxt == UINT32_MAX) break;
                 visited[nxt] = 1;
                 const auto& nr = roads[nxt];
@@ -787,7 +793,7 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
                     double rdx = static_cast<double>(p2.x - p1.x), rdy = static_cast<double>(p2.y - p1.y);
                     const double rl = std::hypot(rdx, rdy);
                     if (rl > 1e-3) { rdx /= rl; rdy /= rl; }
-                    const auto [nxt, fwd] = pickNext(tail_node, rank, chain_name, rdx, rdy);
+                    const auto [nxt, fwd] = pickNext(tail_node, rank, is_tunnel, chain_name, rdx, rdy);
                     if (nxt == UINT32_MAX) break;
                     visited[nxt] = 1;
                     const auto& nr = roads[nxt];
@@ -809,6 +815,7 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
             mr.rank = rank;
             mr.min_zoom = sr.min_zoom;
             mr.name_id = chain_name;
+            mr.is_tunnel = is_tunnel;
             int32_t minx = INT32_MAX, miny = INT32_MAX, maxx = INT32_MIN, maxy = INT32_MIN;
             for (uint16_t k = 0; k < mr.pt_cnt; ++k) {
                 const auto& mp = chain[k];
@@ -1141,9 +1148,12 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
                 if (!tb.road_ids.empty()) {
                     const uint32_t k_rank = lyr_roads.internKey("rank");
                     const uint32_t k_oneway = (z >= 15) ? lyr_roads.internKey("oneway") : 0;
+                    uint32_t k_tunnel = UINT32_MAX;
                     const uint32_t k_lname = (z >= 13) ? lyr_labels.internKey("name") : 0;
                     const uint32_t k_langle = (z >= 13) ? lyr_labels.internKey("angle_deg") : 0;
                     std::unordered_set<uint64_t> label_dedup;
+                    std::vector<uint32_t> r_tags;
+                    r_tags.reserve(6);
 
                     for (uint32_t rid : tb.road_ids) {
                         const auto& r = active_roads[rid];
@@ -1161,11 +1171,19 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
                             std::reverse(px_buf.begin(), px_buf.end());
                         }
                         const uint32_t v_rank = lyr_roads.internInt(r.rank);
+                        r_tags.clear();
+                        r_tags.push_back(k_rank);
+                        r_tags.push_back(v_rank);
                         if (z >= 15 && r.oneway != 0) {
-                            lyr_roads.addClippedLine(px_buf, {k_rank, v_rank, k_oneway, lyr_roads.internInt(1)});
-                        } else {
-                            lyr_roads.addClippedLine(px_buf, {k_rank, v_rank});
+                            r_tags.push_back(k_oneway);
+                            r_tags.push_back(lyr_roads.internInt(1));
                         }
+                        if (r.is_tunnel != 0) {
+                            if (k_tunnel == UINT32_MAX) k_tunnel = lyr_roads.internKey("tunnel");
+                            r_tags.push_back(k_tunnel);
+                            r_tags.push_back(lyr_roads.internInt(1));
+                        }
+                        lyr_roads.addClippedLine(px_buf, r_tags);
 
                         // Emit road label at z >= 13 for eligible road classes
                         if (z >= 13 && r.name_id != 0) {

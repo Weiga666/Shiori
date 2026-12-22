@@ -139,6 +139,7 @@ private struct ShioriMapCanvasContainerView: View {
             waypointCoordinates: nav.waypoints.map(\.coordinate),
             approachingCameras: nav.approachingCameras,
             activeSectionStartCameraID: nav.activeSectionSpeedZone?.startCameraID,
+            isInTunnel: nav.isInTunnel || nav.isDeadReckoningInTunnel,
             isRoutePreviewMode: nav.driveMode == .routePreview || isLiveRouteOverviewActive,
             isLiveStopEditorMode: isLiveRouteOverviewActive,
             alternativeRoutePolylines: nav.alternativePreviewRoutePolylines,

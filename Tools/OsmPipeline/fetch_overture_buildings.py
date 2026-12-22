@@ -88,6 +88,11 @@ def main() -> None:
       AND bbox.ymax <= {args.max_lat}
       AND geometry IS NOT NULL
       AND ST_GeometryType(geometry) IN ('POLYGON', 'MULTIPOLYGON')
+      AND COALESCE(is_underground, FALSE) = FALSE
+      AND COALESCE(level, 0) >= 0
+      AND COALESCE(min_height, 0.0) < 2.5
+      AND COALESCE(min_floor, 0) <= 0
+      AND COALESCE(class, '') NOT IN ('bridge', 'viaduct', 'tunnel', 'underground', 'bunker', 'carport', 'tent', 'static_caravan')
     """
 
     print("[Overture] Querying S3 GeoParquet for Taiwan bbox...", flush=True)

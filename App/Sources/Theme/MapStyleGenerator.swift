@@ -35,6 +35,38 @@ public enum MapStyleGenerator {
         let roadFreeway = isDark ? "#1E634A" : "#2D8B66"
         let roadFreewayCasing = isDark ? "#0E3326" : "#1A5C42"
         let roadCasing = isDark ? "#0D1626" : "#94A3B8"
+        let tunnelCasing = isDark ? "#475569" : "#64748B"
+        let tunnelCoreDefault = isDark ? "#1E293B" : "#CBD5E1"
+        let tunnelCoreExpress = isDark ? "#1B3B6B" : "#6D94CE"
+        let tunnelCoreFreeway = isDark ? "#164A37" : "#5AA687"
+
+        let tunnelRankHi: [Any] = ["<=", ["get", "rank"], 1]
+        let tunnelRankArt: [Any] = ["<=", ["get", "rank"], 5]
+        func tunnelWidthStop(_ hi: Double, _ art: Double, _ other: Double) -> [Any] {
+            ["case", tunnelRankHi, hi, tunnelRankArt, art, other]
+        }
+        let tunnelCasingWidth: [Any] = [
+            "interpolate", ["exponential", 1.55], ["zoom"],
+            5, ["case", tunnelRankHi, 1.3, 0.9] as [Any],
+            10, tunnelWidthStop(2.5, 2.2, 1.4),
+            14, tunnelWidthStop(6.0, 7.0, 4.4),
+            16, tunnelWidthStop(12.2, 13.0, 8.6),
+            18, tunnelWidthStop(24.0, 24.0, 16.0)
+        ]
+        let tunnelCoreWidth: [Any] = [
+            "interpolate", ["exponential", 1.55], ["zoom"],
+            5, ["case", tunnelRankHi, 0.85, 0.6] as [Any],
+            10, tunnelWidthStop(1.7, 1.5, 0.9),
+            14, tunnelWidthStop(4.4, 5.2, 3.0),
+            16, tunnelWidthStop(9.6, 10.4, 6.4),
+            18, tunnelWidthStop(19.6, 19.8, 12.4)
+        ]
+        let tunnelCoreColor: [Any] = [
+            "match", ["get", "rank"],
+            0, tunnelCoreFreeway,
+            1, tunnelCoreExpress,
+            tunnelCoreDefault
+        ]
 
         let bldColor = isDark ? "#1D2E4A" : "#CBD5E1"
         let textColor = isDark ? "#F8FAFC" : "#0F172A"
@@ -212,14 +244,45 @@ public enum MapStyleGenerator {
             waterLayer,
             boundaryLayer,
 
-            // PASS 1: Road Casings below Road Cores
+            // PASS 0: Underground Tunnel Roads (rendered BELOW all surface roads with dashed casing & translucent muted core)
+            [
+                "id": "roads-tunnel-casing",
+                "type": "line",
+                "source": "shiori-base",
+                "source-layer": "roads",
+                "minzoom": 5,
+                "filter": ["==", ["get", "tunnel"], 1],
+                "layout": ["line-cap": "butt", "line-join": "round"],
+                "paint": [
+                    "line-color": tunnelCasing,
+                    "line-dasharray": [2.4, 2.0],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 5.5, 0.32, 10.0, 0.52, 15.0, isDark ? 0.62 : 0.66],
+                    "line-width": tunnelCasingWidth
+                ]
+            ],
+            [
+                "id": "roads-tunnel-core",
+                "type": "line",
+                "source": "shiori-base",
+                "source-layer": "roads",
+                "minzoom": 5,
+                "filter": ["==", ["get", "tunnel"], 1],
+                "layout": ["line-cap": "butt", "line-join": "round"],
+                "paint": [
+                    "line-color": tunnelCoreColor,
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 5.5, 0.34, 10.0, 0.46, 15.0, isDark ? 0.50 : 0.54],
+                    "line-width": tunnelCoreWidth
+                ]
+            ],
+
+            // PASS 1: Surface Road Casings below Road Cores
             [
                 "id": "roads-alley-casing",
                 "type": "line",
                 "source": "shiori-base",
                 "source-layer": "roads",
                 "minzoom": 13,
-                "filter": [">=", ["get", "rank"], 8],
+                "filter": ["all", ["!=", ["get", "tunnel"], 1], [">=", ["get", "rank"], 8]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadCasing,
@@ -233,7 +296,7 @@ public enum MapStyleGenerator {
                 "source": "shiori-base",
                 "source-layer": "roads",
                 "minzoom": 12,
-                "filter": ["==", ["get", "rank"], 7],
+                "filter": ["all", ["!=", ["get", "tunnel"], 1], ["==", ["get", "rank"], 7]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadCasing,
@@ -247,7 +310,7 @@ public enum MapStyleGenerator {
                 "source": "shiori-base",
                 "source-layer": "roads",
                 "minzoom": 10,
-                "filter": ["==", ["get", "rank"], 6],
+                "filter": ["all", ["!=", ["get", "tunnel"], 1], ["==", ["get", "rank"], 6]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadCasing,
@@ -261,7 +324,7 @@ public enum MapStyleGenerator {
                 "source": "shiori-base",
                 "source-layer": "roads",
                 "minzoom": 9,
-                "filter": ["all", [">=", ["get", "rank"], 4], ["<=", ["get", "rank"], 5]],
+                "filter": ["all", ["!=", ["get", "tunnel"], 1], [">=", ["get", "rank"], 4], ["<=", ["get", "rank"], 5]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadCasing,
@@ -275,7 +338,7 @@ public enum MapStyleGenerator {
                 "source": "shiori-base",
                 "source-layer": "roads",
                 "minzoom": 8,
-                "filter": ["==", ["get", "rank"], 3],
+                "filter": ["all", ["!=", ["get", "tunnel"], 1], ["==", ["get", "rank"], 3]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadCasing,
@@ -289,7 +352,7 @@ public enum MapStyleGenerator {
                 "source": "shiori-base",
                 "source-layer": "roads",
                 "minzoom": 9,
-                "filter": ["==", ["get", "rank"], 2],
+                "filter": ["all", ["!=", ["get", "tunnel"], 1], ["==", ["get", "rank"], 2]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadRampCasing,
@@ -303,7 +366,7 @@ public enum MapStyleGenerator {
                 "source": "shiori-base",
                 "source-layer": "roads",
                 "minzoom": 5,
-                "filter": ["==", ["get", "rank"], 1],
+                "filter": ["all", ["!=", ["get", "tunnel"], 1], ["==", ["get", "rank"], 1]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadExpressCasing,
@@ -317,7 +380,7 @@ public enum MapStyleGenerator {
                 "source": "shiori-base",
                 "source-layer": "roads",
                 "minzoom": 5,
-                "filter": ["==", ["get", "rank"], 0],
+                "filter": ["all", ["!=", ["get", "tunnel"], 1], ["==", ["get", "rank"], 0]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadFreewayCasing,
@@ -327,14 +390,14 @@ public enum MapStyleGenerator {
                 ]
             ],
 
-            // PASS 2: Road Cores (zero-pop LOD fade)
+            // PASS 2: Surface Road Cores (zero-pop LOD fade)
             [
                 "id": "roads-alley-core",
                 "type": "line",
                 "source": "shiori-base",
                 "source-layer": "roads",
                 "minzoom": 13,
-                "filter": [">=", ["get", "rank"], 8],
+                "filter": ["all", ["!=", ["get", "tunnel"], 1], [">=", ["get", "rank"], 8]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadAlley,
@@ -348,7 +411,7 @@ public enum MapStyleGenerator {
                 "source": "shiori-base",
                 "source-layer": "roads",
                 "minzoom": 12,
-                "filter": ["==", ["get", "rank"], 7],
+                "filter": ["all", ["!=", ["get", "tunnel"], 1], ["==", ["get", "rank"], 7]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadLocal,
@@ -362,7 +425,7 @@ public enum MapStyleGenerator {
                 "source": "shiori-base",
                 "source-layer": "roads",
                 "minzoom": 10,
-                "filter": ["==", ["get", "rank"], 6],
+                "filter": ["all", ["!=", ["get", "tunnel"], 1], ["==", ["get", "rank"], 6]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadUrban,
@@ -376,7 +439,7 @@ public enum MapStyleGenerator {
                 "source": "shiori-base",
                 "source-layer": "roads",
                 "minzoom": 9,
-                "filter": ["all", [">=", ["get", "rank"], 4], ["<=", ["get", "rank"], 5]],
+                "filter": ["all", ["!=", ["get", "tunnel"], 1], [">=", ["get", "rank"], 4], ["<=", ["get", "rank"], 5]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadArterial,
@@ -390,7 +453,7 @@ public enum MapStyleGenerator {
                 "source": "shiori-base",
                 "source-layer": "roads",
                 "minzoom": 8,
-                "filter": ["==", ["get", "rank"], 3],
+                "filter": ["all", ["!=", ["get", "tunnel"], 1], ["==", ["get", "rank"], 3]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadArterial,
@@ -404,7 +467,7 @@ public enum MapStyleGenerator {
                 "source": "shiori-base",
                 "source-layer": "roads",
                 "minzoom": 9,
-                "filter": ["==", ["get", "rank"], 2],
+                "filter": ["all", ["!=", ["get", "tunnel"], 1], ["==", ["get", "rank"], 2]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadRamp,
@@ -419,7 +482,7 @@ public enum MapStyleGenerator {
                 "source": "shiori-base",
                 "source-layer": "roads",
                 "minzoom": 5,
-                "filter": ["==", ["get", "rank"], 1],
+                "filter": ["all", ["!=", ["get", "tunnel"], 1], ["==", ["get", "rank"], 1]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadExpress,
@@ -433,7 +496,7 @@ public enum MapStyleGenerator {
                 "source": "shiori-base",
                 "source-layer": "roads",
                 "minzoom": 5,
-                "filter": ["==", ["get", "rank"], 0],
+                "filter": ["all", ["!=", ["get", "tunnel"], 1], ["==", ["get", "rank"], 0]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadFreeway,
@@ -449,7 +512,7 @@ public enum MapStyleGenerator {
                 "source": "shiori-base",
                 "source-layer": "roads",
                 "minzoom": 15,
-                "filter": ["==", ["get", "oneway"], 1],
+                "filter": ["all", ["==", ["get", "oneway"], 1], ["!=", ["get", "tunnel"], 1]],
                 "layout": [
                     "symbol-placement": "line",
                     "symbol-spacing": 115,
