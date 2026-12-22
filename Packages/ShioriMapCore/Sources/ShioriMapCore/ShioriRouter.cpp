@@ -462,8 +462,9 @@ inline double linkChordBearingDeg(const SnetRoadGraph& net, const SnetLink& cl, 
 }
 
 // Bug #4 Fix: Turn & road-hierarchy transition penalty between consecutive directed edges
-// Prevents zig-zagging through side alleys and models Taiwan left-turn / U-turn intersection cost!
+// Prevents zig-zagging through side alleys and models Taiwan left-turn / U-turn / two-stage hook-turn intersection cost!
 inline float turnTransitionPenaltySec(const SnetRoadGraph& net,
+                                      uint32_t in_gl,
                                       const SnetLink& in_cl, bool in_se,
                                       const SnetLink& out_cl, bool out_se,
                                       const RouteOptions& opts,
@@ -498,9 +499,18 @@ inline float turnTransitionPenaltySec(const SnetRoadGraph& net,
         if (is_ramp_gore_hairpin || is_layer_gore_hairpin || is_parallel_lane_gore_hairpin) {
             routing_extra += 600.0f;
         }
-    } else if (delta <= -55.0) {
+    } else if (delta <= -45.0) {
         real_turn = 8.0f;  // Left turn across oncoming traffic
         routing_extra = (opts.vehicle == VehicleType::Scooter) ? 8.0f : 5.0f;
+        // Apply two-stage hook-turn waiting penalty ONLY when a white-plate scooter actually turns LEFT
+        // from an approach link flagged in `scooter_two_stage_turns` (never on straight or right turns!).
+        if (opts.vehicle == VehicleType::Scooter &&
+            !in_cl.isElevated() && in_cl.frc >= 2u &&
+            !out_cl.isRamp() && !out_cl.isRoundabout() &&
+            net.hasHookTurn(in_gl, in_se)) {
+            real_turn += 20.0f;
+            routing_extra += 5.0f;
+        }
     } else if (delta >= 55.0) {
         real_turn = 4.0f;  // Right turn yielding to crosswalk/scooters
         routing_extra = 2.0f;
@@ -866,11 +876,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         const uint32_t gl = state >> 1;
         const bool se = ((state & 1u) == 0);
         const auto& cl = net_.link(gl);
-        float c = static_cast<float>(edgeCostSeconds(gl, cl, se, opts, eval_mmdd, eval_hhmm, eval_wday_bit));
-        if (opts.vehicle == VehicleType::Scooter && net_.hasHookTurn(gl, se)) {
-            c += 25.0f;
-        }
-        return c;
+        return static_cast<float>(edgeCostSeconds(gl, cl, se, opts, eval_mmdd, eval_hhmm, eval_wday_bit));
     };
 
     using PQItem = std::pair<float, uint32_t>;
@@ -1094,7 +1100,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                             st_next, rev_prev, prev_cnt, opts.vehicle, eval_mmdd, eval_hhmm, eval_wday_bit)) {
                         continue;
                     }
-                    float turn_pen = turnTransitionPenaltySec(net_, in_cl, in_se, out_cl, ed.forward_se, opts);
+                    float turn_pen = turnTransitionPenaltySec(net_, in_gl, in_cl, in_se, out_cl, ed.forward_se, opts);
                     if (in_initial_departure_zone) {
                         const double out_brg = linkChordBearingDeg(net_, out_cl, ed.forward_se);
                         const double turn_abs = std::abs(signedAngleDeltaDeg(start_in_brg, out_brg));
@@ -1169,7 +1175,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                             st_prev, fwd_next, next_cnt, opts.vehicle, eval_mmdd, eval_hhmm, eval_wday_bit)) {
                         continue;
                     }
-                    const float turn_pen = turnTransitionPenaltySec(net_, in_cl, real_in_se, out_cl, out_se, opts);
+                    const float turn_pen = turnTransitionPenaltySec(net_, in_gl, in_cl, real_in_se, out_cl, out_se, opts);
                     const float cand = base_gb + turn_pen + fullStateCost(st_prev);
                     if (cand < ws.getGb(st_prev)) {
                         ws.setB(st_prev, cand, st_v);
@@ -1284,7 +1290,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                                 st_next, rev_prev, prev_cnt, opts.vehicle, eval_mmdd, eval_hhmm, eval_wday_bit)) {
                             continue;
                         }
-                        const float turn_pen = turnTransitionPenaltySec(net_, in_cl, in_se, out_cl, ed.forward_se, opts);
+                        const float turn_pen = turnTransitionPenaltySec(net_, in_gl, in_cl, in_se, out_cl, ed.forward_se, opts);
                         const float cand = base_g + turn_pen + fullStateCost(st_next);
                         if (cand < ws.getGf(st_next)) {
                             ws.setF(st_next, cand, st_u, ws.getDistF(st_u) + static_cast<float>(out_cl.length_m));
@@ -1331,7 +1337,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                                 st_prev, fwd_next, next_cnt, opts.vehicle, eval_mmdd, eval_hhmm, eval_wday_bit)) {
                             continue;
                         }
-                        const float turn_pen = turnTransitionPenaltySec(net_, in_cl, real_in_se, out_cl, out_se, opts);
+                        const float turn_pen = turnTransitionPenaltySec(net_, in_gl, in_cl, real_in_se, out_cl, out_se, opts);
                         const float cand = base_gb + turn_pen + fullStateCost(st_prev);
                         if (cand < ws.getGb(st_prev)) {
                             ws.setB(st_prev, cand, st_v);
@@ -1428,9 +1434,10 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         }
         if (i > 0) {
             const uint32_t prev_st = state_seq[i - 1];
-            const auto& prev_cl = net_.link(prev_st >> 1);
+            const uint32_t prev_gl_cost = prev_st >> 1;
+            const auto& prev_cl = net_.link(prev_gl_cost);
             float real_turn_sec = 0.0f;
-            (void)turnTransitionPenaltySec(net_, prev_cl, (prev_st & 1u) == 0, cl, forward_se, opts, &real_turn_sec);
+            (void)turnTransitionPenaltySec(net_, prev_gl_cost, prev_cl, (prev_st & 1u) == 0, cl, forward_se, opts, &real_turn_sec);
             seg_dur += static_cast<double>(real_turn_sec);
         }
 
@@ -1508,10 +1515,6 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         const double cur_link_start_dist = route_cum_dist;
         route_cum_dist += seg_dist;
 
-        const bool is_hook = (opts.vehicle == VehicleType::Scooter) &&
-                             net_.hasHookTurn(gl_id, forward_se);
-        if (is_hook) res.hook_turn_count++;
-
         std::string junc_img;
         uint32_t junc_end_vtx = step_vtx_idx;
         if (auto jit = junction_img_at_idx.find(i); jit != junction_img_at_idx.end()) {
@@ -1525,6 +1528,26 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         const uint32_t prev_gl = prev_st >> 1;
         const bool prev_forward_se = ((prev_st & 1u) == 0);
         const auto& prev_cl = prev_exists ? net_.link(prev_gl) : cl;
+
+        // Check whether the APPROACH link entering this intersection (`prev_gl`, NOT outgoing `gl_id`!)
+        // is flagged for scooter two-stage left turns (also tolerating a <= 25m straight intersection-box stub).
+        // Actual promotion to `TwoStageLeftTurn` happens ONLY below when the maneuver is a genuine LEFT turn!
+        bool approach_has_hook = false;
+        if (prev_exists && opts.vehicle == VehicleType::Scooter && !prev_cl.isElevated() && prev_cl.frc >= 2u) {
+            approach_has_hook = net_.hasHookTurn(prev_gl, prev_forward_se);
+            if (!approach_has_hook && i >= 2 && (prev_cl.isJunctionConnector() || prev_cl.length_m <= 25u)) {
+                const uint32_t prev2_st = state_seq[i - 2];
+                const uint32_t prev2_gl = prev2_st >> 1;
+                const bool prev2_se = ((prev2_st & 1u) == 0);
+                if (net_.hasHookTurn(prev2_gl, prev2_se)) {
+                    const double b2 = polylineChordBearing(link_polys[i - 2], false, 22.0);
+                    const double b1 = polylineChordBearing(link_polys[i - 1], true, 22.0);
+                    if (b2 >= 0.0 && b1 >= 0.0 && std::abs(signedAngleDeltaDeg(b2, b1)) <= 30.0) {
+                        approach_has_hook = true;
+                    }
+                }
+            }
+        }
 
         // Bug #20, #28, #31 & #32 Fix: Compute 22m lookback/lookahead chord bearings along route_twd97,
         // peeking through up to 2 wide-boulevard intersection connectors (<= 55m, sum <= 65m) so turn
@@ -1883,7 +1906,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         bool straight_lane_trap = false;
         StepLaneGuidance precomputed_trap_lg{};
         if (i > 0 && !inside_roundabout && !skip_dup_turn &&
-            !significant_turn && !is_hook && !entered_tunnel && !entered_ramp &&
+            !significant_turn && !entered_tunnel && !entered_ramp &&
             !entered_roundabout && !exited_roundabout && !entered_freeway && !exited_freeway &&
             !entered_expressway && !exited_expressway && !switched_fast_slow &&
             fork_side == 0 && junc_img.empty() &&
@@ -1921,7 +1944,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             res.steps.push_back(std::move(dep_step));
             advanceSignalTracking();
         } else if (!inside_roundabout &&
-                   (significant_turn || is_hook || entered_tunnel || entered_ramp ||
+                   (significant_turn || entered_tunnel || entered_ramp ||
                     entered_roundabout || exited_roundabout || entered_freeway || exited_freeway ||
                     entered_expressway || exited_expressway || switched_fast_slow ||
                     fork_side != 0 || !junc_img.empty() || name_changed || straight_lane_trap)) {
@@ -1974,10 +1997,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                 return net_d;
             };
 
-            if (is_hook) {
-                mtype = ManeuverType::TwoStageLeftTurn;
-                vcode = voice::kTurnTwoStageLeft; // 請兩段式左轉
-            } else if (is_divided_uturn) {
+            if (is_divided_uturn) {
                 mtype = ManeuverType::UTurn;
                 vcode = voice::kTurnU; // 請迴轉
                 // Bug #66 Fix: Consume all intermediate cutout links AND any immediate <=35m merge link
@@ -2233,6 +2253,17 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                     mtype = ManeuverType::SlightRight;
                     vcode = voice::kKeepRight; // 靠右行駛
                 }
+            }
+
+            // Promote ONLY genuine surface left turns (TurnLeft / SharpLeft — NEVER straight, right turn, U-turn,
+            // ramp, tunnel, roundabout, or fast/slow lane shift!) to TwoStageLeftTurn when approach link is flagged.
+            const bool is_hook = approach_has_hook &&
+                                 (mtype == ManeuverType::TurnLeft || mtype == ManeuverType::SharpLeft) &&
+                                 !cl.isRamp() && !cl.isRoundabout() && !cl.isElevated();
+            if (is_hook) {
+                mtype = ManeuverType::TwoStageLeftTurn;
+                vcode = voice::kTurnTwoStageLeft; // 請兩段式左轉
+                res.hook_turn_count++;
             }
 
             // Bug #31 Fix: Suppress pre-turn road-modeling flare/kink ("往右前方行駛" right before turning left)
