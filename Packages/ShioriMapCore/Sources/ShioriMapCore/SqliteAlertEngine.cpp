@@ -659,6 +659,15 @@ std::vector<ApproachingCameraAlert> SqliteAlertEngine::findCamerasAlongRoadCorri
 
         const auto& nd = graph.node(exit_node);
         const auto edges = graph.adjEdges();
+        // Count legal forward-drivable outgoing alternatives (excluding current link) to detect unique continuations
+        // across bridges, viaduct abutments, tunnels, and sharp mountain/ramp curves!
+        int legal_out_count = 0;
+        for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+            const auto& e = edges[ei];
+            if (e.link_id == cur.link_id) continue;
+            const auto& nl = graph.link(e.link_id);
+            if (e.forward_se ? nl.allowSE() : nl.allowES()) ++legal_out_count;
+        }
         uint32_t best_gl = UINT32_MAX;
         bool best_fwd = true;
         double best_score = 1e9;
@@ -667,10 +676,11 @@ std::vector<ApproachingCameraAlert> SqliteAlertEngine::findCamerasAlongRoadCorri
             if (e.link_id == cur.link_id) continue;
             const auto& nl = graph.link(e.link_id);
             if (!(e.forward_se ? nl.allowSE() : nl.allowES())) continue;
-            // Allow continuous freeway/expressway mainline segments (frc <= 1) to transition smoothly between
-            // ground embankments, bridges, viaducts, and tunnels without breaking highway camera lookahead!
+            const bool same_road_name = (nl.name_str_off != 0 && nl.name_str_off == lnk.name_str_off);
             const bool continuous_highway = (start_lnk.frc <= 1 && nl.frc <= 1 && !nl.isRamp());
-            if (!continuous_highway && nl.isElevated() != start_elev && !nl.isRamp()) continue;
+            const bool bridge_or_abutment_continuation =
+                continuous_highway || same_road_name || (legal_out_count == 1) || start_lnk.isRamp() || nl.isRamp();
+            if (!bridge_or_abutment_continuation && nl.isElevated() != start_elev) continue;
             if (start_fast && nl.isSlowLane()) continue;
             if (start_slow && nl.isFastLane()) continue;
             const auto np = graph.linkPolyline(e.link_id);
@@ -681,11 +691,13 @@ std::vector<ApproachingCameraAlert> SqliteAlertEngine::findCamerasAlongRoadCorri
                 n_brg = GeoProjection::planarBearingDeg(p0.x, p0.y, p1.x, p1.y);
             }
             const double ang = (cur_brg >= 0.0) ? angleDiffDeg(cur_brg, n_brg) : 0.0;
-            if (ang > 45.0) continue;
+            const double max_ang = (legal_out_count == 1 || same_road_name) ? 75.0 : 48.0;
+            if (ang > max_ang) continue;
             double score = ang;
             if (!start_lnk.isRamp() && nl.isRamp()) score += 35.0;
-            if (nl.name_str_off != 0 && nl.name_str_off == lnk.name_str_off) score -= 18.0;
+            if (same_road_name) score -= 18.0;
             if (nl.frc == lnk.frc) score -= 8.0;
+            if (nl.isElevated() == lnk.isElevated()) score -= 6.0;
             if (score < best_score) {
                 best_score = score;
                 best_gl = e.link_id;

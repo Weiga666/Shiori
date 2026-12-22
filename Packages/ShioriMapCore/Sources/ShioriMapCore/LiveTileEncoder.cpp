@@ -502,18 +502,26 @@ std::vector<uint8_t> LiveTileEncoder::encodeLiveTile(
         const uint32_t k_road = cameras_layer.internKey("road_name");
 
         const auto cams = alerts->collectDisplayCamerasInTwd97Box(bbox);
-        std::unordered_map<int64_t, uint8_t> dedup;
+        // Never merge or drop speed cameras! Only AI enforcement clusters are pre-merged per intersection in
+        // SqliteAlertEngine; every fixed/mobile/red-light/section camera renders independently on the map.
+        // If two distinct cameras share virtually the exact same tile pixel (< 6px), fan them out slightly so
+        // both icons and speed limits stay legible instead of overlapping into a single dot.
+        std::unordered_map<int64_t, int> pixel_slot_count;
         for (const auto& cam : cams) {
             int32_t px = 0, py = 0;
             GeoProjection::wgs84ToTileLocal(cam.wgs84.lon, cam.wgs84.lat, z, tile_x, tile_y, extent, px, py);
             if (px < 0 || px > static_cast<int32_t>(extent) || py < 0 || py > static_cast<int32_t>(extent)) continue;
 
-            // AI enforcement clusters are already globally merged per intersection; only dedup tight non-section poles.
             if (cam.camera_type != CameraType::AiEnforcement && !cam.isSection()) {
-                const int64_t skey = (static_cast<int64_t>(static_cast<int32_t>(cam.x) / 16) << 32) |
-                                     static_cast<uint32_t>(static_cast<int32_t>(cam.y) / 16);
-                if (dedup.count(skey) > 0) continue;
-                dedup[skey] = static_cast<uint8_t>(cam.camera_type);
+                const int64_t pkey = (static_cast<int64_t>(px / 24) << 32) | static_cast<uint32_t>(py / 24);
+                const int slot = pixel_slot_count[pkey]++;
+                if (slot > 0) {
+                    static constexpr int32_t kOffX[4] = {0, 26, -26, 0};
+                    static constexpr int32_t kOffY[4] = {0, 0, 0, -26};
+                    const int idx = slot % 4;
+                    px = std::clamp<int32_t>(px + kOffX[idx], 0, static_cast<int32_t>(extent));
+                    py = std::clamp<int32_t>(py + kOffY[idx], 0, static_cast<int32_t>(extent));
+                }
             }
 
             std::string lbl;

@@ -280,6 +280,7 @@ extension NavSessionController {
             )
         }
         // Clear pending Start Gate lock so downstream cameras inside the corridor don't stay blocked
+        activeAnnouncedCameras.removeValue(forKey: startCameraID)
         if activeAnnouncedCamera?.id == startCameraID {
             activeAnnouncedCamera = nil
         }

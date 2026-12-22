@@ -192,6 +192,7 @@ extension NavSessionController {
         lastDoorplateUpdateTimestamp = 0
         announcedCameraCoords.removeAll()
         activeAnnouncedCamera = nil
+        activeAnnouncedCameras.removeAll()
         activeSectionSpeedZone = nil
         pendingSectionStartCam = nil
         sectionStartTimestamp = 0

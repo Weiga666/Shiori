@@ -87,7 +87,8 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
     }
 
     var body: some View {
-        let activeCam = nav.approachingCameras.first
+        let visibleCams = Array(nav.approachingCameras.prefix(2))
+        let activeCam = visibleCams.first
         let activeSectionZone = nav.activeSectionSpeedZone
         let hasActiveTurnGuidance = (nav.driveMode == .activeNavigation &&
             nav.activeRoute != nil &&
@@ -195,7 +196,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                         )
                     }
 
-                    if let cam = activeCam {
+                    ForEach(visibleCams) { cam in
                         TopCameraAlertRowView(
                             nav: nav,
                             theme: theme,
@@ -272,7 +273,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                 TopBannerOverspeedTintBackground(
                     nav: nav,
                     theme: theme,
-                    activeCam: activeCam,
+                    activeCam: visibleCams.first(where: { $0.speedLimitKmh > 0 && $0.cameraType != .sectionStart }) ?? activeCam,
                     activeSectionZone: activeSectionZone,
                     cornerRadius: cornerRadius
                 )
@@ -295,7 +296,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
             HStack(alignment: .center, spacing: compact ? 10 : 12) {
                 if hasCruiseLeftContent {
                     VStack(alignment: .leading, spacing: 6) {
-                        if let cam = activeCam {
+                        ForEach(visibleCams) { cam in
                             TopCameraAlertRowView(
                                 nav: nav,
                                 theme: theme,
@@ -333,7 +334,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    let leftRowCount = (activeCam != nil ? 1 : 0) + (activeSectionZone != nil ? 1 : 0) + (cruiseTunnelAdvisory != nil ? 1 : 0) + (!cruiseLaneArrows.isEmpty ? 1 : 0)
+                    let leftRowCount = visibleCams.count + (activeSectionZone != nil ? 1 : 0) + (cruiseTunnelAdvisory != nil ? 1 : 0) + (!cruiseLaneArrows.isEmpty ? 1 : 0)
                     Rectangle()
                         .fill(Color.white.opacity(0.14))
                         .frame(width: 0.6, height: (leftRowCount >= 2 || activeSectionZone != nil ? 64 : 42) * btnScale)
@@ -355,7 +356,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                 TopBannerOverspeedTintBackground(
                     nav: nav,
                     theme: theme,
-                    activeCam: activeCam,
+                    activeCam: visibleCams.first(where: { $0.speedLimitKmh > 0 && $0.cameraType != .sectionStart }) ?? activeCam,
                     activeSectionZone: activeSectionZone,
                     cornerRadius: cruiseRadius
                 )
@@ -901,7 +902,7 @@ private struct TopSpeedAndLimitClusterView: View {
 
     var body: some View {
         let roundedSpeed = Int(nav.currentSpeedKmh.rounded())
-        let activeCam = nav.approachingCameras.first
+        let activeCam = nav.approachingCameras.first(where: { $0.speedLimitKmh > 0 }) ?? nav.approachingCameras.first
         let activeSectionZone = nav.activeSectionSpeedZone
         let effectiveLimit = (activeCam?.speedLimitKmh ?? 0) > 0
             ? (activeCam?.speedLimitKmh ?? 0)

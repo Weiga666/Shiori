@@ -2090,13 +2090,16 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             let camIDs = parent.approachingCameras.map(\.id)
             if force || camIDs != renderedCameraIDs {
                 renderedCameraIDs = camIDs
-                var seenDisplayCoords: [CLLocationCoordinate2D] = []
+                var seenAIDisplayCoords: [CLLocationCoordinate2D] = []
                 let features: [MLNPointFeature] = parent.approachingCameras.compactMap { alert in
                     let targetCoord = alert.displayCoordinate
-                    if seenDisplayCoords.contains(where: { Self.planarDistanceMeters($0, targetCoord) < 2.0 }) {
-                        return nil
+                    // Only dedup intersection-merged AI enforcement markers; NEVER merge or hide speed cameras!
+                    if alert.cameraType == .aiEnforcement {
+                        if seenAIDisplayCoords.contains(where: { Self.planarDistanceMeters($0, targetCoord) < 2.0 }) {
+                            return nil
+                        }
+                        seenAIDisplayCoords.append(targetCoord)
                     }
-                    seenDisplayCoords.append(targetCoord)
                     let f = MLNPointFeature()
                     f.coordinate = targetCoord
                     let iconImg: String = {
