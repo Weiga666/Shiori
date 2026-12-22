@@ -3333,24 +3333,28 @@ def migrate_from_legacy(
         return any(b[i : i + la] == a for i in range(lb - la + 1))
 
     timed_by_2g: dict[tuple[str, str], list[tuple[tuple[str, ...], float, float, int, int]]] = collections.defaultdict(list)
+    perm_mig_by_2g: dict[tuple[str, str], list[tuple[tuple[str, ...], float, float, int, int]]] = collections.defaultdict(list)
     for r in tr_out:
-        is_t = bool(r[6] and not all(int(x) in all_day_wids for x in r[6].split(",") if x.isdigit())) or (r[5] not in ("", "all"))
-        if not is_t:
+        if r[7] != "migrated":
             continue
+        is_t = bool(r[6] and not all(int(x) in all_day_wids for x in r[6].split(",") if x.isdigit())) or (r[5] not in ("", "all"))
         info = _tr_path_brgs(r[1])
         if not info:
             continue
         toks, b0, b1 = info
+        target_idx = timed_by_2g if is_t else perm_mig_by_2g
         for i in range(len(toks) - 1):
-            timed_by_2g[(toks[i], toks[i + 1])].append((toks, b0, b1, int(r[2]), int(r[4])))
+            target_idx[(toks[i], toks[i + 1])].append((toks, b0, b1, int(r[2]), int(r[4])))
 
-    if timed_by_2g:
+    if timed_by_2g or perm_mig_by_2g:
         before_dedup = len(tr_out)
         filtered_tr = []
+        osm_timed_overridden = 0
         for r in tr_out:
             is_perm = (r[5] in ("", "all")) and (not r[6] or all(int(x) in all_day_wids for x in r[6].split(",") if x.isdigit()))
             shadowed = False
-            if is_perm:
+            # 1) Authoritative migrated timed TR unshadows stale OSM 24/7 permanent TR (NEVER drop migrated 24/7 TRs for OSM timed TRs!)
+            if is_perm and r[7] != "migrated" and timed_by_2g:
                 info = _tr_path_brgs(r[1])
                 if info:
                     ptoks, pb0, pb1 = info
@@ -3366,10 +3370,29 @@ def migrate_from_legacy(
                                 break
                         if shadowed:
                             break
+            # 2) Authoritative migrated 24/7 permanent TR overrides stale OSM timed TR (e.g. Jianguo N Rd x Changan E Rd)
+            elif (not is_perm) and r[7] != "migrated" and perm_mig_by_2g:
+                info = _tr_path_brgs(r[1])
+                if info:
+                    otoks, ob0, ob1 = info
+                    ocar, osc = int(r[2]), int(r[4])
+                    for i in range(len(otoks) - 1):
+                        for ptoks, pb0, pb1, pcar, psc in perm_mig_by_2g.get((otoks[i], otoks[i + 1]), ()):
+                            if not (_is_contig_sub(otoks, ptoks) or _is_contig_sub(ptoks, otoks)):
+                                continue
+                            if angle_diff_deg(ob0, pb0) > 35.0 or angle_diff_deg(ob1, pb1) > 35.0:
+                                continue
+                            if (ocar == 1 and pcar == 1) or (ocar == 0 and pcar == 0 and osc == 1 and psc == 1):
+                                shadowed = True
+                                osm_timed_overridden += 1
+                                break
+                        if shadowed:
+                            break
             if not shadowed:
                 filtered_tr.append(r)
         tr_out = filtered_tr
         stats["turn_restrictions_unshadowed"] = before_dedup - len(tr_out)
+        stats["osm_timed_tr_overridden_by_legacy_24_7"] = osm_timed_overridden
 
     stats["turn_restrictions_migrated"] = tr_migrated
     stats["turn_restrictions_timed"] = tr_timed_migrated
@@ -7065,6 +7088,325 @@ def fix_fast_lane_ramps_and_trs_in_gpkg(gpkg_path: str, legacy_gpkg_path: str) -
     return res
 
 
+def fix_tr_shadow_and_uturns_in_gpkg(gpkg_path: str, legacy_path: str) -> dict:
+    """
+    Fast in-place patch for two authoritative Legacy-primary data issues:
+      1. Restore Legacy 24/7 permanent TRs that were previously deleted when shadowed by stale `source='osm'`
+         timed TRs (e.g. Taipei Jianguo N Rd NB x Changan E Rd 24/7 no-left-turn, Zhongshan N Rd, Dunhua S Rd, etc.).
+      2. Fix unpaired OSM oneway under-viaduct U-turn cutouts (`迴轉道`) where Legacy explicitly marks the cutout
+         bidirectional (`oneway='both'`, `road_form='under_viaduct'`), and backfill any Legacy vehicle-specific TRs
+         (e.g. scooter-only U-turn ban) on the newly opened reverse direction.
+    """
+    t0 = time.time()
+    print(f"[FixTRShadowUTurn] Patching {gpkg_path} using Legacy {legacy_path}...", flush=True)
+    ocon = sqlite3.connect(gpkg_path)
+    lcon = sqlite3.connect(legacy_path)
+
+    def _parse_ls_wgs(blob: bytes) -> list[tuple[float, float]]:
+        if not blob:
+            return []
+        off = 8 + {0: 0, 1: 32, 2: 48, 3: 48, 4: 64}.get((blob[3] >> 1) & 7, 0) if blob[:2] == b"GP" else 0
+        bo = "<" if blob[off] == 1 else ">"
+        gtype = struct.unpack(bo + "I", blob[off + 1 : off + 5])[0]
+        base_type = gtype & 0xFF
+        has_z = bool((gtype & 0x80000000) or (1000 <= (gtype & 0xFFFF) < 2000) or (3000 <= (gtype & 0xFFFF) < 4000))
+        has_m = bool((gtype & 0x40000000) or (2000 <= (gtype & 0xFFFF) < 4000))
+        stride = 16 + (8 if has_z else 0) + (8 if has_m else 0)
+        pos = off + 5
+        if base_type == 5:
+            pos += 4
+            bo = "<" if blob[pos] == 1 else ">"
+            pos += 5
+        n = struct.unpack(bo + "I", blob[pos : pos + 4])[0]
+        pos += 4
+        pts = []
+        for _ in range(n):
+            x, y = struct.unpack(bo + "dd", blob[pos : pos + 16])
+            pts.append((y, x))
+            pos += stride
+        return pts
+
+    def _hav(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+        r = 6371000.0
+        p1, p2 = math.radians(lat1), math.radians(lat2)
+        dp, dl = math.radians(lat2 - lat1), math.radians(lon2 - lon1)
+        a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+        return 2.0 * r * math.asin(math.sqrt(min(1.0, a)))
+
+    def _brg(p1: tuple[float, float], p2: tuple[float, float]) -> float:
+        lat1, lon1 = math.radians(p1[0]), math.radians(p1[1])
+        lat2, lon2 = math.radians(p2[0]), math.radians(p2[1])
+        dl = lon2 - lon1
+        x = math.sin(dl) * math.cos(lat2)
+        y = math.cos(lat1) * math.sin(lat2) - math.sin(lat1) * math.cos(lat2) * math.cos(dl)
+        return (math.degrees(math.atan2(x, y)) + 360.0) % 360.0
+
+    # --- Part 1: Restore Legacy 24/7 TRs shadowed by stale `source='osm'` timed TRs ---
+    all_day_wids = {
+        r[0] for r in ocon.execute(
+            "SELECT window_id FROM time_windows WHERE date_from='01-01' AND date_to='12-31' AND time_from='00:00' AND time_to IN ('23:59','24:00')"
+        )
+    }
+    leg_all_day_wids = {
+        r[0] for r in lcon.execute(
+            "SELECT window_id FROM time_windows WHERE date_from='01-01' AND date_to='12-31' AND time_from='00:00' AND time_to IN ('23:59','24:00')"
+        )
+    }
+
+    mig_timed_paths = set()
+    mig_perm_paths = set()
+    for lp, days, tw in ocon.execute("SELECT link_path, days, time_window_ids FROM turn_restrictions WHERE source='migrated'"):
+        wids = [int(x) for x in (tw or "").split(",") if x.isdigit()]
+        is_t = bool(wids and not all(w in all_day_wids for w in wids)) or (days not in ("", "all", None))
+        if is_t:
+            mig_timed_paths.add(lp)
+        else:
+            mig_perm_paths.add(lp)
+
+    osm_timed = []
+    need_osm_lids = set()
+    for row in ocon.execute(
+        "SELECT restriction_id, rule_type, link_path, applies_car, applies_bigbike, applies_scooter, days, time_window_ids "
+        "FROM turn_restrictions WHERE source='osm'"
+    ):
+        wids = [int(x) for x in (row[7] or "").split(",") if x.isdigit()]
+        is_t = bool(wids and not all(w in all_day_wids for w in wids)) or (row[6] not in ("", "all", None))
+        if not is_t:
+            continue
+        # If Legacy ALSO migrated an explicit timed TR on this exact OSM link_path, keep it untouched
+        if row[2] in mig_timed_paths:
+            continue
+        toks = [t.strip() for t in row[2].split(",") if t.strip()]
+        if len(toks) < 2:
+            continue
+        osm_timed.append((row, toks))
+        for tk in toks:
+            s = tk.lstrip("+-")
+            if s.isdigit():
+                need_osm_lids.add(int(s))
+
+    osm_link_info = {}
+    if need_osm_lids:
+        q = f"SELECT link_id, name, is_ramp, is_elevated, geom FROM road_links WHERE link_id IN ({','.join(map(str, need_osm_lids))})"
+        for lid, name, is_ramp, is_elev, blob in ocon.execute(q):
+            osm_link_info[lid] = (name or "", int(is_ramp), int(is_elev), _parse_ls_wgs(blob))
+
+    interest_cells = set()
+    osm_tr_entries = []
+    for row, toks in osm_timed:
+        l0, f0 = int(toks[0].lstrip("+-")), not toks[0].startswith("-")
+        l1, f1 = int(toks[-1].lstrip("+-")), not toks[-1].startswith("-")
+        if l0 not in osm_link_info or l1 not in osm_link_info:
+            continue
+        n0, r0, e0, p0 = osm_link_info[l0]
+        n1, r1, e1, p1 = osm_link_info[l1]
+        if len(p0) < 2 or len(p1) < 2:
+            continue
+        pt0 = p0[-1] if f0 else p0[0]
+        pt1 = p1[0] if f1 else p1[-1]
+        b0 = _brg(p0[-2], p0[-1]) if f0 else _brg(p0[1], p0[0])
+        b1 = _brg(p1[0], p1[1]) if f1 else _brg(p1[-1], p1[-2])
+        cx, cy = int(pt0[0] * 1000), int(pt0[1] * 1000)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                interest_cells.add((cx + dx, cy + dy))
+        osm_tr_entries.append((row, n0, n1, r0, r1, e0, e1, pt0, pt1, b0, b1))
+
+    # Load Legacy links in interest cells AND Legacy bidirectional under_viaduct cutouts
+    leg_geom_local = {}
+    leg_bidir_uturns = collections.defaultdict(list)
+    for lid, name, rclass, rform, ow, is_ramp, is_elev, length_m, blob in lcon.execute(
+        "SELECT link_id, name, road_class, road_form, oneway, is_ramp, is_elevated, length_m, geom FROM road_links"
+    ):
+        pts = _parse_ls_wgs(blob)
+        if len(pts) < 2:
+            continue
+        c0 = (int(pts[0][0] * 1000), int(pts[0][1] * 1000))
+        c1 = (int(pts[-1][0] * 1000), int(pts[-1][1] * 1000))
+        if c0 in interest_cells or c1 in interest_cells:
+            leg_geom_local[lid] = (name or "", ow or "both", int(is_ramp), int(is_elev), pts)
+        if is_elev == 0 and ow == "both" and rform == "under_viaduct" and 12.0 <= float(length_m) <= 90.0:
+            mid = ((pts[0][0] + pts[-1][0]) / 2.0, (pts[0][1] + pts[-1][1]) / 2.0)
+            leg_bidir_uturns[(int(mid[0] * 1000), int(mid[1] * 1000))].append(
+                (lid, name or "", float(length_m), mid, _brg(pts[0], pts[-1]), pts)
+            )
+
+    leg_trs_by_cell = collections.defaultdict(list)
+    for lr in lcon.execute(
+        "SELECT restriction_id, rule_type, link_path, applies_car, applies_bigbike, applies_scooter, days, time_window_ids FROM turn_restrictions"
+    ):
+        toks = [t.strip() for t in lr[2].split(",") if t.strip()]
+        if len(toks) < 2:
+            continue
+        s0, s1 = toks[0].lstrip("+-"), toks[-1].lstrip("+-")
+        if not (s0.isdigit() and s1.isdigit()):
+            continue
+        l0, l1 = int(s0), int(s1)
+        if l0 not in leg_geom_local or l1 not in leg_geom_local:
+            continue
+        f0, f1 = not toks[0].startswith("-"), not toks[-1].startswith("-")
+        n0, ow0, r0, e0, p0 = leg_geom_local[l0]
+        n1, ow1, r1, e1, p1 = leg_geom_local[l1]
+        if (ow0 == "forward" and not f0) or (ow0 == "backward" and f0):
+            continue
+        if (ow1 == "forward" and not f1) or (ow1 == "backward" and f1):
+            continue
+        pt0 = p0[-1] if f0 else p0[0]
+        pt1 = p1[0] if f1 else p1[-1]
+        b0 = _brg(p0[-2], p0[-1]) if f0 else _brg(p0[1], p0[0])
+        b1 = _brg(p1[0], p1[1]) if f1 else _brg(p1[-1], p1[-2])
+        wids = [int(x) for x in (lr[7] or "").split(",") if x.isdigit()]
+        is_perm = (lr[6] in ("", "all", None)) and (not wids or all(w in leg_all_day_wids for w in wids))
+        leg_trs_by_cell[(int(pt0[0] * 1000), int(pt0[1] * 1000))].append(
+            (lr, is_perm, n0, n1, r0, r1, e0, e1, pt0, pt1, b0, b1)
+        )
+
+    del_osm_tr_ids = []
+    ins_perm_trs = []
+    seen_ins = set()
+    for row, n0, n1, r0, r1, e0, e1, pt0, pt1, b0, b1 in osm_tr_entries:
+        ocar, osc = int(row[3]), int(row[5])
+        cx, cy = int(pt0[0] * 1000), int(pt0[1] * 1000)
+        matched_perm = []
+        matched_timed = []
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for (lr, is_perm, ln0, ln1, lr0, lr1, le0, le1, lpt0, lpt1, lb0, lb1) in leg_trs_by_cell.get((cx + dx, cy + dy), ()):
+                    # Match ramp/elevation parity so a surface road never confuses with an adjacent expressway off-ramp!
+                    if lr0 != r0 or le0 != e0 or le1 != e1:
+                        continue
+                    lcar, lsc = int(lr[3]), int(lr[5])
+                    if not ((ocar == 1 and lcar == 1) or (ocar == 0 and lcar == 0 and osc == 1 and lsc == 1)):
+                        continue
+                    d0 = _hav(pt0[0], pt0[1], lpt0[0], lpt0[1])
+                    d1 = _hav(pt1[0], pt1[1], lpt1[0], lpt1[1])
+                    if d0 > 45.0 or d1 > 45.0:
+                        continue
+                    if angle_diff_deg(b0, lb0) > 30.0 or angle_diff_deg(b1, lb1) > 30.0:
+                        continue
+                    if is_perm:
+                        matched_perm.append((d0 + d1, lr))
+                    else:
+                        matched_timed.append((d0 + d1, lr))
+        if matched_perm and not matched_timed:
+            matched_perm.sort(key=lambda x: x[0])
+            lr = matched_perm[0][1]
+            del_osm_tr_ids.append((row[0],))
+            eff_car = int(lr[3])
+            eff_bb = 1 if eff_car else int(lr[4])
+            eff_sc = int(lr[5])
+            tkey = (row[2], eff_car, eff_bb, eff_sc)
+            if row[2] not in mig_perm_paths and tkey not in seen_ins:
+                seen_ins.add(tkey)
+                ins_perm_trs.append(("no_path", row[2], eff_car, eff_bb, eff_sc, "all", "26", "migrated"))
+
+    # --- Part 2: Fix unpaired OSM oneway under-viaduct `迴轉道` cutouts matching Legacy `oneway='both'` ---
+    osm_uturn_grid = collections.defaultdict(list)
+    osm_oneway_uturns = []
+    for lid, name, rclass, rform, ow, fn, tn, length_m, blob in ocon.execute(
+        "SELECT link_id, name, road_class, road_form, oneway, from_node, to_node, length_m, geom "
+        "FROM road_links WHERE is_elevated=0 AND length_m <= 100 AND name LIKE '%迴轉%'"
+    ):
+        pts = _parse_ls_wgs(blob)
+        if len(pts) < 2:
+            continue
+        mid = ((pts[0][0] + pts[-1][0]) / 2.0, (pts[0][1] + pts[-1][1]) / 2.0)
+        b = _brg(pts[0], pts[-1])
+        rec = (lid, name or "", rclass, rform, ow, fn, tn, float(length_m), mid, b, pts)
+        osm_uturn_grid[(int(mid[0] * 1000), int(mid[1] * 1000))].append(rec)
+        if ow != "both" and rform != "interchange_ramp":
+            osm_oneway_uturns.append(rec)
+
+    uturn_oneway_fixes = []
+    uturn_rev_trs = []
+    for o in osm_oneway_uturns:
+        lid, name, rclass, rform, ow, fn, tn, olen, omid, obrg, opts = o
+        cx, cy = int(omid[0] * 1000), int(omid[1] * 1000)
+        rev_b = (obrg + 180.0) % 360.0
+        has_pair = False
+        for dx in (-2, -1, 0, 1, 2):
+            for dy in (-2, -1, 0, 1, 2):
+                for o2 in osm_uturn_grid.get((cx + dx, cy + dy), ()):
+                    if o2[0] == lid:
+                        continue
+                    if _hav(omid[0], omid[1], o2[8][0], o2[8][1]) <= 120.0:
+                        if angle_diff_deg(rev_b, o2[9]) <= 35.0 or o2[4] == "both":
+                            has_pair = True
+                            break
+                if has_pair:
+                    break
+        if has_pair:
+            continue
+        best_leg = None
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for l in leg_bidir_uturns.get((cx + dx, cy + dy), ()):
+                    dm = _hav(omid[0], omid[1], l[3][0], l[3][1])
+                    if dm > 5.0:
+                        continue
+                    ad = min(angle_diff_deg(obrg, l[4]), angle_diff_deg(rev_b, l[4]))
+                    if ad > 20.0 or abs(olen - l[2]) > 15.0:
+                        continue
+                    if best_leg is None or dm < best_leg[0]:
+                        best_leg = (dm, l)
+        if best_leg:
+            leg_lid = best_leg[1][0]
+            uturn_oneway_fixes.append(("both", lid))
+            # Mirror any existing scooter-only TR on the forward direction (e.g. +1299549,+279379) onto the newly opened
+            # reverse approach if Legacy ALSO bans scooters entering `leg_lid` from both directions!
+            leg_sc_bans = lcon.execute(
+                "SELECT COUNT(*) FROM turn_restrictions WHERE applies_car=0 AND applies_bigbike=0 AND applies_scooter=1 "
+                "AND (link_path LIKE ? OR link_path LIKE ?)",
+                (f"%,+{leg_lid}", f"%,-{leg_lid}"),
+            ).fetchone()[0]
+            if leg_sc_bans >= 2:
+                # Find incoming links into `tn` (the newly opened reverse entry node)
+                for inc_lid, inc_ow, inc_fn, inc_tn in ocon.execute(
+                    "SELECT link_id, oneway, from_node, to_node FROM road_links WHERE is_elevated=0 AND link_id != ? AND (to_node=? OR (from_node=? AND oneway='both'))",
+                    (lid, tn, tn),
+                ):
+                    if inc_tn == tn and inc_ow != "backward":
+                        rev_lp = f"+{inc_lid},-{lid}"
+                    elif inc_fn == tn and inc_ow == "both":
+                        rev_lp = f"-{inc_lid},-{lid}"
+                    else:
+                        continue
+                    exists = ocon.execute(
+                        "SELECT 1 FROM turn_restrictions WHERE link_path=? AND applies_scooter=1",
+                        (rev_lp,),
+                    ).fetchone()
+                    if not exists:
+                        uturn_rev_trs.append(("no_path", rev_lp, 0, 0, 1, "all", "26", "migrated"))
+
+    if del_osm_tr_ids:
+        ocon.executemany("DELETE FROM turn_restrictions WHERE restriction_id = ?", del_osm_tr_ids)
+    if ins_perm_trs:
+        ocon.executemany(
+            "INSERT INTO turn_restrictions (rule_type, link_path, applies_car, applies_bigbike, applies_scooter, days, time_window_ids, source) VALUES (?,?,?,?,?,?,?,?)",
+            ins_perm_trs,
+        )
+    if uturn_oneway_fixes:
+        ocon.executemany("UPDATE road_links SET oneway = ? WHERE link_id = ?", uturn_oneway_fixes)
+    if uturn_rev_trs:
+        ocon.executemany(
+            "INSERT INTO turn_restrictions (rule_type, link_path, applies_car, applies_bigbike, applies_scooter, days, time_window_ids, source) VALUES (?,?,?,?,?,?,?,?)",
+            uturn_rev_trs,
+        )
+    ocon.commit()
+    ocon.close()
+    lcon.close()
+
+    res = {
+        "stale_osm_timed_trs_deleted": len(del_osm_tr_ids),
+        "legacy_24_7_trs_restored": len(ins_perm_trs),
+        "uturn_cutouts_opened_bidir": [x[1] for x in uturn_oneway_fixes],
+        "uturn_reverse_scooter_trs_added": [x[1] for x in uturn_rev_trs],
+        "elapsed_sec": round(time.time() - t0, 1),
+    }
+    print(f"[FixTRShadowUTurn] Done in {res['elapsed_sec']}s: {res}", flush=True)
+    return res
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build ShioriOsmMaster.gpkg from OSM PBF + Overture 3D + rule migration.")
     parser.add_argument("--osm", default="", help="Input taiwan-latest.osm.pbf")
@@ -7082,7 +7424,17 @@ def main() -> None:
     parser.add_argument("--clean-rogue-buildings", action="store_true", help="Island-wide in-place purge of underground/skybridge/viaduct/median rogue 3D buildings from basemap_buildings")
     parser.add_argument("--apply-floating-heights", action="store_true", help="Compute min_height_m for skybridges, elevated MRT stations & floating structures (and restore from --overture if provided)")
     parser.add_argument("--fix-fast-lane-trs", action="store_true", help="Fix misclassified surface fast-lane ramps and backfill missing Legacy fast-lane turn restrictions")
+    parser.add_argument("--fix-tr-shadow-and-uturns", action="store_true", help="Restore Legacy 24/7 TRs shadowed by stale OSM timed TRs and fix unpaired under-viaduct bidirectional U-turn cutouts")
     args = parser.parse_args()
+
+    if args.fix_tr_shadow_and_uturns:
+        if not os.path.exists(args.out) or not args.legacy or not os.path.exists(args.legacy):
+            raise SystemExit("--fix-tr-shadow-and-uturns requires existing --out (ShioriOsmMaster.gpkg) and --legacy (ShioriMaster.gpkg)")
+        res = fix_tr_shadow_and_uturns_in_gpkg(args.out, args.legacy)
+        if args.stats_json:
+            with open(args.stats_json, "w", encoding="utf-8") as f:
+                json.dump(res, f, ensure_ascii=False, indent=2)
+        return
 
     if args.fix_fast_lane_trs:
         if not os.path.exists(args.out) or not args.legacy or not os.path.exists(args.legacy):

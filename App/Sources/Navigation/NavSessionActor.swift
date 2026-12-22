@@ -1195,8 +1195,16 @@ public final class NavSessionController {
            let curSnap = rawMatchedSnap,
            (curSnap.isWrongWay || (preferences.startLayer == .automatic && curSnap.distanceMeters > 20.0)),
            (lastSnappedLinkID != nil || routeTokenForAffinity != 0) {
-            let probeLock: SHRoadLayerLock = (preferences.startLayer == .automatic) ? .automatic : sample.inferredLayerLock
-            if let freshLegalSnap = await routingClient.snapLocation(
+            let currentlyOnSurface = (lastCommittedSnap?.isElevated == false && lastCommittedSnap?.isTunnel == false)
+            let preferSurfaceProbe = currentlyOnSurface &&
+                preferences.startLayer == .automatic &&
+                sample.verticalLayerHint <= 0 &&
+                sample.inferredLayerLock != .elevatedOnly &&
+                sample.speedKmh < 45.0
+            let probeLock: SHRoadLayerLock = preferSurfaceProbe
+                ? .surfaceOnly
+                : ((preferences.startLayer == .automatic) ? .automatic : sample.inferredLayerLock)
+            var freshLegalSnap = await routingClient.snapLocation(
                 sample.coordinate,
                 headingDegrees: effectiveHeadingHint,
                 vehicle: preferences.vehicle,
@@ -1206,7 +1214,24 @@ public final class NavSessionController {
                 activeRouteToken: 0,
                 verticalLayerHint: sample.verticalLayerHint,
                 horizontalAccuracyMeters: sample.horizontalAccuracyMeters
-            ), !freshLegalSnap.isWrongWay {
+            )
+            // Only fall back to automatic if surface probe found nothing within 22m
+            if preferSurfaceProbe, (freshLegalSnap == nil || freshLegalSnap!.isWrongWay || freshLegalSnap!.distanceMeters > 22.0) {
+                if let autoFresh = await routingClient.snapLocation(
+                    sample.coordinate,
+                    headingDegrees: effectiveHeadingHint,
+                    vehicle: preferences.vehicle,
+                    layerLock: .automatic,
+                    unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
+                    previousLinkID: nil,
+                    activeRouteToken: 0,
+                    verticalLayerHint: sample.verticalLayerHint,
+                    horizontalAccuracyMeters: sample.horizontalAccuracyMeters
+                ), !autoFresh.isWrongWay, (!autoFresh.isElevated || sample.speedKmh >= 40.0 || sample.verticalLayerHint > 0) {
+                    freshLegalSnap = autoFresh
+                }
+            }
+            if let freshLegalSnap, !freshLegalSnap.isWrongWay {
                 if curSnap.isWrongWay || (freshLegalSnap.distanceMeters <= 14.0 && (freshLegalSnap.distanceMeters + 10.0) < curSnap.distanceMeters) {
                     rawMatchedSnap = freshLegalSnap
                     if !freshLegalSnap.isElevated && preferences.startLayer == .automatic {
@@ -1223,9 +1248,23 @@ public final class NavSessionController {
                 guard let hdg = effectiveHeadingHint else { return false }
                 return Self.angleDifferenceDegrees(hdg, prevSnap.roadHeadingDegrees) > 100.0
             }()
+            let preConnected: Bool = (candidate.globalLinkID == prevID)
+                ? true
+                : await routingClient.areLinksForwardConnected(
+                    prevID,
+                    prevForwardSE: prevSnap.snappedForwardSE,
+                    to: candidate.globalLinkID,
+                    nextForwardSE: candidate.snappedForwardSE
+                )
+            let prePrevTier: Int8 = prevSnap.isElevated ? 1 : (prevSnap.isTunnel ? -1 : 0)
+            let preCandTier: Int8 = candidate.isElevated ? 1 : (candidate.isTunnel ? -1 : 0)
+            let disconnectedSurfaceToElevated = !preConnected && prePrevTier == 0 && preCandTier > 0
+            let barometerConfirmsElevated = (sample.verticalLayerHint > 0 || sample.inferredLayerLock == .elevatedOnly)
 
-            if !candidate.isWrongWay && prevConflictedWithHeading {
+            if !candidate.isWrongWay && prevConflictedWithHeading &&
+               (!disconnectedSurfaceToElevated || (barometerConfirmsElevated && sample.speedKmh >= 30.0)) {
                 // Bug #25 Fix: Immediately escape wrong-way lane onto legal matching lane, bypassing lock & debounce!
+                // Never allow a surface vehicle making an under-viaduct U-turn to levitate vertically onto an elevated deck!
                 pendingSwitchLinkID = nil
                 pendingSwitchCount = 0
                 effectiveSnap = candidate
@@ -1235,15 +1274,13 @@ public final class NavSessionController {
                 effectiveSnap = candidate
             } else if sample.speedKmh < 2.5 && !isSimulating {
                 // Bug #17 + #128 Stationary Lock: Hold current link against small GPS jitter (<= 14m),
-                // but immediately release if the user actually walked/moved > 14m onto another street or alley!
+                // and NEVER levitate vertically from a surface road onto a non-connected elevated deck while stopped!
                 let liveDistFromPrevSnap = Self.planarApproxDistanceMeters(sample.coordinate, prevSnap.snappedCoordinate)
-                let connected = await routingClient.areLinksForwardConnected(
-                    prevID,
-                    prevForwardSE: prevSnap.snappedForwardSE,
-                    to: candidate.globalLinkID,
-                    nextForwardSE: candidate.snappedForwardSE
-                )
-                if !connected && liveDistFromPrevSnap <= 14.0 && candidate.distanceMeters > 3.0 &&
+                if disconnectedSurfaceToElevated && !barometerConfirmsElevated {
+                    pendingSwitchLinkID = nil
+                    pendingSwitchCount = 0
+                    effectiveSnap = prevSnap
+                } else if !preConnected && liveDistFromPrevSnap <= 14.0 && candidate.distanceMeters > 3.0 &&
                    (candidate.distanceMeters + 4.0) >= prevSnap.distanceMeters {
                     effectiveSnap = prevSnap
                 } else {
@@ -1258,20 +1295,15 @@ public final class NavSessionController {
                 // 2. Treat ground-level ramps (`isRamp`) on par with elevated viaducts (`isElevated`) so a driver committed
                 //    to the surface road is NEVER pulled sideways back onto a planned on-ramp or overhead deck!
                 // 3. Also protect a driver already committed to an off-route surface branch from being pulled sideways back onto the planned route.
-                let connected = await routingClient.areLinksForwardConnected(
-                    prevID,
-                    prevForwardSE: prevSnap.snappedForwardSE,
-                    to: candidate.globalLinkID,
-                    nextForwardSE: candidate.snappedForwardSE
-                )
-                let prevTier: Int8 = prevSnap.isElevated ? 1 : (prevSnap.isTunnel ? -1 : 0)
-                let candTier: Int8 = candidate.isElevated ? 1 : (candidate.isTunnel ? -1 : 0)
+                let connected = preConnected
+                let prevTier = prePrevTier
+                let candTier = preCandTier
                 let prevGradeSeparated = prevSnap.isElevated || prevSnap.isRamp || prevSnap.isTunnel
                 let candGradeSeparated = candidate.isElevated || candidate.isRamp || candidate.isTunnel
                 let disconnectedLayerOrRampJump = !connected && (prevTier != candTier || prevGradeSeparated != candGradeSeparated)
                 let exitingTunnelWithoutPortal = !connected && prevSnap.isTunnel && !candidate.isTunnel
                 let barometerMatchesCandidateLayer: Bool = {
-                    if candTier > 0 { return sample.verticalLayerHint > 0 || sample.inferredLayerLock == .elevatedOnly }
+                    if candTier > 0 { return barometerConfirmsElevated }
                     if candTier < 0 { return sample.verticalLayerHint < 0 }
                     if prevSnap.isTunnel {
                         return sample.verticalLayerHint >= 0 && sample.relativeClimb8sMeters >= 1.5 && sample.horizontalAccuracyMeters <= 12.0
@@ -1296,6 +1328,7 @@ public final class NavSessionController {
                 let liveDistFromPrevSnap = Self.planarApproxDistanceMeters(sample.coordinate, prevSnap.snappedCoordinate)
                 let escapedDistantPrevSnap = !candidate.isWrongWay &&
                     !exitingTunnelWithoutPortal &&
+                    !disconnectedLayerOrRampJump &&
                     liveDistFromPrevSnap > 28.0 &&
                     candidate.distanceMeters <= 14.0
                 if connected || clearlyOffActiveRouteCand || escapedDistantPrevSnap ||
@@ -1312,6 +1345,15 @@ public final class NavSessionController {
                           (sample.isDeadReckoningInTunnel || sample.horizontalAccuracyMeters > 12.0 || sample.verticalLayerHint < 0) {
                     // Concrete-wall protection: never allow degraded multipath GPS or DR inside an underpass
                     // to teleport the vehicle sideways onto a non-connected surface street!
+                    pendingSwitchLinkID = nil
+                    pendingSwitchCount = 0
+                    effectiveSnap = prevSnap
+                } else if disconnectedSurfaceToElevated &&
+                          !barometerMatchesCandidateLayer &&
+                          !isSimulating &&
+                          sample.speedKmh < 30.0 {
+                    // Viaduct-deck protection: a stopped or slow-moving surface vehicle (e.g. under-viaduct U-turn
+                    // or waiting at a red light) can NEVER levitate vertically onto an overhead elevated expressway!
                     pendingSwitchLinkID = nil
                     pendingSwitchCount = 0
                     effectiveSnap = prevSnap
@@ -1351,9 +1393,11 @@ public final class NavSessionController {
                     }
                     let switchThreshold: Int = exitingTunnelWithoutPortal
                         ? (barometerMatchesCandidateLayer ? 3 : 5)
-                        : (disconnectedLayerOrRampJump
-                            ? (barometerMatchesCandidateLayer ? 2 : 5)
-                            : (pullingOffRouteBackToRoute ? 4 : ((driveMode == .activeNavigation) ? 2 : 3)))
+                        : (disconnectedSurfaceToElevated
+                            ? (barometerMatchesCandidateLayer ? 3 : 8)
+                            : (disconnectedLayerOrRampJump
+                                ? (barometerMatchesCandidateLayer ? 2 : 5)
+                                : (pullingOffRouteBackToRoute ? 4 : ((driveMode == .activeNavigation) ? 2 : 3))))
                     if !sample.isPredictedSubTick && pendingSwitchCount >= switchThreshold {
                         pendingSwitchLinkID = nil
                         pendingSwitchCount = 0

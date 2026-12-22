@@ -1612,9 +1612,17 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
                             } else if (prev_tier >= 0 && cand_tier < 0) {
                                 disc_grade = true;
                                 eff_score += (vertical_layer_hint < 0) ? 6.0 : 18.0;
+                            } else if (prev_tier == 0 && cand_tier > 0) {
+                                // Viaduct-deck barrier: never levitate vertically from a surface road onto a non-connected elevated deck!
+                                disc_grade = true;
+                                eff_score += (vertical_layer_hint > 0) ? 12.0 : 34.0;
+                            } else if (prev_tier > 0 && cand_tier == 0) {
+                                // Elevated-to-surface barrier: stay on the viaduct unless descending via a connected ramp or clear barometer drop.
+                                disc_grade = true;
+                                eff_score += (vertical_layer_hint < 0) ? 12.0 : 26.0;
                             } else if ((pcl.isElevated() || pcl.isRamp()) != (cl.isElevated() || cl.isRamp())) {
                                 disc_grade = true;
-                                eff_score += 14.0;
+                                eff_score += 18.0;
                             } else if (div_sib) {
                                 eff_score += 7.5;
                             }
