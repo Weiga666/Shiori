@@ -527,7 +527,7 @@ public final class ThemeManager {
         now: Date = Date(),
         animated: Bool = true
     ) {
-        if let lat = latitude, let lon = longitude, lat.isFinite, lon.isFinite, abs(lat) <= 85.0, abs(lon) <= 180.0, !(lat == 0 && lon == 0) {
+        if let lat = latitude, let lon = longitude, lat.isFinite, lon.isFinite, lat.magnitude <= 85.0, lon.magnitude <= 180.0, !(lat == 0.0 && lon == 0.0) {
             lastSunLatitude = lat
             lastSunLongitude = lon
         }
@@ -629,25 +629,25 @@ public final class ThemeManager {
         // Equation of time (minutes)
         let eqTime = 229.18 * (
             0.000075
-            + 0.001868 * cos(gamma)
-            - 0.032077 * sin(gamma)
-            - 0.014615 * cos(2.0 * gamma)
-            - 0.040849 * sin(2.0 * gamma)
+            + 0.001868 * Foundation.cos(gamma)
+            - 0.032077 * Foundation.sin(gamma)
+            - 0.014615 * Foundation.cos(2.0 * gamma)
+            - 0.040849 * Foundation.sin(2.0 * gamma)
         )
         // Solar declination (radians)
         let decl = 0.006918
-            - 0.399912 * cos(gamma)
-            + 0.070257 * sin(gamma)
-            - 0.006758 * cos(2.0 * gamma)
-            + 0.000907 * sin(2.0 * gamma)
-            - 0.002697 * cos(3.0 * gamma)
-            + 0.001480 * sin(3.0 * gamma)
+            - 0.399912 * Foundation.cos(gamma)
+            + 0.070257 * Foundation.sin(gamma)
+            - 0.006758 * Foundation.cos(2.0 * gamma)
+            + 0.000907 * Foundation.sin(2.0 * gamma)
+            - 0.002697 * Foundation.cos(3.0 * gamma)
+            + 0.001480 * Foundation.sin(3.0 * gamma)
 
         let latRad = latitude * Double.pi / 180.0
         let zenithRad = 90.833 * Double.pi / 180.0
-        let cosHA = (cos(zenithRad) / (cos(latRad) * cos(decl))) - tan(latRad) * tan(decl)
-        let clampedCosHA = max(-0.999, min(0.999, cosHA))
-        let haDeg = acos(clampedCosHA) * 180.0 / Double.pi
+        let cosHA = (Foundation.cos(zenithRad) / (Foundation.cos(latRad) * Foundation.cos(decl))) - Foundation.tan(latRad) * Foundation.tan(decl)
+        let clampedCosHA = Swift.max(-0.999, Swift.min(0.999, cosHA))
+        let haDeg = Foundation.acos(clampedCosHA) * 180.0 / Double.pi
 
         let solarNoonMin = 720.0 - 4.0 * longitude - eqTime + tzOffsetHours * 60.0
         let sunriseMin = Int((solarNoonMin - haDeg * 4.0).rounded())
