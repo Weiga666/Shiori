@@ -5956,7 +5956,7 @@ def clean_rogue_buildings_in_gpkg(gpkg_path: str, osm_pbf_path: str = "") -> dic
     t0 = time.time()
     print(f"[CleanRogueBuildings] Starting island-wide 3D building audit on {gpkg_path}...", flush=True)
 
-    # 1. Extract OSM underground & skybridge ways (if PBF provided)
+    # 1. Extract OSM underground & skybridge areas (BOTH closed ways AND multipolygon relations!)
     osm_bad_grid: dict[int, list[tuple[float, float, float, float, float, float, str]]] = collections.defaultdict(list)
     osm_bad_total = 0
     if osm_pbf_path and os.path.exists(osm_pbf_path):
@@ -5964,8 +5964,8 @@ def clean_rogue_buildings_in_gpkg(gpkg_path: str, osm_pbf_path: str = "") -> dic
             def __init__(self):
                 super().__init__()
                 self.bad = []
-            def way(self, w):
-                t = w.tags
+            def area(self, a):
+                t = a.tags
                 b = t.get("building", "")
                 bp = t.get("building:part", "")
                 if not b and not bp:
@@ -5995,14 +5995,18 @@ def clean_rogue_buildings_in_gpkg(gpkg_path: str, osm_pbf_path: str = "") -> dic
                     reason = "osm_skybridge_or_nonbld"
                 if not reason:
                     return
+                xs = []
+                ys = []
                 try:
-                    pts = [(n.lon, n.lat) for n in w.nodes if n.location.valid()]
+                    for outer in a.outer_rings():
+                        for n in outer:
+                            if n.location.valid():
+                                xs.append(n.lon)
+                                ys.append(n.lat)
                 except Exception:
                     return
-                if len(pts) < 3:
+                if len(xs) < 3:
                     return
-                xs = [p[0] for p in pts]
-                ys = [p[1] for p in pts]
                 self.bad.append((min(xs), min(ys), max(xs), max(ys), sum(xs) / len(xs), sum(ys) / len(ys), reason))
 
         bh = _BadOsmHandler()
@@ -6016,7 +6020,7 @@ def clean_rogue_buildings_in_gpkg(gpkg_path: str, osm_pbf_path: str = "") -> dic
                 bk = gx << 20
                 for gy in range(gy0, gy1 + 1):
                     osm_bad_grid[bk | gy].append(item)
-        print(f"  [OSM] Indexed {osm_bad_total:,} underground/skybridge ways ({time.time()-t0:.1f}s)", flush=True)
+        print(f"  [OSM] Indexed {osm_bad_total:,} underground/skybridge areas (ways + multipolygon relations) ({time.time()-t0:.1f}s)", flush=True)
 
     con = sqlite3.connect(gpkg_path)
     con.execute("PRAGMA temp_store=MEMORY;")
@@ -6233,6 +6237,11 @@ def clean_rogue_buildings_in_gpkg(gpkg_path: str, osm_pbf_path: str = "") -> dic
                         reason = "R2b_inside_major_road"
                     elif inside_maj == 1 and (bcls == "other" or area_m2 < 220.0):
                         reason = "R2c_inside_major_small"
+                # R2d: Elevated MRT stations / under-viaduct structures physically straddling open-sky boulevards or expressways
+                # (Preserves >7,000 m^2 off-street railway terminals like THSR Taichung/Zuoying & Kaohsiung Main Station)
+                if not reason and area_m2 <= 7000.0:
+                    if inside_hi >= 3 or (bcls in ("station", "other") and inside_maj >= 6) or (area_m2 <= 6000.0 and inside_maj >= 12):
+                        reason = "R2d_road_straddling_station_or_viaduct"
 
                 # R3a: Viaduct / freeway / expressway / ramp deck clearance (<= 10.5m)
                 if not reason and min_d2_hi <= viaduct_r2 and (bcls == "other" or area_m2 < 220.0):
