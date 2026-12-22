@@ -3258,7 +3258,8 @@ def migrate_from_legacy(
         osm_turn = signed_turn_deg(osm_arr_brg, osm_dep_brg)
 
         allow_surface_slip = (abs(leg_turn) >= 95.0 and abs(osm_turn) >= 95.0)
-        if (ol0["is_ramp"] or ol1["is_ramp"]) and not allow_surface_slip:
+        is_leg_fast_lane_turn = (leg_form.get(old0, "") == "fast_lane" and abs(leg_turn) >= 35.0 and abs(osm_turn) >= 35.0)
+        if (ol0["is_ramp"] or ol1["is_ramp"]) and not allow_surface_slip and not is_leg_fast_lane_turn:
             tr_rejected_angle += 1
             continue
 
@@ -6713,6 +6714,357 @@ def apply_floating_building_heights_in_gpkg(gpkg_path: str, osm_pbf_path: str, o
     return res
 
 
+def fix_fast_lane_ramps_and_trs_in_gpkg(gpkg_path: str, legacy_gpkg_path: str) -> dict:
+    """
+    Island-wide in-place fix for two coupled OSM->Taiwan fast-lane defects:
+      1) Surface OSM *_link links (is_ramp=1, is_elevated=0, non-freeway/expressway) that actually correspond
+         to Legacy surface fast_lanes (or 2-way surface fast-lane connectors like Civic Blvd Sec 3 central fast lane):
+         reclassify to is_ramp=0, road_form='fast_lane' (or 'normal' for interior connectors).
+      2) Backfill ALL missing legal-direction Legacy fast_lane Left/Right turn restrictions (35..145 deg)
+         onto OSM fast-lane links ONLY when a genuine parallel same-direction slow/side lane exists within 3m..35m
+         (so slow lanes remain 100% open for legal turns and single-carriageway roads are never falsely sealed!).
+    """
+    t0 = time.time()
+    print(f"[FixFastLaneTRs] Auditing fast-lane ramps & turn restrictions on {gpkg_path}...", flush=True)
+    ocon = sqlite3.connect(gpkg_path)
+    lcon = sqlite3.connect(f"file:{legacy_gpkg_path}?mode=ro", uri=True)
+
+    def _dec(g: bytes):
+        wkb = g[8 + ((0, 32, 48, 48, 64)[(g[3] >> 1) & 7] if ((g[3] >> 1) & 7) < 5 else 0) :] if g[:2] == b"GP" else g
+        en = "<" if wkb[0] == 1 else ">"
+        n = struct.unpack_from(en + "I", wkb, 5)[0]
+        return [struct.unpack_from(en + "dd", wkb, 9 + i * 16) for i in range(n)]
+
+    def _brg(p0, p1) -> float:
+        dx = (p1[0] - p0[0]) * 0.9135
+        dy = p1[1] - p0[1]
+        return (math.degrees(math.atan2(dx, dy)) + 360.0) % 360.0
+
+    def _tdeg(b1: float, b2: float) -> float:
+        return (b2 - b1 + 540.0) % 360.0 - 180.0
+
+    # 1. Load Legacy links
+    leg_links: dict[int, tuple] = {}
+    leg_fast_grid: dict[int, list[int]] = collections.defaultdict(list)
+    leg_surf_grid: dict[int, list[int]] = collections.defaultdict(list)
+    for lid, u, v, name, rcls, rform, ow, elev, ramp, g in lcon.execute(
+        "SELECT link_id, from_node, to_node, name, road_class, road_form, oneway, is_elevated, is_ramp, geom FROM road_links"
+    ):
+        pts = _dec(g)
+        if len(pts) < 2:
+            continue
+        b0, b1 = _brg(pts[0], pts[1]), _brg(pts[-2], pts[-1])
+        mx = 0.5 * (pts[0][0] + pts[-1][0])
+        my = 0.5 * (pts[0][1] + pts[-1][1])
+        leg_links[lid] = (u, v, name or "", rcls, rform, ow, elev, ramp, pts[0], pts[-1], b0, b1, mx, my)
+        key = (int(mx * 2000.0) << 20) | int(my * 2000.0)
+        if rform == "fast_lane" and elev == 0 and ramp == 0:
+            leg_fast_grid[key].append(lid)
+        if elev == 0 and ramp == 0 and rcls not in ("freeway", "expressway"):
+            leg_surf_grid[key].append(lid)
+
+    # 2. Load OSM links & adjacency
+    osm_links: dict[int, list] = {}
+    osm_adj: dict[int, list[tuple[int, bool, int]]] = collections.defaultdict(list)
+    osm_grid: dict[int, list[int]] = collections.defaultdict(list)
+    for lid, u, v, name, rcls, rform, ow, elev, ramp, tun, g in ocon.execute(
+        "SELECT link_id, from_node, to_node, name, road_class, road_form, oneway, is_elevated, is_ramp, is_tunnel, geom FROM road_links"
+    ):
+        pts = _dec(g)
+        if len(pts) < 2:
+            continue
+        b0, b1 = _brg(pts[0], pts[1]), _brg(pts[-2], pts[-1])
+        length_m = sum(math.hypot((pts[i + 1][0] - pts[i][0]) * 0.9135, pts[i + 1][1] - pts[i][1]) * 111195.0 for i in range(len(pts) - 1))
+        mx = 0.5 * (pts[0][0] + pts[-1][0])
+        my = 0.5 * (pts[0][1] + pts[-1][1])
+        osm_links[lid] = [u, v, name or "", rcls, rform, ow, elev, ramp, tun, pts[0], pts[-1], b0, b1, length_m, mx, my]
+        if ow != "backward":
+            osm_adj[u].append((lid, True, v))
+        if ow != "forward":
+            osm_adj[v].append((lid, False, u))
+        # Index at BOTH endpoints AND midpoint so long (>100m) boulevards (e.g. Civic Blvd fast lane 1069501)
+        # are ALWAYS found by endpoint-based matching!
+        seen_cells = set()
+        for px_c, py_c in (pts[0], pts[-1], (mx, my)):
+            ck = (int(px_c * 2000.0) << 20) | int(py_c * 2000.0)
+            if ck not in seen_cells:
+                seen_cells.add(ck)
+                osm_grid[ck].append(lid)
+
+    # 3. Part 1: Reclassify surface OSM is_ramp=1 links that match Legacy fast_lane (or 2-way surface fast-lane connectors)
+    ramp_fixes: list[tuple[str, int, int]] = []
+    fixed_ramp_lids: set[int] = set()
+    for olid, oi in osm_links.items():
+        if oi[7] != 1 or oi[6] != 0 or oi[3] in ("freeway", "expressway"):
+            continue
+        nm, ow, mx, my, ob0 = oi[2], oi[5], oi[14], oi[15], oi[11]
+        gx, gy = int(mx * 2000.0), int(my * 2000.0)
+        # 3a) Direct match to Legacy fast_lane (same road name, <=20m, <=20 deg)
+        matched_fast = False
+        if nm:
+            for dx in (0, -1, 1):
+                bk = (gx + dx) << 20
+                for dy in (0, -1, 1):
+                    for llid in leg_fast_grid.get(bk | (gy + dy), ()):
+                        li = leg_links[llid]
+                        if li[2] != nm:
+                            continue
+                        d = math.hypot((mx - li[12]) * 0.9135, my - li[13]) * 111195.0
+                        ad = min(abs(_tdeg(ob0, li[10])), abs(_tdeg(ob0, (li[10] + 180.0) % 360.0)))
+                        if d <= 20.0 and ad <= 20.0:
+                            matched_fast = True
+                            break
+                    if matched_fast:
+                        break
+                if matched_fast:
+                    break
+        # 3b) Two-way surface *_link (e.g. Civic Blvd Sec 3 junction interior connectors 1227039/1069502)
+        # matching Legacy non-ramp junction_connector/fast_lane with same name
+        if not matched_fast and ow == "both" and nm:
+            for dx in (0, -1, 1):
+                bk = (gx + dx) << 20
+                for dy in (0, -1, 1):
+                    for llid in leg_surf_grid.get(bk | (gy + dy), ()):
+                        li = leg_links[llid]
+                        if li[2] == nm and li[4] in ("fast_lane", "junction_connector") and li[5] == "both":
+                            d = math.hypot((mx - li[12]) * 0.9135, my - li[13]) * 111195.0
+                            ad = min(abs(_tdeg(ob0, li[10])), abs(_tdeg(ob0, (li[10] + 180.0) % 360.0)))
+                            if d <= 20.0 and ad <= 22.0:
+                                matched_fast = True
+                                break
+                    if matched_fast:
+                        break
+                if matched_fast:
+                    break
+        if matched_fast:
+            new_form = "fast_lane"
+            oi[4] = new_form
+            oi[7] = 0
+            ramp_fixes.append((new_form, 0, olid))
+            fixed_ramp_lids.add(olid)
+
+    # 4. Part 2: Backfill missing Legacy fast_lane Left/Right turn restrictions with strict parallel-slow-lane guard
+    # Idempotent: clear any prior 'migrated_fastlane' rows before regenerating cleanly
+    ocon.execute("DELETE FROM turn_restrictions WHERE source = 'migrated_fastlane'")
+    osm_tr_seqs: set[tuple[str, ...]] = set()
+    for (lp,) in ocon.execute("SELECT link_path FROM turn_restrictions WHERE applies_car = 1"):
+        toks = tuple(t.strip() for t in lp.split(",") if t.strip())
+        if len(toks) >= 2:
+            osm_tr_seqs.add(toks)
+
+    def _match_end(leg_lid: int, fwd: bool, is_exit: bool, prefer_fast: bool):
+        info = leg_links.get(leg_lid)
+        if not info:
+            return None
+        tpt = info[9] if (fwd == is_exit) else info[8]
+        tbrg = (info[11] if fwd else (info[10] + 180.0) % 360.0) if is_exit else (info[10] if fwd else (info[11] + 180.0) % 360.0)
+        gx, gy = int(tpt[0] * 2000.0), int(tpt[1] * 2000.0)
+        best = None
+        best_sc = 1e9
+        for dx in (0, -1, 1):
+            bk = (gx + dx) << 20
+            for dy in (0, -1, 1):
+                for olid in osm_grid.get(bk | (gy + dy), ()):
+                    oi = osm_links[olid]
+                    if oi[6] != info[6] or oi[3] in ("freeway", "expressway") or oi[4] == "roundabout":
+                        continue
+                    if prefer_fast and oi[4] in ("slow_lane", "frontage_road"):
+                        continue
+                    for ofwd in (True, False):
+                        if ofwd and oi[5] == "backward":
+                            continue
+                        if not ofwd and oi[5] == "forward":
+                            continue
+                        opt = oi[10] if (ofwd == is_exit) else oi[9]
+                        obrg = (oi[12] if ofwd else (oi[11] + 180.0) % 360.0) if is_exit else (oi[11] if ofwd else (oi[12] + 180.0) % 360.0)
+                        ad = abs(_tdeg(tbrg, obrg))
+                        if ad > 30.0:
+                            continue
+                        dist = math.hypot((opt[0] - tpt[0]) * 0.9135, opt[1] - tpt[1]) * 111195.0
+                        if dist > 24.0:
+                            continue
+                        sc = dist + ad * 0.35 + (0.0 if oi[2] == info[2] else 6.0)
+                        if prefer_fast and oi[4] == "fast_lane":
+                            sc -= 4.0
+                        if sc < best_sc:
+                            best_sc = sc
+                            best = (olid, ofwd)
+        return best
+
+    def _has_parallel_same_dir_lane(olid: int, ofwd: bool) -> bool:
+        oi = osm_links[olid]
+        mx, my = oi[14], oi[15]
+        ob = oi[12] if ofwd else (oi[11] + 180.0) % 360.0
+        gx, gy = int(mx * 2000.0), int(my * 2000.0)
+        for dx in (0, -1, 1):
+            bk = (gx + dx) << 20
+            for dy in (0, -1, 1):
+                for other in osm_grid.get(bk | (gy + dy), ()):
+                    if other == olid:
+                        continue
+                    oo = osm_links[other]
+                    if oo[6] != oi[6] or oo[3] in ("freeway", "expressway", "alley", "lane"):
+                        continue
+                    if oo[2] != oi[2] and oo[4] not in ("slow_lane", "under_viaduct", "frontage_road"):
+                        continue
+                    ax, ay = oo[9]
+                    bx, by = oo[10]
+                    vx = (bx - ax) * 0.9135 * 111195.0
+                    vy = (by - ay) * 110540.0
+                    px = (mx - ax) * 0.9135 * 111195.0
+                    py = (my - ay) * 110540.0
+                    l2 = vx * vx + vy * vy
+                    if l2 < 1.0:
+                        continue
+                    t = max(0.0, min(1.0, (px * vx + py * vy) / l2))
+                    perp = math.hypot(px - t * vx, py - t * vy)
+                    if not (3.0 <= perp <= 35.0):
+                        continue
+                    for df in (True, False):
+                        if df and oo[5] == "backward":
+                            continue
+                        if not df and oo[5] == "forward":
+                            continue
+                        oob = oo[12] if df else (oo[11] + 180.0) % 360.0
+                        if abs(_tdeg(ob, oob)) <= 22.0:
+                            return True
+        return False
+
+    def _bfs(lid0: int, fwd0: bool, lid1: int, fwd1: bool, max_hops: int = 5, max_mid_m: float = 140.0):
+        start_node = osm_links[lid0][1] if fwd0 else osm_links[lid0][0]
+        target_node = osm_links[lid1][0] if fwd1 else osm_links[lid1][1]
+        if start_node == target_node:
+            return [(lid0, fwd0), (lid1, fwd1)]
+        q = collections.deque([(start_node, [(lid0, fwd0)], 0.0, {lid0})])
+        visited = {start_node}
+        while q:
+            node, path, mid_m, used = q.popleft()
+            if len(path) >= max_hops:
+                continue
+            for nl, nfwd, nxt in osm_adj.get(node, ()):
+                if nl in used:
+                    continue
+                if nl == lid1:
+                    if nfwd == fwd1:
+                        return path + [(lid1, fwd1)]
+                    continue
+                oi = osm_links[nl]
+                if oi[3] in ("freeway", "expressway") or oi[4] == "roundabout" or oi[6] != osm_links[lid0][6]:
+                    continue
+                nm = mid_m + oi[13]
+                if nm > max_mid_m:
+                    continue
+                if nxt == target_node:
+                    return path + [(nl, nfwd), (lid1, fwd1)]
+                if nxt not in visited:
+                    visited.add(nxt)
+                    q.append((nxt, path + [(nl, nfwd)], nm, used | {nl}))
+        return None
+
+    new_trs: list[tuple] = []
+    seen_new: set[tuple] = set()
+    skipped_no_parallel = 0
+    for rtype, lp, ac, ab, asc, days, tw_ids in lcon.execute(
+        "SELECT rule_type, link_path, applies_car, applies_bigbike, applies_scooter, days, time_window_ids FROM turn_restrictions WHERE applies_car = 1"
+    ):
+        toks = [t.strip() for t in lp.split(",") if t.strip()]
+        if len(toks) < 2 or len(toks) > 8:
+            continue
+        wrong = False
+        for tk in toks:
+            bwd = tk.startswith("-")
+            lid = int(tk.lstrip("+-"))
+            li = leg_links.get(lid)
+            if not li:
+                wrong = True
+                break
+            if (li[5] == "forward" and bwd) or (li[5] == "backward" and not bwd):
+                wrong = True
+                break
+        if wrong:
+            continue
+        l0 = int(toks[0].lstrip("+-"))
+        fwd0 = not toks[0].startswith("-")
+        l1 = int(toks[-1].lstrip("+-"))
+        fwd1 = not toks[-1].startswith("-")
+        if l0 == l1 or leg_links[l0][4] != "fast_lane":
+            continue
+
+        b_in = leg_links[l0][11] if fwd0 else (leg_links[l0][10] + 180.0) % 360.0
+        b_out = leg_links[l1][10] if fwd1 else (leg_links[l1][11] + 180.0) % 360.0
+        leg_td = _tdeg(b_in, b_out)
+        if abs(leg_td) < 35.0 or abs(leg_td) > 145.0:
+            continue
+
+        m0 = _match_end(l0, fwd0, True, prefer_fast=True)
+        m1 = _match_end(l1, fwd1, False, prefer_fast=False)
+        if not m0 or not m1 or m0[0] == m1[0]:
+            continue
+        o0, of0 = m0
+        o1, of1 = m1
+
+        # Verify OSM turn angle matches Legacy
+        ob_in = osm_links[o0][12] if of0 else (osm_links[o0][11] + 180.0) % 360.0
+        ob_out = osm_links[o1][11] if of1 else (osm_links[o1][12] + 180.0) % 360.0
+        osm_td = _tdeg(ob_in, ob_out)
+        if abs(osm_td) < 35.0 or abs(_tdeg(leg_td, osm_td)) > 32.0:
+            continue
+
+        # CRITICAL SAFETY GUARD: Only apply fast-lane turn ban when OSM actually has a parallel same-direction lane!
+        if not _has_parallel_same_dir_lane(o0, of0):
+            skipped_no_parallel += 1
+            continue
+
+        seq = _bfs(o0, of0, o1, of1)
+        if not seq or len(seq) < 2 or len(seq) > 6:
+            continue
+        seq_toks = tuple(f"{'+' if f else '-'}{l}" for l, f in seq)
+        # Skip if already blocked by any existing OSM TR on any contiguous subpath
+        already = False
+        for i in range(len(seq_toks)):
+            for j in range(i + 2, len(seq_toks) + 1):
+                if seq_toks[i:j] in osm_tr_seqs:
+                    already = True
+                    break
+            if already:
+                break
+        if already:
+            continue
+
+        new_path = ",".join(seq_toks)
+        fixed_days = fix_migrated_weekday_shift(days)
+        eff_car = int(ac)
+        eff_bb = 1 if eff_car else int(ab)
+        eff_sc = int(asc)
+        tw_s = tw_ids or ""
+        tkey = (new_path, eff_car, eff_bb, eff_sc, fixed_days, tw_s)
+        if tkey not in seen_new:
+            seen_new.add(tkey)
+            osm_tr_seqs.add(seq_toks)
+            new_trs.append((rtype, new_path, eff_car, eff_bb, eff_sc, fixed_days, tw_s, "migrated_fastlane"))
+
+    # 5. Commit atomically
+    if ramp_fixes:
+        ocon.executemany("UPDATE road_links SET road_form = ?, is_ramp = ? WHERE link_id = ?", ramp_fixes)
+    if new_trs:
+        ocon.executemany(
+            "INSERT INTO turn_restrictions (rule_type, link_path, applies_car, applies_bigbike, applies_scooter, days, time_window_ids, source) VALUES (?,?,?,?,?,?,?,?)",
+            new_trs,
+        )
+    ocon.commit()
+    ocon.close()
+    lcon.close()
+
+    res = {
+        "surface_fastlane_ramps_fixed": len(ramp_fixes),
+        "fastlane_trs_backfilled": len(new_trs),
+        "skipped_single_carriageway_guard": skipped_no_parallel,
+        "elapsed_sec": round(time.time() - t0, 1),
+    }
+    print(f"[FixFastLaneTRs] Done in {res['elapsed_sec']}s: {res}", flush=True)
+    return res
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build ShioriOsmMaster.gpkg from OSM PBF + Overture 3D + rule migration.")
     parser.add_argument("--osm", default="", help="Input taiwan-latest.osm.pbf")
@@ -6729,7 +7081,17 @@ def main() -> None:
     parser.add_argument("--harden-legacy-primary", action="store_true", help="Comprehensive in-place Legacy-primary hardening pass (ghost snaps, access, oneway, TRs, signposts, tunnels, names, speed outliers)")
     parser.add_argument("--clean-rogue-buildings", action="store_true", help="Island-wide in-place purge of underground/skybridge/viaduct/median rogue 3D buildings from basemap_buildings")
     parser.add_argument("--apply-floating-heights", action="store_true", help="Compute min_height_m for skybridges, elevated MRT stations & floating structures (and restore from --overture if provided)")
+    parser.add_argument("--fix-fast-lane-trs", action="store_true", help="Fix misclassified surface fast-lane ramps and backfill missing Legacy fast-lane turn restrictions")
     args = parser.parse_args()
+
+    if args.fix_fast_lane_trs:
+        if not os.path.exists(args.out) or not args.legacy or not os.path.exists(args.legacy):
+            raise SystemExit("--fix-fast-lane-trs requires existing --out (ShioriOsmMaster.gpkg) and --legacy (ShioriMaster.gpkg)")
+        res = fix_fast_lane_ramps_and_trs_in_gpkg(args.out, args.legacy)
+        if args.stats_json:
+            with open(args.stats_json, "w", encoding="utf-8") as f:
+                json.dump(res, f, ensure_ascii=False, indent=2)
+        return
 
     if args.apply_floating_heights:
         if not os.path.exists(args.out) or not args.osm:
