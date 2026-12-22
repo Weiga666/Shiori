@@ -240,7 +240,7 @@ public struct DualSearchSheetView: View {
                                 }
                             }
                         )
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 16)
                     }
                 }
             }
@@ -764,7 +764,7 @@ public struct DualSearchSheetView: View {
                     Label(theme.tr("收藏目前位置", "Save Here"), systemImage: "star.circle.fill")
                         .font(.caption.bold())
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
+                        .padding(.vertical, 8)
                         .background(theme.routeGlowColor.opacity(0.20), in: Capsule())
                         .foregroundStyle(theme.routeGlowColor)
                 }
@@ -777,7 +777,7 @@ public struct DualSearchSheetView: View {
                     Label(theme.tr("新增資料夾", "New Folder"), systemImage: "folder.badge.plus")
                         .font(.caption.bold())
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
+                        .padding(.vertical, 8)
                         .background(Color.secondary.opacity(0.14), in: Capsule())
                 }
                 .buttonStyle(.plain)

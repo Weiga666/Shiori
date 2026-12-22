@@ -16,6 +16,7 @@ public struct NavigationHUDView: View {
     @Binding public var isNorthUpCamera: Bool
     public let isHudControlsVisible: Bool
     @Binding public var isBottomControlsExpanded: Bool
+    public let suppressBottomBar: Bool
     public var onHudInteraction: () -> Void
     public var onOpenSearch: () -> Void
     public var onOpenCctvNearMe: () -> Void
@@ -31,10 +32,15 @@ public struct NavigationHUDView: View {
     public var onTripleTapRoadFooter: () -> Void
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var isTopStepsExpanded: Bool = false
 
     private func isLandscapeViewport(_ size: CGSize) -> Bool {
-        verticalSizeClass == .compact || size.width > size.height * 1.12
+        SHLayout.isLandscape(
+            viewport: size,
+            verticalSizeClass: verticalSizeClass,
+            horizontalSizeClass: horizontalSizeClass
+        )
     }
 
     public init(
@@ -44,6 +50,7 @@ public struct NavigationHUDView: View {
         isNorthUpCamera: Binding<Bool> = .constant(false),
         isHudControlsVisible: Bool = true,
         isBottomControlsExpanded: Binding<Bool> = .constant(false),
+        suppressBottomBar: Bool = false,
         onHudInteraction: @escaping () -> Void = {},
         onOpenSearch: @escaping () -> Void,
         onOpenCctvNearMe: @escaping () -> Void,
@@ -64,6 +71,7 @@ public struct NavigationHUDView: View {
         self._isNorthUpCamera = isNorthUpCamera
         self.isHudControlsVisible = isHudControlsVisible
         self._isBottomControlsExpanded = isBottomControlsExpanded
+        self.suppressBottomBar = suppressBottomBar
         self.onHudInteraction = onHudInteraction
         self.onOpenSearch = onOpenSearch
         self.onOpenCctvNearMe = onOpenCctvNearMe
@@ -82,17 +90,22 @@ public struct NavigationHUDView: View {
     public var body: some View {
         GeometryReader { geo in
             let landscape = isLandscapeViewport(geo.size)
+            let hMargin = SHLayout.hudHorizontalMargin(isLandscape: landscape, viewportWidth: geo.size.width)
+            let topMargin = SHLayout.hudTopMargin(isLandscape: landscape)
+            let bottomMargin = SHLayout.hudBottomMargin(isLandscape: landscape, bottomSafeInset: geo.safeAreaInsets.bottom)
             Group {
                 if landscape {
-                    landscapeHUDLayout(viewportSize: geo.size)
+                    landscapeHUDLayout(viewportSize: geo.size, horizontalMargin: hMargin)
                 } else {
-                    portraitHUDLayout
+                    portraitHUDLayout(viewportSize: geo.size)
                 }
             }
-            .padding(.horizontal, landscape ? 10 : 12)
-            .padding(.vertical, landscape ? 6 : 8)
+            .padding(.horizontal, hMargin)
+            .padding(.top, topMargin)
+            .padding(.bottom, bottomMargin)
             .frame(width: geo.size.width, height: geo.size.height)
         }
+        .dynamicTypeSize(.xSmall ... .xxLarge)
         .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
         .onChange(of: nav.driveMode) { _, newMode in
             if newMode != .activeNavigation {
@@ -102,19 +115,24 @@ public struct NavigationHUDView: View {
         }
     }
 
-    private var portraitHUDLayout: some View {
+    private func portraitHUDLayout(viewportSize: CGSize) -> some View {
         let showControls = isHudControlsVisible || !theme.autoHideHudControls
-        return VStack(spacing: 10) {
+        let isNarrow = SHLayout.isNarrowViewport(viewportSize.width)
+        let cardMaxW: CGFloat = SHLayout.isRegularCanvas(viewport: viewportSize, horizontalSizeClass: horizontalSizeClass)
+            ? SHLayout.portraitMaxFloatingWidth
+            : .infinity
+        return VStack(spacing: isNarrow ? 8 : 10) {
             if nav.driveMode == .activeNavigation {
                 TopUnifiedNavAndSpeedBannerCard(
                     nav: nav,
                     theme: theme,
-                    compact: false,
+                    compact: isNarrow,
                     isStepsExpanded: $isTopStepsExpanded,
                     onInspectEnforcement: onInspectEnforcement,
                     onLongPressSpeedometer: onLongPressSpeedometer,
                     onUserInteraction: onHudInteraction
                 )
+                .frame(maxWidth: cardMaxW)
             } else {
                 HStack(alignment: .top, spacing: 8) {
                     if nav.isDeveloperDebugMode && (showControls || nav.isPickingDebugOriginOnMap) {
@@ -132,17 +150,18 @@ public struct NavigationHUDView: View {
                     TopUnifiedNavAndSpeedBannerCard(
                         nav: nav,
                         theme: theme,
-                        compact: false,
+                        compact: isNarrow,
                         isStepsExpanded: .constant(false),
                         onInspectEnforcement: onInspectEnforcement,
                         onLongPressSpeedometer: onLongPressSpeedometer,
                         onUserInteraction: onHudInteraction
                     )
                 }
+                .frame(maxWidth: cardMaxW)
             }
 
             // Row 2: Developer Debug Pill / Context Pills / Junction Real View on Left + Auto-Hideable Right Circular Orb Rail
-            HStack(alignment: .top, spacing: 10) {
+            HStack(alignment: .top, spacing: isNarrow ? 8 : 10) {
                 VStack(alignment: .leading, spacing: 8) {
                     if nav.driveMode == .activeNavigation && nav.isDeveloperDebugMode && (showControls || nav.isPickingDebugOriginOnMap) {
                         DeveloperDebugStatusPillView(
@@ -162,8 +181,8 @@ public struct NavigationHUDView: View {
                         suppressSecondaryFacilityPill: nav.activeJunctionImage != nil || (nav.activeJunctionFallback != nil && theme.junctionFallbackMode != .customImagesOnly)
                     )
                     if nav.activeJunctionImage != nil || (nav.activeJunctionFallback != nil && theme.junctionFallbackMode != .customImagesOnly) {
-                        JunctionRealViewCard(nav: nav, theme: theme, isLandscape: false)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                        JunctionRealViewCard(nav: nav, theme: theme, isLandscape: false, isShortViewport: viewportSize.height < 700)
+                            .frame(maxWidth: cardMaxW, alignment: .topLeading)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -187,58 +206,63 @@ public struct NavigationHUDView: View {
                 }
             }
 
-            Spacer(minLength: 10)
+            Spacer(minLength: 8)
 
-            if !isFollowingMapCamera {
+            if !isFollowingMapCamera && !suppressBottomBar {
                 RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
             }
 
-            // Req #115 & #116 (v1.0.63):
-            // - During Active Navigation: Road Footer is integrated at the bottom of the 3-column ETA card,
-            //   and per-step Weather (icon + %) is integrated directly inside the Top Banner & its pulled-down drawer!
-            // - During Cruise Radar (no bottom ETA card): keep the standalone floating road-name pill at bottom.
-            if nav.driveMode == .activeNavigation {
-                BottomNavigationControlBarView(
-                    nav: nav,
-                    theme: theme,
-                    isExpanded: $isBottomControlsExpanded,
-                    onOpenWaypoints: {
-                        onHudInteraction()
-                        onOpenWaypoints()
-                    },
-                    onUserInteraction: onHudInteraction,
-                    onLongPressRoadFooter: onLongPressRoadFooter,
-                    onTripleTapRoadFooter: onTripleTapRoadFooter
-                )
-            } else {
-                CurrentRoadFooterStripView(
-                    nav: nav,
-                    theme: theme,
-                    onLongPressEmergencyCard: onLongPressRoadFooter,
-                    onTripleTapParkedFinder: onTripleTapRoadFooter
-                )
+            // Suppress bottom HUD cards cleanly while the unified active-nav place action card is presented,
+            // preventing double-stacked glass layers over the bottom of the screen.
+            if !suppressBottomBar {
+                if nav.driveMode == .activeNavigation {
+                    BottomNavigationControlBarView(
+                        nav: nav,
+                        theme: theme,
+                        isExpanded: $isBottomControlsExpanded,
+                        compact: isNarrow,
+                        onOpenWaypoints: {
+                            onHudInteraction()
+                            onOpenWaypoints()
+                        },
+                        onUserInteraction: onHudInteraction,
+                        onLongPressRoadFooter: onLongPressRoadFooter,
+                        onTripleTapRoadFooter: onTripleTapRoadFooter
+                    )
+                    .frame(maxWidth: cardMaxW)
+                } else {
+                    CurrentRoadFooterStripView(
+                        nav: nav,
+                        theme: theme,
+                        compact: isNarrow,
+                        onLongPressEmergencyCard: onLongPressRoadFooter,
+                        onTripleTapParkedFinder: onTripleTapRoadFooter
+                    )
+                    .frame(maxWidth: cardMaxW)
+                }
             }
         }
         .animation(.spring(response: 0.34, dampingFraction: 0.85), value: showControls)
+        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: suppressBottomBar)
     }
 
     /// Apple Maps / CarPlay-style Split-Column Landscape HUD:
-    /// - Active Navigation: Left fixed-width telemetry column (Turn/Speed Banner -> Junction -> Compact ETA/Road Footer)
-    ///   leaving the ENTIRE right 58-60% of the screen 100% open top-to-bottom for unobstructed road view.
-    /// - Cruise / Free-Drive: Compact floating Top-Left speed/camera cluster & Bottom-Left road pill.
-    /// - Trailing Controls: Single sleek HORIZONTAL orb rail in the top-right corner (never overflows vertically!)
-    ///   with the Recenter button cleanly tucked in the bottom-right corner.
-    private func landscapeHUDLayout(viewportSize: CGSize) -> some View {
+    /// - Active Navigation: Left adaptive telemetry column (`SHLayout.landscapeHudSidebarWidth`, synced with MapLibre insets)
+    ///   leaving the ENTIRE right ~60% of the screen open top-to-bottom for unobstructed road view.
+    /// - Cruise / Free-Drive: Compact floating Top-Left speed/camera cluster & Bottom-Left road pill cleanly bounded within left column.
+    /// - Trailing Controls: Single sleek HORIZONTAL 44pt-target orb rail in the top-right corner with Recenter button in bottom-right.
+    private func landscapeHUDLayout(viewportSize: CGSize, horizontalMargin: CGFloat) -> some View {
         let showControls = isHudControlsVisible || !theme.autoHideHudControls
-        let usableWidth = max(320, viewportSize.width - 20)
-        let leftColumnWidth = min(334, max(276, usableWidth * 0.41))
+        let usableWidth = max(320, viewportSize.width - horizontalMargin * 2)
+        let leftColumnWidth = SHLayout.landscapeHudSidebarWidth(usableWidth: usableWidth)
+        let isShort = SHLayout.isShortLandscape(viewportSize.height)
         let hasJunctionCard = nav.activeJunctionImage != nil ||
             (nav.activeJunctionFallback != nil && theme.junctionFallbackMode != .customImagesOnly)
-        let showJunctionInSidebar = hasJunctionCard && !isTopStepsExpanded && !isBottomControlsExpanded
+        let showJunctionInSidebar = hasJunctionCard && !isTopStepsExpanded && !isBottomControlsExpanded && !suppressBottomBar
 
         return HStack(alignment: .top, spacing: 10) {
             // LEFT COLUMN: Primary Navigation / Cruise Telemetry
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: isShort ? 5 : 6) {
                 TopUnifiedNavAndSpeedBannerCard(
                     nav: nav,
                     theme: theme,
@@ -270,37 +294,39 @@ public struct NavigationHUDView: View {
                     )
 
                     if showJunctionInSidebar {
-                        JunctionRealViewCard(nav: nav, theme: theme, isLandscape: true)
+                        JunctionRealViewCard(nav: nav, theme: theme, isLandscape: true, isShortViewport: isShort)
                             .frame(maxWidth: leftColumnWidth, alignment: .topLeading)
                     }
                 }
 
                 Spacer(minLength: 2)
 
-                if nav.driveMode == .activeNavigation {
-                    BottomNavigationControlBarView(
-                        nav: nav,
-                        theme: theme,
-                        isExpanded: $isBottomControlsExpanded,
-                        compact: true,
-                        onOpenWaypoints: {
-                            onHudInteraction()
-                            onOpenWaypoints()
-                        },
-                        onUserInteraction: onHudInteraction,
-                        onLongPressRoadFooter: onLongPressRoadFooter,
-                        onTripleTapRoadFooter: onTripleTapRoadFooter
-                    )
-                    .frame(maxWidth: leftColumnWidth, alignment: .leading)
-                } else {
-                    CurrentRoadFooterStripView(
-                        nav: nav,
-                        theme: theme,
-                        compact: true,
-                        onLongPressEmergencyCard: onLongPressRoadFooter,
-                        onTripleTapParkedFinder: onTripleTapRoadFooter
-                    )
-                    .frame(maxWidth: leftColumnWidth + 40, alignment: .leading)
+                if !suppressBottomBar {
+                    if nav.driveMode == .activeNavigation {
+                        BottomNavigationControlBarView(
+                            nav: nav,
+                            theme: theme,
+                            isExpanded: $isBottomControlsExpanded,
+                            compact: true,
+                            onOpenWaypoints: {
+                                onHudInteraction()
+                                onOpenWaypoints()
+                            },
+                            onUserInteraction: onHudInteraction,
+                            onLongPressRoadFooter: onLongPressRoadFooter,
+                            onTripleTapRoadFooter: onTripleTapRoadFooter
+                        )
+                        .frame(maxWidth: leftColumnWidth, alignment: .leading)
+                    } else {
+                        CurrentRoadFooterStripView(
+                            nav: nav,
+                            theme: theme,
+                            compact: true,
+                            onLongPressEmergencyCard: onLongPressRoadFooter,
+                            onTripleTapParkedFinder: onTripleTapRoadFooter
+                        )
+                        .frame(maxWidth: leftColumnWidth, alignment: .leading)
+                    }
                 }
             }
             .frame(width: leftColumnWidth, alignment: .leading)
@@ -328,7 +354,7 @@ public struct NavigationHUDView: View {
 
                 Spacer(minLength: 0)
 
-                if !isFollowingMapCamera {
+                if !isFollowingMapCamera && !suppressBottomBar {
                     RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
                         .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 }
@@ -338,6 +364,7 @@ public struct NavigationHUDView: View {
         .animation(.spring(response: 0.34, dampingFraction: 0.85), value: showControls)
         .animation(.spring(response: 0.30, dampingFraction: 0.85), value: isTopStepsExpanded)
         .animation(.spring(response: 0.30, dampingFraction: 0.85), value: isBottomControlsExpanded)
+        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: suppressBottomBar)
     }
 
     static func formatDistance(_ meters: Double) -> String {
@@ -368,15 +395,16 @@ private struct DeveloperDebugStatusPillView: View {
                     nav.isPickingDebugOriginOnMap = false
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.caption)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .shMinimumTouchTarget(minWidth: 36, minHeight: 36)
                 }
                 .buttonStyle(.plain)
             } else {
                 Button(action: onOpenDebugSheet) {
                     HStack(spacing: 6) {
                         Image(systemName: "wrench.and.screwdriver.fill")
-                            .font(.caption2.bold())
+                            .font(.caption.bold())
                             .foregroundStyle(.orange)
                         Text(nav.isDeveloperAutoDriving
                              ? theme.tr("DEV 虛擬巡航中", "DEV Virtual Cruise")
@@ -384,13 +412,16 @@ private struct DeveloperDebugStatusPillView: View {
                             .font(.caption.bold())
                             .foregroundStyle(.orange)
                     }
+                    .frame(minHeight: 28)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .shAppleMapsSheetGlass(theme, cornerRadius: 100)
+        .padding(.vertical, 6)
+        .frame(minHeight: 38)
+        .shAppleMapsCapsuleGlass(theme, interactive: true)
     }
 }
 
@@ -398,17 +429,20 @@ private struct JunctionRealViewCard: View {
     let nav: NavSessionController
     let theme: ThemeManager
     let isLandscape: Bool
+    var isShortViewport: Bool = false
 
     var body: some View {
+        let radius = SHLayout.junctionCardRadius(compact: isLandscape)
+        let photoHeight: CGFloat = isLandscape ? (isShortViewport ? 98 : 114) : (isShortViewport ? 142 : 162)
         if let uiImage = nav.activeJunctionImage {
             ZStack(alignment: .topTrailing) {
                 Image(uiImage: uiImage)
                     .resizable()
                     .frame(maxWidth: .infinity)
-                    .frame(height: isLandscape ? 114 : 162)
-                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .frame(height: photoHeight)
+                    .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
                             .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.7)
                     )
                     .shadow(color: .black.opacity(0.22), radius: 14, x: 0, y: 6)
@@ -420,7 +454,7 @@ private struct JunctionRealViewCard: View {
                         .font(.title3)
                         .symbolRenderingMode(.palette)
                         .foregroundStyle(.white, .black.opacity(0.65))
-                        .padding(7)
+                        .shMinimumTouchTarget()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("關閉路口實景圖")
@@ -448,7 +482,7 @@ private struct RecenterCameraButtonView: View {
     let theme: ThemeManager
     @Binding var isFollowingMapCamera: Bool
 
-    private var btnScale: CGFloat { theme.isGloveLargeButtonMode ? 1.22 : 1.0 }
+    private var btnScale: CGFloat { theme.isGloveLargeButtonMode ? 1.18 : 1.0 }
 
     var body: some View {
         Button {
@@ -460,8 +494,8 @@ private struct RecenterCameraButtonView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 16 * btnScale)
-                .padding(.vertical, 10 * btnScale)
-                .shAppleMapsSheetGlass(theme, cornerRadius: 100)
+                .frame(minHeight: SHLayout.minTouchTarget * btnScale)
+                .shAppleMapsCapsuleGlass(theme, interactive: true)
         }
         .buttonStyle(.plain)
     }
@@ -487,10 +521,11 @@ private struct EdgeActionIconRailView: View {
     @State private var isVehicleDrawerExpanded: Bool = false
 
     private var btnScale: CGFloat {
-        let base: CGFloat = compactForLandscape ? 0.84 : 1.0
-        return theme.isGloveLargeButtonMode ? (base * 1.14) : base
+        let base: CGFloat = compactForLandscape ? 0.96 : 1.0
+        return theme.isGloveLargeButtonMode ? (base * 1.12) : base
     }
-    private var orbSize: CGFloat { 46 * btnScale }
+    /// Apple HIG strictly requires >= 44x44 pt touch targets even in landscape!
+    private var orbSize: CGFloat { max(SHLayout.minTouchTarget, (compactForLandscape ? 44 : 46) * btnScale) }
 
     private var otherVehicleModes: [SHVehicleMode] {
         SHVehicleMode.allCases.filter { $0 != nav.preferences.vehicle }
@@ -498,8 +533,8 @@ private struct EdgeActionIconRailView: View {
 
     var body: some View {
         if compactForLandscape {
-            VStack(alignment: .trailing, spacing: 7) {
-                HStack(alignment: .center, spacing: 7) {
+            VStack(alignment: .trailing, spacing: 6) {
+                HStack(alignment: .center, spacing: 6) {
                     settingsOrb
                     cctvOrb
                     searchOrb
@@ -627,8 +662,8 @@ private struct EdgeActionIconRailView: View {
                             .frame(width: 22 * btnScale)
                     }
                     .padding(.horizontal, 14)
-                    .frame(height: 40 * btnScale)
-                    .shAppleMapsSheetGlass(theme, cornerRadius: 100)
+                    .frame(minHeight: max(SHLayout.minTouchTarget, 44 * btnScale))
+                    .shAppleMapsCapsuleGlass(theme, interactive: true)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("切換至 \(mode.displayName) 模式")
@@ -654,11 +689,11 @@ private struct EdgeActionIconRailView: View {
 
             if isNorthUpCamera {
                 Text("N")
-                    .font(.system(size: 7.5, weight: .black))
+                    .font(.system(size: SHLayout.minReadableFontPt, weight: .black))
                     .foregroundStyle(.white)
-                    .frame(width: 14, height: 14)
+                    .frame(width: 16, height: 16)
                     .background(Color.red, in: Circle())
-                    .offset(x: -2, y: 2)
+                    .offset(x: -1, y: 1)
             }
         }
         .shAppleMapsOrbGlass(theme)

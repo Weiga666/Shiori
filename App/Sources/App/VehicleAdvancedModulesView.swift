@@ -705,14 +705,18 @@ struct VehicleEnergyStatsView: View {
                             ForEach(recent) { pt in
                                 VStack(spacing: 3) {
                                     Text(String(format: "%.1f", pt.kmPerUnit))
-                                        .font(.system(size: 9, weight: .bold).monospacedDigit())
+                                        .font(.caption2.bold().monospacedDigit())
                                         .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
                                     RoundedRectangle(cornerRadius: 4, style: .continuous)
                                         .fill(theme.routeGlowColor.gradient)
                                         .frame(height: max(14, CGFloat(pt.kmPerUnit / maxEff) * 68))
                                     Text(pt.date.formatted(.dateTime.month(.defaultDigits).day()))
-                                        .font(.system(size: 9))
+                                        .font(.caption2)
                                         .foregroundStyle(.tertiary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
                                 }
                                 .frame(maxWidth: .infinity)
                             }
@@ -823,7 +827,7 @@ struct VehicleEnergyStatsView: View {
                 .minimumScaleFactor(0.75)
                 .lineLimit(1)
             Text(unit)
-                .font(.system(size: 10))
+                .font(.caption2)
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

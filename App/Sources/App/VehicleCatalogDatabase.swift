@@ -712,7 +712,7 @@ public struct SHVehicleCatalogPickerSheet: View {
                                                         .foregroundStyle(.primary)
                                                     if entry.powertrain != .gasoline {
                                                         Text(entry.powertrain.localizedName(theme.appLanguage))
-                                                            .font(.system(size: 10, weight: .bold))
+                                                            .font(.caption2.bold())
                                                             .padding(.horizontal, 6)
                                                             .padding(.vertical, 2)
                                                             .background(

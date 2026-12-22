@@ -38,9 +38,9 @@ struct LiveRoadContextPillsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .shAppleMapsSheetGlass(theme, cornerRadius: 100)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .shAppleMapsCapsuleGlass(theme)
                 }
 
                 if hasRoadkill {
@@ -56,9 +56,9 @@ struct LiveRoadContextPillsView: View {
                             .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.primary)
                     }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .shAppleMapsSheetGlass(theme, cornerRadius: 100)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .shAppleMapsCapsuleGlass(theme)
                 }
 
                 if hasHeight {
@@ -76,9 +76,9 @@ struct LiveRoadContextPillsView: View {
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(isHeightRisk ? .red : .primary)
                     }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .shAppleMapsSheetGlass(theme, cornerRadius: 100)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .shAppleMapsCapsuleGlass(theme)
                 }
 
                 if hasFacility {
@@ -96,9 +96,9 @@ struct LiveRoadContextPillsView: View {
                             .foregroundStyle(.secondary)
                             .fixedSize()
                     }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .shAppleMapsSheetGlass(theme, cornerRadius: 100)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .shAppleMapsCapsuleGlass(theme)
                 }
             }
         }

@@ -660,9 +660,9 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             if isLandscape && parent.isActiveNavigation && !parent.isRoutePreviewMode {
                 let safeLeft = mapView.safeAreaInsets.left
                 let safeRight = mapView.safeAreaInsets.right
-                let usableW = max(320.0, bounds.width - safeLeft - safeRight - 20.0)
-                let sidebarW = min(334.0, max(276.0, usableW * 0.41))
-                let leftPad = min(bounds.width * 0.46, safeLeft + sidebarW + 14.0)
+                let usableW = max(320.0, bounds.width - safeLeft - safeRight - 24.0)
+                let sidebarW = SHLayout.landscapeHudSidebarWidth(usableWidth: usableW)
+                let leftPad = min(bounds.width * 0.46, safeLeft + sidebarW + 16.0)
                 desiredInset = UIEdgeInsets(top: 0, left: leftPad, bottom: 0, right: 0)
             } else {
                 desiredInset = .zero
@@ -1167,7 +1167,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                     let safeL = Double(mapView.safeAreaInsets.left)
                     let safeR = Double(mapView.safeAreaInsets.right)
                     let usableW = max(320.0, w - safeL - safeR - 24.0)
-                    let sidebarW = min(356.0, max(296.0, usableW * 0.42))
+                    let sidebarW = Double(SHLayout.landscapePreviewSidebarWidth(usableWidth: CGFloat(usableW)))
                     leftInset = min(w * 0.55, safeL + sidebarW + 24.0)
                     rightInset = safeR + 28.0
                     topInset = Double(mapView.safeAreaInsets.top) + 22.0

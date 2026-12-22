@@ -69,12 +69,12 @@ struct CurrentRoadFooterStripView: View {
                         .font(.caption.weight(.semibold))
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 7)
+                .padding(.vertical, 8)
                 .background(
                     embeddedInBottomCard ? Color.primary.opacity(0.08) : Color.clear,
                     in: Capsule()
                 )
-                .modifier(ConditionalStandalonePillGlass(isEnabled: !embeddedInBottomCard, theme: theme, cornerRadius: 100))
+                .modifier(ConditionalStandaloneCapsuleGlass(isEnabled: !embeddedInBottomCard, theme: theme, interactive: false))
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
@@ -88,6 +88,7 @@ struct CurrentRoadFooterStripView: View {
                         }
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.secondary)
+                        .shMinimumTouchTarget()
 
                         Spacer()
 
@@ -105,9 +106,10 @@ struct CurrentRoadFooterStripView: View {
                         }
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.blue)
+                        .shMinimumTouchTarget()
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 4)
 
                     Picker("切換目標車道", selection: $pickerSelection) {
                         ForEach(wheelEntries) { entry in
@@ -121,7 +123,7 @@ struct CurrentRoadFooterStripView: View {
                     .clipped()
                 }
                 .padding(.bottom, 6)
-                .modifier(ConditionalStandalonePillGlass(isEnabled: !embeddedInBottomCard, theme: theme, cornerRadius: 26))
+                .modifier(ConditionalStandalonePillGlass(isEnabled: !embeddedInBottomCard, theme: theme, cornerRadius: SHLayout.primaryCardRadius(compact: compact)))
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
@@ -175,8 +177,8 @@ struct CurrentRoadFooterStripView: View {
 
                     if !nav.currentLaneLabel.isEmpty {
                         Text(SHAppLocalizer.laneLabel(nav.currentLaneLabel, lang: theme.appLanguage))
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .padding(.horizontal, 6.5)
+                            .font(.system(size: SHLayout.minReadableFontPt, weight: .semibold))
+                            .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(laneBadgeColor.opacity(0.18), in: Capsule())
                             .foregroundStyle(laneBadgeColor)
@@ -185,7 +187,7 @@ struct CurrentRoadFooterStripView: View {
 
                     if nav.preferences.startLayer != .automatic {
                         Image(systemName: "lock.fill")
-                            .font(.system(size: 9, weight: .bold))
+                            .font(.system(size: SHLayout.minReadableFontPt, weight: .bold))
                             .foregroundStyle(.secondary)
                     }
 
@@ -213,13 +215,13 @@ struct CurrentRoadFooterStripView: View {
 
                     if hasSwitchableParallelRoad {
                         Image(systemName: showingWheelPicker ? "chevron.down" : "chevron.up.chevron.down")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: SHLayout.minReadableFontPt, weight: .semibold))
                             .foregroundStyle(.secondary)
                     }
                 }
-                .padding(.horizontal, compact ? 10 : (embeddedInBottomCard ? 14 : 13))
-                .padding(.vertical, compact ? 5.5 : (embeddedInBottomCard ? 8 : 6.5))
-                .frame(maxWidth: embeddedInBottomCard ? .infinity : nil)
+                .padding(.horizontal, compact ? 12 : (embeddedInBottomCard ? 16 : 14))
+                .padding(.vertical, compact ? 7 : (embeddedInBottomCard ? 10 : 9))
+                .frame(maxWidth: embeddedInBottomCard ? .infinity : nil, minHeight: compact ? 38 : SHLayout.minTouchTarget)
                 .background(embeddedInBottomCard ? Color.primary.opacity(0.05) : Color.clear)
                 .overlay(alignment: .top) {
                     if embeddedInBottomCard {
@@ -228,7 +230,8 @@ struct CurrentRoadFooterStripView: View {
                             .frame(height: 0.5)
                     }
                 }
-                .modifier(ConditionalStandalonePillGlass(isEnabled: !embeddedInBottomCard, theme: theme, cornerRadius: 100))
+                .contentShape(Rectangle())
+                .modifier(ConditionalStandaloneCapsuleGlass(isEnabled: !embeddedInBottomCard, theme: theme, interactive: true))
             }
             .buttonStyle(.plain)
             .simultaneousGesture(
@@ -263,9 +266,9 @@ struct CurrentRoadFooterStripView: View {
             return Color.indigo
         }()
         Text(number)
-            .font(.system(size: 10, weight: .black))
+            .font(.system(size: SHLayout.minReadableFontPt, weight: .black))
             .foregroundStyle(.white)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 6.5)
             .padding(.vertical, 2)
             .background(bg, in: Capsule())
             .fixedSize()
@@ -294,6 +297,20 @@ private struct ConditionalStandalonePillGlass: ViewModifier {
     func body(content: Content) -> some View {
         if isEnabled {
             content.shAppleMapsSheetGlass(theme, cornerRadius: cornerRadius)
+        } else {
+            content
+        }
+    }
+}
+
+private struct ConditionalStandaloneCapsuleGlass: ViewModifier {
+    let isEnabled: Bool
+    let theme: ThemeManager
+    let interactive: Bool
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.shAppleMapsCapsuleGlass(theme, interactive: interactive)
         } else {
             content
         }

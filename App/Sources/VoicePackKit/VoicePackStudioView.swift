@@ -554,14 +554,14 @@ public struct VoicePackStudioView: View {
         switch source {
         case .customAudio:
             Text(theme.tr("音檔優先", "Audio", "音声優先"))
-                .font(.system(size: 10, weight: .bold))
+                .font(.caption2.bold())
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Color.green.opacity(0.20), in: Capsule())
                 .foregroundStyle(.green)
         case .voicevoxCustomScript:
             Text(theme.tr("角色自訂", "Custom VV", "キャラ編集"))
-                .font(.system(size: 10, weight: .bold))
+                .font(.caption2.bold())
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Color.purple.opacity(0.20), in: Capsule())
@@ -570,7 +570,7 @@ public struct VoicePackStudioView: View {
             EmptyView()
         case .customText:
             Text(theme.tr("TTS 自訂", "Custom TTS", "TTS編集"))
-                .font(.system(size: 10, weight: .bold))
+                .font(.caption2.bold())
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Color.orange.opacity(0.20), in: Capsule())
@@ -579,7 +579,7 @@ public struct VoicePackStudioView: View {
             EmptyView()
         case .disabledOnSystemTTS:
             Text(theme.tr("TTS 不播報", "Off on TTS", "TTS無効"))
-                .font(.system(size: 10, weight: .bold))
+                .font(.caption2.bold())
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Color.gray.opacity(0.22), in: Capsule())

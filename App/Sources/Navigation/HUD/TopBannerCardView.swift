@@ -87,8 +87,6 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
     }
 
     var body: some View {
-        let visibleCams = Array(nav.approachingCameras.prefix(2))
-        let activeCam = visibleCams.first
         let activeSectionZone = nav.activeSectionSpeedZone
         let hasActiveTurnGuidance = (nav.driveMode == .activeNavigation &&
             nav.activeRoute != nil &&
@@ -104,10 +102,17 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                 nav.distanceToNextManeuverMeters <= maxLaneDisplayMeters &&
                 (!step.laneArrowMasks.isEmpty || step.recommendedLaneMask != 0))
             let hasSignpost = (step.signpostText?.isEmpty == false)
+            // Apple HIG HUD Vertical Density Budget: prevent simultaneous signpost + lanes + section timer + 2 cameras
+            // from eating half the driving viewport; show the 1 closest highest-priority camera when secondary rows are busy or in landscape.
+            let maxVisibleCams = (compact || activeSectionZone != nil || (hasSignpost && showLaneGuidance)) ? 1 : 2
+            let visibleCams = Array(nav.approachingCameras.prefix(maxVisibleCams))
+            let activeCam = visibleCams.first
             let tunnelAdvisory = theme.enableFreewayLaneSpeedAdvisory ? nav.freewayLaneSpeedAdvisory : nil
             let showTunnelLaneRow = (!isStepsExpanded && tunnelAdvisory != nil)
             let showNextStepRow = (!isStepsExpanded && !showTunnelLaneRow && nextEntry != nil && activeCam == nil && activeSectionZone == nil && !hasSignpost)
-            let cornerRadius: CGFloat = compact ? 22 : 28
+            let cornerRadius: CGFloat = SHLayout.primaryCardRadius(compact: compact)
+            let innerHorizontalPad: CGFloat = compact ? 12 : 16
+            let nestedRowRadius: CGFloat = SHLayout.concentricRadius(outer: cornerRadius, padding: innerHorizontalPad, minRadius: 10)
 
             VStack(spacing: 0) {
                 // UPPER PRIMARY TIER — Crisp Pure White Turn + Speedometer on Smoked Frosted Glass
@@ -134,9 +139,9 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                         onLongPressSpeedometer: onLongPressSpeedometer
                     )
                 }
-                .padding(.horizontal, compact ? 12 : 18)
-                .padding(.top, compact ? 8 : 14)
-                .padding(.bottom, compact ? 7 : 12)
+                .padding(.horizontal, innerHorizontalPad)
+                .padding(.top, compact ? 8 : 13)
+                .padding(.bottom, compact ? 7 : 11)
 
                 // LOWER SECONDARY TIER — Always present during active navigation with live drag-down/tap drawer!
                 VStack(alignment: .leading, spacing: compact ? 6 : 8) {
@@ -144,7 +149,8 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                         TopOverheadSignpostPill(
                             text: spText,
                             style: step.signpostBoardStyle,
-                            compact: compact
+                            compact: compact,
+                            cornerRadius: nestedRowRadius
                         )
                     }
 
@@ -224,13 +230,14 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                                             step: entry.step,
                                             weatherBadge: nav.predictedWeatherBadge(forStepAt: entry.index),
                                             theme: theme,
-                                            compact: compact
+                                            compact: compact,
+                                            cornerRadius: nestedRowRadius
                                         )
                                     }
                                 }
                                 .padding(.vertical, 2)
                             }
-                            .frame(maxHeight: compact ? 116 : 275)
+                            .frame(maxHeight: compact ? 112 : 240)
                             .transition(.opacity.combined(with: .move(edge: .top)))
                         }
                     }
@@ -239,11 +246,11 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                     HStack {
                         Spacer(minLength: 0)
                         Capsule()
-                            .fill(Color.white.opacity(0.38))
+                            .fill(Color.white.opacity(0.42))
                             .frame(width: 38, height: 4)
                         Spacer(minLength: 0)
                     }
-                    .padding(.vertical, compact ? 5 : 8)
+                    .frame(minHeight: compact ? 24 : 30)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
@@ -254,7 +261,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                     }
                     .highPriorityGesture(handleVerticalDragGesture())
                 }
-                .padding(.horizontal, compact ? 12 : 18)
+                .padding(.horizontal, innerHorizontalPad)
                 .padding(.top, compact ? 6 : 10)
                 .padding(.bottom, compact ? 2 : 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -287,9 +294,10 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: nav.driveMode)
         } else {
             // BROWSE / CRUISE MODE — Floating Smoked Glass Speed, Cruise Lane & Enforcement Cluster
-            // When any info appears to the left of the speed/limit cluster (camera, section timer, tunnel lanes, or free-drive lanes),
-            // expand full width and pin left content flush-left while keeping speed/limit flush-right!
-            let cruiseRadius: CGFloat = compact ? 20 : 24
+            let cruiseMaxCams = (compact || activeSectionZone != nil) ? 1 : 2
+            let visibleCams = Array(nav.approachingCameras.prefix(cruiseMaxCams))
+            let activeCam = visibleCams.first
+            let cruiseRadius: CGFloat = SHLayout.primaryCardRadius(compact: compact)
             let cruiseLaneArrows = nav.currentFreeDriveLaneArrows
             let cruiseTunnelAdvisory = theme.enableFreewayLaneSpeedAdvisory ? nav.freewayLaneSpeedAdvisory : nil
             let hasCruiseLeftContent = activeCam != nil || activeSectionZone != nil || cruiseTunnelAdvisory != nil || !cruiseLaneArrows.isEmpty
@@ -417,8 +425,13 @@ private struct TopPrimaryManeuverHeaderView: View {
     let compact: Bool
     let btnScale: CGFloat
 
+    @ScaledMetric(relativeTo: .title2) private var distanceFontSize: CGFloat = 26
+    @ScaledMetric(relativeTo: .headline) private var roadFontSize: CGFloat = 17
+
     var body: some View {
-        HStack(alignment: .center, spacing: compact ? 10 : 14) {
+        let effectiveDistSize = min(32, distanceFontSize * (compact ? 0.85 : 1.0))
+        let effectiveRoadSize = min(21, roadFontSize * (compact ? 0.86 : 1.0))
+        HStack(alignment: .center, spacing: compact ? 10 : 12) {
             Image(systemName: step.maneuver.sfSymbolName)
                 .font(.system(size: (compact ? 28 : 34) * btnScale, weight: .bold))
                 .foregroundStyle(.white)
@@ -427,9 +440,10 @@ private struct TopPrimaryManeuverHeaderView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(NavigationHUDView.formatDistance(nav.distanceToNextManeuverMeters))
-                        .font(.system(size: compact ? 22 : 26, weight: .bold, design: .rounded).monospacedDigit())
+                        .font(.system(size: effectiveDistSize, weight: .bold, design: .rounded).monospacedDigit())
                         .foregroundStyle(.white)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.80)
                     if step.maneuver == .twoStageLeftTurn {
                         Text(theme.tr("兩段式", "2-Stage"))
                             .font(.caption2.bold())
@@ -448,7 +462,7 @@ private struct TopPrimaryManeuverHeaderView: View {
                 }
 
                 Text(step.roadName.isEmpty ? theme.tr("繼續行駛", "Continue") : step.roadName)
-                    .font(.system(size: compact ? 14 : 17, weight: .semibold))
+                    .font(.system(size: effectiveRoadSize, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.88))
                     .lineLimit(compact ? 1 : 2)
                     .minimumScaleFactor(0.76)
@@ -566,10 +580,10 @@ private struct TopTunnelLaneSpeedInlineRow: View {
             Spacer(minLength: 4)
 
             Text(advisory.recommendationBadgeText(language: theme.appLanguage))
-                .font(.system(size: compact ? 10 : 11, weight: .bold))
+                .font(.system(size: SHLayout.minReadableFontPt, weight: .bold))
                 .foregroundStyle(advisory.recommendedLane == .balanced && !advisory.isInsideNoLaneChangeTunnel ? Color.white.opacity(0.72) : highlightTint)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
                 .background(highlightTint.opacity(0.18), in: Capsule())
                 .lineLimit(1)
                 .fixedSize()
@@ -580,20 +594,20 @@ private struct TopTunnelLaneSpeedInlineRow: View {
     private func laneBadge(label: String, speed: Int?, isRec: Bool) -> some View {
         HStack(spacing: 2) {
             Text(label)
-                .font(.system(size: compact ? 9.5 : 10.5, weight: isRec ? .bold : .medium))
-                .foregroundStyle(isRec ? highlightTint : .white.opacity(0.60))
+                .font(.system(size: SHLayout.minReadableFontPt, weight: isRec ? .bold : .medium))
+                .foregroundStyle(isRec ? highlightTint : .white.opacity(0.65))
             Text(speed.map { "\($0)" } ?? "--")
                 .font(.system(size: compact ? 12 : 13, weight: .bold, design: .rounded).monospacedDigit())
                 .foregroundStyle(speedColor(speed, isRecommended: isRec))
         }
-        .padding(.horizontal, 5)
-        .padding(.vertical, 2)
+        .padding(.horizontal, 5.5)
+        .padding(.vertical, 2.5)
         .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(isRec ? highlightTint.opacity(0.20) : Color.white.opacity(0.08))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(isRec ? highlightTint.opacity(0.55) : Color.clear, lineWidth: 0.8)
         )
         .fixedSize()
@@ -607,6 +621,7 @@ private struct TopExpandedManeuverStepRow: View {
     let weatherBadge: SHStepWeatherBadge?
     let theme: ThemeManager
     let compact: Bool
+    var cornerRadius: CGFloat = 12
 
     private var fallbackActionLabel: String {
         switch step.maneuver {
@@ -670,7 +685,7 @@ private struct TopExpandedManeuverStepRow: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }
 
@@ -711,6 +726,7 @@ private struct TopOverheadSignpostPill: View {
     let text: String
     let style: UInt8
     let compact: Bool
+    var cornerRadius: CGFloat = 10
 
     var body: some View {
         let boardColor: Color = (style == 1)
@@ -721,7 +737,7 @@ private struct TopOverheadSignpostPill: View {
 
         HStack(spacing: 5) {
             Image(systemName: "signpost.right.fill")
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(.system(size: SHLayout.minReadableFontPt, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.90))
             Text(text)
                 .font(customFont)
@@ -731,11 +747,11 @@ private struct TopOverheadSignpostPill: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 9)
-        .padding(.vertical, 4)
+        .padding(.vertical, 4.5)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(boardColor.opacity(0.90), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(boardColor.opacity(0.90), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.42), lineWidth: 0.7)
         )
     }
@@ -900,6 +916,9 @@ private struct TopSpeedAndLimitClusterView: View {
     let onInspectEnforcement: ((SHEnforcementDetailItem) -> Void)?
     let onLongPressSpeedometer: (() -> Void)?
 
+    @ScaledMetric(relativeTo: .title) private var speedFontSize: CGFloat = 30
+    @ScaledMetric(relativeTo: .headline) private var limitFontSize: CGFloat = 18
+
     var body: some View {
         let roundedSpeed = Int(nav.currentSpeedKmh.rounded())
         let activeCam = nav.approachingCameras.first(where: { $0.speedLimitKmh > 0 }) ?? nav.approachingCameras.first
@@ -911,12 +930,14 @@ private struct TopSpeedAndLimitClusterView: View {
         let isOverGrace = theme.enableOverspeedWarning && effectiveLimit > 0 && roundedSpeed > (effectiveLimit + tol)
         let isWithinGraceOverspeed = theme.enableOverspeedWarning && effectiveLimit > 0 && roundedSpeed > effectiveLimit && !isOverGrace
         let speedTextColor: Color = isOverGrace ? Color.orange : (isWithinGraceOverspeed ? Color.yellow : Color.white)
+        let scaledSpeedPt = min(36, speedFontSize * (compact ? 0.84 : 1.0) * btnScale)
+        let scaledLimitPt = min(22, limitFontSize * (compact ? 0.84 : 1.0) * btnScale)
 
         VStack(alignment: .trailing, spacing: compact ? 5 : 7) {
             HStack(spacing: compact ? 7 : 9) {
                 if effectiveLimit > 0 {
                     Text("\(effectiveLimit)")
-                        .font(.system(size: (compact ? 15 : 18) * btnScale, weight: .bold, design: .rounded))
+                        .font(.system(size: scaledLimitPt, weight: .bold, design: .rounded))
                         .foregroundStyle(.black)
                         .frame(width: (compact ? 36 : 42) * btnScale, height: (compact ? 36 : 42) * btnScale)
                         .background(Circle().fill(.white))
@@ -925,13 +946,13 @@ private struct TopSpeedAndLimitClusterView: View {
 
                 VStack(alignment: .center, spacing: -1) {
                     Text("\(roundedSpeed)")
-                        .font(.system(size: (compact ? 25 : 30) * btnScale, weight: .bold, design: .rounded).monospacedDigit())
+                        .font(.system(size: scaledSpeedPt, weight: .bold, design: .rounded).monospacedDigit())
                         .foregroundStyle(speedTextColor)
                     Text("km/h")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .font(.system(size: SHLayout.minReadableFontPt, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.62))
                 }
-                .frame(minWidth: (compact ? 42 : 50) * btnScale)
+                .frame(minWidth: max(SHLayout.minTouchTarget, (compact ? 44 : 52) * btnScale), minHeight: SHLayout.minTouchTarget)
                 .contentShape(Rectangle())
                 .onLongPressGesture(minimumDuration: 0.65) {
                     onLongPressSpeedometer?()
@@ -999,15 +1020,15 @@ private struct TopSpeedAndLimitClusterView: View {
                         .minimumScaleFactor(0.75)
 
                         Text(theme.tr("均速/建議", "Avg / Rec"))
-                            .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.55))
+                            .font(.system(size: SHLayout.minReadableFontPt, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.62))
                     } else {
                         Text("\(roundedAvg)")
                             .font(.system(size: (compact ? 18 : 22) * btnScale, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(avgColor)
                         Text(theme.tr("均速", "Avg"))
-                            .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.55))
+                            .font(.system(size: SHLayout.minReadableFontPt, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.62))
                     }
                 }
                 .frame(minWidth: (compact ? 50 : 62) * btnScale)

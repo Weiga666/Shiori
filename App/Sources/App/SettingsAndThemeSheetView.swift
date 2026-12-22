@@ -481,7 +481,7 @@ private struct VoiceSettingsContainerView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
                             Text(theme.tr("已自動記憶", "Auto-Saved", "自動保存"))
-                                .font(.system(size: 10, weight: .bold))
+                                .font(.caption2.bold())
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(Color.green.opacity(0.16), in: Capsule())
@@ -1099,7 +1099,7 @@ private struct SavedAudioDeviceProfilesSubView: View {
                                     .lineLimit(1)
                                 if isCurrent {
                                     Text(theme.tr("使用中", "Active", "使用中"))
-                                        .font(.system(size: 10, weight: .bold))
+                                        .font(.caption2.bold())
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
                                         .background(Color.green.opacity(0.16), in: Capsule())

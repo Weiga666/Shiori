@@ -372,7 +372,7 @@ public struct MapVersionManagerView: View {
                                     .font(.caption)
                                     .lineLimit(1)
                                 Text(mod.modeBadgeZh)
-                                    .font(.system(size: 10, weight: .bold))
+                                    .font(.caption2.bold())
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1.5)
                                     .background(Color.blue.opacity(0.16), in: Capsule())

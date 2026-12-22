@@ -17,6 +17,7 @@ struct BottomNavigationControlBarView: View {
     var onTripleTapRoadFooter: (() -> Void)? = nil
 
     @State private var liveDragDelta: CGFloat = 0
+    @ScaledMetric(relativeTo: .title2) private var metricNumeralSize: CGFloat = 24
 
     private func arrivalTimeText(now: Date) -> String {
         let etaDate = now.addingTimeInterval(max(60.0, nav.remainingDurationSeconds))
@@ -142,10 +143,11 @@ struct BottomNavigationControlBarView: View {
                     if nav.isDeveloperDebugMode {
                         Button(action: onOpenWaypoints) {
                             Image(systemName: "plus")
-                                .font(.system(size: 14, weight: .bold))
+                                .font(.system(size: 15, weight: .bold))
                                 .foregroundStyle(.primary)
-                                .frame(width: 32, height: 32)
+                                .frame(width: 34, height: 34)
                                 .background(Color.primary.opacity(0.10), in: Circle())
+                                .shMinimumTouchTarget()
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(theme.tr("編輯停靠點與順序", "Edit Stops", "経由地を編集"))
@@ -224,7 +226,7 @@ struct BottomNavigationControlBarView: View {
                             }
                             .foregroundStyle(.primary)
                             .padding(.horizontal, 14)
-                            .frame(minHeight: (compact ? 36 : 40) * btnScale)
+                            .frame(minHeight: max(SHLayout.minTouchTarget, 44 * btnScale))
                             .background(Color.primary.opacity(0.10), in: Capsule())
                         }
                         .buttonStyle(.plain)
@@ -238,7 +240,7 @@ struct BottomNavigationControlBarView: View {
                         Text(theme.tr("結束", "End", "終了"))
                             .font(.system(size: (compact ? 15 : 16.5) * endScale, weight: .bold))
                             .foregroundStyle(.white)
-                            .frame(minWidth: (compact ? 74 : 88) * endScale, minHeight: (compact ? 38 : 44) * endScale)
+                            .frame(minWidth: (compact ? 76 : 88) * endScale, minHeight: max(SHLayout.minTouchTarget, 44 * endScale))
                             .padding(.horizontal, 14)
                             .background(Color.red.opacity(0.90), in: Capsule())
                     }
@@ -259,16 +261,17 @@ struct BottomNavigationControlBarView: View {
                 onTripleTapParkedFinder: onTripleTapRoadFooter
             )
         }
-        .clipShape(RoundedRectangle(cornerRadius: compact ? 22 : 30, style: .continuous))
-        .shAppleMapsSheetGlass(theme, cornerRadius: compact ? 22 : 30)
+        .clipShape(RoundedRectangle(cornerRadius: SHLayout.primaryCardRadius(compact: compact), style: .continuous))
+        .shAppleMapsSheetGlass(theme, cornerRadius: SHLayout.primaryCardRadius(compact: compact))
         .offset(y: liveDragDelta * 0.28)
         .animation(.spring(response: 0.34, dampingFraction: 0.85), value: isExpanded)
     }
 
     private func metricColumn(value: String, label: String) -> some View {
-        VStack(spacing: compact ? 1 : 2) {
+        let effectiveNumSize = min(30, metricNumeralSize * (compact ? 0.78 : 1.0))
+        return VStack(spacing: compact ? 1 : 2) {
             Text(value)
-                .font(.system(size: compact ? 18 : 24, weight: .bold, design: .rounded).monospacedDigit())
+                .font(.system(size: effectiveNumSize, weight: .bold, design: .rounded).monospacedDigit())
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)

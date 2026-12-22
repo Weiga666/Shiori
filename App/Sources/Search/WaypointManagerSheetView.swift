@@ -15,6 +15,9 @@ public struct LiveRouteStopsOverlayView: View {
     public let theme: ThemeManager
     public var onDone: () -> Void
 
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
     @State private var editableStops: [SHRouteWaypoint] = []
     @State private var isUpdatingRoute: Bool = false
     @State private var showingAddStopSheet: Bool = false
@@ -87,15 +90,24 @@ public struct LiveRouteStopsOverlayView: View {
 
     public var body: some View {
         GeometryReader { geo in
-            let isLandscape = geo.size.width > geo.size.height * 1.12
+            let isLandscape = SHLayout.isLandscape(
+                viewport: geo.size,
+                verticalSizeClass: verticalSizeClass,
+                horizontalSizeClass: horizontalSizeClass
+            )
+            let hMargin = SHLayout.hudHorizontalMargin(isLandscape: isLandscape, viewportWidth: geo.size.width)
+            let topMargin = SHLayout.hudTopMargin(isLandscape: isLandscape)
+            let bottomMargin = SHLayout.hudBottomMargin(isLandscape: isLandscape, bottomSafeInset: geo.safeAreaInsets.bottom)
+
             if isLandscape {
-                let sidebarWidth = min(356, max(296, (geo.size.width - 24) * 0.42))
+                let usableW = max(320, geo.size.width - hMargin * 2)
+                let sidebarWidth = SHLayout.landscapePreviewSidebarWidth(usableWidth: usableW)
                 let maxListH = max(86, geo.size.height - 224)
                 HStack(alignment: .bottom, spacing: 10) {
                     topItineraryCard(compact: true, maxListHeight: maxListH)
                         .frame(width: sidebarWidth)
                         .frame(maxHeight: .infinity, alignment: .top)
-                        .padding(.leading, 10)
+                        .padding(.leading, hMargin)
                         .padding(.vertical, 8)
 
                     Spacer(minLength: 0)
@@ -104,25 +116,29 @@ public struct LiveRouteStopsOverlayView: View {
                         nav.fitEntirePreviewRoute(allowDuringActiveNav: true)
                     } label: {
                         Image(systemName: "viewfinder")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(.primary)
-                            .frame(width: 42, height: 42)
+                            .frame(width: SHLayout.minTouchTarget, height: SHLayout.minTouchTarget)
                             .shAppleMapsOrbGlass(theme)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(theme.tr("全覽完整路線", "Fit Entire Route", "全体ルートを表示"))
-                    .padding(.trailing, 12)
-                    .padding(.bottom, 12)
+                    .padding(.trailing, hMargin)
+                    .padding(.bottom, bottomMargin)
                 }
             } else {
+                let portraitMaxW: CGFloat = SHLayout.isRegularCanvas(viewport: geo.size, horizontalSizeClass: horizontalSizeClass)
+                    ? SHLayout.portraitMaxFloatingWidth
+                    : .infinity
                 VStack(spacing: 0) {
                     topItineraryCard(compact: false, maxListHeight: 212)
-                        .padding(.horizontal, 12)
-                        .padding(.top, 6)
+                        .frame(maxWidth: portraitMaxW)
+                        .padding(.horizontal, hMargin)
+                        .padding(.top, topMargin)
 
                     Spacer(minLength: 24)
 
-                    // Bottom-right floating map recenter orb so the user can pan/zoom the live map freely and snap back
+                    // Bottom-right floating map recenter orb aligned cleanly with the unified horizontal margin
                     HStack {
                         Spacer()
                         Button {
@@ -137,11 +153,13 @@ public struct LiveRouteStopsOverlayView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel(theme.tr("全覽完整路線", "Fit Entire Route", "全体ルートを表示"))
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 18)
+                    .padding(.horizontal, hMargin)
+                    .padding(.bottom, bottomMargin)
                 }
+                .frame(width: geo.size.width, height: geo.size.height)
             }
         }
+        .dynamicTypeSize(.xSmall ... .xxLarge)
         .onAppear {
             syncEditableStopsFromNav()
             nav.fitEntirePreviewRoute(allowDuringActiveNav: true)
@@ -172,12 +190,15 @@ public struct LiveRouteStopsOverlayView: View {
     // MARK: - Floating Top Apple Maps Liquid Glass Itinerary Card
 
     private func topItineraryCard(compact: Bool, maxListHeight: CGFloat) -> some View {
-        let rowHeight: CGFloat = compact ? 44 : 48
+        let rowHeight: CGFloat = compact ? 46 : 50
         let listHeight: CGFloat = min(CGFloat(max(1, editableStops.count)) * rowHeight + 4, maxListHeight)
+        let outerRadius = SHLayout.primaryCardRadius(compact: compact)
+        let hPad: CGFloat = compact ? 12 : 14
+        let innerRadius = SHLayout.concentricRadius(outer: outerRadius, padding: hPad, minRadius: 10)
 
         return VStack(spacing: compact ? 7 : 10) {
             // 1. Minimal Header Bar
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button {
                     onDone()
                 } label: {
@@ -186,6 +207,7 @@ public struct LiveRouteStopsOverlayView: View {
                         .foregroundStyle(.primary)
                         .frame(width: 34, height: 34)
                         .background(Color.secondary.opacity(0.14), in: Circle())
+                        .shMinimumTouchTarget()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(theme.tr("返回", "Back", "戻る"))
@@ -203,6 +225,7 @@ public struct LiveRouteStopsOverlayView: View {
                         Text(theme.tr("僅留終點", "Clear Stops", "経由地削除"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.red)
+                            .shMinimumTouchTarget()
                     }
                     .buttonStyle(.plain)
                 }
@@ -230,7 +253,7 @@ public struct LiveRouteStopsOverlayView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
-            .background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: innerRadius, style: .continuous))
 
             // 3. Unified Freely-Draggable Stop + Final Destination List (Google Maps Style!)
             List {
@@ -247,7 +270,7 @@ public struct LiveRouteStopsOverlayView: View {
                                     .lineLimit(1)
                                 if isFinalDest {
                                     Text(theme.tr("終點", "Dest", "目的地"))
-                                        .font(.system(size: 10, weight: .bold))
+                                        .font(.system(size: SHLayout.minReadableFontPt, weight: .bold))
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
                                         .background(Color.red.opacity(0.15), in: Capsule())
@@ -269,16 +292,17 @@ public struct LiveRouteStopsOverlayView: View {
                                 removeStop(id: stop.id)
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 17))
+                                    .font(.system(size: 18))
                                     .foregroundStyle(.secondary)
+                                    .shMinimumTouchTarget(minWidth: 36, minHeight: 36)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(theme.tr("移除 \(stop.name)", "Remove \(stop.name)", "\(stop.name) を削除"))
                         }
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .padding(.vertical, 5)
+                    .background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: innerRadius, style: .continuous))
                     .listRowInsets(EdgeInsets(top: 3, leading: 0, bottom: 3, trailing: 0))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
@@ -310,8 +334,8 @@ public struct LiveRouteStopsOverlayView: View {
                         .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .frame(minHeight: SHLayout.minTouchTarget)
+                .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: innerRadius, style: .continuous))
             }
             .buttonStyle(.plain)
 
@@ -335,17 +359,17 @@ public struct LiveRouteStopsOverlayView: View {
                     Text(theme.tr("完成", "Done", "完了"))
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 8)
+                        .padding(.horizontal, 20)
+                        .frame(minHeight: SHLayout.minTouchTarget)
                         .background(Color.blue, in: Capsule())
                 }
                 .buttonStyle(.plain)
             }
             .padding(.top, 2)
         }
-        .padding(.horizontal, compact ? 12 : 14)
+        .padding(.horizontal, hPad)
         .padding(.vertical, compact ? 10 : 13)
-        .shAppleMapsSheetGlass(theme, cornerRadius: compact ? 24 : 28)
+        .shAppleMapsSheetGlass(theme, cornerRadius: outerRadius)
     }
 
     @ViewBuilder
@@ -801,6 +825,9 @@ public struct WaypointManagerSheetView: View {
     private let draft: DraftBindings?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
     @State private var editableStops: [SHRouteWaypoint] = []
     @State private var showingAddStopSheet: Bool = false
     @State private var isUpdatingRoute: Bool = false

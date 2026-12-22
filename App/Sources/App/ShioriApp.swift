@@ -168,6 +168,8 @@ public struct RootNavigationShellView: View {
     public let nav: NavSessionController
 
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage("shiori.hasCompletedWelcomeIntro") private var hasCompletedWelcomeIntro: Bool = false
 
     private enum ActiveSheet: Identifiable {
@@ -266,6 +268,7 @@ public struct RootNavigationShellView: View {
                     destination: sharedDest,
                     vehicleDisplayName: nav.preferences.vehicle.localizedName(theme.appLanguage),
                     theme: theme,
+                    dockAtBottom: nav.driveMode == .activeNavigation,
                     onStartNavigation: {
                         let target = sharedDest
                         clipboardResolvedLink = nil
@@ -275,7 +278,8 @@ public struct RootNavigationShellView: View {
                         clipboardResolvedLink = nil
                     }
                 )
-                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(38)
+                .transition(.move(edge: nav.driveMode == .activeNavigation ? .bottom : .top).combined(with: .opacity))
             }
 
             // Req #117 (v1.0.63): Apple Maps iOS 26 Interactive Progressive Liquid Glass Drawers for Search, CCTV & Settings!
@@ -337,14 +341,33 @@ public struct RootNavigationShellView: View {
                 .zIndex(40)
             }
             // Req #6 & #7 (v3.1.0): Unified Bottom Liquid Glass Place Action Card for Active Navigation
-            // triggered by BOTH long-pressing any map location AND picking any Search / Google Maps result!
+            // Adapts cleanly to Portrait (centered bottom) AND Landscape (bottom-leading sidebar) while
+            // `NavigationHUDView(suppressBottomBar: true)` steps aside so two glass sheets NEVER stack!
             if let pin = pendingLongPressPin, hasCompletedWelcomeIntro {
-                VStack {
-                    Spacer()
-                    activeNavPlaceActionCard(pin: pin)
-                        .frame(maxWidth: 440)
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 14)
+                GeometryReader { geo in
+                    let isLandscape = SHLayout.isLandscape(
+                        viewport: geo.size,
+                        verticalSizeClass: verticalSizeClass,
+                        horizontalSizeClass: horizontalSizeClass
+                    )
+                    let hMargin = SHLayout.hudHorizontalMargin(isLandscape: isLandscape, viewportWidth: geo.size.width)
+                    let bMargin = SHLayout.hudBottomMargin(isLandscape: isLandscape, bottomSafeInset: geo.safeAreaInsets.bottom)
+                    let usableW = max(320, geo.size.width - hMargin * 2)
+                    let cardWidth: CGFloat = isLandscape
+                        ? SHLayout.landscapeHudSidebarWidth(usableWidth: usableW)
+                        : min(usableW, SHLayout.portraitMaxFloatingWidth)
+
+                    VStack {
+                        Spacer(minLength: 0)
+                        HStack(spacing: 0) {
+                            if !isLandscape { Spacer(minLength: 0) }
+                            activeNavPlaceActionCard(pin: pin, compact: isLandscape)
+                                .frame(width: cardWidth)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, hMargin)
+                        .padding(.bottom, bMargin)
+                    }
                 }
                 .zIndex(35)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -651,6 +674,7 @@ public struct RootNavigationShellView: View {
                     isNorthUpCamera: $isNorthUpCamera,
                     isHudControlsVisible: isHudControlsVisible,
                     isBottomControlsExpanded: $isBottomControlsExpanded,
+                    suppressBottomBar: pendingLongPressPin != nil,
                     onHudInteraction: {
                         wakeHudControls()
                     },
@@ -706,17 +730,37 @@ public struct RootNavigationShellView: View {
             }
 
             if let toast = transientToastMessage {
-                VStack {
-                    Text(toast)
-                        .font(.caption.bold())
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .shLiquidGlass(theme, cornerRadius: 18, prominent: true)
-                        .padding(.top, 14)
-                    Spacer()
+                GeometryReader { geo in
+                    let isLandscape = SHLayout.isLandscape(
+                        viewport: geo.size,
+                        verticalSizeClass: verticalSizeClass,
+                        horizontalSizeClass: horizontalSizeClass
+                    )
+                    let dockBottom = (nav.driveMode == .activeNavigation && !isLandscape)
+                    let landscapeRightSide = (isLandscape && nav.driveMode == .activeNavigation)
+                    VStack {
+                        if dockBottom { Spacer(minLength: 0) }
+                        HStack {
+                            if landscapeRightSide {
+                                Spacer(minLength: 0)
+                            }
+                            Text(toast)
+                                .font(.caption.bold())
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .shAppleMapsCapsuleGlass(theme)
+                                .padding(.horizontal, 12)
+                        }
+                        .padding(.top, dockBottom ? 0 : (landscapeRightSide ? 60 : (isLandscape ? 10 : 14)))
+                        .padding(.bottom, dockBottom ? (geo.safeAreaInsets.bottom > 0 ? 118 : 128) : 0)
+                        if !dockBottom { Spacer(minLength: 0) }
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
                 }
+                .zIndex(45)
                 .allowsHitTesting(false)
-                .transition(.move(edge: .top).combined(with: .opacity))
+                .transition(.move(edge: nav.driveMode == .activeNavigation ? .bottom : .top).combined(with: .opacity))
             }
 
             // Subtle non-blocking top pill when map is still mounting / extracting / not yet configured
@@ -725,7 +769,7 @@ public struct RootNavigationShellView: View {
     }
 
     @ViewBuilder
-    private func activeNavPlaceActionCard(pin: PendingLongPressPin) -> some View {
+    private func activeNavPlaceActionCard(pin: PendingLongPressPin, compact: Bool = false) -> some View {
         let straightMeters = CLLocation(latitude: nav.currentCoordinate.latitude, longitude: nav.currentCoordinate.longitude)
             .distance(from: CLLocation(latitude: pin.coordinate.latitude, longitude: pin.coordinate.longitude))
         let distStr = straightMeters >= 1000
@@ -734,8 +778,11 @@ public struct RootNavigationShellView: View {
         let subline = pin.address.isEmpty
             ? String(format: "%.5f, %.5f", pin.coordinate.latitude, pin.coordinate.longitude)
             : pin.address
+        let outerRadius = SHLayout.secondaryCardRadius(compact: compact)
+        let innerPad: CGFloat = compact ? 12 : 14
+        let innerBtnRadius = SHLayout.concentricRadius(outer: outerRadius, padding: innerPad, minRadius: 10)
 
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: compact ? 10 : 12) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "mappin.circle.fill")
                     .font(.title2)
@@ -744,7 +791,7 @@ public struct RootNavigationShellView: View {
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(pin.title)
-                        .font(.headline.weight(.bold))
+                        .font(compact ? .subheadline.weight(.bold) : .headline.weight(.bold))
                         .foregroundStyle(.primary)
                         .lineLimit(2)
                     HStack(spacing: 6) {
@@ -771,6 +818,7 @@ public struct RootNavigationShellView: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.title3)
                         .foregroundStyle(.secondary)
+                        .shMinimumTouchTarget()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(theme.tr("關閉", "Close", "閉じる"))
@@ -800,9 +848,9 @@ public struct RootNavigationShellView: View {
                             .font(.caption.weight(.bold))
                             .lineLimit(1)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .background(Color.blue, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .padding(.vertical, 8)
+                    .background(Color.blue, in: RoundedRectangle(cornerRadius: innerBtnRadius, style: .continuous))
                     .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)
@@ -830,9 +878,9 @@ public struct RootNavigationShellView: View {
                             .font(.caption.weight(.bold))
                             .lineLimit(1)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .background(Color.teal, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .padding(.vertical, 8)
+                    .background(Color.teal, in: RoundedRectangle(cornerRadius: innerBtnRadius, style: .continuous))
                     .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)
@@ -860,17 +908,16 @@ public struct RootNavigationShellView: View {
                             .font(.caption.weight(.bold))
                             .lineLimit(1)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .background(Color.orange, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .padding(.vertical, 8)
+                    .background(Color.orange, in: RoundedRectangle(cornerRadius: innerBtnRadius, style: .continuous))
                     .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 14)
-        .shAppleMapsSheetGlass(theme, cornerRadius: 26)
+        .padding(innerPad)
+        .shAppleMapsSheetGlass(theme, cornerRadius: outerRadius)
     }
 
     private func wakeHudControls() {
@@ -988,8 +1035,8 @@ public struct RootNavigationShellView: View {
                         .font(.caption.bold())
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .shLiquidGlass(theme, cornerRadius: 18)
+                .padding(.vertical, 9)
+                .shAppleMapsCapsuleGlass(theme)
                 .padding(.top, 10)
                 Spacer()
             }
@@ -1007,8 +1054,8 @@ public struct RootNavigationShellView: View {
                         .font(.caption.bold().monospacedDigit())
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .shLiquidGlass(theme, cornerRadius: 18)
+                .padding(.vertical, 9)
+                .shAppleMapsCapsuleGlass(theme)
                 .padding(.top, 10)
                 Spacer()
             }
@@ -1024,8 +1071,8 @@ public struct RootNavigationShellView: View {
                             activeGlassDrawer = .settings
                         }
                         .font(.caption.bold())
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 34)
                         .background(theme.routeGlowColor, in: Capsule())
                         .foregroundStyle(.black)
 
@@ -1033,14 +1080,16 @@ public struct RootNavigationShellView: View {
                             dismissedMapNoticeBanner = true
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.caption2.bold())
+                                .font(.caption.bold())
                                 .foregroundStyle(.secondary)
+                                .shMinimumTouchTarget(minWidth: 36, minHeight: 36)
                         }
                         .buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .shLiquidGlass(theme, cornerRadius: 18)
+                    .padding(.leading, 14)
+                    .padding(.trailing, 8)
+                    .padding(.vertical, 6)
+                    .shAppleMapsCapsuleGlass(theme)
                     .padding(.top, 10)
                     Spacer()
                 }
@@ -1051,7 +1100,11 @@ public struct RootNavigationShellView: View {
     /// New Req #1: Clean mainstream iOS App Welcome / Feature Introduction Screen (NO import wall!).
     private var appWelcomeIntroView: some View {
         GeometryReader { geo in
-            let isLandscape = geo.size.width > geo.size.height * 1.12
+            let isLandscape = SHLayout.isLandscape(
+                viewport: geo.size,
+                verticalSizeClass: verticalSizeClass,
+                horizontalSizeClass: horizontalSizeClass
+            )
             ZStack {
                 LinearGradient(
                     colors: [Color(hex: "#070D19"), Color(hex: "#101E34"), Color(hex: "#0B1424")],
@@ -1104,30 +1157,34 @@ public struct RootNavigationShellView: View {
                     .padding(.horizontal, 24)
                     .padding(.vertical, 16)
                 } else {
-                    VStack(spacing: 26) {
-                        Spacer(minLength: 24)
+                    VStack(spacing: 0) {
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack(spacing: 22) {
+                                VStack(spacing: 12) {
+                                    Image(systemName: "location.north.circle.fill")
+                                        .font(.system(size: 68))
+                                        .foregroundStyle(theme.routeGlowColor.gradient)
+                                        .shadow(color: theme.routeGlowColor.opacity(0.45), radius: 18, y: 6)
 
-                        VStack(spacing: 14) {
-                            Image(systemName: "location.north.circle.fill")
-                                .font(.system(size: 74))
-                                .foregroundStyle(theme.routeGlowColor.gradient)
-                                .shadow(color: theme.routeGlowColor.opacity(0.45), radius: 18, y: 6)
+                                    Text(theme.tr("歡迎使用 Shiori OSM", "Welcome to Shiori OSM"))
+                                        .font(.largeTitle.bold())
+                                        .foregroundStyle(.white)
+                                        .multilineTextAlignment(.center)
 
-                            Text(theme.tr("歡迎使用 Shiori OSM", "Welcome to Shiori OSM"))
-                                .font(.largeTitle.bold())
-                                .foregroundStyle(.white)
+                                    Text(theme.tr("OpenStreetMap 台灣強化路網 × Overture 3D 建築 × 零偏移三車種離線導航", "Enhanced Taiwan OSM Roads × Overture 3D Buildings × Zero-Offset 3-Vehicle Nav"))
+                                        .font(.subheadline)
+                                        .multilineTextAlignment(.center)
+                                        .foregroundStyle(Color.white.opacity(0.75))
+                                        .padding(.horizontal, 20)
+                                }
+                                .padding(.top, 24)
 
-                            Text(theme.tr("OpenStreetMap 台灣強化路網 × Overture 3D 建築 × 零偏移三車種離線導航", "Enhanced Taiwan OSM Roads × Overture 3D Buildings × Zero-Offset 3-Vehicle Nav"))
-                                .font(.subheadline)
-                                .multilineTextAlignment(.center)
-                                .foregroundStyle(Color.white.opacity(0.75))
-                                .padding(.horizontal, 28)
+                                introFeatureCard
+                                    .frame(maxWidth: SHLayout.portraitMaxFloatingWidth)
+                                    .padding(.horizontal, 20)
+                            }
+                            .padding(.bottom, 16)
                         }
-
-                        introFeatureCard
-                            .padding(.horizontal, 22)
-
-                        Spacer()
 
                         Button {
                             withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
@@ -1137,14 +1194,15 @@ public struct RootNavigationShellView: View {
                         } label: {
                             Text(theme.tr("開始使用", "Get Started"))
                                 .font(.headline.bold())
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 16)
-                                .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                                .frame(maxWidth: SHLayout.portraitMaxFloatingWidth)
+                                .frame(minHeight: 52)
+                                .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                                 .foregroundStyle(.black)
                         }
                         .buttonStyle(.plain)
-                        .padding(.horizontal, 24)
-                        .padding(.bottom, 28)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 10)
+                        .padding(.bottom, max(16, geo.safeAreaInsets.bottom > 0 ? 12 : 20))
                     }
                 }
             }
@@ -1340,12 +1398,14 @@ private struct ClipboardDestinationBanner: View {
     let destination: SHResolvedSharedDestination
     let vehicleDisplayName: String
     let theme: ThemeManager
+    var dockAtBottom: Bool = false
     let onStartNavigation: () -> Void
     let onDismiss: () -> Void
 
     var body: some View {
         VStack {
-            HStack(spacing: 12) {
+            if dockAtBottom { Spacer(minLength: 0) }
+            HStack(spacing: 10) {
                 Image(systemName: "mappin.and.ellipse")
                     .font(.title2)
                     .foregroundStyle(theme.routeGlowColor)
@@ -1362,28 +1422,36 @@ private struct ClipboardDestinationBanner: View {
                         "Navigate using \(vehicleDisplayName) routing?",
                         "\(vehicleDisplayName)ルートで今すぐ案内しますか？"
                     ))
-                        .font(.caption2)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                Spacer()
+                Spacer(minLength: 4)
                 Button(theme.tr("導航", "Go"), action: onStartNavigation)
-                    .font(.caption.bold())
+                    .font(.subheadline.bold())
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                    .frame(minHeight: SHLayout.minTouchTarget)
                     .background(theme.routeGlowColor, in: Capsule())
                     .foregroundStyle(.black)
 
                 Button(action: onDismiss) {
                     Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
                         .foregroundStyle(.secondary)
+                        .shMinimumTouchTarget()
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(theme.tr("關閉", "Dismiss", "閉じる"))
             }
-            .padding(14)
-            .shLiquidGlass(theme, cornerRadius: 22, prominent: true)
-            .frame(maxWidth: 480)
-            .padding(.horizontal, 16)
-            .padding(.top, 16)
-            Spacer()
+            .padding(.leading, 14)
+            .padding(.trailing, 6)
+            .padding(.vertical, 10)
+            .shAppleMapsSheetGlass(theme, cornerRadius: SHLayout.secondaryCardRadius(compact: false))
+            .frame(maxWidth: SHLayout.portraitMaxFloatingWidth)
+            .padding(.horizontal, 12)
+            .padding(.top, dockAtBottom ? 0 : 12)
+            .padding(.bottom, dockAtBottom ? 116 : 0)
+            if !dockAtBottom { Spacer(minLength: 0) }
         }
     }
 }

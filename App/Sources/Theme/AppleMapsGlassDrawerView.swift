@@ -59,6 +59,9 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
     public let onDismissCompleted: () -> Void
     @ViewBuilder public let content: (_ requestDismiss: @escaping () -> Void) -> Content
 
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
     @State private var currentDetent: Detent
     @State private var isPresented: Bool = false
     @State private var liveDragTranslation: CGFloat = 0
@@ -102,22 +105,32 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
 
     public var body: some View {
         GeometryReader { geo in
-            let isLandscape = geo.size.width > geo.size.height * 1.12
+            let isLandscape = SHLayout.isLandscape(
+                viewport: geo.size,
+                verticalSizeClass: verticalSizeClass,
+                horizontalSizeClass: horizontalSizeClass
+            )
             let isDark = theme.effectiveDarkMapMode
 
-            if isLandscape {
-                landscapeSidePanelBody(geo: geo, isDark: isDark)
-            } else {
-                portraitBottomDrawerBody(geo: geo, isDark: isDark)
+            Group {
+                if isLandscape {
+                    landscapeSidePanelBody(geo: geo, isDark: isDark)
+                } else {
+                    portraitBottomDrawerBody(geo: geo, isDark: isDark)
+                }
+            }
+            .onChange(of: isLandscape) { _, _ in
+                liveDragTranslation = 0
+                liveHorizontalDragTranslation = 0
             }
         }
     }
 
     /// Apple Maps iPad / Landscape Floating Left Panel:
-    /// Keeps ~52% of the right-hand live map visible & interactive to tap-dismiss,
+    /// Keeps ~54% of the right-hand live map visible & interactive to tap-dismiss,
     /// slides smoothly from the leading edge, and supports swipe-left-to-dismiss on its header.
     private func landscapeSidePanelBody(geo: GeometryProxy, isDark: Bool) -> some View {
-        let panelWidth = min(410, max(336, geo.size.width * 0.48))
+        let panelWidth = SHLayout.landscapeDrawerWidth(viewportWidth: geo.size.width)
         let closedX = -(panelWidth + 32)
         let rawX: CGFloat = {
             if !isPresented { return closedX }
@@ -148,9 +161,9 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
             .background {
                 twoStageSidePanelBackdrop(isDark: isDark, isOpaqueStage: isOpaqueStage)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: SHLayout.drawerSideRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                RoundedRectangle(cornerRadius: SHLayout.drawerSideRadius, style: .continuous)
                     .strokeBorder(
                         Color.white.opacity(isDark ? (isOpaqueStage ? 0.16 : 0.30) : (isOpaqueStage ? 0.34 : 0.72)),
                         lineWidth: 0.85
@@ -158,7 +171,7 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                     .allowsHitTesting(false)
             )
             .shadow(color: .black.opacity(isDark ? 0.42 : 0.18), radius: 22, x: 6, y: 0)
-            .padding(.leading, 10)
+            .padding(.leading, SHLayout.hudHorizontalMargin(isLandscape: true, viewportWidth: geo.size.width))
             .padding(.vertical, 8)
             .offset(x: rawX)
             .simultaneousGesture(landscapePanelDragGesture(panelWidth: panelWidth))
@@ -255,15 +268,15 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
 
                 // Main 2-Stage Frosted Glass <-> Solid Sheet (constant height, GPU offset only!)
                 VStack(spacing: 0) {
-                    // Centered top grabber handle sharing the exact unified sheet backdrop
+                    // Centered top grabber handle sharing the exact unified sheet backdrop (generous drag target)
                     VStack(spacing: 0) {
                         Capsule()
                             .fill(isDark ? Color.white.opacity(0.36) : Color.primary.opacity(0.26))
                             .frame(width: 40, height: 4.5)
-                            .padding(.top, 9)
-                            .padding(.bottom, 7)
+                            .padding(.top, 10)
+                            .padding(.bottom, 10)
                     }
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, minHeight: 28)
                     .contentShape(Rectangle())
                     .gesture(drawerDragGesture(largeH: largeH, mediumH: mediumH))
 
@@ -275,9 +288,10 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .environment(\.shDrawerIsOpaque, isOpaqueStage)
 
-                        // Centered transparent drag strip over navigation title (keeps left/right toolbar buttons free)
+                        // Narrow centered drag strip over navigation title only (guaranteed clear of leading/trailing toolbar buttons on 375pt iPhones)
+                        let safeDragWidth = max(84, min(132, geo.size.width - 230))
                         Color.clear
-                            .frame(width: 170, height: 40)
+                            .frame(width: safeDragWidth, height: 34)
                             .contentShape(Rectangle())
                             .gesture(drawerDragGesture(largeH: largeH, mediumH: mediumH))
                     }

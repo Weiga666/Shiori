@@ -110,6 +110,7 @@ public struct JunctionFallbackSchematicView: View {
     private var cardHeight: CGFloat { isLandscape ? 118 : 196 }
 
     public var body: some View {
+        let radius = SHLayout.junctionCardRadius(compact: isLandscape)
         ZStack(alignment: .topTrailing) {
             Group {
                 if mode == .topDownTactical, let geom = payload.geometry, !geom.segments.isEmpty {
@@ -120,9 +121,9 @@ public struct JunctionFallbackSchematicView: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: cardHeight)
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8)
             )
             .shadow(color: .black.opacity(0.28), radius: 14, x: 0, y: 6)
@@ -132,7 +133,7 @@ public struct JunctionFallbackSchematicView: View {
                     .font(.title3)
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(.white, .black.opacity(0.68))
-                    .padding(7)
+                    .shMinimumTouchTarget()
             }
             .buttonStyle(.plain)
             .accessibilityLabel("關閉路口俯視圖")
@@ -202,10 +203,10 @@ public struct JunctionFallbackSchematicView: View {
                     } else if hasOtherLayer {
                         HStack(spacing: 4) {
                             Image(systemName: "square.stack.3d.up.fill")
-                                .font(.system(size: 9.5, weight: .bold))
+                                .font(.system(size: SHLayout.minReadableFontPt, weight: .bold))
                                 .foregroundStyle(Color(hex: "#5CE6FF"))
                             Text(theme.tr("立體圖層隔離", "Layer Isolated", "立体分離"))
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.system(size: SHLayout.minReadableFontPt, weight: .semibold))
                                 .foregroundStyle(.white.opacity(0.84))
                         }
                         .padding(.horizontal, 8)

@@ -105,6 +105,9 @@ public struct WindshieldHudMirrorView: View {
         return nav.currentSpeedLimitKmh
     }
 
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
     public var body: some View {
         let roundedSpeed = Int(nav.currentSpeedKmh.rounded())
         let limit = effectiveSpeedLimit
@@ -120,7 +123,11 @@ public struct WindshieldHudMirrorView: View {
         }()
 
         GeometryReader { geo in
-            let isLandscape = geo.size.width > geo.size.height * 1.12
+            let isLandscape = SHLayout.isLandscape(
+                viewport: geo.size,
+                verticalSizeClass: verticalSizeClass,
+                horizontalSizeClass: horizontalSizeClass
+            )
             ZStack {
                 Color.black.ignoresSafeArea()
 

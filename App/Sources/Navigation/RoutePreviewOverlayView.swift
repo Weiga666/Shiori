@@ -14,6 +14,8 @@ public struct RoutePreviewOverlayView: View {
     public var onOpenWaypoints: () -> Void
 
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Query(
         sort: [SortDescriptor(\SHFavoriteFolderModel.createdAt, order: .forward)],
         animation: .default
@@ -91,23 +93,38 @@ public struct RoutePreviewOverlayView: View {
 
     public var body: some View {
         GeometryReader { geo in
-            let isLandscape = geo.size.width > geo.size.height * 1.12
+            let isLandscape = SHLayout.isLandscape(
+                viewport: geo.size,
+                verticalSizeClass: verticalSizeClass,
+                horizontalSizeClass: horizontalSizeClass
+            )
+            let hMargin = SHLayout.hudHorizontalMargin(isLandscape: isLandscape, viewportWidth: geo.size.width)
+            let topMargin = SHLayout.hudTopMargin(isLandscape: isLandscape)
+            let bottomMargin = SHLayout.hudBottomMargin(isLandscape: isLandscape, bottomSafeInset: geo.safeAreaInsets.bottom)
+            let portraitMaxW: CGFloat = SHLayout.isRegularCanvas(viewport: geo.size, horizontalSizeClass: horizontalSizeClass)
+                ? SHLayout.portraitMaxFloatingWidth
+                : .infinity
+
             if isLandscape {
-                landscapePreviewLayout(viewportSize: geo.size)
+                landscapePreviewLayout(viewportSize: geo.size, horizontalMargin: hMargin)
             } else {
                 VStack(spacing: 0) {
                     topRouteHeader
-                        .padding(.horizontal, 12)
-                        .padding(.top, 6)
+                        .frame(maxWidth: portraitMaxW)
+                        .padding(.horizontal, hMargin)
+                        .padding(.top, topMargin)
 
                     Spacer(minLength: 16)
 
                     bottomPreviewSheet
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 10)
+                        .frame(maxWidth: portraitMaxW)
+                        .padding(.horizontal, hMargin)
+                        .padding(.bottom, bottomMargin)
                 }
+                .frame(width: geo.size.width, height: geo.size.height)
             }
         }
+        .dynamicTypeSize(.xSmall ... .xxLarge)
         .animation(.spring(response: 0.32, dampingFraction: 0.85), value: showStepsDrawer)
         .animation(.spring(response: 0.30, dampingFraction: 0.85), value: showOptionsRow)
         .sheet(isPresented: $showSaveFavoriteSheet) {
@@ -118,8 +135,12 @@ public struct RoutePreviewOverlayView: View {
 
     // MARK: - Landscape Split-Sidebar Route Preview (Left Card + Right Full-Height Open Map)
 
-    private func landscapePreviewLayout(viewportSize: CGSize) -> some View {
-        let sidebarWidth = min(356, max(296, (viewportSize.width - 24) * 0.42))
+    private func landscapePreviewLayout(viewportSize: CGSize, horizontalMargin: CGFloat) -> some View {
+        let usableW = max(320, viewportSize.width - horizontalMargin * 2)
+        let sidebarWidth = SHLayout.landscapePreviewSidebarWidth(usableWidth: usableW)
+        let outerRadius = SHLayout.primaryCardRadius(compact: true)
+        let innerPad: CGFloat = 12
+        let nestedRadius = SHLayout.concentricRadius(outer: outerRadius, padding: innerPad, minRadius: 10)
         return HStack(alignment: .top, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 // 1. Compact Header + Vehicle Selector
@@ -189,7 +210,7 @@ public struct RoutePreviewOverlayView: View {
                                         }
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 6)
-                                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: nestedRadius, style: .continuous))
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -227,15 +248,14 @@ public struct RoutePreviewOverlayView: View {
                 }
                 .frame(maxHeight: .infinity)
 
-                // 3. Pinned Bottom CTA Row
+                // 3. Pinned Bottom CTA Row (44pt Apple HIG touch targets)
                 HStack(spacing: 8) {
                     Button {
                         onStartNavigation()
                     } label: {
                         Label(theme.tr("開始導航", "Go", "出発"), systemImage: "location.fill")
                             .font(.subheadline.weight(.bold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
                             .background(selectedRoute != nil ? Color.green : Color.gray.opacity(0.35), in: Capsule())
                             .foregroundStyle(.white)
                     }
@@ -249,7 +269,7 @@ public struct RoutePreviewOverlayView: View {
                             Label(theme.tr("模擬", "Sim"), systemImage: "play.fill")
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 12)
-                                .padding(.vertical, 10)
+                                .frame(minHeight: SHLayout.minTouchTarget)
                                 .background(Color.primary.opacity(0.10), in: Capsule())
                                 .foregroundStyle(.primary)
                         }
@@ -266,7 +286,7 @@ public struct RoutePreviewOverlayView: View {
                         )
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
+                        .frame(minHeight: SHLayout.minTouchTarget)
                         .background(
                             showStepsDrawer ? Color.blue : Color.primary.opacity(0.10),
                             in: Capsule()
@@ -277,12 +297,12 @@ public struct RoutePreviewOverlayView: View {
                     .disabled(actionableSteps.isEmpty)
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, innerPad)
             .padding(.vertical, 10)
             .frame(width: sidebarWidth)
             .frame(maxHeight: .infinity)
-            .shAppleMapsSheetGlass(theme, cornerRadius: 24)
-            .padding(.leading, 10)
+            .shAppleMapsSheetGlass(theme, cornerRadius: outerRadius)
+            .padding(.leading, horizontalMargin)
             .padding(.vertical, 8)
 
             Spacer(minLength: 0)
@@ -295,20 +315,23 @@ public struct RoutePreviewOverlayView: View {
         topRouteHeaderContent(compact: false)
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
-            .shAppleMapsSheetGlass(theme, cornerRadius: 28)
+            .shAppleMapsSheetGlass(theme, cornerRadius: SHLayout.primaryCardRadius(compact: false))
     }
 
     private func topRouteHeaderContent(compact: Bool) -> some View {
-        VStack(spacing: compact ? 7 : 10) {
-            HStack(spacing: compact ? 7 : 10) {
+        let outerRadius = SHLayout.primaryCardRadius(compact: compact)
+        let innerBoxRadius = SHLayout.concentricRadius(outer: outerRadius, padding: compact ? 12 : 14, minRadius: 10)
+        return VStack(spacing: compact ? 7 : 10) {
+            HStack(spacing: compact ? 4 : 6) {
                 Button {
                     onExitPreview()
                 } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: compact ? 13 : 15, weight: .bold))
+                        .font(.system(size: compact ? 14 : 15, weight: .bold))
                         .foregroundStyle(.primary)
-                        .frame(width: compact ? 30 : 34, height: compact ? 30 : 34)
+                        .frame(width: compact ? 32 : 36, height: compact ? 32 : 36)
                         .background(Color.primary.opacity(0.09), in: Circle())
+                        .shMinimumTouchTarget(minWidth: 42, minHeight: SHLayout.minTouchTarget)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(theme.tr("退出路線預覽", "Exit Route Preview"))
@@ -356,15 +379,16 @@ public struct RoutePreviewOverlayView: View {
                             .foregroundStyle(Color.blue.opacity(0.85))
                     }
                     .padding(.horizontal, compact ? 8 : 10)
-                    .padding(.vertical, compact ? 5 : 7)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.vertical, compact ? 6 : 8)
+                    .frame(minHeight: SHLayout.minTouchTarget)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: innerBoxRadius, style: .continuous))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(theme.tr("編輯停靠點與順序", "Edit Stops & Order", "経由地を編集"))
 
-                // Crisp monochrome utility orbs
-                HStack(spacing: 5) {
+                // Crisp monochrome utility orbs with 42-44pt HIG touch targets
+                HStack(spacing: 2) {
                     Button {
                         if let existing = existingFavoriteAtDestination {
                             favoriteDraftName = existing.title
@@ -378,10 +402,11 @@ public struct RoutePreviewOverlayView: View {
                     } label: {
                         let isSaved = (existingFavoriteAtDestination != nil)
                         Image(systemName: isSaved ? "star.fill" : "star")
-                            .font(.system(size: compact ? 13 : 15, weight: .semibold))
+                            .font(.system(size: compact ? 14 : 15, weight: .semibold))
                             .foregroundStyle(isSaved ? Color.yellow : Color.primary)
-                            .frame(width: compact ? 30 : 34, height: compact ? 30 : 34)
+                            .frame(width: compact ? 32 : 36, height: compact ? 32 : 36)
                             .background(Color.primary.opacity(0.09), in: Circle())
+                            .shMinimumTouchTarget(minWidth: 42, minHeight: SHLayout.minTouchTarget)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(existingFavoriteAtDestination != nil
@@ -392,10 +417,11 @@ public struct RoutePreviewOverlayView: View {
                         nav.fitEntirePreviewRoute()
                     } label: {
                         Image(systemName: "viewfinder")
-                            .font(.system(size: compact ? 13 : 15, weight: .semibold))
+                            .font(.system(size: compact ? 14 : 15, weight: .semibold))
                             .foregroundStyle(.primary)
-                            .frame(width: compact ? 30 : 34, height: compact ? 30 : 34)
+                            .frame(width: compact ? 32 : 36, height: compact ? 32 : 36)
                             .background(Color.primary.opacity(0.09), in: Circle())
+                            .shMinimumTouchTarget(minWidth: 42, minHeight: SHLayout.minTouchTarget)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(theme.tr("全覽完整路線", "Fit Entire Route"))
@@ -403,7 +429,7 @@ public struct RoutePreviewOverlayView: View {
             }
 
             // Sleek Apple Maps Segmented Vehicle Switcher + Compact Options Trigger
-            HStack(spacing: 7) {
+            HStack(spacing: 6) {
                 HStack(spacing: 3) {
                     ForEach(SHVehicleMode.allCases) { mode in
                         let isSelected = (nav.preferences.vehicle == mode)
@@ -418,13 +444,13 @@ public struct RoutePreviewOverlayView: View {
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.75)
                             }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, compact ? 5.5 : 7)
+                            .frame(maxWidth: .infinity, minHeight: compact ? 34 : 38)
                             .background(
                                 isSelected ? Color.primary.opacity(0.14) : Color.clear,
                                 in: Capsule()
                             )
                             .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                            .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
                     }
@@ -437,12 +463,13 @@ public struct RoutePreviewOverlayView: View {
                 } label: {
                     Image(systemName: "slider.horizontal.3")
                         .font(.caption.weight(.semibold))
-                        .frame(width: compact ? 30 : 34, height: compact ? 28 : 32)
+                        .frame(width: compact ? 34 : 38, height: compact ? 34 : 38)
                         .background(
                             showOptionsRow ? Color.blue.opacity(0.18) : Color.primary.opacity(0.08),
                             in: Circle()
                         )
                         .foregroundStyle(showOptionsRow ? Color.blue : Color.primary)
+                        .shMinimumTouchTarget()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(theme.tr("路線偏好選項", "Route Preferences"))
@@ -609,15 +636,14 @@ public struct RoutePreviewOverlayView: View {
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
-            // Bottom Apple Maps CTA Row
+            // Bottom Apple Maps CTA Row (44pt+ HIG touch targets)
             HStack(spacing: 10) {
                 Button {
                     onStartNavigation()
                 } label: {
                     Label(theme.tr("開始導航", "Go", "出発"), systemImage: "location.fill")
                         .font(.subheadline.weight(.bold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
+                        .frame(maxWidth: .infinity, minHeight: 48)
                         .background(selectedRoute != nil ? Color.green : Color.gray.opacity(0.35), in: Capsule())
                         .foregroundStyle(.white)
                 }
@@ -631,7 +657,7 @@ public struct RoutePreviewOverlayView: View {
                         Label(theme.tr("模擬", "Sim"), systemImage: "play.fill")
                             .font(.subheadline.weight(.semibold))
                             .padding(.horizontal, 15)
-                            .padding(.vertical, 13)
+                            .frame(minHeight: 48)
                             .background(Color.primary.opacity(0.10), in: Capsule())
                             .foregroundStyle(.primary)
                     }
@@ -648,7 +674,7 @@ public struct RoutePreviewOverlayView: View {
                     )
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 15)
-                    .padding(.vertical, 13)
+                    .frame(minHeight: 48)
                     .background(
                         showStepsDrawer ? Color.blue : Color.primary.opacity(0.10),
                         in: Capsule()
@@ -661,7 +687,7 @@ public struct RoutePreviewOverlayView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 13)
-        .shAppleMapsSheetGlass(theme, cornerRadius: 28)
+        .shAppleMapsSheetGlass(theme, cornerRadius: SHLayout.primaryCardRadius(compact: false))
     }
 
     private var previewSaveFavoriteSheet: some View {
