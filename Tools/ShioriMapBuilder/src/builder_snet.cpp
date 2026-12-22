@@ -374,12 +374,22 @@ bool buildRoutingSnet(sqlite3* db, const std::filesystem::path& out_snet, BuildS
         const auto& nv = nodes[cl.v_node];
         int32_t lx0 = std::min(nu.x, nv.x), lx1 = std::max(nu.x, nv.x);
         int32_t ly0 = std::min(nu.y, nv.y), ly1 = std::max(nu.y, nv.y);
+        // Include ALL intermediate shape points so curved mountain roads, loop interchange ramps,
+        // and bending tunnels are indexed in EVERY 500m grid cell their geometry passes through!
+        const uint32_t p_end = std::min<uint32_t>(cl.geom_pt_begin + cl.geom_pt_count, static_cast<uint32_t>(shape_pts.size()));
+        for (uint32_t pi = cl.geom_pt_begin; pi < p_end; ++pi) {
+            const auto& pt = shape_pts[pi];
+            if (pt.x < lx0) lx0 = pt.x;
+            if (pt.x > lx1) lx1 = pt.x;
+            if (pt.y < ly0) ly0 = pt.y;
+            if (pt.y > ly1) ly1 = pt.y;
+        }
         if (lx1 < hdr.grid_min_x || ly1 < hdr.grid_min_y) return false;
         gx0 = std::clamp((lx0 - hdr.grid_min_x) / kCell, 0, hdr.grid_nx - 1);
         gx1 = std::clamp((lx1 - hdr.grid_min_x) / kCell, 0, hdr.grid_nx - 1);
         gy0 = std::clamp((ly0 - hdr.grid_min_y) / kCell, 0, hdr.grid_ny - 1);
         gy1 = std::clamp((ly1 - hdr.grid_min_y) / kCell, 0, hdr.grid_ny - 1);
-        return (gx1 - gx0 <= 32 && gy1 - gy0 <= 32);
+        return (gx1 - gx0 <= 64 && gy1 - gy0 <= 64);
     };
 
     for (uint32_t gl = 0; gl < links.size(); ++gl) {

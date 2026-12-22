@@ -1477,6 +1477,28 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
     std::vector<uint32_t> nearby;
     collectLinksInTwd97Box({x_m - max_search_radius_m, y_m - max_search_radius_m,
                             x_m + max_search_radius_m, y_m + max_search_radius_m}, nearby);
+    // Defense-in-depth for curved mountain roads / loop ramps / long tunnels: always include the
+    // previous link and its direct endpoint-adjacent links in `nearby` so a moving vehicle can NEVER
+    // lose its current road even if an older `.snet` omitted a curved link from an intermediate grid cell!
+    if (previous_link_id.has_value() && *previous_link_id < links_.size()) {
+        auto addIfMissing = [&](uint32_t lid) {
+            if (lid >= links_.size()) return;
+            if (std::find(nearby.begin(), nearby.end(), lid) == nearby.end()) {
+                nearby.push_back(lid);
+            }
+        };
+        const uint32_t pgl = *previous_link_id;
+        addIfMissing(pgl);
+        const auto& pcl = links_[pgl];
+        const uint32_t ends[2] = {pcl.u_node, pcl.v_node};
+        for (uint32_t nid : ends) {
+            if (nid >= nodes_.size()) continue;
+            const auto& nd = nodes_[nid];
+            for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+                addIfMissing(adj_edges_[ei].link_id);
+            }
+        }
+    }
 
     auto runPass = [&](RoadLayerFilter active_filter) -> std::optional<RoadSnapResult> {
         double best_fwd_score = max_search_radius_m + 200.0;
@@ -1604,6 +1626,21 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
                                 if (dist <= 35.0 && heading_err <= 60.0) eff_score -= off_route_prev_bias ? 4.5 : 9.5;
                             } else if (dist <= 24.0 && heading_err <= 55.0) {
                                 eff_score -= (off_route_prev_bias && !cand_on_route) ? 2.0 : 5.0;
+                                // Gentle same-road non-ramp continuity tie-breaker: prevents lateral GPS jitter
+                                // from jumping onto an adjacent diverging expressway on-ramp while cruising straight.
+                                if (!pcl.isRamp() && !cl.isRamp() &&
+                                    pcl.name_str_off != 0 && cl.name_str_off == pcl.name_str_off &&
+                                    dist <= 20.0 && heading_err <= 35.0) {
+                                    eff_score -= 2.5;
+                                }
+                                // Physical gore-split hysteresis: when cruising on a surface arterial past a
+                                // diverging expressway/freeway on-ramp that is NOT on the active route,
+                                // require clear lateral divergence before entering the ramp so ±5m GPS jitter
+                                // doesn't falsely jump onto the ramp and trigger elevated speed alerts.
+                                if (!cand_on_route && !pcl.isRamp() && !pcl.isElevated() && pcl.frc >= 2 &&
+                                    cl.isRamp() && cl.frc <= 1 && vertical_layer_hint <= 0) {
+                                    eff_score += 4.5;
+                                }
                             }
                         } else {
                             if (prev_dir_known) {
@@ -1612,17 +1649,20 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
                                 if (pt == ct) div_sib = true;
                             }
                             if (prev_tier < 0 && cand_tier >= 0) {
-                                // Concrete-wall barrier: protect genuine underground travel, but allow escaping a
-                                // false underpass snap onto a planned surface lane when barometer is neutral/surface!
+                                // Concrete-wall / solid-rock barrier: protect genuine underground travel from
+                                // jumping onto unconnected mountain/city roads directly above the tunnel, while
+                                // preserving the escape valve when falsely trapped in an underpass off-route!
                                 disc_grade = true;
                                 if (cand_tier == 0 && cand_on_route && off_route_prev_bias && vertical_layer_hint >= 0) {
                                     eff_score += 8.0;
                                 } else {
-                                    eff_score += (vertical_layer_hint < 0) ? 28.0 : 18.0;
+                                    eff_score += (vertical_layer_hint < 0) ? 38.0 : 34.0;
                                 }
                             } else if (prev_tier >= 0 && cand_tier < 0) {
+                                // Solid-rock barrier: never plunge from a surface mountain/city road straight down
+                                // into an unconnected underground tunnel (genuine portal entries satisfy `fc == true`).
                                 disc_grade = true;
-                                eff_score += (vertical_layer_hint < 0) ? 6.0 : 18.0;
+                                eff_score += (vertical_layer_hint < 0) ? 12.0 : 36.0;
                             } else if (prev_tier == 0 && cand_tier > 0) {
                                 // Viaduct-deck barrier: never levitate vertically from a surface road onto a non-connected elevated deck!
                                 disc_grade = true;
@@ -1631,6 +1671,11 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
                                 // Elevated-to-surface barrier: stay on the viaduct unless descending via a connected ramp or clear barometer drop.
                                 disc_grade = true;
                                 eff_score += (vertical_layer_hint < 0) ? 12.0 : 26.0;
+                            } else if (!pcl.isElevated() && !pcl.isRamp() && pcl.frc >= 2 && (cl.isRamp() || cl.frc <= 1)) {
+                                // Jersey-barrier separation: never drift sideways from a surface arterial onto an
+                                // unconnected at-grade expressway/freeway ramp or mainline (connected ramp entry has `fc == true`).
+                                disc_grade = true;
+                                eff_score += 28.0;
                             } else if ((pcl.isElevated() || pcl.isRamp()) != (cl.isElevated() || cl.isRamp())) {
                                 disc_grade = true;
                                 eff_score += 18.0;

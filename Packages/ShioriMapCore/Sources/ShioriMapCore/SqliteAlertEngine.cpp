@@ -678,8 +678,11 @@ std::vector<ApproachingCameraAlert> SqliteAlertEngine::findCamerasAlongRoadCorri
             if (!(e.forward_se ? nl.allowSE() : nl.allowES())) continue;
             const bool same_road_name = (nl.name_str_off != 0 && nl.name_str_off == lnk.name_str_off);
             const bool continuous_highway = (start_lnk.frc <= 1 && nl.frc <= 1 && !nl.isRamp());
+            // In free-drive Cruise mode (no active route), a car on a non-ramp surface road must NEVER climb
+            // onto an elevated on-ramp to fire elevated expressway cameras/section speed zones ahead!
+            if (!start_lnk.isRamp() && nl.isRamp() && nl.isElevated() != start_elev) continue;
             const bool bridge_or_abutment_continuation =
-                continuous_highway || same_road_name || (legal_out_count == 1) || start_lnk.isRamp() || nl.isRamp();
+                continuous_highway || same_road_name || (legal_out_count == 1) || start_lnk.isRamp();
             if (!bridge_or_abutment_continuation && nl.isElevated() != start_elev) continue;
             if (start_fast && nl.isSlowLane()) continue;
             if (start_slow && nl.isFastLane()) continue;
