@@ -8599,6 +8599,44 @@ def harden_hook_speed_prohibitions_v25_in_gpkg(gpkg_path: str, legacy_path: str)
     if ow_updates:
         ocon.executemany("UPDATE road_links SET oneway=? WHERE link_id=?", ow_updates)
 
+    # ------------------------------------------------------------------
+    # [5/5] Preserve Reference `restricted_lane` (university campuses, hospitals, private compounds)
+    # so public through-traffic doesn't cut through restricted campus roads (e.g. NTU Zhoushan Rd)!
+    # ------------------------------------------------------------------
+    restr_updates = []
+    for lid, o in osm_links.items():
+        if o[6] != "normal" or o[14] or o[15] or o[16]:
+            continue
+        if o[5] not in ("collector", "local", "lane", "alley"):
+            continue
+        mid, ob = o[19], o[22]
+        if ob < 0:
+            continue
+        gx, gy = int(mid[0] * 1000), int(mid[1] * 1000)
+        matched_restr = False
+        has_normal_major = False
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for r in ref_mid_grid.get((gx + dx, gy + dy), ()):
+                    if r[9] != 0 or r[10] != 0:
+                        continue
+                    d = _hav(mid, r[14])
+                    if d > 15.0:
+                        continue
+                    ad = angle_diff_deg(ob, r[17])
+                    if ad > 22.0 and ad < 158.0:
+                        continue
+                    if r[3] in ("arterial", "major_road", "minor_road") and r[4] != "restricted_lane":
+                        has_normal_major = True
+                    elif d <= 12.0 and r[4] == "restricted_lane":
+                        if (not o[4] and not r[2]) or (o[4] and r[2] == o[4]):
+                            matched_restr = True
+        if matched_restr and not has_normal_major:
+            restr_updates.append((lid,))
+
+    if restr_updates:
+        ocon.executemany("UPDATE road_links SET road_form='restricted_lane' WHERE link_id=?", restr_updates)
+
     ocon.commit()
     ocon.close()
     lcon.close()
@@ -8612,6 +8650,7 @@ def harden_hook_speed_prohibitions_v25_in_gpkg(gpkg_path: str, legacy_path: str)
         "speed_fixed_hwy_low": spd_fix_hwy_low,
         "speed_fixed_surf_low": spd_fix_surf_low,
         "oneway_fixed_missing": len(ow_updates),
+        "restricted_lanes_restored": len(restr_updates),
         "elapsed_sec": round(time.time() - t0, 1),
     }
     print(f"[HardenV25] Done in {res['elapsed_sec']}s: {res}", flush=True)

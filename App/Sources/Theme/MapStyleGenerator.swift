@@ -26,15 +26,17 @@ public enum MapStyleGenerator {
 
         let roadAlley = isDark ? "#24334B" : (highContrast ? "#CBD5E1" : "#FFFFFF")
         let roadLocal = isDark ? "#2F4361" : (highContrast ? "#E2E8F0" : "#FFFFFF")
-        let roadUrban = isDark ? "#415A82" : "#FDF4D7"
-        let roadArterial = isDark ? "#597BA8" : "#F9DF9B"
+        // Modern Nordic slate-blue progression in Light Mode (no yellow), harmonizing with Dark Mode & high-contrast route/traffic lines
+        let roadUrban = isDark ? "#415A82" : (highContrast ? "#DCE6F4" : "#E4ECF7")
+        let roadArterial = isDark ? "#597BA8" : (highContrast ? "#B8CEE9" : "#C5D7EE")
         let roadRamp = isDark ? "#3E628E" : "#89ACD4"
         let roadRampCasing = isDark ? "#172740" : "#567496"
         let roadExpress = isDark ? "#245496" : "#3A72C4"
         let roadExpressCasing = isDark ? "#122B52" : "#224885"
         let roadFreeway = isDark ? "#1E634A" : "#2D8B66"
         let roadFreewayCasing = isDark ? "#0E3326" : "#1A5C42"
-        let roadCasing = isDark ? "#0D1626" : "#94A3B8"
+        let roadCasing = isDark ? "#0D1626" : "#A2B2C5"
+        let roadArterialCasing = isDark ? "#0D1626" : "#7D94B0"
         let tunnelCasing = isDark ? "#475569" : "#64748B"
         let tunnelCoreDefault = isDark ? "#1E293B" : "#CBD5E1"
         let tunnelCoreExpress = isDark ? "#1B3B6B" : "#6D94CE"
@@ -327,7 +329,7 @@ public enum MapStyleGenerator {
                 "filter": ["all", ["!=", ["get", "tunnel"], 1], [">=", ["get", "rank"], 4], ["<=", ["get", "rank"], 5]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
-                    "line-color": roadCasing,
+                    "line-color": roadArterialCasing,
                     "line-opacity": ["interpolate", ["linear"], ["zoom"], 9.5, 0.0, 11.0, 1.0],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 9, 1.4, 10, 2.0, 12, 4.0, 14, 7.2, 15, 9.8, 16, 13.4, 17, 18.2, 18, 24.5]
                 ]
@@ -341,7 +343,7 @@ public enum MapStyleGenerator {
                 "filter": ["all", ["!=", ["get", "tunnel"], 1], ["==", ["get", "rank"], 3]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
-                    "line-color": roadCasing,
+                    "line-color": roadArterialCasing,
                     "line-opacity": ["interpolate", ["linear"], ["zoom"], 8.6, 0.0, 10.1, 1.0],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 8, 1.4, 10, 2.3, 12, 4.2, 14, 7.4, 15, 10.0, 16, 13.6, 17, 18.4, 18, 24.8]
                 ]

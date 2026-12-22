@@ -430,7 +430,10 @@ double realisticEdgeTravelSeconds(const SnetRoadGraph& net, uint32_t global_link
     base_kmh = std::max(base_kmh, 12.0);
 
     const bool has_tl = forward_se ? cl.hasTrafficLightSE() : cl.hasTrafficLightES();
-    const double tl_sec = (has_tl && cl.frc >= 2) ? 11.0 : 0.0;
+    // Avoid double-counting traffic lights on tiny internal intersection-box / divided-median stubs (< 24m)
+    // where OSM tags `highway=traffic_signals` on both sides of the exact same divided intersection!
+    const bool count_tl = has_tl && cl.frc >= 2 && !cl.isJunctionConnector() && cl.length_m >= 24u;
+    const double tl_sec = count_tl ? 11.0 : 0.0;
     const double freeflow_sec = static_cast<double>(cl.length_m) / (base_kmh * (1000.0 / 3600.0)) + tl_sec;
     if (out_freeflow_sec) *out_freeflow_sec = freeflow_sec;
 
@@ -447,7 +450,7 @@ double realisticEdgeTravelSeconds(const SnetRoadGraph& net, uint32_t global_link
     if (out_traffic_los) *out_traffic_los = los;
 
     double sec = static_cast<double>(cl.length_m) / (eff_kmh * (1000.0 / 3600.0)) + tl_sec;
-    if (has_tl && cl.frc >= 2 && los >= 4u) {
+    if (count_tl && los >= 4u) {
         // Extra queue cycle wait at congested signalized intersections
         sec += (los >= 5u) ? 10.0 : 5.0;
     }
