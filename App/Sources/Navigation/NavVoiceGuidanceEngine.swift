@@ -128,6 +128,35 @@ public struct SHVoiceGuidanceStep: Sendable, Equatable {
         return copy
     }
 
+    /// Returns a copy with spoken lane & fast/slow lane-entry advisories stripped (used when user disables lane voice prompts).
+    public func strippingLaneGuidance() -> SHVoiceGuidanceStep {
+        var copy = SHVoiceGuidanceStep(
+            routeStepIndex: routeStepIndex,
+            polylineVertexIndex: polylineVertexIndex,
+            distanceFromPrevMeters: distanceFromPrevMeters,
+            category: category,
+            isDestination: isDestination,
+            destinationSide: destinationSide,
+            atSignal: atSignal,
+            isFirstIntersectionAfterSignal: isFirstIntersectionAfterSignal,
+            roundaboutExitNumber: roundaboutExitNumber,
+            isRoundaboutExit: isRoundaboutExit,
+            roadFRC: roadFRC,
+            actionSlotID: actionSlotID,
+            actionText: actionText,
+            laneSlotID: nil,
+            laneText: nil,
+            laneEntrySlotID: nil,
+            laneEntryText: nil,
+            isStraightLaneKeep: isStraightLaneKeep
+        )
+        copy.previewAnnounced = previewAnnounced
+        copy.dualSignalPreAnnounced = dualSignalPreAnnounced
+        copy.preAnnounced = preAnnounced
+        copy.postAnnounced = postAnnounced
+        return copy
+    }
+
     // Irreversible monotonic flags (only reset upon route creation / reroute)
     public var previewAnnounced: Bool = false
     public var dualSignalPreAnnounced: Bool = false
@@ -192,6 +221,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
     public private(set) var state: SHVoiceGuidanceState = .initCheck
     /// Req #74 (v1.0.32): Independent spoken voice guidance language (`zh-TW` / `en-US`), dynamically hot-switchable!
     public var language: SHVoiceLanguage = .traditionalChinese
+    /// Granular voice toggle: when `false`, strips recommended lane & fast/slow entry clauses and suppresses straight lane-keep & tunnel-lane P3 chatter.
+    public var includeLaneGuidance: Bool = true
 
     // 3-second EMA smoothed speed (m/s)
     public private(set) var smoothedSpeedMps: Double = 0.0
@@ -461,6 +492,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
             }
             let step = steps[activeIndex]
             let nextStep: SHVoiceGuidanceStep? = (activeIndex + 1 < steps.count) ? steps[activeIndex + 1] : nil
+            let spokenStep = includeLaneGuidance ? step : step.strippingLaneGuidance()
+            let spokenNextStep = nextStep.map { includeLaneGuidance ? $0 : $0.strippingLaneGuidance() }
             let rem = max(0.0, remainingDistanceToStep(step))
 
             switch state {
@@ -485,8 +518,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 // - `>= D_preview(v) + D_buffer`: immediate P4 -> PREVIEW -> P3 -> P2
                 steps[activeIndex].postAnnounced = true
                 return emitImmediateSegmentEntryGuidance(
-                    step: step,
-                    nextStep: nextStep,
+                    step: spokenStep,
+                    nextStep: spokenNextStep,
                     rem: rem,
                     dCloseVal: dCloseVal,
                     dPostCloseVal: dPostCloseVal,
@@ -506,7 +539,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     if rem <= dPreviewVal {
                         steps[activeIndex].previewAnnounced = true
                         state = .preManeuver
-                        if let dynLane = tunnelLaneOverrideForStep(step) {
+                        if includeLaneGuidance, let dynLane = tunnelLaneOverrideForStep(step) {
                             let previewStep = step.withLaneOverride(slotID: dynLane.slotID, text: dynLane.text)
                             let tokens = Self.buildPreviewAnnouncement(
                                 step: previewStep,
@@ -556,16 +589,16 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     let tokens: [SHVoiceToken]
                     if directSignalBecauseTooCloseToFirst {
                         tokens = Self.buildPreAnnouncement(
-                            step: step,
-                            nextStep: nextStep,
+                            step: spokenStep,
+                            nextStep: spokenNextStep,
                             dCloseMeters: dChainCloseVal,
                             depth: 0,
                             language: language
                         )
                     } else {
                         tokens = Self.buildPreviewAnnouncement(
-                            step: step,
-                            nextStep: nextStep,
+                            step: spokenStep,
+                            nextStep: spokenNextStep,
                             remainingMeters: rem,
                             nearPreviousSignal: nearPrevSignal,
                             dCloseMeters: dChainCloseVal,
@@ -617,8 +650,9 @@ public struct NavVoiceGuidanceEngine: Sendable {
                         steps[activeIndex].previewAnnounced = true
                         steps[activeIndex].preAnnounced = true
                         state = .waitComplete
+                        guard includeLaneGuidance else { return nil }
                         let tokens = Self.buildPreAnnouncement(
-                            step: step,
+                            step: spokenStep,
                             nextStep: nil,
                             dCloseMeters: dChainCloseVal,
                             depth: 0,
@@ -645,8 +679,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
                                     steps[activeIndex].preAnnounced = true
                                     state = .waitComplete
                                     let tokens = Self.buildPreviewAnnouncement(
-                                        step: step,
-                                        nextStep: nextStep,
+                                        step: spokenStep,
+                                        nextStep: spokenNextStep,
                                         remainingMeters: rem,
                                         nearPreviousSignal: true,
                                         dCloseMeters: dChainCloseVal,
@@ -675,8 +709,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
                         steps[activeIndex].preAnnounced = true
                         state = .waitComplete
                         let tokens = Self.buildPreAnnouncement(
-                            step: step,
-                            nextStep: nextStep,
+                            step: spokenStep,
+                            nextStep: spokenNextStep,
                             dCloseMeters: dChainCloseVal,
                             depth: 0,
                             language: language
@@ -738,8 +772,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 // Req #86 (v1.0.43): Every turn completion ALWAYS delivers immediate next-step guidance
                 // via the unified 4-band ladder (P1/P2 for very close, early P3 for short-medium, P4 for medium/long)!
                 return emitImmediateSegmentEntryGuidance(
-                    step: step,
-                    nextStep: nextStep,
+                    step: spokenStep,
+                    nextStep: spokenNextStep,
                     rem: rem,
                     dCloseVal: dCloseVal,
                     dPostCloseVal: dPostCloseVal,

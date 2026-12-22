@@ -601,7 +601,7 @@ public struct ParkedVehicleFinderSheetView: View {
         )
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         // Req #76: Parked Spot Saved Easter Egg (slot egg_parking_saved)
-        if theme.enableVoiceGuidance {
+        if theme.canSpeakEasterEgg {
             nav.audioManager.enqueueEasterEggPrompt(slotID: "egg_parking_saved", cooldownSeconds: 10.0, allowQueueIfBusy: false)
         }
     }

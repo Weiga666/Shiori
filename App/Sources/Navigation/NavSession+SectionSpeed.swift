@@ -56,7 +56,7 @@ extension NavSessionController {
                         speedLimitKmh: zone.speedLimitKmh,
                         zoneLengthMeters: zone.zoneLengthMeters
                     )
-                    if themeManager.enableVoiceGuidance {
+                    if themeManager.canSpeakSectionSpeed {
                         // Bug #54 Fix: Protected spoken end-gate announcement ONLY (cannot be eaten by next prompt!)
                         let vLang = audioManager.voiceLanguage
                         audioManager.enqueueSafetyTokens(
@@ -65,7 +65,7 @@ extension NavSessionController {
                             protected: true
                         )
                         // Req #76: Playful Safe-Pass Easter Egg (egg_camera_passed) if cleared section zone within legal limit!
-                        if zone.speedLimitKmh > 0 && finalAvgKmh <= Double(zone.speedLimitKmh + themeManager.overspeedToleranceKmh) {
+                        if themeManager.canSpeakEasterEgg && zone.speedLimitKmh > 0 && finalAvgKmh <= Double(zone.speedLimitKmh + themeManager.overspeedToleranceKmh) {
                             audioManager.enqueueEasterEggPrompt(slotID: "egg_camera_passed", cooldownSeconds: 90.0, allowQueueIfBusy: true)
                         }
                     }
@@ -139,7 +139,7 @@ extension NavSessionController {
                 let shouldSpeakNow = (lastSectionOverspeedVoiceTimestamp == 0) ||
                     (sinceLast >= 20.0) ||
                     (tierDropped && sinceLast >= 10.0)
-                if shouldSpeakNow && themeManager.enableVoiceGuidance {
+                if shouldSpeakNow && themeManager.canSpeakSectionSpeed && themeManager.canSpeakOverspeedAlert {
                     lastSectionOverspeedVoiceTimestamp = timestamp
                     lastSectionTargetSpeedKmh = targetKmh
                     let vLang = audioManager.voiceLanguage
@@ -256,7 +256,7 @@ extension NavSessionController {
         )
         tripRecorder.syncActiveSectionZoneAverage(currentSpeedKmh)
         // Bug #43 + #53 Fix: Protected Section Speed Start Gate announcement so it is NEVER silenced or dropped
-        if themeManager.enableVoiceGuidance {
+        if themeManager.canSpeakSectionSpeed {
             let vLang = audioManager.voiceLanguage
             var tokens: [SHVoiceToken] = [
                 SHVoiceToken(slotID: "section_enter", text: SHVoiceSlotCatalog.defaultText(for: "section_enter", language: vLang), pauseAfter: speedLimitKmh > 0)

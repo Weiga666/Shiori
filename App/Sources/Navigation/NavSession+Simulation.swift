@@ -52,7 +52,7 @@ extension NavSessionController {
         sensorFusion.stop()
         // v1.0.21 Voice Fix: Clear any stale utterance cleanly before starting simulation voice
         audioManager.stopAllPlayback()
-        if themeManager.enableVoiceGuidance {
+        if themeManager.canSpeakTurnGuidance {
             audioManager.enqueuePrompt(slotID: "sim_start") // 「導航模擬開始」
         }
         simTask?.cancel()
@@ -92,7 +92,7 @@ extension NavSessionController {
             if stopAudio {
                 audioManager.stopAllPlayback()
             }
-            if playEndPrompt && themeManager.enableVoiceGuidance {
+            if playEndPrompt && themeManager.canSpeakTurnGuidance {
                 audioManager.enqueuePrompt(slotID: "sim_end") // 「導航模擬結束」
             }
             if restoreRealLocation {

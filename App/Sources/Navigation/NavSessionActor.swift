@@ -614,22 +614,21 @@ public final class NavSessionController {
         // Bug #71, Req #25 & Bug #141 (v1.0.65): Evaluate INIT_CHECK immediately and prepend "開始導航" (egg_depart)
         // BEFORE initial road guidance in one atomic sequence so start-navigation voice ALWAYS plays first!
         voiceGuidanceEngine.language = audioManager.voiceLanguage
-        let initialEmission: SHVoiceGuidanceEmission? = themeManager.enableVoiceGuidance
-            ? voiceGuidanceEngine.evaluateWithCurrentSpeed(
-                remainingDistanceToStep: { vStep in
-                    let vIdx = min(max(0, vStep.polylineVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
-                    let rawRem: Double = (vIdx < cumulativeRemainingMeters.count)
-                        ? max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[vIdx])
-                        : vStep.distanceFromPrevMeters
-                    let vStopOffset: Double = (vStep.roadFRC <= 1 || vStep.isDestination) ? 0.0 : 14.0
-                    return max(0.0, rawRem - vStopOffset)
-                },
-                currentRouteStepIndex: currentStepIndex,
-                signalContextForStep: { vStep in
-                    self.computeSignalAheadContext(for: vStep, in: route, currentSegIndex: 0)
-                }
-            )
-            : nil
+        voiceGuidanceEngine.includeLaneGuidance = themeManager.enableLaneGuidanceVoice
+        let initialEmission: SHVoiceGuidanceEmission? = voiceGuidanceEngine.evaluateWithCurrentSpeed(
+            remainingDistanceToStep: { vStep in
+                let vIdx = min(max(0, vStep.polylineVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
+                let rawRem: Double = (vIdx < cumulativeRemainingMeters.count)
+                    ? max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[vIdx])
+                    : vStep.distanceFromPrevMeters
+                let vStopOffset: Double = (vStep.roadFRC <= 1 || vStep.isDestination) ? 0.0 : 14.0
+                return max(0.0, rawRem - vStopOffset)
+            },
+            currentRouteStepIndex: currentStepIndex,
+            signalContextForStep: { vStep in
+                self.computeSignalAheadContext(for: vStep, in: route, currentSegIndex: 0)
+            }
+        )
 
         if let initialEmission {
             let pTag: String
@@ -642,24 +641,29 @@ public final class NavSessionController {
             lastVoiceDebugSummary = "[\(pTag) 啟程] \(initialEmission.renderedDefaultText)"
             var combinedTokens: [SHVoiceToken] = []
             if voiceGuidanceEngine.state != .arrived,
+               themeManager.canSpeakEasterEgg,
                let departToken = audioManager.consumeEasterEggTokenIfEligible(slotID: "egg_depart", cooldownSeconds: 30.0) {
                 combinedTokens.append(departToken)
             }
-            combinedTokens.append(contentsOf: initialEmission.tokens)
+            if themeManager.canSpeakTurnGuidance {
+                combinedTokens.append(contentsOf: initialEmission.tokens)
+            }
             if voiceGuidanceEngine.state == .arrived {
                 enqueueFinalArrivalVoiceOnce(
-                    defaultTokens: combinedTokens,
+                    defaultTokens: combinedTokens.isEmpty ? nil : combinedTokens,
                     fallbackSide: voiceGuidanceEngine.steps.last(where: \.isDestination)?.destinationSide ?? .ahead,
                     includeSide: true
                 )
                 completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: false)
                 return
             }
-            audioManager.enqueueNavigationTokens(combinedTokens, priority: initialEmission.priority)
+            if !combinedTokens.isEmpty {
+                audioManager.enqueueNavigationTokens(combinedTokens, priority: initialEmission.priority)
+            }
         } else if voiceGuidanceEngine.state == .arrived {
             completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: false)
             return
-        } else if themeManager.enableVoiceGuidance {
+        } else if themeManager.canSpeakEasterEgg {
             // Req #76 (v1.0.33): Playful Depart Cheer Easter Egg (slot egg_depart — solo fallback if no initial maneuver)
             audioManager.enqueueEasterEggPrompt(slotID: "egg_depart", cooldownSeconds: 30.0, allowQueueIfBusy: true)
         }
@@ -689,7 +693,7 @@ public final class NavSessionController {
                 destinationEtaWeather = weather
             }
             // Req #76: Rainy destination reminder Easter Egg (slot egg_rain_alert) when >= 60% rain chance
-            if themeManager.enableVoiceGuidance && weather.precipitationProbabilityPercent >= 60 {
+            if themeManager.canSpeakEasterEgg && weather.precipitationProbabilityPercent >= 60 {
                 audioManager.enqueueEasterEggPrompt(slotID: "egg_rain_alert", cooldownSeconds: 300.0, allowQueueIfBusy: true)
             }
         }
@@ -806,7 +810,7 @@ public final class NavSessionController {
     ) {
         guard !hasCompletedArrivalForActiveRoute else { return }
         hasCompletedArrivalForActiveRoute = true
-        guard themeManager.enableVoiceGuidance else { return }
+        guard themeManager.canSpeakTurnGuidance else { return }
         if audioManager.canPlayEasterEggVoice(for: "egg_arrived") {
             let vLang = audioManager.voiceLanguage
             let eggTok = SHVoiceToken(
@@ -986,7 +990,7 @@ public final class NavSessionController {
         }
 
         if driveMode == .activeNavigation, let dest = destinationCoordinate {
-            if themeManager.enableVoiceGuidance {
+            if themeManager.canSpeakReroute {
                 audioManager.enqueuePrompt(slotID: "reroute")
             }
             if let rerouted = await routingClient.calculateRoute(
@@ -1514,12 +1518,12 @@ public final class NavSessionController {
                 passedIDs.append(cid)
                 let distToAnnounced = Self.planarApproxDistanceMeters(currentCoordinate, announced.coordinate)
                 if driveMode != .idle && announced.cameraType != .sectionStart && distToAnnounced <= 180.0 &&
-                   themeManager.enableVoiceGuidance &&
+                   themeManager.canPlayCameraPassedChime &&
                    (sample.timestamp - lastCameraPassedChimeTimestamp) >= 2.0 {
                     lastCameraPassedChimeTimestamp = sample.timestamp
                     audioManager.playCameraPassedChime()
                     // Req #76: Safe Speed Camera Pass Easter Egg (slot egg_camera_passed) when clearing within legal grace limit!
-                    if announced.speedLimitKmh > 0 && currentSpeedKmh <= Double(announced.speedLimitKmh + themeManager.overspeedToleranceKmh) {
+                    if themeManager.canSpeakEasterEgg && announced.speedLimitKmh > 0 && currentSpeedKmh <= Double(announced.speedLimitKmh + themeManager.overspeedToleranceKmh) {
                         audioManager.enqueueEasterEggPrompt(slotID: "egg_camera_passed", cooldownSeconds: 90.0, allowQueueIfBusy: false)
                     }
                 }
@@ -1589,7 +1593,7 @@ public final class NavSessionController {
                     announcedCameraCoords[nearestCam.id] = nearestCam.coordinate
                     activeAnnouncedCameras[nearestCam.id] = nearestCam
                     activeAnnouncedCamera = nearestCam
-                    if themeManager.enableVoiceGuidance {
+                    if themeManager.canSpeakCamera(nearestCam.cameraType) {
                         let vLang = audioManager.voiceLanguage
                         let limitText: (Int) -> String = { spd in
                             switch vLang {
@@ -1705,7 +1709,7 @@ public final class NavSessionController {
             }) {
                 let tol = Double(themeManager.overspeedToleranceKmh)
                 let exceedsWithTol = currentSpeedKmh > (Double(announcedSpeedCam.speedLimitKmh) + tol)
-                if themeManager.enableVoiceGuidance && themeManager.enableOverspeedWarning && exceedsWithTol &&
+                if themeManager.canSpeakOverspeedAlert && exceedsWithTol &&
                    !audioManager.isSpeakingNavigationPostManeuver {
                     if sample.timestamp - lastOverspeedVoiceTimestamp >= 15.0 {
                         lastOverspeedVoiceTimestamp = sample.timestamp
@@ -1753,7 +1757,7 @@ public final class NavSessionController {
         //      average speed still exceeds `limit + tolerance`!
         let overspeedTol = Double(themeManager.overspeedToleranceKmh)
         let fixedCamOverspeedBeep: Bool = driveMode != .idle && driveMode != .routePreview &&
-            themeManager.enableOverspeedWarning &&
+            themeManager.canSpeakOverspeedAlert &&
             !audioManager.isSpeakingSafetyAlert &&
             (approachingCameras.first.map { cam in
                 cam.speedLimitKmh > 0 && cam.cameraType != .sectionStart &&
@@ -1763,7 +1767,7 @@ public final class NavSessionController {
             } ?? false)
         let sectionEndOverspeedBeep: Bool = {
             guard driveMode != .idle && driveMode != .routePreview,
-                  themeManager.enableOverspeedWarning,
+                  themeManager.canSpeakOverspeedAlert,
                   let zone = activeSectionSpeedZone,
                   zone.speedLimitKmh > 0,
                   zone.traveledMeters >= 120.0,
@@ -1955,7 +1959,7 @@ public final class NavSessionController {
                 lastRerouteTimestamp = sample.timestamp
                 consecutiveOffRouteSamples = 0
                 // Req #26 Fix: Reroute prompt ("偏離行程，重新規劃路線") is OFF by default; only speak if user enabled it!
-                if themeManager.enableVoiceGuidance && themeManager.enableRerouteVoicePrompt {
+                if themeManager.canSpeakReroute {
                     audioManager.enqueuePrompt(slotID: "reroute")
                 }
                 // Bug #23, #47 & #128 Fix: Preserve committed surface/elevated layer on reroute (never let a rejected raw snap override!)
@@ -1988,7 +1992,7 @@ public final class NavSessionController {
                 ) {
                     applyNewActiveRoute(rerouted)
                     // Req #76: Playful Reroute Cheer Easter Egg (slot egg_reroute)
-                    if themeManager.enableVoiceGuidance {
+                    if themeManager.canSpeakReroute {
                         audioManager.enqueueEasterEggPrompt(slotID: "egg_reroute", cooldownSeconds: 60.0, allowQueueIfBusy: true)
                     }
                 }
@@ -2014,7 +2018,7 @@ public final class NavSessionController {
         if let nextWP = waypoints.first,
            Self.planarApproxDistanceMeters(currentCoordinate, nextWP.coordinate) <= 45.0 {
             waypoints.removeFirst()
-            if themeManager.enableVoiceGuidance {
+            if themeManager.canSpeakTurnGuidance {
                 audioManager.enqueueNavigationTokens(
                     [SHVoiceToken(slotID: "waypoint_reached", text: SHVoiceSlotCatalog.defaultText(for: "waypoint_reached", language: audioManager.voiceLanguage), pauseAfter: false)],
                     priority: .p1Arrival,
@@ -2099,6 +2103,7 @@ public final class NavSessionController {
 
         // Spec-Compliant Navigation Voice State Machine (`INIT_CHECK -> PREVIEW -> PRE_MANEUVER -> WAIT_COMPLETE -> POST_MANEUVER -> ARRIVED`)
         voiceGuidanceEngine.language = audioManager.voiceLanguage
+        voiceGuidanceEngine.includeLaneGuidance = themeManager.enableLaneGuidanceVoice
         if let voiceEmission = voiceGuidanceEngine.evaluateTick(
             remainingDistanceToStep: { vStep in
                 let vIdx = min(max(0, vStep.polylineVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
@@ -2124,7 +2129,7 @@ public final class NavSessionController {
             speedKmh: currentSpeedKmh,
             timestamp: sample.timestamp
         ) {
-            if themeManager.enableVoiceGuidance {
+            if themeManager.canSpeakTurnGuidance {
                 let isFinalArrivalEmission = (voiceEmission.priority == .p1Arrival && voiceGuidanceEngine.state == .arrived)
                 if isFinalArrivalEmission {
                     let destSide = voiceGuidanceEngine.steps.last(where: \.isDestination)?.destinationSide ?? .ahead
@@ -2183,7 +2188,7 @@ public final class NavSessionController {
                 driveSessionStartTimestamp = sample.timestamp
             } else if !didPlayFatigueBreakEasterEgg && (sample.timestamp - driveSessionStartTimestamp) >= 3600.0 {
                 didPlayFatigueBreakEasterEgg = true
-                if themeManager.enableVoiceGuidance {
+                if themeManager.canSpeakEasterEgg {
                     audioManager.enqueueEasterEggPrompt(slotID: "egg_rest_break", cooldownSeconds: 3600.0, allowQueueIfBusy: true)
                 }
             }

@@ -266,9 +266,61 @@ public final class ThemeManager {
     public var enableJunctionRealViewPopup: Bool { didSet { persist() } }
     public var junctionFallbackMode: SHJunctionFallbackMode { didSet { persist() } }
     public var enableVoiceGuidance: Bool { didSet { persist() } }
+    // Granular voice prompt category switches (persisted under "shiori.alert.voice.*" -> auto-included in .sbak!)
+    // Group 1: Enforcement, Speed Camera & Overspeed Voice/Audio
+    public var enableEnforcementVoiceGroup: Bool { didSet { persist() } }
+    public var enableSpeedCameraVoice: Bool { didSet { persist() } }
+    public var enableTechEnforcementVoice: Bool { didSet { persist() } }
+    public var enableSectionSpeedVoice: Bool { didSet { persist() } }
+    public var enableOverspeedVoice: Bool { didSet { persist() } }
+    public var enableCameraPassedChime: Bool { didSet { persist() } }
+    // Group 2: Navigation Guidance Voice
+    public var enableNavigationVoiceGroup: Bool { didSet { persist() } }
+    public var enableTurnGuidanceVoice: Bool { didSet { persist() } }
+    public var enableLaneGuidanceVoice: Bool { didSet { persist() } }
     public var enableRerouteVoicePrompt: Bool { didSet { persist() } }     // Req #26: Default OFF; user can opt in
     public var enableOverspeedWarning: Bool { didSet { persist() } }
     public var overspeedToleranceKmh: Int { didSet { persist() } }         // 0, 5, 10 km/h
+
+    // Effective granular voice gates (master toggle × category group × fine-grained item)
+    public var canSpeakSpeedCamera: Bool {
+        enableVoiceGuidance && enableEnforcementVoiceGroup && enableSpeedCameraVoice
+    }
+    public var canSpeakTechEnforcement: Bool {
+        enableVoiceGuidance && enableEnforcementVoiceGroup && enableTechEnforcementVoice
+    }
+    public var canSpeakSectionSpeed: Bool {
+        enableVoiceGuidance && enableEnforcementVoiceGroup && enableSectionSpeedVoice
+    }
+    public var canSpeakOverspeedAlert: Bool {
+        enableVoiceGuidance && enableOverspeedWarning && enableEnforcementVoiceGroup && enableOverspeedVoice
+    }
+    public var canPlayCameraPassedChime: Bool {
+        enableVoiceGuidance && enableEnforcementVoiceGroup && enableCameraPassedChime
+    }
+    public var canSpeakTurnGuidance: Bool {
+        enableVoiceGuidance && enableNavigationVoiceGroup && enableTurnGuidanceVoice
+    }
+    public var canSpeakLaneGuidance: Bool {
+        enableVoiceGuidance && enableNavigationVoiceGroup && enableTurnGuidanceVoice && enableLaneGuidanceVoice
+    }
+    public var canSpeakReroute: Bool {
+        enableVoiceGuidance && enableNavigationVoiceGroup && enableRerouteVoicePrompt
+    }
+    public var canSpeakEasterEgg: Bool {
+        enableVoiceGuidance && enableNavigationVoiceGroup
+    }
+
+    public func canSpeakCamera(_ type: SHCameraType) -> Bool {
+        switch type {
+        case .sectionStart, .sectionEnd:
+            return canSpeakSectionSpeed
+        case .redLight, .redLightSpeed, .aiEnforcement:
+            return canSpeakTechEnforcement
+        case .fixedSpeed, .mobileSpeed:
+            return canSpeakSpeedCamera
+        }
+    }
     // Req #60 (v1.0.27): Independent granular performance & power settings (all persisted under "shiori.perf.*")
     public var mapFrameRateCap: ShioriMapFrameRateCap { didSet { persist() } }
     public var enableStationaryFrameRateDrop: Bool { didSet { persist() } }
@@ -400,6 +452,15 @@ public final class ThemeManager {
         self.junctionFallbackMode = UserDefaults.standard.string(forKey: "shiori.alert.junctionFallbackMode")
             .flatMap(SHJunctionFallbackMode.init(rawValue:)) ?? .topDownTactical
         self.enableVoiceGuidance = UserDefaults.standard.object(forKey: "shiori.alert.voiceGuidance") as? Bool ?? true
+        self.enableEnforcementVoiceGroup = UserDefaults.standard.object(forKey: "shiori.alert.voice.enforcementGroup") as? Bool ?? true
+        self.enableSpeedCameraVoice = UserDefaults.standard.object(forKey: "shiori.alert.voice.speedCamera") as? Bool ?? true
+        self.enableTechEnforcementVoice = UserDefaults.standard.object(forKey: "shiori.alert.voice.techEnforcement") as? Bool ?? true
+        self.enableSectionSpeedVoice = UserDefaults.standard.object(forKey: "shiori.alert.voice.sectionSpeed") as? Bool ?? true
+        self.enableOverspeedVoice = UserDefaults.standard.object(forKey: "shiori.alert.voice.overspeed") as? Bool ?? true
+        self.enableCameraPassedChime = UserDefaults.standard.object(forKey: "shiori.alert.voice.cameraPassedChime") as? Bool ?? true
+        self.enableNavigationVoiceGroup = UserDefaults.standard.object(forKey: "shiori.alert.voice.navigationGroup") as? Bool ?? true
+        self.enableTurnGuidanceVoice = UserDefaults.standard.object(forKey: "shiori.alert.voice.turnGuidance") as? Bool ?? true
+        self.enableLaneGuidanceVoice = UserDefaults.standard.object(forKey: "shiori.alert.voice.laneGuidance") as? Bool ?? true
         self.enableRerouteVoicePrompt = UserDefaults.standard.object(forKey: "shiori.alert.rerouteVoice") as? Bool ?? false
         self.enableOverspeedWarning = UserDefaults.standard.object(forKey: "shiori.alert.overspeedWarning") as? Bool ?? true
         // New Req #9: Default overspeed grace tolerance is +10 km/h (Taiwan enforcement tolerance)
@@ -482,6 +543,15 @@ public final class ThemeManager {
         self.junctionFallbackMode = UserDefaults.standard.string(forKey: "shiori.alert.junctionFallbackMode")
             .flatMap(SHJunctionFallbackMode.init(rawValue:)) ?? .topDownTactical
         self.enableVoiceGuidance = UserDefaults.standard.object(forKey: "shiori.alert.voiceGuidance") as? Bool ?? true
+        self.enableEnforcementVoiceGroup = UserDefaults.standard.object(forKey: "shiori.alert.voice.enforcementGroup") as? Bool ?? true
+        self.enableSpeedCameraVoice = UserDefaults.standard.object(forKey: "shiori.alert.voice.speedCamera") as? Bool ?? true
+        self.enableTechEnforcementVoice = UserDefaults.standard.object(forKey: "shiori.alert.voice.techEnforcement") as? Bool ?? true
+        self.enableSectionSpeedVoice = UserDefaults.standard.object(forKey: "shiori.alert.voice.sectionSpeed") as? Bool ?? true
+        self.enableOverspeedVoice = UserDefaults.standard.object(forKey: "shiori.alert.voice.overspeed") as? Bool ?? true
+        self.enableCameraPassedChime = UserDefaults.standard.object(forKey: "shiori.alert.voice.cameraPassedChime") as? Bool ?? true
+        self.enableNavigationVoiceGroup = UserDefaults.standard.object(forKey: "shiori.alert.voice.navigationGroup") as? Bool ?? true
+        self.enableTurnGuidanceVoice = UserDefaults.standard.object(forKey: "shiori.alert.voice.turnGuidance") as? Bool ?? true
+        self.enableLaneGuidanceVoice = UserDefaults.standard.object(forKey: "shiori.alert.voice.laneGuidance") as? Bool ?? true
         self.enableRerouteVoicePrompt = UserDefaults.standard.object(forKey: "shiori.alert.rerouteVoice") as? Bool ?? false
         self.enableOverspeedWarning = UserDefaults.standard.object(forKey: "shiori.alert.overspeedWarning") as? Bool ?? true
         let tol = UserDefaults.standard.object(forKey: "shiori.alert.overspeedToleranceV2") as? Int ?? 10
@@ -745,6 +815,15 @@ public final class ThemeManager {
         UserDefaults.standard.set(enableJunctionRealViewPopup, forKey: "shiori.alert.junctionPopup")
         UserDefaults.standard.set(junctionFallbackMode.rawValue, forKey: "shiori.alert.junctionFallbackMode")
         UserDefaults.standard.set(enableVoiceGuidance, forKey: "shiori.alert.voiceGuidance")
+        UserDefaults.standard.set(enableEnforcementVoiceGroup, forKey: "shiori.alert.voice.enforcementGroup")
+        UserDefaults.standard.set(enableSpeedCameraVoice, forKey: "shiori.alert.voice.speedCamera")
+        UserDefaults.standard.set(enableTechEnforcementVoice, forKey: "shiori.alert.voice.techEnforcement")
+        UserDefaults.standard.set(enableSectionSpeedVoice, forKey: "shiori.alert.voice.sectionSpeed")
+        UserDefaults.standard.set(enableOverspeedVoice, forKey: "shiori.alert.voice.overspeed")
+        UserDefaults.standard.set(enableCameraPassedChime, forKey: "shiori.alert.voice.cameraPassedChime")
+        UserDefaults.standard.set(enableNavigationVoiceGroup, forKey: "shiori.alert.voice.navigationGroup")
+        UserDefaults.standard.set(enableTurnGuidanceVoice, forKey: "shiori.alert.voice.turnGuidance")
+        UserDefaults.standard.set(enableLaneGuidanceVoice, forKey: "shiori.alert.voice.laneGuidance")
         UserDefaults.standard.set(enableRerouteVoicePrompt, forKey: "shiori.alert.rerouteVoice")
         UserDefaults.standard.set(enableOverspeedWarning, forKey: "shiori.alert.overspeedWarning")
         UserDefaults.standard.set(overspeedToleranceKmh, forKey: "shiori.alert.overspeedTolerance")

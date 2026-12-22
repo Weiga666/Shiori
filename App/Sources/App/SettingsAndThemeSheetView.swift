@@ -70,14 +70,25 @@ public struct SettingsAndThemeSheetView: View {
                             theme: theme
                         )
                         let activeVoiceName: String = {
-                            if !theme.enableVoiceGuidance {
-                                return theme.tr("已靜音", "Muted")
+                            if !theme.enableVoiceGuidance || (!theme.enableEnforcementVoiceGroup && !theme.enableNavigationVoiceGroup) {
+                                return theme.tr("已靜音", "Muted", "ミュート中")
                             }
+                            let modeSuffix: String
+                            if theme.enableEnforcementVoiceGroup && !theme.enableNavigationVoiceGroup {
+                                modeSuffix = theme.tr("（僅執法／測速）", " (Alerts Only)", "（取締りのみ）")
+                            } else if !theme.enableEnforcementVoiceGroup && theme.enableNavigationVoiceGroup {
+                                modeSuffix = theme.tr("（僅導航播報）", " (Nav Only)", "（案内のみ）")
+                            } else {
+                                modeSuffix = ""
+                            }
+                            let voiceLabel: String
                             if audio.voiceLanguage == .japanese && audio.voicevox.isActive {
-                                return "VOICEVOX：\(audio.voicevox.activeCharacterName)"
+                                voiceLabel = "VOICEVOX：\(audio.voicevox.activeCharacterName)"
+                            } else {
+                                voiceLabel = audio.activePackID.flatMap { id in audio.installedPacks.first(where: { $0.id == id })?.packName }
+                                    ?? audio.voiceLanguage.nativeLabel
                             }
-                            return audio.activePackID.flatMap { id in audio.installedPacks.first(where: { $0.id == id })?.packName }
-                                ?? audio.voiceLanguage.nativeLabel
+                            return voiceLabel + modeSuffix
                         }()
                         settingsCategoryRow(
                             icon: "waveform.badge.mic",
@@ -417,6 +428,29 @@ private struct VoiceSettingsContainerView: View {
     @State private var showingVoicePackImporter: Bool = false
     @State private var importNotice: String?
     @State private var importIsError: Bool = false
+    @State private var isEnforcementVoiceExpanded: Bool = true
+    @State private var isNavigationVoiceExpanded: Bool = true
+
+    private var enforcementVoiceActiveCount: Int {
+        guard theme.enableEnforcementVoiceGroup else { return 0 }
+        return [
+            theme.enableSpeedCameraVoice,
+            theme.enableTechEnforcementVoice,
+            theme.enableSectionSpeedVoice,
+            theme.enableOverspeedVoice,
+            theme.enableCameraPassedChime
+        ].filter { $0 }.count
+    }
+
+    private var navigationVoiceActiveCount: Int {
+        guard theme.enableNavigationVoiceGroup else { return 0 }
+        return [
+            theme.enableTurnGuidanceVoice,
+            theme.enableTurnGuidanceVoice && theme.enableLaneGuidanceVoice,
+            theme.enableRerouteVoicePrompt,
+            audio.enableEasterEggVoices
+        ].filter { $0 }.count
+    }
 
     var body: some View {
         let isJapanese = (audio.voiceLanguage == .japanese)
@@ -483,11 +517,11 @@ private struct VoiceSettingsContainerView: View {
                 }
             }
 
-            // 1. Master Toggle & Language
-            Section(theme.tr("語音開關與語言", "Voice & Language", "音声スイッチ・言語")) {
+            // 1. Master Toggle & Language + Granular Voice Prompt Categories
+            Section(theme.tr("語音開關與語言", "Voice Switches & Language", "音声スイッチ・言語")) {
                 Toggle(isOn: $theme.enableVoiceGuidance) {
                     Label(
-                        theme.tr("啟用導航與測速語音播報", "Enable Voice Guidance & Alerts"),
+                        theme.tr("啟用語音與音效播報（總開關）", "Enable Voice & Audio Alerts (Master)", "音声・効果音を有効化（マスター）"),
                         systemImage: theme.enableVoiceGuidance ? "speaker.wave.2.fill" : "speaker.slash.fill"
                     )
                     .font(.subheadline.bold())
@@ -504,6 +538,198 @@ private struct VoiceSettingsContainerView: View {
                     }
                     .pickerStyle(.segmented)
                     .frame(maxWidth: 245)
+                }
+            }
+
+            if theme.enableVoiceGuidance {
+                // 1A. Enforcement, Speed Cameras & Overspeed Voice Switches
+                Section {
+                    Toggle(isOn: $theme.enableEnforcementVoiceGroup) {
+                        HStack(spacing: 8) {
+                            Label(
+                                theme.tr("執法、測速與超速語音", "Enforcement, Cameras & Overspeed", "取締り・オービス・速度超過音声"),
+                                systemImage: "camera.metering.spot"
+                            )
+                            .font(.subheadline.bold())
+                            Spacer(minLength: 4)
+                            Text(theme.enableEnforcementVoiceGroup ? "\(enforcementVoiceActiveCount)/5" : theme.tr("已關", "Off", "オフ"))
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(
+                                    (theme.enableEnforcementVoiceGroup ? Color.red : Color.secondary).opacity(0.14),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(theme.enableEnforcementVoiceGroup ? Color.red : Color.secondary)
+                        }
+                    }
+
+                    if theme.enableEnforcementVoiceGroup {
+                        DisclosureGroup(isExpanded: $isEnforcementVoiceExpanded) {
+                            Toggle(isOn: $theme.enableSpeedCameraVoice) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Label(
+                                        theme.tr("固定／移動測速照相", "Fixed & Mobile Speed Cameras", "固定・移動オービス"),
+                                        systemImage: "camera.fill"
+                                    )
+                                    .font(.subheadline)
+                                    if !theme.enableFixedCameraAlerts {
+                                        Text(theme.tr("提醒：測速視覺警示目前為關閉", "Note: Visual camera alert is off", "注意：視覚警告がオフです"))
+                                            .font(.caption2)
+                                            .foregroundStyle(.orange)
+                                    }
+                                }
+                            }
+
+                            Toggle(isOn: $theme.enableTechEnforcementVoice) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Label(
+                                        theme.tr("科技執法與闖紅燈照相", "AI Enforcement & Red-Light", "AI取締り・信号無視カメラ"),
+                                        systemImage: "exclamationmark.triangle.fill"
+                                    )
+                                    .font(.subheadline)
+                                    if !theme.enableTechEnforcementAlerts {
+                                        Text(theme.tr("提醒：科技執法視覺警示目前為關閉", "Note: Visual enforcement alert is off", "注意：視覚警告がオフです"))
+                                            .font(.caption2)
+                                            .foregroundStyle(.orange)
+                                    }
+                                }
+                            }
+
+                            Toggle(isOn: $theme.enableSectionSpeedVoice) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Label(
+                                        theme.tr("區間測速起訖語音", "Average Speed Zone Start/End", "区間速度取締りの開始・終了"),
+                                        systemImage: "gauge.with.dots.needle.67percent"
+                                    )
+                                    .font(.subheadline)
+                                    if !theme.enableSectionSpeedAlerts {
+                                        Text(theme.tr("提醒：區間測速視覺警示目前為關閉", "Note: Visual section alert is off", "注意：視覚警告がオフです"))
+                                            .font(.caption2)
+                                            .foregroundStyle(.orange)
+                                    }
+                                }
+                            }
+
+                            Toggle(isOn: $theme.enableOverspeedVoice) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Label(
+                                        theme.tr("超速提醒語音與警示音", "Overspeed Voice & Warning Beep", "速度超過音声・警告ビープ音"),
+                                        systemImage: "speedometer"
+                                    )
+                                    .font(.subheadline)
+                                    Text(
+                                        theme.enableOverspeedWarning
+                                            ? theme.tr("含測速前超速語音、區間超速建議時速與連續警示音", "Camera/section overspeed speech & continuous beep", "速度超過の減速案内・区間推奨速度・警告音")
+                                            : theme.tr("提醒：「測速與導航提示」的超速警示目前為關閉", "Note: Overspeed warning is off in Alerts settings", "注意：速度超過警告がオフです")
+                                    )
+                                    .font(.caption2)
+                                    .foregroundStyle(theme.enableOverspeedWarning ? Color.secondary : Color.orange)
+                                }
+                            }
+
+                            Toggle(isOn: $theme.enableCameraPassedChime) {
+                                Label(
+                                    theme.tr("通過測速點提示音", "Camera Passed Chime", "取締り通過チャイム"),
+                                    systemImage: "bell.and.waves.left.and.right"
+                                )
+                                .font(.subheadline)
+                            }
+                        } label: {
+                            Text(theme.tr("細項設定（測速、科技執法、超速、提示音）", "Fine-tune Alerts (Speed, AI, Overspeed, Chime)", "詳細項目（測速・AI・超過・チャイム）"))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    Text(theme.tr("1. 執法與測速語音", "1. Enforcement & Camera Voice", "1. 取締り・オービス音声"))
+                }
+
+                // 1B. Turn-by-Turn Navigation, Lanes, Reroute & Easter Egg Voice Switches
+                Section {
+                    Toggle(isOn: $theme.enableNavigationVoiceGroup) {
+                        HStack(spacing: 8) {
+                            Label(
+                                theme.tr("導航播報語音", "Navigation Guidance Voice", "ナビ案内音声"),
+                                systemImage: "arrow.triangle.turn.up.right.diamond.fill"
+                            )
+                            .font(.subheadline.bold())
+                            Spacer(minLength: 4)
+                            Text(theme.enableNavigationVoiceGroup ? "\(navigationVoiceActiveCount)/4" : theme.tr("已關", "Off", "オフ"))
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(
+                                    (theme.enableNavigationVoiceGroup ? Color.blue : Color.secondary).opacity(0.14),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(theme.enableNavigationVoiceGroup ? Color.blue : Color.secondary)
+                        }
+                    }
+
+                    if theme.enableNavigationVoiceGroup {
+                        DisclosureGroup(isExpanded: $isNavigationVoiceExpanded) {
+                            Toggle(isOn: $theme.enableTurnGuidanceVoice) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Label(
+                                        theme.tr("轉向、匝道與抵達指引", "Turns, Ramps & Arrival", "右左折・ランプ・到着案内"),
+                                        systemImage: "arrow.turn.up.right"
+                                    )
+                                    .font(.subheadline)
+                                    Text(theme.tr("關閉後可僅保留測速執法語音（純雷達模式）", "Turn off for camera-only voice while navigating", "オフでオービス音声のみの案内が可能"))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+
+                            Toggle(isOn: $theme.enableLaneGuidanceVoice) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Label(
+                                        theme.tr("車道與隧道速差語音提示", "Lane & Tunnel Speed Voice", "車線・トンネル速度ガイド音声"),
+                                        systemImage: "road.lanes"
+                                    )
+                                    .font(.subheadline)
+                                    Text(theme.tr("播報靠左／中／右車道、進入快慢車道與國道隧道較快車道", "Spoken lane keeping, fast/slow entry & tunnel lane tips", "走行車線・快慢車線進入・トンネル推奨車線の案内"))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .disabled(!theme.enableTurnGuidanceVoice)
+                            .opacity(theme.enableTurnGuidanceVoice ? 1.0 : 0.45)
+
+                            Toggle(isOn: $theme.enableRerouteVoicePrompt) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Label(
+                                        theme.tr("偏離路線重新計算語音", "Announce Recalculating Route", "ルート再探索時の案内音声"),
+                                        systemImage: "arrow.triangle.branch"
+                                    )
+                                    .font(.subheadline)
+                                    Text(theme.tr("偏離路線或切換車道重算時播報「重新規劃路線」", "Speaks recalculating when off-route or switching layers", "ルート外れ・車線切替での再探索時に発話"))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+
+                            Toggle(isOn: $audio.enableEasterEggVoices) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Label(
+                                        theme.tr("彩蛋與貼心語音", "Easter Egg & Friendly Prompts", "おまけ・気配り音声"),
+                                        systemImage: "sparkles"
+                                    )
+                                    .font(.subheadline)
+                                    Text(theme.tr("啟程加油、下雨提醒、長途休息與安全通過測速語音", "Departure, rain, fatigue break & safe-pass prompts", "出発・雨天・休憩リマインド・安全通過音声"))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        } label: {
+                            Text(theme.tr("細項設定（轉向、車道、重新計算、彩蛋）", "Fine-tune Guidance (Turns, Lanes, Reroute, Extras)", "詳細項目（案内・車線・再探索・おまけ）"))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    Text(theme.tr("2. 導航播報語音", "2. Navigation Guidance Voice", "2. ナビ案内音声"))
                 }
             }
 
@@ -731,18 +957,6 @@ private struct VoiceSettingsContainerView: View {
                     Text(audio.lastAudioDiagnosticsSummary)
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
-                }
-
-                Toggle(isOn: $audio.enableEasterEggVoices) {
-                    Label(
-                        theme.tr("彩蛋語音", "Easter Egg Voices", "おまけ音声"),
-                        systemImage: "sparkles"
-                    )
-                    .font(.subheadline)
-                }
-                Toggle(isOn: $theme.enableRerouteVoicePrompt) {
-                    Label(theme.tr("偏離時播報重新規劃語音", "Announce Recalculating"), systemImage: "arrow.triangle.branch")
-                        .font(.subheadline)
                 }
             }
 
