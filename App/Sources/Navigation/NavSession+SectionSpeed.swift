@@ -215,12 +215,14 @@ extension NavSessionController {
             return
         }
 
-        // Entry trigger 1: Virtual gate crossing physically near the verified Section Speed Start Gate
+        // Entry trigger 1: Exact Virtual Gate crossing for THIS verified pending Section Speed Start Gate
+        // (strictly match `ev.cameraID == pending.id` so a cross-layer camera 20m overhead can NEVER falsely start!).
         if gateEvents.contains(where: { ev in
+            ev.cameraID == pending.id &&
             Self.planarApproxDistanceMeters(
                 pending.coordinate,
                 CLLocationCoordinate2D(latitude: ev.latitude, longitude: ev.longitude)
-            ) <= 40.0
+            ) <= 45.0
         }) {
             startSectionSpeedZone(
                 startCameraID: pending.id,

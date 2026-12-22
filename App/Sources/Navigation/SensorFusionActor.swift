@@ -513,10 +513,15 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
             }
 
             // 2. Entering/exiting elevated viaduct/overpass
-            if !wasUnderpass && !wasElevated && (dh >= 3.5 || (dh >= 2.5 && pitchTiltMag >= 1.5)) {
+            // Only latch elevated barometer state while actually inside/entering a parallel viaduct corridor
+            // (prevents false elevated lock when climbing normal mountain/uphill roads like Yangmingshan or Linkou!).
+            let inRecentParallelCorridor = (lastParallelOverlapTimestamp > 0) && ((now - lastParallelOverlapTimestamp) <= 15.0)
+            if !wasUnderpass && !wasElevated && inRecentParallelCorridor && (dh >= 4.2 || (dh >= 3.0 && pitchTiltMag >= 2.0)) {
                 hmmLockedOnElevated = true
             } else if wasElevated && (dh <= -2.5 || (dh <= -1.8 && pitchTiltMag >= 1.5)) {
                 // Descending exit ramp -> return cleanly to surface (0), never jump straight to underpass (-1)
+                hmmLockedOnElevated = false
+            } else if wasElevated && !inRecentParallelCorridor && hasCrispOpenSkyGPS && dh <= 0.5 {
                 hmmLockedOnElevated = false
             }
         }
@@ -638,9 +643,10 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
     ) {
         let preMetrics = currentMotionMetrics()
         let inUnderpassOrTunnel = currentRoadIsTunnel || hmmLockedOnUnderpass
-        if inUnderpassOrTunnel && horizontalAccuracy > 14.0 {
-            // Strict underpass/tunnel multipath rejection: discard degraded GPS positions (>14m accuracy)
-            // so concrete reflections cannot fling the vehicle onto surface lanes above, while keeping clean Doppler speed!
+        if inUnderpassOrTunnel && horizontalAccuracy > 22.0 {
+            // Strict underpass/tunnel multipath rejection: discard severely degraded GPS (>22m accuracy)
+            // so concrete reflections cannot fling the vehicle onto surface lanes above, while NOT starving
+            // real surface urban-canyon/rain GPS (15–22m) into 180s blind tunnel dead-reckoning!
             if speed >= 0.0 && speedAccuracy >= 0.0 && speedAccuracy <= 4.5 && horizontalAccuracy <= 50.0 {
                 let clampedSpeed = speed < 0.7 ? 0.0 : speed
                 ekfSpeedMps = ekfSpeedMps * 0.35 + clampedSpeed * 0.65
@@ -650,8 +656,9 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         }
 
         // EKF Cross-Track (Lateral) Innovation Gate inside underpasses/tunnels:
-        // Even if iOS reports horizontalAccuracy <= 14m via Wi-Fi/cell fusion, reject sudden sideways multipath
-        // teleports onto the parallel surface street when gyroscope confirms straight travel!
+        // Even if iOS reports horizontalAccuracy <= 22m via Wi-Fi/cell fusion, reject sudden sideways multipath
+        // teleports onto the parallel surface street when gyroscope confirms straight travel, unless 3 consecutive
+        // solid GPS fixes (<= 16m) confirm the driver actually stayed on / exited onto the surface road!
         let preDt = lastGPSTimestamp > 0 ? (timestamp - lastGPSTimestamp) : 0.0
         if inUnderpassOrTunnel && preDt > 0.1 && preDt <= 4.5 && ekfSpeedMps >= 3.0 && lastCourseWasReliable {
             let metersPerDegLat = 111_132.0
@@ -667,8 +674,8 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
 
             if (gyroGoingStraight && crossTrackMeters > 9.5) || totalJumpMeters > maxPlausibleStep {
                 consecutiveTunnelMultipathOutliers += 1
-                // Require 3 consecutive crisp open-sky fixes (<=10m) before overriding an underpass trajectory
-                if consecutiveTunnelMultipathOutliers < 3 || horizontalAccuracy > 10.0 {
+                // Require 3 consecutive solid open-sky fixes (<=16m) before overriding an underpass trajectory
+                if consecutiveTunnelMultipathOutliers < 3 || horizontalAccuracy > 16.0 {
                     return
                 }
             } else {
