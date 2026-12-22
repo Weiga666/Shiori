@@ -351,6 +351,11 @@ public struct RootNavigationShellView: View {
         .defersSystemGestures(on: .bottom)
         .task {
             nav.setSceneActive(scenePhase == .active)
+            theme.evaluateScheduledThemeIfNeeded(
+                latitude: nav.currentCoordinate.latitude,
+                longitude: nav.currentCoordinate.longitude,
+                animated: false
+            )
             await mapManager.checkAndMountExistingMap()
             if case .ready = mapManager.state {
                 nav.startBrowseLocationUpdates()
@@ -381,6 +386,11 @@ public struct RootNavigationShellView: View {
         .onChange(of: scenePhase) { _, newPhase in
             nav.setSceneActive(newPhase == .active)
             if newPhase == .active {
+                theme.evaluateScheduledThemeIfNeeded(
+                    latitude: nav.currentCoordinate.latitude,
+                    longitude: nav.currentCoordinate.longitude,
+                    animated: true
+                )
                 checkClipboardForSharedMapLink()
             }
         }

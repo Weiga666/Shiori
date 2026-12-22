@@ -4,6 +4,40 @@ import UIKit
 #endif
 import ShioriMapCoreSwift
 
+public enum SHAutoThemeScheduleMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case off = "off"
+    case sunsetToSunrise = "sunset_to_sunrise"
+    case customSchedule = "custom_schedule"
+
+    public var id: String { rawValue }
+
+    public func localizedName(_ lang: SHAppLanguage) -> String {
+        switch (self, lang) {
+        case (.off, .traditionalChinese):             return "關閉（手動固定）"
+        case (.off, .english):                        return "Off (Manual)"
+        case (.off, .japanese):                       return "オフ（手動固定）"
+        case (.sunsetToSunrise, .traditionalChinese): return "日落至日出（自動計算）"
+        case (.sunsetToSunrise, .english):            return "Sunset to Sunrise"
+        case (.sunsetToSunrise, .japanese):           return "日の入り〜日の出"
+        case (.customSchedule, .traditionalChinese):  return "自訂時段"
+        case (.customSchedule, .english):             return "Custom Schedule"
+        case (.customSchedule, .japanese):            return "カスタム時間帯"
+        }
+    }
+
+    public func shortBadge(_ lang: SHAppLanguage) -> String {
+        switch (self, lang) {
+        case (.off, _):                               return ""
+        case (.sunsetToSunrise, .traditionalChinese): return "日落自動"
+        case (.sunsetToSunrise, .english):            return "Auto Sun"
+        case (.sunsetToSunrise, .japanese):           return "日の出/入"
+        case (.customSchedule, .traditionalChinese):  return "自訂時段"
+        case (.customSchedule, .english):             return "Scheduled"
+        case (.customSchedule, .japanese):            return "時間指定"
+        }
+    }
+}
+
 public enum SHThemePreset: String, CaseIterable, Codable, Sendable, Identifiable {
     case glacierWhite = "冰川白"
     case obsidianDark = "曜石黑"
@@ -41,6 +75,10 @@ public enum SHThemePreset: String, CaseIterable, Codable, Sendable, Identifiable
         case .glacierWhite: return false
         case .obsidianDark, .auroraCyan, .racingOrange, .cyberViolet, .custom: return true
         }
+    }
+
+    public static var schedulableCases: [SHThemePreset] {
+        [.glacierWhite, .obsidianDark, .auroraCyan, .racingOrange, .cyberViolet]
     }
 }
 
@@ -167,6 +205,42 @@ public final class ThemeManager {
     public var routeGlowColor: Color { didSet { persist() } }
     public var glassOpacity: Double { didSet { persist() } }           // 0.25 ... 0.92
     public var autoSwitchByVehicle: Bool { didSet { persist() } }
+    /// Automatic time-of-day theme switching (off / offline solar sunset-to-sunrise / custom schedule)
+    public var autoThemeScheduleMode: SHAutoThemeScheduleMode {
+        didSet {
+            persist()
+            if !isReloadingFromDefaults {
+                evaluateScheduledThemeIfNeeded(animated: true)
+                startOrStopScheduleTimer()
+            }
+        }
+    }
+    public var dayThemePreset: SHThemePreset {
+        didSet {
+            persist()
+            if !isReloadingFromDefaults { evaluateScheduledThemeIfNeeded(animated: true) }
+        }
+    }
+    public var nightThemePreset: SHThemePreset {
+        didSet {
+            persist()
+            if !isReloadingFromDefaults { evaluateScheduledThemeIfNeeded(animated: true) }
+        }
+    }
+    /// Minutes from local midnight (0...1439). Default 06:30 (390) -> Day, 18:00 (1080) -> Night.
+    public var dayStartMinuteOfDay: Int {
+        didSet {
+            persist()
+            if !isReloadingFromDefaults { evaluateScheduledThemeIfNeeded(animated: true) }
+        }
+    }
+    public var nightStartMinuteOfDay: Int {
+        didSet {
+            persist()
+            if !isReloadingFromDefaults { evaluateScheduledThemeIfNeeded(animated: true) }
+        }
+    }
+    public private(set) var isCurrentlyNightScheduleSlot: Bool = false
     public var isSunlightHighContrast: Bool { didSet { persist() } }
     public var isGloveLargeButtonMode: Bool { didSet { persist() } }
     public var autoRecenterMapAfterPan: Bool { didSet { persist() } }     // DEF-10a: 8s auto-recenter vs manual button only
@@ -251,6 +325,10 @@ public final class ThemeManager {
     /// Monotonically bumped whenever the active puck PNG changes on disk (e.g. yaw re-render or model swap).
     public var customPuckVersionStamp: Int = 0
     @ObservationIgnored private var isReloadingFromDefaults: Bool = false
+    @ObservationIgnored private var scheduleTimerTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var significantTimeObserver: NSObjectProtocol? = nil
+    @ObservationIgnored private var lastSunLatitude: Double = 23.7
+    @ObservationIgnored private var lastSunLongitude: Double = 121.0
 
     public func setActiveCustomPuck(fileName: String?) {
         let normalized = (fileName?.isEmpty == false) ? fileName : nil
@@ -279,6 +357,18 @@ public final class ThemeManager {
         let op = UserDefaults.standard.double(forKey: "shiori.theme.opacity")
         self.glassOpacity = (op > 0.1) ? op : 0.58
         self.autoSwitchByVehicle = UserDefaults.standard.object(forKey: "shiori.theme.autoVehicle") as? Bool ?? true
+        self.autoThemeScheduleMode = UserDefaults.standard.string(forKey: "shiori.theme.autoScheduleMode")
+            .flatMap(SHAutoThemeScheduleMode.init(rawValue:)) ?? .off
+        let savedDayPreset = UserDefaults.standard.string(forKey: "shiori.theme.dayPreset")
+            .flatMap(SHThemePreset.init(rawValue:)) ?? .glacierWhite
+        self.dayThemePreset = (savedDayPreset == .custom) ? .glacierWhite : savedDayPreset
+        let savedNightPreset = UserDefaults.standard.string(forKey: "shiori.theme.nightPreset")
+            .flatMap(SHThemePreset.init(rawValue:)) ?? .auroraCyan
+        self.nightThemePreset = (savedNightPreset == .custom) ? .auroraCyan : savedNightPreset
+        let savedDayMin = UserDefaults.standard.object(forKey: "shiori.theme.dayStartMin") as? Int
+        self.dayStartMinuteOfDay = (savedDayMin != nil) ? max(0, min(1439, savedDayMin!)) : 390
+        let savedNightMin = UserDefaults.standard.object(forKey: "shiori.theme.nightStartMin") as? Int
+        self.nightStartMinuteOfDay = (savedNightMin != nil) ? max(0, min(1439, savedNightMin!)) : 1080
         self.isSunlightHighContrast = UserDefaults.standard.bool(forKey: "shiori.theme.sunlightHC")
         self.isGloveLargeButtonMode = UserDefaults.standard.bool(forKey: "shiori.theme.gloveMode")
         self.autoRecenterMapAfterPan = UserDefaults.standard.object(forKey: "shiori.theme.autoRecenter") as? Bool ?? true
@@ -333,6 +423,8 @@ public final class ThemeManager {
             ?? legacyFallback.keepScreenAwakeWhileIdle
         let savedPuck = UserDefaults.standard.string(forKey: "shiori.vehicle.activePuckFileName")
         self.activeCustomPuckFileName = (savedPuck?.isEmpty == false) ? savedPuck : nil
+        evaluateScheduledThemeIfNeeded(animated: false)
+        startOrStopScheduleTimer()
     }
 
     /// Hot-reloads all persisted theme, alert, and performance settings immediately after `.sbak` restore.
@@ -347,6 +439,18 @@ public final class ThemeManager {
         let op = UserDefaults.standard.double(forKey: "shiori.theme.opacity")
         self.glassOpacity = (op > 0.1) ? op : 0.58
         self.autoSwitchByVehicle = UserDefaults.standard.object(forKey: "shiori.theme.autoVehicle") as? Bool ?? true
+        self.autoThemeScheduleMode = UserDefaults.standard.string(forKey: "shiori.theme.autoScheduleMode")
+            .flatMap(SHAutoThemeScheduleMode.init(rawValue:)) ?? .off
+        let savedDayPreset = UserDefaults.standard.string(forKey: "shiori.theme.dayPreset")
+            .flatMap(SHThemePreset.init(rawValue:)) ?? .glacierWhite
+        self.dayThemePreset = (savedDayPreset == .custom) ? .glacierWhite : savedDayPreset
+        let savedNightPreset = UserDefaults.standard.string(forKey: "shiori.theme.nightPreset")
+            .flatMap(SHThemePreset.init(rawValue:)) ?? .auroraCyan
+        self.nightThemePreset = (savedNightPreset == .custom) ? .auroraCyan : savedNightPreset
+        let savedDayMin = UserDefaults.standard.object(forKey: "shiori.theme.dayStartMin") as? Int
+        self.dayStartMinuteOfDay = (savedDayMin != nil) ? max(0, min(1439, savedDayMin!)) : 390
+        let savedNightMin = UserDefaults.standard.object(forKey: "shiori.theme.nightStartMin") as? Int
+        self.nightStartMinuteOfDay = (savedNightMin != nil) ? max(0, min(1439, savedNightMin!)) : 1080
         self.isSunlightHighContrast = UserDefaults.standard.bool(forKey: "shiori.theme.sunlightHC")
         self.isGloveLargeButtonMode = UserDefaults.standard.bool(forKey: "shiori.theme.gloveMode")
         self.autoRecenterMapAfterPan = UserDefaults.standard.object(forKey: "shiori.theme.autoRecenter") as? Bool ?? true
@@ -401,15 +505,183 @@ public final class ThemeManager {
         let savedPuck = UserDefaults.standard.string(forKey: "shiori.vehicle.activePuckFileName")
         self.activeCustomPuckFileName = (savedPuck?.isEmpty == false) ? savedPuck : nil
         self.customPuckVersionStamp &+= 1
+        evaluateScheduledThemeIfNeeded(animated: false)
+        startOrStopScheduleTimer()
     }
 
     public func onVehicleModeChanged(_ vehicle: SHVehicleMode) {
         VehicleManagerSheetView.syncCustomPuck(for: vehicle, theme: self)
-        guard autoSwitchByVehicle, let target = vehicleThemeBinding[vehicle] else { return }
+        guard autoSwitchByVehicle, autoThemeScheduleMode == .off, let target = vehicleThemeBinding[vehicle] else { return }
         withAnimation(.spring(duration: 0.45)) {
             selectedPreset = target
             glassTintColor = Color(hex: target.defaultTintHex)
             routeGlowColor = Color(hex: target.defaultRouteGlowHex)
+        }
+    }
+
+    /// Evaluates the active time-of-day schedule (offline solar sunset/sunrise or custom clock window)
+    /// and smoothly applies `dayThemePreset` or `nightThemePreset` when transitioning slots.
+    public func evaluateScheduledThemeIfNeeded(
+        latitude: Double? = nil,
+        longitude: Double? = nil,
+        now: Date = Date(),
+        animated: Bool = true
+    ) {
+        if let lat = latitude, let lon = longitude, lat.isFinite, lon.isFinite, abs(lat) <= 85.0, abs(lon) <= 180.0, !(lat == 0 && lon == 0) {
+            lastSunLatitude = lat
+            lastSunLongitude = lon
+        }
+        guard autoThemeScheduleMode != .off else { return }
+
+        let (startDayMin, startNightMin) = effectiveScheduleMinutes(for: now)
+        let cal = Calendar.current
+        let comps = cal.dateComponents([.hour, .minute], from: now)
+        let nowMin = (comps.hour ?? 12) * 60 + (comps.minute ?? 0)
+
+        let isNight: Bool
+        if startDayMin < startNightMin {
+            isNight = (nowMin < startDayMin) || (nowMin >= startNightMin)
+        } else if startDayMin > startNightMin {
+            isNight = (nowMin >= startNightMin) && (nowMin < startDayMin)
+        } else {
+            isNight = false
+        }
+
+        isCurrentlyNightScheduleSlot = isNight
+        let targetPreset = isNight ? nightThemePreset : dayThemePreset
+        guard selectedPreset != targetPreset else { return }
+
+        let applyBlock = {
+            self.selectedPreset = targetPreset
+            self.glassTintColor = Color(hex: targetPreset.defaultTintHex)
+            self.routeGlowColor = Color(hex: targetPreset.defaultRouteGlowHex)
+        }
+        if animated {
+            withAnimation(.easeInOut(duration: 0.45)) { applyBlock() }
+        } else {
+            applyBlock()
+        }
+    }
+
+    public func effectiveScheduleMinutes(for date: Date = Date()) -> (dayStartMin: Int, nightStartMin: Int) {
+        switch autoThemeScheduleMode {
+        case .off:
+            return (dayStartMinuteOfDay, nightStartMinuteOfDay)
+        case .customSchedule:
+            return (dayStartMinuteOfDay, nightStartMinuteOfDay)
+        case .sunsetToSunrise:
+            return Self.computeSolarMinutes(for: date, latitude: lastSunLatitude, longitude: lastSunLongitude)
+        }
+    }
+
+    public var settingsRowThemeSubtitle: String {
+        let presetName = selectedPreset.localizedName(appLanguage)
+        let badge = autoThemeScheduleMode.shortBadge(appLanguage)
+        return badge.isEmpty ? presetName : "\(presetName) • \(badge)"
+    }
+
+    public func scheduleStatusDescription(now: Date = Date()) -> String {
+        guard autoThemeScheduleMode != .off else {
+            return tr(
+                "開啟後可依日出日落或自訂時間自動切換日間／夜間主題（進隧道仍自動防眩光）。",
+                "Automatically switches between day and night themes by sunrise/sunset or custom hours (tunnel anti-glare still applies).",
+                "オンにすると日の出・日の入りまたは指定時刻で昼・夜テーマを自動切替します（トンネル防眩も維持）。"
+            )
+        }
+        let (dayMin, nightMin) = effectiveScheduleMinutes(for: now)
+        let dayStr = Self.formatMinuteOfDay(dayMin)
+        let nightStr = Self.formatMinuteOfDay(nightMin)
+        let slotPreset = (isCurrentlyNightScheduleSlot ? nightThemePreset : dayThemePreset).localizedName(appLanguage)
+        if autoThemeScheduleMode == .sunsetToSunrise {
+            let slotLabel = isCurrentlyNightScheduleSlot
+                ? tr("夜間", "Night", "夜間")
+                : tr("日間", "Day", "昼間")
+            return tr(
+                "今日日出 \(dayStr) • 日落 \(nightStr)（目前：\(slotLabel)・\(slotPreset)）",
+                "Today Sunrise \(dayStr) • Sunset \(nightStr) (Active: \(slotLabel) • \(slotPreset))",
+                "本日 日の出 \(dayStr) • 日の入り \(nightStr)（適用中：\(slotLabel)・\(slotPreset)）"
+            )
+        } else {
+            let slotLabel = isCurrentlyNightScheduleSlot
+                ? tr("夜間", "Night", "夜間")
+                : tr("日間", "Day", "昼間")
+            return tr(
+                "日間 \(dayStr) 起 • 夜間 \(nightStr) 起（目前：\(slotLabel)・\(slotPreset)）",
+                "Day from \(dayStr) • Night from \(nightStr) (Active: \(slotLabel) • \(slotPreset))",
+                "昼間 \(dayStr)〜 • 夜間 \(nightStr)〜（適用中：\(slotLabel)・\(slotPreset)）"
+            )
+        }
+    }
+
+    public static func formatMinuteOfDay(_ minute: Int) -> String {
+        let clamped = max(0, min(1439, minute))
+        return String(format: "%02d:%02d", clamped / 60, clamped % 60)
+    }
+
+    /// 100% offline NOAA solar equation giving local sunrise & sunset in minutes from local midnight (±2 min).
+    public static func computeSolarMinutes(for date: Date, latitude: Double, longitude: Double) -> (dayStartMin: Int, nightStartMin: Int) {
+        let cal = Calendar.current
+        let doy = Double(cal.ordinality(of: .day, in: .year, for: date) ?? 172)
+        let tzOffsetHours = Double(TimeZone.current.secondsFromGMT(for: date)) / 3600.0
+
+        // Fractional year in radians
+        let gamma = 2.0 * Double.pi / 365.0 * (doy - 1.0)
+        // Equation of time (minutes)
+        let eqTime = 229.18 * (
+            0.000075
+            + 0.001868 * cos(gamma)
+            - 0.032077 * sin(gamma)
+            - 0.014615 * cos(2.0 * gamma)
+            - 0.040849 * sin(2.0 * gamma)
+        )
+        // Solar declination (radians)
+        let decl = 0.006918
+            - 0.399912 * cos(gamma)
+            + 0.070257 * sin(gamma)
+            - 0.006758 * cos(2.0 * gamma)
+            + 0.000907 * sin(2.0 * gamma)
+            - 0.002697 * cos(3.0 * gamma)
+            + 0.001480 * sin(3.0 * gamma)
+
+        let latRad = latitude * Double.pi / 180.0
+        let zenithRad = 90.833 * Double.pi / 180.0
+        let cosHA = (cos(zenithRad) / (cos(latRad) * cos(decl))) - tan(latRad) * tan(decl)
+        let clampedCosHA = max(-0.999, min(0.999, cosHA))
+        let haDeg = acos(clampedCosHA) * 180.0 / Double.pi
+
+        let solarNoonMin = 720.0 - 4.0 * longitude - eqTime + tzOffsetHours * 60.0
+        let sunriseMin = Int((solarNoonMin - haDeg * 4.0).rounded())
+        let sunsetMin = Int((solarNoonMin + haDeg * 4.0).rounded())
+        return (max(0, min(1439, sunriseMin)), max(0, min(1439, sunsetMin)))
+    }
+
+    private func startOrStopScheduleTimer() {
+        scheduleTimerTask?.cancel()
+        scheduleTimerTask = nil
+        if let obs = significantTimeObserver {
+            NotificationCenter.default.removeObserver(obs)
+            significantTimeObserver = nil
+        }
+        guard autoThemeScheduleMode != .off else { return }
+
+        #if canImport(UIKit)
+        significantTimeObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.significantTimeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.evaluateScheduledThemeIfNeeded(animated: true)
+            }
+        }
+        #endif
+
+        scheduleTimerTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled, let self else { break }
+                self.evaluateScheduledThemeIfNeeded(animated: true)
+            }
         }
     }
 
@@ -452,6 +724,11 @@ public final class ThemeManager {
         UserDefaults.standard.set(routeGlowColor.toHexString(), forKey: "shiori.theme.glowHex")
         UserDefaults.standard.set(glassOpacity, forKey: "shiori.theme.opacity")
         UserDefaults.standard.set(autoSwitchByVehicle, forKey: "shiori.theme.autoVehicle")
+        UserDefaults.standard.set(autoThemeScheduleMode.rawValue, forKey: "shiori.theme.autoScheduleMode")
+        UserDefaults.standard.set(dayThemePreset.rawValue, forKey: "shiori.theme.dayPreset")
+        UserDefaults.standard.set(nightThemePreset.rawValue, forKey: "shiori.theme.nightPreset")
+        UserDefaults.standard.set(dayStartMinuteOfDay, forKey: "shiori.theme.dayStartMin")
+        UserDefaults.standard.set(nightStartMinuteOfDay, forKey: "shiori.theme.nightStartMin")
         UserDefaults.standard.set(isSunlightHighContrast, forKey: "shiori.theme.sunlightHC")
         UserDefaults.standard.set(isGloveLargeButtonMode, forKey: "shiori.theme.gloveMode")
         UserDefaults.standard.set(autoRecenterMapAfterPan, forKey: "shiori.theme.autoRecenter")

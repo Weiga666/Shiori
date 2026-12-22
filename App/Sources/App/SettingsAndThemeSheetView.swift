@@ -109,7 +109,7 @@ public struct SettingsAndThemeSheetView: View {
                             icon: "paintbrush.fill",
                             tint: .purple,
                             title: theme.tr("地圖外觀與主題", "Map & Theme"),
-                            subtitle: theme.selectedPreset.localizedName(lang)
+                            subtitle: theme.settingsRowThemeSubtitle
                         )
                     }
 
@@ -921,14 +921,71 @@ private struct SavedAudioDeviceProfilesSubView: View {
 private struct ThemeAppearanceSubView: View {
     @Bindable var theme: ThemeManager
 
+    private func minuteBinding(_ keyPath: ReferenceWritableKeyPath<ThemeManager, Int>) -> Binding<Date> {
+        Binding<Date>(
+            get: {
+                let mins = max(0, min(1439, theme[keyPath: keyPath]))
+                var comps = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+                comps.hour = mins / 60
+                comps.minute = mins % 60
+                return Calendar.current.date(from: comps) ?? Date()
+            },
+            set: { newDate in
+                let comps = Calendar.current.dateComponents([.hour, .minute], from: newDate)
+                theme[keyPath: keyPath] = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+            }
+        )
+    }
+
     var body: some View {
         Form {
+            Section {
+                Picker(theme.tr("自動切換模式", "Auto Schedule", "自動切替モード"), selection: $theme.autoThemeScheduleMode) {
+                    ForEach(SHAutoThemeScheduleMode.allCases) { mode in
+                        Text(mode.localizedName(theme.appLanguage)).tag(mode)
+                    }
+                }
+
+                if theme.autoThemeScheduleMode != .off {
+                    Picker(theme.tr("日間主題", "Day Theme", "昼間テーマ"), selection: $theme.dayThemePreset) {
+                        ForEach(SHThemePreset.schedulableCases) { p in
+                            Text(p.localizedName(theme.appLanguage)).tag(p)
+                        }
+                    }
+
+                    Picker(theme.tr("夜間主題", "Night Theme", "夜間テーマ"), selection: $theme.nightThemePreset) {
+                        ForEach(SHThemePreset.schedulableCases) { p in
+                            Text(p.localizedName(theme.appLanguage)).tag(p)
+                        }
+                    }
+
+                    if theme.autoThemeScheduleMode == .customSchedule {
+                        DatePicker(
+                            theme.tr("日間開始時間", "Day Starts At", "昼間開始時刻"),
+                            selection: minuteBinding(\.dayStartMinuteOfDay),
+                            displayedComponents: .hourAndMinute
+                        )
+                        DatePicker(
+                            theme.tr("夜間開始時間", "Night Starts At", "夜間開始時刻"),
+                            selection: minuteBinding(\.nightStartMinuteOfDay),
+                            displayedComponents: .hourAndMinute
+                        )
+                    }
+                }
+            } header: {
+                Text(theme.tr("時段自動切換主題", "Auto Time-of-Day Theme", "時間帯自動テーマ切替"))
+            } footer: {
+                Text(theme.scheduleStatusDescription())
+            }
+
             Section(theme.tr("主題與配色", "Theme & Colors")) {
                 Picker(theme.tr("主題預設", "Theme Preset"), selection: $theme.selectedPreset) {
                     ForEach(SHThemePreset.allCases) { p in
                         Text(p.localizedName(theme.appLanguage)).tag(p)
                     }
                 }
+                .disabled(theme.autoThemeScheduleMode != .off)
+                .opacity(theme.autoThemeScheduleMode != .off ? 0.55 : 1.0)
 
                 ColorPicker(theme.tr("玻璃色調", "Glass Tint"), selection: Binding(
                     get: { theme.glassTintColor },
