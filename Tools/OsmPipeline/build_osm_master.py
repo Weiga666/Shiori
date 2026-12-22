@@ -3942,6 +3942,7 @@ def create_master_schema(con: sqlite3.Connection) -> None:
             fid INTEGER PRIMARY KEY,
             building_class TEXT NOT NULL,
             height_m REAL NOT NULL,
+            min_height_m REAL NOT NULL DEFAULT 0.0,
             geom BLOB NOT NULL
         );
         CREATE TABLE basemap_polygons (
@@ -6305,6 +6306,403 @@ def clean_rogue_buildings_in_gpkg(gpkg_path: str, osm_pbf_path: str = "") -> dic
     return res
 
 
+def _parse_osm_meters(val: str) -> float:
+    if not val:
+        return 0.0
+    s = val.strip().lower().replace("meters", "").replace("meter", "").replace("m", "").strip()
+    try:
+        v = float(s)
+        return v if 0.0 < v < 600.0 else 0.0
+    except ValueError:
+        return 0.0
+
+
+def _parse_osm_pos_float(val: str) -> float:
+    if not val:
+        return 0.0
+    try:
+        v = float(val.strip().split(";")[0].split(",")[0])
+        return v if v > 0.0 else 0.0
+    except ValueError:
+        return 0.0
+
+
+def apply_floating_building_heights_in_gpkg(gpkg_path: str, osm_pbf_path: str, overture_path: str = "") -> dict:
+    """
+    Populates `min_height_m` on `basemap_buildings` so skybridges (`building=bridge`), elevated MRT stations
+    straddling boulevards, and standalone elevated structures render FLOATING at their true elevation via
+    MapLibre `fill-extrusion-base`, while keeping underground stations/passages & ML road ghosts purged.
+    """
+    t0 = time.time()
+    print(f"[FloatingBuildings] Computing real min_height_m elevations on {gpkg_path}...", flush=True)
+    con = sqlite3.connect(gpkg_path)
+    con.execute("PRAGMA temp_store=MEMORY;")
+
+    cols = {r[1] for r in con.execute("PRAGMA table_info(basemap_buildings)").fetchall()}
+    if "min_height_m" not in cols:
+        con.execute("ALTER TABLE basemap_buildings ADD COLUMN min_height_m REAL NOT NULL DEFAULT 0.0")
+        con.commit()
+
+    # 1. Index non-tunnel major/arterial/expressway road points so we know which above-ground stations straddle roads
+    MAJOR_CLASSES = {"freeway", "expressway", "arterial", "major_road", "minor_road"}
+    road_grid: dict[int, list[tuple[float, float]]] = collections.defaultdict(list)
+    unpack_i = struct.unpack_from
+    for rcls, relev, rtun, rramp, g in con.execute(
+        "SELECT road_class, is_elevated, is_tunnel, is_ramp, geom FROM road_links"
+    ):
+        if rtun or (rcls not in MAJOR_CLASSES and not rramp and not relev):
+            continue
+        if not g or len(g) < 25:
+            continue
+        wkb = g[8 + ((0, 32, 48, 48, 64)[(g[3] >> 1) & 7] if ((g[3] >> 1) & 7) < 5 else 0) :] if g[:2] == b"GP" else g
+        if len(wkb) < 25:
+            continue
+        en = "<" if wkb[0] == 1 else ">"
+        npts = unpack_i(en + "I", wkb, 5)[0]
+        if npts < 2 or 9 + npts * 16 > len(wkb):
+            continue
+        pts = [unpack_i(en + "dd", wkb, 9 + i * 16) for i in range(npts)]
+        for i in range(len(pts) - 1):
+            x0, y0 = pts[i]
+            x1, y1 = pts[i + 1]
+            seg_len = math.hypot((x1 - x0) * 0.9135, y1 - y0)
+            if seg_len < 1e-9:
+                continue
+            steps = max(1, int(seg_len / 0.00005))
+            for s in range(steps + 1):
+                if s == 0 and i > 0:
+                    continue
+                t = s / steps
+                px = x0 + t * (x1 - x0)
+                py = y0 + t * (y1 - y0)
+                road_grid[(int(px * 2000.0) << 20) | int(py * 2000.0)].append((px, py))
+
+    def _pip(px: float, py: float, poly: list[tuple[float, float]]) -> bool:
+        inside = False
+        n = len(poly)
+        j = n - 1
+        for i in range(n):
+            xi, yi = poly[i]
+            xj, yj = poly[j]
+            if ((yi > py) != (yj > py)) and (px < (xj - xi) * (py - yi) / (yj - yi + 1e-18) + xi):
+                inside = not inside
+            j = i
+        return inside
+
+    def _road_pts_inside(minx: float, miny: float, maxx: float, maxy: float, poly: list[tuple[float, float]]) -> int:
+        cnt = 0
+        gx0, gx1 = int(minx * 2000.0), int(maxx * 2000.0)
+        gy0, gy1 = int(miny * 2000.0), int(maxy * 2000.0)
+        for cgx in range(gx0, gx1 + 1):
+            bk = cgx << 20
+            for cgy in range(gy0, gy1 + 1):
+                rpts = road_grid.get(bk | cgy)
+                if not rpts:
+                    continue
+                for rx, ry in rpts:
+                    if minx <= rx <= maxx and miny <= ry <= maxy and _pip(rx, ry, poly):
+                        cnt += 1
+        return cnt
+
+    # 2. Scan OSM PBF areas (ways + multipolygon relations) for underground guards & floating elevation specs
+    underground_grid: dict[int, list[tuple[float, float, float, float]]] = collections.defaultdict(list)
+    float_grid: dict[int, list[tuple[float, float, float, float, float, float, str, str]]] = collections.defaultdict(list)
+    spec_counts = collections.Counter()
+
+    class _FloatOsmHandler(osmium.SimpleHandler):
+        def area(self, a):
+            t = a.tags
+            b = t.get("building", "")
+            bp = t.get("building:part", "")
+            if not b and not bp:
+                return
+            loc = t.get("location", "")
+            layer_s = t.get("layer", "")
+            level_s = t.get("level", "")
+            bridge_s = t.get("bridge", "")
+            tunnel_s = t.get("tunnel", "")
+            layer_v = None
+            if layer_s:
+                try:
+                    layer_v = int(layer_s)
+                except ValueError:
+                    pass
+
+            is_ug = (loc == "underground") or (layer_v is not None and layer_v < 0) or (tunnel_s == "yes")
+            if not is_ug and level_s:
+                parts = [p.strip() for p in level_s.replace(",", ";").split(";") if p.strip()]
+                if parts and all(p.startswith("-") for p in parts):
+                    is_ug = True
+
+            is_skybridge = (b == "bridge") or (bridge_s in ("yes", "covered", "viaduct", "boardwalk"))
+            is_station = (b in ("train_station", "transportation")) or (t.get("railway") == "station") or (t.get("public_transport") == "station")
+            mh = _parse_osm_meters(t.get("min_height", ""))
+            ml = _parse_osm_pos_float(t.get("building:min_level", "") or t.get("min_level", ""))
+            h_raw = _parse_osm_meters(t.get("height", ""))
+            lv_raw = _parse_osm_pos_float(t.get("building:levels", ""))
+
+            need_geom = is_ug or is_skybridge or is_station or (bool(b) and (mh >= 2.5 or ml >= 1.0))
+            if not need_geom:
+                return
+
+            poly = []
+            try:
+                for outer in a.outer_rings():
+                    poly = [(n.lon, n.lat) for n in outer if n.location.valid()]
+                    if len(poly) >= 3:
+                        break
+            except Exception:
+                return
+            if len(poly) < 3:
+                return
+            xs = [p[0] for p in poly]
+            ys = [p[1] for p in poly]
+            minx, miny, maxx, maxy = min(xs), min(ys), max(xs), max(ys)
+
+            if is_ug:
+                gx0, gx1 = int((minx - 0.0001) * 2000.0), int((maxx + 0.0001) * 2000.0)
+                gy0, gy1 = int((miny - 0.0001) * 2000.0), int((maxy + 0.0001) * 2000.0)
+                for gx in range(gx0, gx1 + 1):
+                    bk = gx << 20
+                    for gy in range(gy0, gy1 + 1):
+                        underground_grid[bk | gy].append((minx, miny, maxx, maxy))
+                return
+
+            kind = None
+            min_h = 0.0
+            top_h = 0.0
+            name = t.get("name", "")
+
+            if is_skybridge:
+                kind = "skybridge"
+                if mh >= 2.5:
+                    min_h = mh
+                elif ml >= 1.0:
+                    min_h = max(3.2, ml * 3.2)
+                elif layer_v is not None and layer_v >= 1:
+                    min_h = max(5.5, 4.8 + (layer_v - 1) * 3.2)
+                else:
+                    min_h = 5.5
+                if h_raw > min_h + 2.0:
+                    top_h = h_raw
+                elif lv_raw > 0:
+                    top_h = max(min_h + 3.5, lv_raw * 3.2)
+                else:
+                    top_h = min_h + 4.2
+            elif is_station:
+                # Only float stations that explicitly sit elevated OR straddle a non-tunnel major/arterial road!
+                # Off-street ground terminals (THSR Taichung/Zuoying, Kaohsiung Main) stay grounded (min_height=0).
+                r_in = _road_pts_inside(minx, miny, maxx, maxy, poly)
+                area_est = (maxx - minx) * (maxy - miny) * 111195.0 * (111195.0 * 0.9135)
+                if area_est <= 9000.0 and (r_in >= 3 or mh >= 2.5 or ml >= 1.0 or (layer_v is not None and layer_v >= 1 and r_in >= 1)):
+                    kind = "elevated_station"
+                    if mh >= 2.5:
+                        min_h = mh
+                    elif ml >= 1.0:
+                        min_h = max(5.5, ml * 3.2)
+                    elif layer_v is not None and layer_v >= 1:
+                        min_h = 6.0 if layer_v == 1 else (7.5 if layer_v == 2 else 9.5)
+                    else:
+                        min_h = 6.5
+                    if h_raw >= min_h + 5.0:
+                        top_h = h_raw
+                    elif lv_raw > 0:
+                        top_h = max(min_h + 7.5, lv_raw * 3.2)
+                    else:
+                        top_h = min_h + 9.5
+            elif b and (mh >= 2.5 or ml >= 1.0):
+                kind = "floating_building"
+                min_h = mh if mh >= 2.5 else (ml * 3.2)
+                if h_raw > min_h + 2.0:
+                    top_h = h_raw
+                elif lv_raw > 0:
+                    top_h = max(min_h + 3.2, lv_raw * 3.2)
+                else:
+                    top_h = min_h + 4.0
+
+            if kind:
+                spec_counts[kind] += 1
+                item = (minx, miny, maxx, maxy, round(min_h, 1), round(top_h, 1), kind, name)
+                gx0, gx1 = int((minx - 0.0001) * 2000.0), int((maxx + 0.0001) * 2000.0)
+                gy0, gy1 = int((miny - 0.0001) * 2000.0), int((maxy + 0.0001) * 2000.0)
+                for gx in range(gx0, gx1 + 1):
+                    bk = gx << 20
+                    for gy in range(gy0, gy1 + 1):
+                        float_grid[bk | gy].append(item)
+
+    if osm_pbf_path and os.path.exists(osm_pbf_path):
+        fh = _FloatOsmHandler()
+        fh.apply_file(osm_pbf_path, locations=True)
+    print(f"  [OSM] Indexed floating specs {dict(spec_counts)} across {len(float_grid):,} cells ({time.time()-t0:.1f}s)", flush=True)
+
+    def _geom_bbox(g: bytes):
+        if not g or len(g) < 29 or g[0] != 1:
+            return None
+        wt = unpack_i("<I", g, 1)[0]
+        if wt == 3:
+            npts = unpack_i("<I", g, 9)[0]
+            off = 13
+        elif wt == 6:
+            if g[9] != 1:
+                return None
+            npts = unpack_i("<I", g, 18)[0]
+            off = 22
+        else:
+            return None
+        if npts < 3 or off + npts * 16 > len(g):
+            return None
+        x0, y0 = unpack_i("<dd", g, off)
+        minx = maxx = x0
+        miny = maxy = y0
+        o2 = off + 16
+        for _ in range(1, npts):
+            vx, vy = unpack_i("<dd", g, o2)
+            if vx < minx:
+                minx = vx
+            elif vx > maxx:
+                maxx = vx
+            if vy < miny:
+                miny = vy
+            elif vy > maxy:
+                maxy = vy
+            o2 += 16
+        return minx, miny, maxx, maxy
+
+    def _best_float_match(minx: float, miny: float, maxx: float, maxy: float, allowed_kinds: set[str], min_iou: float):
+        cx = 0.5 * (minx + maxx)
+        cy = 0.5 * (miny + maxy)
+        cands = float_grid.get((int(cx * 2000.0) << 20) | int(cy * 2000.0))
+        if not cands:
+            return None
+        b_area = max(1e-12, (maxx - minx) * (maxy - miny))
+        best = None
+        best_iou = min_iou
+        for sminx, sminy, smaxx, smaxy, min_h, top_h, kind, name in cands:
+            if kind not in allowed_kinds:
+                continue
+            ix = max(0.0, min(maxx, smaxx) - max(minx, sminx))
+            iy = max(0.0, min(maxy, smaxy) - max(miny, sminy))
+            if ix <= 0.0 or iy <= 0.0:
+                continue
+            inter = ix * iy
+            s_area = max(1e-12, (smaxx - sminx) * (smaxy - sminy))
+            iou = inter / (b_area + s_area - inter)
+            if iou >= best_iou:
+                best_iou = iou
+                best = (min_h, top_h, kind, name)
+        return best
+
+    def _matches_underground(minx: float, miny: float, maxx: float, maxy: float) -> bool:
+        cx = 0.5 * (minx + maxx)
+        cy = 0.5 * (miny + maxy)
+        cands = underground_grid.get((int(cx * 2000.0) << 20) | int(cy * 2000.0))
+        if not cands:
+            return False
+        b_area = max(1e-12, (maxx - minx) * (maxy - miny))
+        for uminx, uminy, umaxx, umaxy in cands:
+            ix = max(0.0, min(maxx, umaxx) - max(minx, uminx))
+            iy = max(0.0, min(maxy, umaxy) - max(miny, uminy))
+            if ix <= 0.0 or iy <= 0.0:
+                continue
+            inter = ix * iy
+            u_area = max(1e-12, (umaxx - uminx) * (umaxy - uminy))
+            if inter / (b_area + u_area - inter) >= 0.45:
+                return True
+        return False
+
+    # 3. Pass A: Update existing basemap_buildings in ShioriOsmMaster.gpkg with min_height_m
+    updates = []
+    updated_kinds = collections.Counter()
+    cur = con.execute("SELECT fid, building_class, height_m, geom FROM basemap_buildings")
+    while True:
+        rows = cur.fetchmany(100000)
+        if not rows:
+            break
+        for fid, bcls, hm, g in rows:
+            if not g or len(g) < 29 or g[0] != 1:
+                continue
+            wt = unpack_i("<I", g, 1)[0]
+            off = 13 if wt == 3 else (22 if wt == 6 else -1)
+            if off < 0 or off + 16 > len(g):
+                continue
+            x0, y0 = unpack_i("<dd", g, off)
+            gxq, gyq = int(x0 * 2000.0), int(y0 * 2000.0)
+            has_spec = False
+            for dx in (0, -1, 1):
+                bk = (gxq + dx) << 20
+                for dy in (0, -1, 1):
+                    if (bk | (gyq + dy)) in float_grid:
+                        has_spec = True
+                        break
+                if has_spec:
+                    break
+            if not has_spec:
+                continue
+            bb = _geom_bbox(g)
+            if not bb:
+                continue
+            m = _best_float_match(bb[0], bb[1], bb[2], bb[3], {"skybridge", "elevated_station", "floating_building"}, 0.60)
+            if m:
+                min_h, top_h, kind, _ = m
+                new_h = max(top_h, min_h + 3.0)
+                updates.append((new_h, min_h, fid))
+                updated_kinds[kind] += 1
+
+    if updates:
+        con.execute("BEGIN")
+        con.executemany("UPDATE basemap_buildings SET height_m = ?, min_height_m = ? WHERE fid = ?", updates)
+        con.commit()
+
+    # 4. Pass B: Restore legitimate skybridges & elevated MRT stations from overture_tw_buildings.sqlite
+    restored = []
+    restored_kinds = collections.Counter()
+    if overture_path and os.path.exists(overture_path):
+        existing_fids = {r[0] for r in con.execute("SELECT fid FROM basemap_buildings")}
+        ov = sqlite3.connect(f"file:{overture_path}?mode=ro", uri=True)
+        ov_cur = ov.execute("SELECT fid, building_class, height_m, geom FROM basemap_buildings")
+        while True:
+            rows = ov_cur.fetchmany(100000)
+            if not rows:
+                break
+            for fid, bcls, hm, g in rows:
+                if fid in existing_fids:
+                    continue
+                bb = _geom_bbox(g)
+                if not bb:
+                    continue
+                if _matches_underground(bb[0], bb[1], bb[2], bb[3]):
+                    continue
+                m = _best_float_match(bb[0], bb[1], bb[2], bb[3], {"skybridge", "elevated_station"}, 0.50)
+                if m:
+                    min_h, top_h, kind, _ = m
+                    restored.append((fid, bcls, max(top_h, min_h + 3.0), min_h, g))
+                    restored_kinds[kind] += 1
+        ov.close()
+        if restored:
+            con.execute("BEGIN")
+            con.executemany(
+                "INSERT OR REPLACE INTO basemap_buildings (fid, building_class, height_m, min_height_m, geom) VALUES (?, ?, ?, ?, ?)",
+                restored,
+            )
+            con.commit()
+
+    tot_floating = con.execute("SELECT COUNT(*) FROM basemap_buildings WHERE min_height_m > 0").fetchone()[0]
+    tot_blds = con.execute("SELECT COUNT(*) FROM basemap_buildings").fetchone()[0]
+    con.close()
+
+    res = {
+        "updated_existing": len(updates),
+        "updated_by_kind": dict(updated_kinds),
+        "restored_floating": len(restored),
+        "restored_by_kind": dict(restored_kinds),
+        "total_floating_buildings": tot_floating,
+        "total_buildings": tot_blds,
+        "elapsed_sec": round(time.time() - t0, 1),
+    }
+    print(f"[FloatingBuildings] Done in {res['elapsed_sec']}s: updated={len(updates)} {dict(updated_kinds)}, restored={len(restored)} {dict(restored_kinds)}, total_floating={tot_floating}", flush=True)
+    return res
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build ShioriOsmMaster.gpkg from OSM PBF + Overture 3D + rule migration.")
     parser.add_argument("--osm", default="", help="Input taiwan-latest.osm.pbf")
@@ -6320,7 +6718,17 @@ def main() -> None:
     parser.add_argument("--fix-timed-restrictions-only", action="store_true", help="Fast in-place fix for timed turn restrictions (weekday shift, BigBike parity, OSM hour_on/hour_off)")
     parser.add_argument("--harden-legacy-primary", action="store_true", help="Comprehensive in-place Legacy-primary hardening pass (ghost snaps, access, oneway, TRs, signposts, tunnels, names, speed outliers)")
     parser.add_argument("--clean-rogue-buildings", action="store_true", help="Island-wide in-place purge of underground/skybridge/viaduct/median rogue 3D buildings from basemap_buildings")
+    parser.add_argument("--apply-floating-heights", action="store_true", help="Compute min_height_m for skybridges, elevated MRT stations & floating structures (and restore from --overture if provided)")
     args = parser.parse_args()
+
+    if args.apply_floating_heights:
+        if not os.path.exists(args.out) or not args.osm:
+            raise SystemExit("--apply-floating-heights requires existing --out (ShioriOsmMaster.gpkg) and --osm (taiwan-latest.osm.pbf)")
+        res = apply_floating_building_heights_in_gpkg(args.out, args.osm, args.overture)
+        if args.stats_json:
+            with open(args.stats_json, "w", encoding="utf-8") as f:
+                json.dump(res, f, ensure_ascii=False, indent=2)
+        return
 
     if args.clean_rogue_buildings:
         if not os.path.exists(args.out):
@@ -6846,6 +7254,7 @@ def main() -> None:
     dst.close()
     os.replace(tmp_out, args.out)
     rogue_bld_stats = clean_rogue_buildings_in_gpkg(args.out, args.osm)
+    floating_bld_stats = apply_floating_building_heights_in_gpkg(args.out, args.osm, args.overture)
 
     # Compute road_class & road_form breakdown
     rc_counts = collections.Counter(l["road_class"] for l in links)

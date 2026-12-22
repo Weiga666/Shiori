@@ -80,6 +80,14 @@ def main() -> None:
                 )
             )
         ) AS height_m,
+        GREATEST(
+            0.0,
+            COALESCE(
+                CAST(min_height AS DOUBLE),
+                CASE WHEN min_floor IS NOT NULL AND min_floor > 0 THEN CAST(min_floor AS DOUBLE) * 3.2 ELSE NULL END,
+                0.0
+            )
+        ) AS min_height_m,
         ST_AsWKB(geometry) AS geom_wkb
     FROM read_parquet('{s3_path}', filename=false, hive_partitioning=1)
     WHERE bbox.xmin >= {args.min_lon}
@@ -90,9 +98,7 @@ def main() -> None:
       AND ST_GeometryType(geometry) IN ('POLYGON', 'MULTIPOLYGON')
       AND COALESCE(is_underground, FALSE) = FALSE
       AND COALESCE(level, 0) >= 0
-      AND COALESCE(min_height, 0.0) < 2.5
-      AND COALESCE(min_floor, 0) <= 0
-      AND COALESCE(class, '') NOT IN ('bridge', 'viaduct', 'tunnel', 'underground', 'bunker', 'carport', 'tent', 'static_caravan')
+      AND COALESCE(class, '') NOT IN ('viaduct', 'tunnel', 'underground', 'bunker', 'carport', 'tent', 'static_caravan')
     """
 
     print("[Overture] Querying S3 GeoParquet for Taiwan bbox...", flush=True)
@@ -112,25 +118,26 @@ def main() -> None:
             fid INTEGER PRIMARY KEY,
             building_class TEXT NOT NULL,
             height_m REAL NOT NULL,
+            min_height_m REAL NOT NULL DEFAULT 0.0,
             geom BLOB NOT NULL
         );
     """)
 
     fid = 0
     batch_size = 50000
-    insert_sql = "INSERT INTO basemap_buildings (fid, building_class, height_m, geom) VALUES (?, ?, ?, ?)"
+    insert_sql = "INSERT INTO basemap_buildings (fid, building_class, height_m, min_height_m, geom) VALUES (?, ?, ?, ?, ?)"
     with_height = 0
     while True:
         rows = cur_duck.fetchmany(batch_size)
         if not rows:
             break
         out_rows = []
-        for bclass, hm, wkb in rows:
+        for bclass, hm, mhm, wkb in rows:
             fid += 1
             if wkb is None:
                 continue
             blob = bytes(wkb)
-            out_rows.append((fid, bclass, float(hm), blob))
+            out_rows.append((fid, bclass, float(hm), float(mhm or 0.0), blob))
             if hm != 9.5:
                 with_height += 1
         dst.executemany(insert_sql, out_rows)

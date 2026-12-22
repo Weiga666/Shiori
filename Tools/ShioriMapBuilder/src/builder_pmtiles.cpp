@@ -394,7 +394,8 @@ struct CompactBoundary {
 struct CompactBuilding {
     uint32_t pt_off = 0;
     uint16_t pt_cnt = 0;
-    uint16_t height_dm = 100; // decimeters (e.g. 100 = 10.0m)
+    uint16_t height_dm = 100;     // top elevation in decimeters (e.g. 100 = 10.0m)
+    uint16_t min_height_dm = 0;   // base elevation in decimeters (0 = ground, >0 = floating skybridge/elevated station)
     int32_t min_x = 0, min_y = 0, max_x = 0, max_y = 0;
 };
 
@@ -1027,19 +1028,32 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
             bld_pts.reserve(19'000'000);
             buildings.reserve(3'500'000);
             sqlite3_stmt* st = nullptr;
-            if (sqlite3_prepare_v2(master_db, "SELECT height_m, geom FROM basemap_buildings", -1, &st, nullptr) == SQLITE_OK) {
+            bool has_min_h = (sqlite3_prepare_v2(master_db, "SELECT height_m, min_height_m, geom FROM basemap_buildings", -1, &st, nullptr) == SQLITE_OK);
+            if (!has_min_h) {
+                sqlite3_prepare_v2(master_db, "SELECT height_m, 0.0, geom FROM basemap_buildings", -1, &st, nullptr);
+            }
+            size_t elevated_blds = 0;
+            if (st != nullptr) {
                 while (sqlite3_step(st) == SQLITE_ROW) {
                     const float hm = std::max(4.0f, static_cast<float>(sqlite3_column_double(st, 0)));
-                    const auto* blob = static_cast<const uint8_t*>(sqlite3_column_blob(st, 1));
-                    const int blen = sqlite3_column_bytes(st, 1);
+                    const float raw_min_hm = std::max(0.0f, static_cast<float>(sqlite3_column_double(st, 1)));
+                    const auto* blob = static_cast<const uint8_t*>(sqlite3_column_blob(st, 2));
+                    const int blen = sqlite3_column_bytes(st, 2);
                     if (!blob || blen < 24 || !decodeGpkgPolygons(blob, static_cast<size_t>(blen), tmp_polys)) continue;
+                    const uint16_t min_dm = static_cast<uint16_t>(std::clamp<int>(static_cast<int>(std::lround(raw_min_hm * 10.0f)), 0, 5800));
+                    uint16_t h_dm = static_cast<uint16_t>(std::clamp<int>(static_cast<int>(std::lround(hm * 10.0f)), 40, 6000));
+                    if (min_dm > 0 && h_dm < min_dm + 20) {
+                        h_dm = static_cast<uint16_t>(std::min<int>(6000, static_cast<int>(min_dm) + 30));
+                    }
                     for (const auto& poly : tmp_polys) {
                         if (poly.empty() || poly[0].size() < 3) continue;
                         const auto& outer = poly[0];
                         CompactBuilding cb{};
                         cb.pt_off = static_cast<uint32_t>(bld_pts.size());
                         cb.pt_cnt = static_cast<uint16_t>(std::min<size_t>(outer.size(), 65535));
-                        cb.height_dm = static_cast<uint16_t>(std::clamp<int>(static_cast<int>(std::lround(hm * 10.0f)), 40, 6000));
+                        cb.height_dm = h_dm;
+                        cb.min_height_dm = min_dm;
+                        if (min_dm > 0) ++elevated_blds;
                         int32_t minx = INT32_MAX, miny = INT32_MAX, maxx = INT32_MIN, maxy = INT32_MIN;
                         for (size_t k = 0; k < cb.pt_cnt; ++k) {
                             const MercPt mp = wgs84ToMerc27(outer[k].lon, outer[k].lat);
@@ -1063,7 +1077,8 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
                 }
                 sqlite3_finalize(st);
             }
-            std::printf("  [PMTiles] Loaded %zu 3D buildings (%zu verts) for z15\n", buildings.size(), bld_pts.size());
+            std::printf("  [PMTiles] Loaded %zu 3D buildings (%zu verts, %zu floating min_height>0) for z15\n",
+                        buildings.size(), bld_pts.size(), elevated_blds);
         }
 
         // Flatten bucket keys for lock-free parallel worker distribution
@@ -1227,6 +1242,7 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
                 // 5. 3D Buildings (z15)
                 if (!tb.bld_ids.empty()) {
                     const uint32_t k_height = lyr_blds.internKey("height");
+                    uint32_t k_min_height = UINT32_MAX;
                     for (uint32_t bid : tb.bld_ids) {
                         const auto& b = buildings[bid];
                         px_buf.clear();
@@ -1238,7 +1254,13 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
                         }
                         if (px_buf.size() >= 3) {
                             const float hm = static_cast<float>(b.height_dm) * 0.1f;
-                            lyr_blds.addClippedPolygon(px_buf, {k_height, lyr_blds.internFloat(hm)});
+                            if (b.min_height_dm > 0) {
+                                if (k_min_height == UINT32_MAX) k_min_height = lyr_blds.internKey("min_height");
+                                const float mhm = static_cast<float>(b.min_height_dm) * 0.1f;
+                                lyr_blds.addClippedPolygon(px_buf, {k_height, lyr_blds.internFloat(hm), k_min_height, lyr_blds.internFloat(mhm)});
+                            } else {
+                                lyr_blds.addClippedPolygon(px_buf, {k_height, lyr_blds.internFloat(hm)});
+                            }
                         }
                     }
                 }

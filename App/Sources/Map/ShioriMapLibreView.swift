@@ -517,6 +517,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         private var hasSyncedActiveSectionStyle: Bool = false
         private var lastTunnelBuildingFadeActive: Bool? = nil
         private var defaultBuildingOpacityExpression: NSExpression? = nil
+        private var defaultElevatedBuildingOpacityExpression: NSExpression? = nil
         private var renderedAltRouteSignature: Int = -1
         private var renderedWasPreviewMode: Bool = false
         private var lastAppliedPreviewFitTrigger: Int = -1
@@ -1212,10 +1213,10 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             let perf = parent.performanceSettings
             let thermal = ProcessInfo.processInfo.thermalState
             // Req #60 (v1.0.27): Independent 3D building visibility toggle (still sheds on severe heat if thermal protection is enabled)
-            if let bldLayer = mapView.style?.layer(withIdentifier: "buildings-3d") {
-                let thermalBlocks3D = perf.enableThermalFrameRateThrottle && thermal == .critical
-                let show3DBuildings = perf.enable3DBuildings && !thermalBlocks3D
-                if bldLayer.isVisible != show3DBuildings {
+            let thermalBlocks3D = perf.enableThermalFrameRateThrottle && thermal == .critical
+            let show3DBuildings = perf.enable3DBuildings && !thermalBlocks3D
+            for bldID in ["buildings-3d", "buildings-3d-elevated"] {
+                if let bldLayer = mapView.style?.layer(withIdentifier: bldID), bldLayer.isVisible != show3DBuildings {
                     bldLayer.isVisible = show3DBuildings
                 }
             }
@@ -1300,20 +1301,38 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                   let bldLayer = style.layer(withIdentifier: "buildings-3d") as? MLNFillExtrusionStyleLayer else {
                 return
             }
+            let elevLayer = style.layer(withIdentifier: "buildings-3d-elevated") as? MLNFillExtrusionStyleLayer
             if defaultBuildingOpacityExpression == nil {
                 defaultBuildingOpacityExpression = bldLayer.fillExtrusionOpacity
             }
+            if defaultElevatedBuildingOpacityExpression == nil, let elevLayer {
+                defaultElevatedBuildingOpacityExpression = elevLayer.fillExtrusionOpacity
+            }
             guard force || lastTunnelBuildingFadeActive != inTunnel else { return }
             lastTunnelBuildingFadeActive = inTunnel
-            bldLayer.fillExtrusionOpacityTransition = MLNTransition(duration: 0.45, delay: 0)
+            let fadeTransition = MLNTransition(duration: 0.45, delay: 0)
+            bldLayer.fillExtrusionOpacityTransition = fadeTransition
+            elevLayer?.fillExtrusionOpacityTransition = fadeTransition
             if inTunnel {
                 let ghostOpacity: Double = parent.isDarkMap ? 0.16 : 0.14
-                bldLayer.fillExtrusionOpacity = NSExpression(forConstantValue: NSNumber(value: ghostOpacity))
-            } else if let defaultExpr = defaultBuildingOpacityExpression {
-                bldLayer.fillExtrusionOpacity = defaultExpr
+                let ghostExpr = NSExpression(forConstantValue: NSNumber(value: ghostOpacity))
+                bldLayer.fillExtrusionOpacity = ghostExpr
+                elevLayer?.fillExtrusionOpacity = ghostExpr
             } else {
-                let normalOpacity: Double = parent.isDarkMap ? 0.80 : 0.68
-                bldLayer.fillExtrusionOpacity = NSExpression(forConstantValue: NSNumber(value: normalOpacity))
+                if let defaultExpr = defaultBuildingOpacityExpression {
+                    bldLayer.fillExtrusionOpacity = defaultExpr
+                } else {
+                    let normalOpacity: Double = parent.isDarkMap ? 0.80 : 0.68
+                    bldLayer.fillExtrusionOpacity = NSExpression(forConstantValue: NSNumber(value: normalOpacity))
+                }
+                if let elevLayer {
+                    if let defaultElevExpr = defaultElevatedBuildingOpacityExpression {
+                        elevLayer.fillExtrusionOpacity = defaultElevExpr
+                    } else {
+                        let elevOpacity: Double = parent.isDarkMap ? 0.56 : 0.50
+                        elevLayer.fillExtrusionOpacity = NSExpression(forConstantValue: NSNumber(value: elevOpacity))
+                    }
+                }
             }
         }
 
@@ -1323,6 +1342,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                     registerBuiltinMapIcons(on: loadedStyle)
                 }
                 defaultBuildingOpacityExpression = nil
+                defaultElevatedBuildingOpacityExpression = nil
                 lastTunnelBuildingFadeActive = nil
                 invalidateOverlayCache()
                 applyThermalAwareFrameRate(to: mapView)

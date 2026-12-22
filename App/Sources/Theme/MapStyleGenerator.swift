@@ -532,13 +532,14 @@ public enum MapStyleGenerator {
             // PASS 3: Dynamic Offline Traffic Ribbons (`shiori-live`)
             trafficLayer,
 
-            // 3D Extruded Buildings (`shiori-base`, Overture Maps 3D z >= 15 with height-tiered tonal depth)
+            // 3D Extruded Ground Buildings (`shiori-base`, Overture Maps 3D z >= 15 with height-tiered tonal depth)
             [
                 "id": "buildings-3d",
                 "type": "fill-extrusion",
                 "source": "shiori-base",
                 "source-layer": "buildings",
                 "minzoom": 15,
+                "filter": ["==", ["coalesce", ["get", "min_height"], 0], 0],
                 "paint": [
                     "fill-extrusion-color": [
                         "interpolate", ["linear"], ["coalesce", ["get", "height"], 10],
@@ -550,6 +551,21 @@ public enum MapStyleGenerator {
                     "fill-extrusion-height": ["coalesce", ["get", "height"], 10],
                     "fill-extrusion-base": 0,
                     "fill-extrusion-opacity": ["interpolate", ["linear"], ["zoom"], 15.0, 0.0, 15.4, isDark ? 0.80 : 0.68]
+                ]
+            ],
+            // 3D Floating Elevated Structures (skybridges, elevated MRT stations & overhangs at real `min_height` above roads)
+            [
+                "id": "buildings-3d-elevated",
+                "type": "fill-extrusion",
+                "source": "shiori-base",
+                "source-layer": "buildings",
+                "minzoom": 15,
+                "filter": [">", ["coalesce", ["get", "min_height"], 0], 0],
+                "paint": [
+                    "fill-extrusion-color": isDark ? "#334E78" : "#A9BED6",
+                    "fill-extrusion-height": ["coalesce", ["get", "height"], 12],
+                    "fill-extrusion-base": ["coalesce", ["get", "min_height"], 0],
+                    "fill-extrusion-opacity": ["interpolate", ["linear"], ["zoom"], 15.0, 0.0, 15.4, isDark ? 0.56 : 0.50]
                 ]
             ],
 
