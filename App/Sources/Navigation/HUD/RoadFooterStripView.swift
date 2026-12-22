@@ -11,6 +11,7 @@ struct CurrentRoadFooterStripView: View {
     /// Req #115 (v1.0.63): When `true`, embeds seamlessly as the bottom footer band INSIDE the active navigation ETA card
     /// (without an extra outer glass pill), preserving parallel-lane switching, Emergency SOS long-press & Parked Finder triple-tap!
     var embeddedInBottomCard: Bool = false
+    var compact: Bool = false
     var onLongPressEmergencyCard: (() -> Void)? = nil
     var onTripleTapParkedFinder: (() -> Void)? = nil
 
@@ -116,7 +117,7 @@ struct CurrentRoadFooterStripView: View {
                         }
                     }
                     .pickerStyle(.wheel)
-                    .frame(height: 118)
+                    .frame(height: compact ? 86 : 118)
                     .clipped()
                 }
                 .padding(.bottom, 6)
@@ -216,8 +217,8 @@ struct CurrentRoadFooterStripView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .padding(.horizontal, embeddedInBottomCard ? 14 : 13)
-                .padding(.vertical, embeddedInBottomCard ? 8 : 6.5)
+                .padding(.horizontal, compact ? 10 : (embeddedInBottomCard ? 14 : 13))
+                .padding(.vertical, compact ? 5.5 : (embeddedInBottomCard ? 8 : 6.5))
                 .frame(maxWidth: embeddedInBottomCard ? .infinity : nil)
                 .background(embeddedInBottomCard ? Color.primary.opacity(0.05) : Color.clear)
                 .overlay(alignment: .top) {

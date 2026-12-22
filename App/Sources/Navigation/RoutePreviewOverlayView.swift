@@ -90,16 +90,23 @@ public struct RoutePreviewOverlayView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            topRouteHeader
-                .padding(.horizontal, 12)
-                .padding(.top, 6)
+        GeometryReader { geo in
+            let isLandscape = geo.size.width > geo.size.height * 1.12
+            if isLandscape {
+                landscapePreviewLayout(viewportSize: geo.size)
+            } else {
+                VStack(spacing: 0) {
+                    topRouteHeader
+                        .padding(.horizontal, 12)
+                        .padding(.top, 6)
 
-            Spacer(minLength: 16)
+                    Spacer(minLength: 16)
 
-            bottomPreviewSheet
-                .padding(.horizontal, 12)
-                .padding(.bottom, 10)
+                    bottomPreviewSheet
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 10)
+                }
+            }
         }
         .animation(.spring(response: 0.32, dampingFraction: 0.85), value: showStepsDrawer)
         .animation(.spring(response: 0.30, dampingFraction: 0.85), value: showOptionsRow)
@@ -109,18 +116,198 @@ public struct RoutePreviewOverlayView: View {
         }
     }
 
+    // MARK: - Landscape Split-Sidebar Route Preview (Left Card + Right Full-Height Open Map)
+
+    private func landscapePreviewLayout(viewportSize: CGSize) -> some View {
+        let sidebarWidth = min(356, max(296, (viewportSize.width - 24) * 0.42))
+        return HStack(alignment: .top, spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                // 1. Compact Header + Vehicle Selector
+                topRouteHeaderContent(compact: true)
+
+                Rectangle()
+                    .fill(Color.primary.opacity(0.10))
+                    .frame(height: 0.5)
+
+                // 2. Scrollable Middle: Weather + Stacked Route Cards OR Turn-by-Turn Steps
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let weather = nav.destinationEtaWeather {
+                            let isRainy = weather.precipitationProbabilityPercent >= 50
+                            HStack(spacing: 6) {
+                                Image(systemName: weather.sfSymbolName)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(isRainy ? Color.orange : Color.cyan)
+                                Text(theme.tr(
+                                    "抵達天氣 \(Int(weather.temperatureCelsius.rounded()))°C • 降雨 \(weather.precipitationProbabilityPercent)%",
+                                    "ETA \(Int(weather.temperatureCelsius.rounded()))°C • Rain \(weather.precipitationProbabilityPercent)%",
+                                    "到着時 \(Int(weather.temperatureCelsius.rounded()))°C • 降水 \(weather.precipitationProbabilityPercent)%"
+                                ))
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
+                        }
+
+                        if showStepsDrawer, !actionableSteps.isEmpty {
+                            LazyVStack(spacing: 5) {
+                                ForEach(Array(actionableSteps.enumerated()), id: \.offset) { _, step in
+                                    Button {
+                                        nav.focusPreviewStep(step.coordinate)
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: step.maneuver.sfSymbolName)
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                                .frame(width: 24, height: 24)
+                                                .background(Color.primary.opacity(0.09), in: Circle())
+
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                Text(step.roadName.isEmpty ? maneuverLabel(for: step) : step.roadName)
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundStyle(.primary)
+                                                    .lineLimit(1)
+                                                HStack(spacing: 5) {
+                                                    Text(maneuverLabel(for: step))
+                                                        .font(.caption2)
+                                                        .foregroundStyle(.secondary)
+                                                    if step.hasTrafficLight {
+                                                        Text(theme.tr("• 紅綠燈", "• Signal"))
+                                                            .font(.caption2.weight(.semibold))
+                                                            .foregroundStyle(.orange)
+                                                    }
+                                                }
+                                            }
+                                            Spacer(minLength: 4)
+                                            Text(formatMeters(step.distanceMeters))
+                                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 6)
+                                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        } else if nav.isRecalculatingPreview {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text(theme.tr(
+                                    "正在規劃 \(nav.preferences.vehicle.displayName) 路線...",
+                                    "Calculating \(nav.preferences.vehicle.localizedName(.english)) route...",
+                                    "\(nav.preferences.vehicle.localizedName(.japanese))ルートを計算中..."
+                                ))
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 16)
+                        } else if !nav.previewRoutes.isEmpty {
+                            VStack(spacing: 7) {
+                                ForEach(nav.previewRoutes) { route in
+                                    routeStrategyCard(route: route, isSelected: route.id == selectedRoute?.id, fullWidth: true)
+                                }
+                            }
+                        } else {
+                            Text(theme.tr(
+                                "找不到符合目前車種條件的路線，請切換車種或路線選項。",
+                                "No route found for this vehicle mode. Try switching vehicle or options."
+                            ))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.vertical, 8)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .frame(maxHeight: .infinity)
+
+                // 3. Pinned Bottom CTA Row
+                HStack(spacing: 8) {
+                    Button {
+                        onStartNavigation()
+                    } label: {
+                        Label(theme.tr("開始導航", "Go", "出発"), systemImage: "location.fill")
+                            .font(.subheadline.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(selectedRoute != nil ? Color.green : Color.gray.opacity(0.35), in: Capsule())
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(selectedRoute == nil || nav.isRecalculatingPreview)
+
+                    if nav.isDeveloperDebugMode {
+                        Button {
+                            onStartSimulation()
+                        } label: {
+                            Label(theme.tr("模擬", "Sim"), systemImage: "play.fill")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(Color.primary.opacity(0.10), in: Capsule())
+                                .foregroundStyle(.primary)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(selectedRoute == nil || nav.isRecalculatingPreview)
+                    }
+
+                    Button {
+                        showStepsDrawer.toggle()
+                    } label: {
+                        Label(
+                            showStepsDrawer ? theme.tr("路線", "Routes") : theme.tr("步驟", "Steps"),
+                            systemImage: showStepsDrawer ? "map" : "list.bullet"
+                        )
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(
+                            showStepsDrawer ? Color.blue : Color.primary.opacity(0.10),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(showStepsDrawer ? Color.white : Color.primary)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(actionableSteps.isEmpty)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(width: sidebarWidth)
+            .frame(maxHeight: .infinity)
+            .shAppleMapsSheetGlass(theme, cornerRadius: 24)
+            .padding(.leading, 10)
+            .padding(.vertical, 8)
+
+            Spacer(minLength: 0)
+        }
+    }
+
     // MARK: - Top Apple Maps Directions Header (1-Tap Opens Live Draggable Stop Editor!)
 
     private var topRouteHeader: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
+        topRouteHeaderContent(compact: false)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .shAppleMapsSheetGlass(theme, cornerRadius: 28)
+    }
+
+    private func topRouteHeaderContent(compact: Bool) -> some View {
+        VStack(spacing: compact ? 7 : 10) {
+            HStack(spacing: compact ? 7 : 10) {
                 Button {
                     onExitPreview()
                 } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 15, weight: .bold))
+                        .font(.system(size: compact ? 13 : 15, weight: .bold))
                         .foregroundStyle(.primary)
-                        .frame(width: 34, height: 34)
+                        .frame(width: compact ? 30 : 34, height: compact ? 30 : 34)
                         .background(Color.primary.opacity(0.09), in: Circle())
                 }
                 .buttonStyle(.plain)
@@ -135,15 +322,15 @@ public struct RoutePreviewOverlayView: View {
                                 .frame(width: 7, height: 7)
                             Rectangle()
                                 .fill(Color.secondary.opacity(0.35))
-                                .frame(width: 1.5, height: nav.waypoints.isEmpty ? 12 : 24)
+                                .frame(width: 1.5, height: nav.waypoints.isEmpty ? (compact ? 9 : 12) : (compact ? 18 : 24))
                             Image(systemName: "mappin.circle.fill")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.red)
                         }
 
-                        VStack(alignment: .leading, spacing: 3) {
+                        VStack(alignment: .leading, spacing: compact ? 1 : 3) {
                             Text(originLabel)
-                                .font(.caption.weight(.medium))
+                                .font(compact ? .caption2.weight(.medium) : .caption.weight(.medium))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
 
@@ -159,25 +346,25 @@ public struct RoutePreviewOverlayView: View {
                             }
 
                             Text(nav.destinationName.isEmpty ? theme.tr("目的地", "Destination") : nav.destinationName)
-                                .font(.subheadline.weight(.bold))
+                                .font(compact ? .caption.weight(.bold) : .subheadline.weight(.bold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 4)
                         Image(systemName: "plus.circle.fill")
-                            .font(.system(size: 16))
+                            .font(.system(size: compact ? 14 : 16))
                             .foregroundStyle(Color.blue.opacity(0.85))
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .padding(.horizontal, compact ? 8 : 10)
+                    .padding(.vertical, compact ? 5 : 7)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(theme.tr("編輯停靠點與順序", "Edit Stops & Order", "経由地を編集"))
 
                 // Crisp monochrome utility orbs
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Button {
                         if let existing = existingFavoriteAtDestination {
                             favoriteDraftName = existing.title
@@ -191,9 +378,9 @@ public struct RoutePreviewOverlayView: View {
                     } label: {
                         let isSaved = (existingFavoriteAtDestination != nil)
                         Image(systemName: isSaved ? "star.fill" : "star")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: compact ? 13 : 15, weight: .semibold))
                             .foregroundStyle(isSaved ? Color.yellow : Color.primary)
-                            .frame(width: 34, height: 34)
+                            .frame(width: compact ? 30 : 34, height: compact ? 30 : 34)
                             .background(Color.primary.opacity(0.09), in: Circle())
                     }
                     .buttonStyle(.plain)
@@ -205,9 +392,9 @@ public struct RoutePreviewOverlayView: View {
                         nav.fitEntirePreviewRoute()
                     } label: {
                         Image(systemName: "viewfinder")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: compact ? 13 : 15, weight: .semibold))
                             .foregroundStyle(.primary)
-                            .frame(width: 34, height: 34)
+                            .frame(width: compact ? 30 : 34, height: compact ? 30 : 34)
                             .background(Color.primary.opacity(0.09), in: Circle())
                     }
                     .buttonStyle(.plain)
@@ -216,23 +403,23 @@ public struct RoutePreviewOverlayView: View {
             }
 
             // Sleek Apple Maps Segmented Vehicle Switcher + Compact Options Trigger
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 HStack(spacing: 3) {
                     ForEach(SHVehicleMode.allCases) { mode in
                         let isSelected = (nav.preferences.vehicle == mode)
                         Button {
                             nav.setVehicleMode(mode)
                         } label: {
-                            HStack(spacing: 5) {
+                            HStack(spacing: 4) {
                                 Image(systemName: mode.sfSymbolName)
-                                    .font(.caption.weight(.semibold))
+                                    .font(compact ? .caption2.weight(.semibold) : .caption.weight(.semibold))
                                 Text(mode.localizedName(theme.appLanguage))
-                                    .font(.caption.weight(.semibold))
+                                    .font(compact ? .caption2.weight(.semibold) : .caption.weight(.semibold))
                                     .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
+                                    .minimumScaleFactor(0.75)
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
+                            .padding(.vertical, compact ? 5.5 : 7)
                             .background(
                                 isSelected ? Color.primary.opacity(0.14) : Color.clear,
                                 in: Capsule()
@@ -250,7 +437,7 @@ public struct RoutePreviewOverlayView: View {
                 } label: {
                     Image(systemName: "slider.horizontal.3")
                         .font(.caption.weight(.semibold))
-                        .frame(width: 34, height: 32)
+                        .frame(width: compact ? 30 : 34, height: compact ? 28 : 32)
                         .background(
                             showOptionsRow ? Color.blue.opacity(0.18) : Color.primary.opacity(0.08),
                             in: Circle()
@@ -281,9 +468,6 @@ public struct RoutePreviewOverlayView: View {
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .shAppleMapsSheetGlass(theme, cornerRadius: 28)
     }
 
     private func optionChip(_ title: String, isOn: Binding<Bool>) -> some View {
@@ -573,11 +757,11 @@ public struct RoutePreviewOverlayView: View {
         }
     }
 
-    private func routeStrategyCard(route: SHCalculatedRoute, isSelected: Bool) -> some View {
+    private func routeStrategyCard(route: SHCalculatedRoute, isSelected: Bool, fullWidth: Bool = false) -> some View {
         Button {
             nav.selectPreviewRoute(route.id)
         } label: {
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: fullWidth ? 4 : 5) {
                 HStack(spacing: 6) {
                     Text(SHAppLocalizer.routeStrategyLabel(route.strategyLabel, lang: theme.appLanguage))
                         .font(.caption2.weight(.semibold))
@@ -594,7 +778,7 @@ public struct RoutePreviewOverlayView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     let mins = max(1, Int((route.expectedTravelTimeSeconds / 60.0).rounded()))
                     Text(theme.tr("\(mins) 分鐘", "\(mins) min", "\(mins) 分"))
-                        .font(.title3.weight(.bold).monospacedDigit())
+                        .font((fullWidth ? Font.headline : Font.title3).weight(.bold).monospacedDigit())
                         .foregroundStyle(.primary)
                     Text(formatMeters(route.totalDistanceMeters))
                         .font(.caption.weight(.medium).monospacedDigit())
@@ -624,15 +808,15 @@ public struct RoutePreviewOverlayView: View {
                     }
                 }
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 10)
-            .frame(minWidth: 176, alignment: .leading)
+            .padding(.horizontal, fullWidth ? 11 : 13)
+            .padding(.vertical, fullWidth ? 8 : 10)
+            .frame(minWidth: fullWidth ? nil : 176, maxWidth: fullWidth ? .infinity : nil, alignment: .leading)
             .background(
                 isSelected ? Color.blue.opacity(0.13) : Color.primary.opacity(0.06),
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                in: RoundedRectangle(cornerRadius: fullWidth ? 15 : 18, style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RoundedRectangle(cornerRadius: fullWidth ? 15 : 18, style: .continuous)
                     .strokeBorder(isSelected ? Color.blue.opacity(0.80) : Color.primary.opacity(0.08), lineWidth: isSelected ? 1.6 : 0.6)
             )
         }

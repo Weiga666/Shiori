@@ -86,30 +86,61 @@ public struct LiveRouteStopsOverlayView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            topItineraryCard
-                .padding(.horizontal, 12)
-                .padding(.top, 6)
+        GeometryReader { geo in
+            let isLandscape = geo.size.width > geo.size.height * 1.12
+            if isLandscape {
+                let sidebarWidth = min(356, max(296, (geo.size.width - 24) * 0.42))
+                let maxListH = max(86, geo.size.height - 224)
+                HStack(alignment: .bottom, spacing: 10) {
+                    topItineraryCard(compact: true, maxListHeight: maxListH)
+                        .frame(width: sidebarWidth)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .padding(.leading, 10)
+                        .padding(.vertical, 8)
 
-            Spacer(minLength: 24)
+                    Spacer(minLength: 0)
 
-            // Bottom-right floating map recenter orb so the user can pan/zoom the live map freely and snap back
-            HStack {
-                Spacer()
-                Button {
-                    nav.fitEntirePreviewRoute(allowDuringActiveNav: true)
-                } label: {
-                    Image(systemName: "viewfinder")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 46, height: 46)
-                        .shAppleMapsOrbGlass(theme)
+                    Button {
+                        nav.fitEntirePreviewRoute(allowDuringActiveNav: true)
+                    } label: {
+                        Image(systemName: "viewfinder")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 42, height: 42)
+                            .shAppleMapsOrbGlass(theme)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(theme.tr("全覽完整路線", "Fit Entire Route", "全体ルートを表示"))
+                    .padding(.trailing, 12)
+                    .padding(.bottom, 12)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(theme.tr("全覽完整路線", "Fit Entire Route", "全体ルートを表示"))
+            } else {
+                VStack(spacing: 0) {
+                    topItineraryCard(compact: false, maxListHeight: 212)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 6)
+
+                    Spacer(minLength: 24)
+
+                    // Bottom-right floating map recenter orb so the user can pan/zoom the live map freely and snap back
+                    HStack {
+                        Spacer()
+                        Button {
+                            nav.fitEntirePreviewRoute(allowDuringActiveNav: true)
+                        } label: {
+                            Image(systemName: "viewfinder")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 46, height: 46)
+                                .shAppleMapsOrbGlass(theme)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(theme.tr("全覽完整路線", "Fit Entire Route", "全体ルートを表示"))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 18)
+                }
             }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 18)
         }
         .onAppear {
             syncEditableStopsFromNav()
@@ -140,11 +171,11 @@ public struct LiveRouteStopsOverlayView: View {
 
     // MARK: - Floating Top Apple Maps Liquid Glass Itinerary Card
 
-    private var topItineraryCard: some View {
-        let rowHeight: CGFloat = 48
-        let listHeight: CGFloat = min(CGFloat(max(1, editableStops.count)) * rowHeight + 4, 212)
+    private func topItineraryCard(compact: Bool, maxListHeight: CGFloat) -> some View {
+        let rowHeight: CGFloat = compact ? 44 : 48
+        let listHeight: CGFloat = min(CGFloat(max(1, editableStops.count)) * rowHeight + 4, maxListHeight)
 
-        return VStack(spacing: 10) {
+        return VStack(spacing: compact ? 7 : 10) {
             // 1. Minimal Header Bar
             HStack(spacing: 10) {
                 Button {
@@ -312,9 +343,9 @@ public struct LiveRouteStopsOverlayView: View {
             }
             .padding(.top, 2)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 13)
-        .shAppleMapsSheetGlass(theme, cornerRadius: 28)
+        .padding(.horizontal, compact ? 12 : 14)
+        .padding(.vertical, compact ? 10 : 13)
+        .shAppleMapsSheetGlass(theme, cornerRadius: compact ? 24 : 28)
     }
 
     @ViewBuilder

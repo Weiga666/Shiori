@@ -80,9 +80,9 @@ struct BottomNavigationControlBarView: View {
             VStack(spacing: 0) {
                 Capsule()
                     .fill(Color.primary.opacity(0.28))
-                    .frame(width: 38, height: 4)
-                    .padding(.top, 8)
-                    .padding(.bottom, 10)
+                    .frame(width: compact ? 34 : 38, height: 4)
+                    .padding(.top, compact ? 5 : 8)
+                    .padding(.bottom, compact ? 5 : 10)
 
                 // Iconic 3-Column Metrics Row: Arrival | Minutes | Distance
                 HStack(spacing: 0) {
@@ -101,8 +101,8 @@ struct BottomNavigationControlBarView: View {
                         label: distPair.unit
                     )
                 }
-                .padding(.horizontal, compact ? 10 : 12)
-                .padding(.bottom, isExpanded ? (compact ? 8 : 11) : (compact ? 8 : 11))
+                .padding(.horizontal, compact ? 8 : 12)
+                .padding(.bottom, compact ? 6 : 11)
             }
             .contentShape(Rectangle())
             .onTapGesture {
@@ -244,8 +244,8 @@ struct BottomNavigationControlBarView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+                .padding(.horizontal, compact ? 12 : 16)
+                .padding(.vertical, compact ? 7 : 10)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
@@ -254,25 +254,26 @@ struct BottomNavigationControlBarView: View {
                 nav: nav,
                 theme: theme,
                 embeddedInBottomCard: true,
+                compact: compact,
                 onLongPressEmergencyCard: onLongPressRoadFooter,
                 onTripleTapParkedFinder: onTripleTapRoadFooter
             )
         }
-        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
-        .shAppleMapsSheetGlass(theme, cornerRadius: 30)
+        .clipShape(RoundedRectangle(cornerRadius: compact ? 22 : 30, style: .continuous))
+        .shAppleMapsSheetGlass(theme, cornerRadius: compact ? 22 : 30)
         .offset(y: liveDragDelta * 0.28)
         .animation(.spring(response: 0.34, dampingFraction: 0.85), value: isExpanded)
     }
 
     private func metricColumn(value: String, label: String) -> some View {
-        VStack(spacing: 2) {
+        VStack(spacing: compact ? 1 : 2) {
             Text(value)
-                .font(.system(size: 24, weight: .bold, design: .rounded).monospacedDigit())
+                .font(.system(size: compact ? 18 : 24, weight: .bold, design: .rounded).monospacedDigit())
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
             Text(label)
-                .font(.caption.weight(.medium))
+                .font(compact ? .caption2.weight(.medium) : .caption.weight(.medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }

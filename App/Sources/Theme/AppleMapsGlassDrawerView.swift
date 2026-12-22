@@ -62,6 +62,7 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
     @State private var currentDetent: Detent
     @State private var isPresented: Bool = false
     @State private var liveDragTranslation: CGFloat = 0
+    @State private var liveHorizontalDragTranslation: CGFloat = 0
     @State private var isClosing: Bool = false
 
     public init(
@@ -91,6 +92,7 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
         withAnimation(.spring(response: 0.36, dampingFraction: 0.90)) {
             isPresented = false
             liveDragTranslation = 0
+            liveHorizontalDragTranslation = 0
         }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(320))
@@ -100,6 +102,120 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
 
     public var body: some View {
         GeometryReader { geo in
+            let isLandscape = geo.size.width > geo.size.height * 1.12
+            let isDark = theme.effectiveDarkMapMode
+
+            if isLandscape {
+                landscapeSidePanelBody(geo: geo, isDark: isDark)
+            } else {
+                portraitBottomDrawerBody(geo: geo, isDark: isDark)
+            }
+        }
+    }
+
+    /// Apple Maps iPad / Landscape Floating Left Panel:
+    /// Keeps ~52% of the right-hand live map visible & interactive to tap-dismiss,
+    /// slides smoothly from the leading edge, and supports swipe-left-to-dismiss on its header.
+    private func landscapeSidePanelBody(geo: GeometryProxy, isDark: Bool) -> some View {
+        let panelWidth = min(410, max(336, geo.size.width * 0.48))
+        let closedX = -(panelWidth + 32)
+        let rawX: CGFloat = {
+            if !isPresented { return closedX }
+            let dragged = liveHorizontalDragTranslation
+            if dragged > 0 { return dragged * 0.16 }
+            return dragged
+        }()
+        let openProgress = min(1.0, max(0.0, 1.0 - Swift.abs(rawX) / max(1.0, panelWidth)))
+        let isOpaqueStage = isPresented && !isClosing && openProgress >= 0.72
+
+        return ZStack(alignment: .leading) {
+            Color.black
+                .opacity(Double(openProgress) * (isDark ? 0.30 : 0.16))
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    performAnimatedDismiss()
+                }
+
+            VStack(spacing: 0) {
+                content {
+                    performAnimatedDismiss()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .environment(\.shDrawerIsOpaque, isOpaqueStage)
+            }
+            .frame(width: panelWidth, height: max(240, geo.size.height - 16), alignment: .top)
+            .background {
+                twoStageSidePanelBackdrop(isDark: isDark, isOpaqueStage: isOpaqueStage)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .strokeBorder(
+                        Color.white.opacity(isDark ? (isOpaqueStage ? 0.16 : 0.30) : (isOpaqueStage ? 0.34 : 0.72)),
+                        lineWidth: 0.85
+                    )
+                    .allowsHitTesting(false)
+            )
+            .shadow(color: .black.opacity(isDark ? 0.42 : 0.18), radius: 22, x: 6, y: 0)
+            .padding(.leading, 10)
+            .padding(.vertical, 8)
+            .offset(x: rawX)
+            .simultaneousGesture(landscapePanelDragGesture(panelWidth: panelWidth))
+        }
+        .environment(\.colorScheme, isDark ? .dark : .light)
+        .onAppear {
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
+                isPresented = true
+            }
+        }
+        .onChange(of: isDismissingExternally) { _, shouldDismiss in
+            if shouldDismiss {
+                performAnimatedDismiss()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func twoStageSidePanelBackdrop(isDark: Bool, isOpaqueStage: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        let solidColor = SHAppleMapsGlassDrawerStyle.opaqueSurfaceColor
+        let frostedTintOpacity = isDark ? 0.28 : 0.34
+
+        ZStack {
+            shape
+                .fill(isDark ? Material.ultraThinMaterial : Material.regularMaterial)
+                .opacity(isOpaqueStage ? 0.0 : 1.0)
+            shape
+                .fill(solidColor)
+                .opacity(isOpaqueStage ? 1.0 : frostedTintOpacity)
+        }
+        .animation(.easeInOut(duration: 0.24), value: isOpaqueStage)
+    }
+
+    private func landscapePanelDragGesture(panelWidth: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 14, coordinateSpace: .global)
+            .onChanged { value in
+                guard Swift.abs(value.translation.width) > Swift.abs(value.translation.height) * 1.35,
+                      value.translation.width < 0 else { return }
+                if liveHorizontalDragTranslation == 0 {
+                    resignKeyboard()
+                }
+                liveHorizontalDragTranslation = value.translation.width
+            }
+            .onEnded { value in
+                guard liveHorizontalDragTranslation < 0 else { return }
+                if value.translation.width < -(panelWidth * 0.28) || value.predictedEndTranslation.width < -(panelWidth * 0.42) {
+                    performAnimatedDismiss()
+                } else {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
+                        liveHorizontalDragTranslation = 0
+                    }
+                }
+            }
+    }
+
+    private func portraitBottomDrawerBody(geo: GeometryProxy, isDark: Bool) -> some View {
             let bottomSafe = geo.safeAreaInsets.bottom
             let fullH = geo.size.height + bottomSafe
             let largeTopY: CGFloat = 6
@@ -126,9 +242,8 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
             // - Stage 2 (不透): openProgress >= 0.72 and not closing
             // - Stage 1 (霧面透明): openProgress < 0.72 or closing
             let isOpaqueStage = isPresented && !isClosing && openProgress >= 0.72
-            let isDark = theme.effectiveDarkMapMode
 
-            ZStack(alignment: .top) {
+            return ZStack(alignment: .top) {
                 // Dimmed scrim over exposed live map (tapping closes cleanly)
                 Color.black
                     .opacity(Double(openProgress) * (isDark ? 0.34 : 0.18))
@@ -221,7 +336,6 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                     performAnimatedDismiss()
                 }
             }
-        }
     }
 
     /// Unified 2-Stage Backdrop (霧面透明 ↔ 不透) with silky ease-in-out crossfade.

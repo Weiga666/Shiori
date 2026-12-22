@@ -119,130 +119,212 @@ public struct WindshieldHudMirrorView: View {
             return route.steps[nav.currentStepIndex]
         }()
 
-        ZStack {
-            Color.black.ignoresSafeArea()
+        GeometryReader { geo in
+            let isLandscape = geo.size.width > geo.size.height * 1.12
+            ZStack {
+                Color.black.ignoresSafeArea()
 
-            // Mirrored projection canvas (place phone flat on dashboard at night to reflect onto windshield)
-            VStack(spacing: 24) {
-                if let step = activeStep {
-                    HStack(spacing: 18) {
-                        Image(systemName: step.maneuver.sfSymbolName)
-                            .font(.system(size: 54, weight: .bold))
-                            .foregroundStyle(Color(hex: "#22D3EE"))
+                // Mirrored projection canvas (place phone flat on dashboard at night to reflect onto windshield)
+                Group {
+                    if isLandscape {
+                        HStack(alignment: .center, spacing: 34) {
+                            if activeStep != nil || nav.approachingCameras.first != nil || !nav.currentRoadName.isEmpty {
+                                VStack(alignment: .leading, spacing: 16) {
+                                    if let step = activeStep {
+                                        HStack(spacing: 16) {
+                                            Image(systemName: step.maneuver.sfSymbolName)
+                                                .font(.system(size: 62, weight: .bold))
+                                                .foregroundStyle(Color(hex: "#22D3EE"))
 
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(NavigationHUDView.formatDistance(nav.distanceToNextManeuverMeters))
-                                .font(.system(size: 42, weight: .black, design: .rounded).monospacedDigit())
-                                .foregroundStyle(.white)
-                            Text(step.roadName.isEmpty ? theme.tr("繼續行駛", "Continue") : step.roadName)
-                                .font(.title2.bold())
-                                .foregroundStyle(Color.white.opacity(0.85))
-                                .lineLimit(1)
-                        }
-                    }
-                    .padding(.horizontal, 24)
-                }
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(NavigationHUDView.formatDistance(nav.distanceToNextManeuverMeters))
+                                                    .font(.system(size: 46, weight: .black, design: .rounded).monospacedDigit())
+                                                    .foregroundStyle(.white)
+                                                    .lineLimit(1)
+                                                    .minimumScaleFactor(0.75)
+                                                Text(step.roadName.isEmpty ? theme.tr("繼續行駛", "Continue") : step.roadName)
+                                                    .font(.title2.bold())
+                                                    .foregroundStyle(Color.white.opacity(0.85))
+                                                    .lineLimit(1)
+                                                    .minimumScaleFactor(0.75)
+                                            }
+                                        }
+                                    }
 
-                HStack(alignment: .center, spacing: 26) {
-                    VStack(spacing: 2) {
-                        Text("\(roundedSpeed)")
-                            .font(.system(size: 118, weight: .black, design: .rounded).monospacedDigit())
-                            .foregroundStyle(speedColor)
-                            .minimumScaleFactor(0.65)
-                            .lineLimit(1)
-                        Text("KM/H")
-                            .font(.title3.weight(.heavy))
-                            .foregroundStyle(speedColor.opacity(0.75))
-                    }
-
-                    if limit > 0 {
-                        Text("\(limit)")
-                            .font(.system(size: 36, weight: .black, design: .rounded))
-                            .foregroundStyle(.white)
-                            .frame(width: 82, height: 82)
-                            .overlay(Circle().strokeBorder(Color.red, lineWidth: 7))
-                    }
-                }
-
-                if let cam = nav.approachingCameras.first {
-                    HStack(spacing: 12) {
-                        Image(systemName: "camera.metering.spot")
-                            .font(.title2.bold())
-                            .foregroundStyle(.yellow)
-                        Text("\(cam.localizedTypeLabel(theme.appLanguage))  \(max(10, Int((cam.distanceMeters / 10.0).rounded() * 10)))m")
-                            .font(.title2.weight(.heavy).monospacedDigit())
-                            .foregroundStyle(.yellow)
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 10)
-                    .overlay(
-                        Capsule().strokeBorder(Color.yellow.opacity(0.85), lineWidth: 2)
-                    )
-                } else if !nav.currentRoadName.isEmpty {
-                    Text(nav.currentRoadName)
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(Color.white.opacity(0.68))
-                        .lineLimit(1)
-                }
-            }
-            .padding(24)
-            .scaleEffect(x: isMirrored ? -1.0 : 1.0, y: 1.0)
-            .allowsHitTesting(false)
-
-            // Non-mirrored subtle control strip (auto-fades after 5 seconds so windshield reflection stays pure)
-            if showControls {
-                VStack {
-                    HStack {
-                        Text(isMirrored
-                            ? theme.tr("擋風玻璃鏡像投影中（平放儀表板）", "Windshield Mirror HUD (place flat on dash)")
-                            : theme.tr("純黑夜間大字模式（未鏡像）", "Pure OLED Night Mode (unmirrored)"))
-                            .font(.caption.bold())
-                            .foregroundStyle(Color.white.opacity(0.72))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(Color.white.opacity(0.12), in: Capsule())
-                        Spacer()
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.top, 14)
-
-                    Spacer()
-
-                    HStack(spacing: 14) {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.25)) {
-                                isMirrored.toggle()
+                                    if let cam = nav.approachingCameras.first {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: "camera.metering.spot")
+                                                .font(.title3.bold())
+                                                .foregroundStyle(.yellow)
+                                            Text("\(cam.localizedTypeLabel(theme.appLanguage))  \(max(10, Int((cam.distanceMeters / 10.0).rounded() * 10)))m")
+                                                .font(.title3.weight(.heavy).monospacedDigit())
+                                                .foregroundStyle(.yellow)
+                                                .lineLimit(1)
+                                        }
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 8)
+                                        .overlay(
+                                            Capsule().strokeBorder(Color.yellow.opacity(0.85), lineWidth: 2)
+                                        )
+                                    } else if !nav.currentRoadName.isEmpty {
+                                        Text(nav.currentRoadName)
+                                            .font(.title3.weight(.semibold))
+                                            .foregroundStyle(Color.white.opacity(0.68))
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            scheduleHideControls()
-                        } label: {
-                            Label(
-                                isMirrored ? theme.tr("切換正向", "Unmirror") : theme.tr("切換鏡像", "Mirror"),
-                                systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right.fill"
-                            )
-                                .font(.subheadline.bold())
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 11)
-                                .background(Color.white.opacity(0.18), in: Capsule())
-                                .foregroundStyle(.white)
-                        }
-                        .buttonStyle(.plain)
 
-                        Button {
-                            onDismiss()
-                        } label: {
-                            Label(theme.tr("結束抬頭投影", "Exit HUD"), systemImage: "xmark.circle.fill")
-                                .font(.subheadline.bold())
-                                .padding(.horizontal, 18)
-                                .padding(.vertical, 11)
-                                .background(Color.red.opacity(0.85), in: Capsule())
-                                .foregroundStyle(.white)
+                            HStack(alignment: .center, spacing: 22) {
+                                VStack(spacing: 0) {
+                                    Text("\(roundedSpeed)")
+                                        .font(.system(size: 126, weight: .black, design: .rounded).monospacedDigit())
+                                        .foregroundStyle(speedColor)
+                                        .minimumScaleFactor(0.65)
+                                        .lineLimit(1)
+                                    Text("KM/H")
+                                        .font(.title3.weight(.heavy))
+                                        .foregroundStyle(speedColor.opacity(0.75))
+                                }
+
+                                if limit > 0 {
+                                    Text("\(limit)")
+                                        .font(.system(size: 36, weight: .black, design: .rounded))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 84, height: 84)
+                                        .overlay(Circle().strokeBorder(Color.red, lineWidth: 7))
+                                }
+                            }
+                            .fixedSize()
                         }
-                        .buttonStyle(.plain)
+                        .padding(.horizontal, 36)
+                        .padding(.vertical, 20)
+                    } else {
+                        VStack(spacing: 24) {
+                            if let step = activeStep {
+                                HStack(spacing: 18) {
+                                    Image(systemName: step.maneuver.sfSymbolName)
+                                        .font(.system(size: 54, weight: .bold))
+                                        .foregroundStyle(Color(hex: "#22D3EE"))
+
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(NavigationHUDView.formatDistance(nav.distanceToNextManeuverMeters))
+                                            .font(.system(size: 42, weight: .black, design: .rounded).monospacedDigit())
+                                            .foregroundStyle(.white)
+                                        Text(step.roadName.isEmpty ? theme.tr("繼續行駛", "Continue") : step.roadName)
+                                            .font(.title2.bold())
+                                            .foregroundStyle(Color.white.opacity(0.85))
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .padding(.horizontal, 24)
+                            }
+
+                            HStack(alignment: .center, spacing: 26) {
+                                VStack(spacing: 2) {
+                                    Text("\(roundedSpeed)")
+                                        .font(.system(size: 118, weight: .black, design: .rounded).monospacedDigit())
+                                        .foregroundStyle(speedColor)
+                                        .minimumScaleFactor(0.65)
+                                        .lineLimit(1)
+                                    Text("KM/H")
+                                        .font(.title3.weight(.heavy))
+                                        .foregroundStyle(speedColor.opacity(0.75))
+                                }
+
+                                if limit > 0 {
+                                    Text("\(limit)")
+                                        .font(.system(size: 36, weight: .black, design: .rounded))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 82, height: 82)
+                                        .overlay(Circle().strokeBorder(Color.red, lineWidth: 7))
+                                }
+                            }
+
+                            if let cam = nav.approachingCameras.first {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "camera.metering.spot")
+                                        .font(.title2.bold())
+                                        .foregroundStyle(.yellow)
+                                    Text("\(cam.localizedTypeLabel(theme.appLanguage))  \(max(10, Int((cam.distanceMeters / 10.0).rounded() * 10)))m")
+                                        .font(.title2.weight(.heavy).monospacedDigit())
+                                        .foregroundStyle(.yellow)
+                                }
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 10)
+                                .overlay(
+                                    Capsule().strokeBorder(Color.yellow.opacity(0.85), lineWidth: 2)
+                                )
+                            } else if !nav.currentRoadName.isEmpty {
+                                Text(nav.currentRoadName)
+                                    .font(.title3.weight(.semibold))
+                                    .foregroundStyle(Color.white.opacity(0.68))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(24)
                     }
-                    .padding(.bottom, 28)
                 }
-                .transition(.opacity)
+                .scaleEffect(x: isMirrored ? -1.0 : 1.0, y: 1.0)
+                .allowsHitTesting(false)
+
+                // Non-mirrored subtle control strip (auto-fades after 5 seconds so windshield reflection stays pure)
+                if showControls {
+                    VStack {
+                        HStack {
+                            Text(isMirrored
+                                ? theme.tr("擋風玻璃鏡像投影中（平放儀表板）", "Windshield Mirror HUD (place flat on dash)")
+                                : theme.tr("純黑夜間大字模式（未鏡像）", "Pure OLED Night Mode (unmirrored)"))
+                                .font(.caption.bold())
+                                .foregroundStyle(Color.white.opacity(0.72))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Color.white.opacity(0.12), in: Capsule())
+                            Spacer()
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.top, isLandscape ? 10 : 14)
+
+                        Spacer()
+
+                        HStack(spacing: 14) {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.25)) {
+                                    isMirrored.toggle()
+                                }
+                                scheduleHideControls()
+                            } label: {
+                                Label(
+                                    isMirrored ? theme.tr("切換正向", "Unmirror") : theme.tr("切換鏡像", "Mirror"),
+                                    systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right.fill"
+                                )
+                                    .font(.subheadline.bold())
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 11)
+                                    .background(Color.white.opacity(0.18), in: Capsule())
+                                    .foregroundStyle(.white)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                onDismiss()
+                            } label: {
+                                Label(theme.tr("結束抬頭投影", "Exit HUD"), systemImage: "xmark.circle.fill")
+                                    .font(.subheadline.bold())
+                                    .padding(.horizontal, 18)
+                                    .padding(.vertical, 11)
+                                    .background(Color.red.opacity(0.85), in: Capsule())
+                                    .foregroundStyle(.white)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.bottom, isLandscape ? 14 : 28)
+                    }
+                    .transition(.opacity)
+                }
             }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
         .contentShape(Rectangle())
         .onTapGesture {

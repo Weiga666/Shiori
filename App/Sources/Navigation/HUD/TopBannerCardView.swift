@@ -134,9 +134,9 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                         onLongPressSpeedometer: onLongPressSpeedometer
                     )
                 }
-                .padding(.horizontal, compact ? 14 : 18)
-                .padding(.top, compact ? 10 : 14)
-                .padding(.bottom, compact ? 9 : 12)
+                .padding(.horizontal, compact ? 12 : 18)
+                .padding(.top, compact ? 8 : 14)
+                .padding(.bottom, compact ? 7 : 12)
 
                 // LOWER SECONDARY TIER — Always present during active navigation with live drag-down/tap drawer!
                 VStack(alignment: .leading, spacing: compact ? 6 : 8) {
@@ -230,7 +230,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                                 }
                                 .padding(.vertical, 2)
                             }
-                            .frame(maxHeight: compact ? 168 : 275)
+                            .frame(maxHeight: compact ? 116 : 275)
                             .transition(.opacity.combined(with: .move(edge: .top)))
                         }
                     }
@@ -243,7 +243,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                             .frame(width: 38, height: 4)
                         Spacer(minLength: 0)
                     }
-                    .padding(.vertical, 8)
+                    .padding(.vertical, compact ? 5 : 8)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
@@ -254,9 +254,9 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                     }
                     .highPriorityGesture(handleVerticalDragGesture())
                 }
-                .padding(.horizontal, compact ? 14 : 18)
-                .padding(.top, compact ? 8 : 10)
-                .padding(.bottom, compact ? 3 : 4)
+                .padding(.horizontal, compact ? 12 : 18)
+                .padding(.top, compact ? 6 : 10)
+                .padding(.bottom, compact ? 2 : 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.white.opacity(0.08))
                 .overlay(alignment: .top) {
@@ -448,10 +448,10 @@ private struct TopPrimaryManeuverHeaderView: View {
                 }
 
                 Text(step.roadName.isEmpty ? theme.tr("繼續行駛", "Continue") : step.roadName)
-                    .font(.system(size: compact ? 15 : 17, weight: .semibold))
+                    .font(.system(size: compact ? 14 : 17, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.88))
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.78)
+                    .lineLimit(compact ? 1 : 2)
+                    .minimumScaleFactor(0.76)
                     .allowsTightening(true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

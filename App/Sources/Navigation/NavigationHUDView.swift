@@ -33,7 +33,9 @@ public struct NavigationHUDView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var isTopStepsExpanded: Bool = false
 
-    private var isLandscape: Bool { verticalSizeClass == .compact }
+    private func isLandscapeViewport(_ size: CGSize) -> Bool {
+        verticalSizeClass == .compact || size.width > size.height * 1.12
+    }
 
     public init(
         nav: NavSessionController,
@@ -78,15 +80,19 @@ public struct NavigationHUDView: View {
     }
 
     public var body: some View {
-        Group {
-            if isLandscape {
-                landscapeHUDLayout
-            } else {
-                portraitHUDLayout
+        GeometryReader { geo in
+            let landscape = isLandscapeViewport(geo.size)
+            Group {
+                if landscape {
+                    landscapeHUDLayout(viewportSize: geo.size)
+                } else {
+                    portraitHUDLayout
+                }
             }
+            .padding(.horizontal, landscape ? 10 : 12)
+            .padding(.vertical, landscape ? 6 : 8)
+            .frame(width: geo.size.width, height: geo.size.height)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
         .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
         .onChange(of: nav.driveMode) { _, newMode in
             if newMode != .activeNavigation {
@@ -216,21 +222,35 @@ public struct NavigationHUDView: View {
         .animation(.spring(response: 0.34, dampingFraction: 0.85), value: showControls)
     }
 
-    private var landscapeHUDLayout: some View {
+    /// Apple Maps / CarPlay-style Split-Column Landscape HUD:
+    /// - Active Navigation: Left fixed-width telemetry column (Turn/Speed Banner -> Junction -> Compact ETA/Road Footer)
+    ///   leaving the ENTIRE right 58-60% of the screen 100% open top-to-bottom for unobstructed road view.
+    /// - Cruise / Free-Drive: Compact floating Top-Left speed/camera cluster & Bottom-Left road pill.
+    /// - Trailing Controls: Single sleek HORIZONTAL orb rail in the top-right corner (never overflows vertically!)
+    ///   with the Recenter button cleanly tucked in the bottom-right corner.
+    private func landscapeHUDLayout(viewportSize: CGSize) -> some View {
         let showControls = isHudControlsVisible || !theme.autoHideHudControls
-        return VStack(spacing: 8) {
-            if nav.driveMode == .activeNavigation {
+        let usableWidth = max(320, viewportSize.width - 20)
+        let leftColumnWidth = min(334, max(276, usableWidth * 0.41))
+        let hasJunctionCard = nav.activeJunctionImage != nil ||
+            (nav.activeJunctionFallback != nil && theme.junctionFallbackMode != .customImagesOnly)
+        let showJunctionInSidebar = hasJunctionCard && !isTopStepsExpanded && !isBottomControlsExpanded
+
+        return HStack(alignment: .top, spacing: 10) {
+            // LEFT COLUMN: Primary Navigation / Cruise Telemetry
+            VStack(alignment: .leading, spacing: 6) {
                 TopUnifiedNavAndSpeedBannerCard(
                     nav: nav,
                     theme: theme,
                     compact: true,
-                    isStepsExpanded: $isTopStepsExpanded,
+                    isStepsExpanded: nav.driveMode == .activeNavigation ? $isTopStepsExpanded : .constant(false),
                     onInspectEnforcement: onInspectEnforcement,
                     onLongPressSpeedometer: onLongPressSpeedometer,
                     onUserInteraction: onHudInteraction
                 )
-            } else {
-                HStack(alignment: .top, spacing: 8) {
+                .frame(maxWidth: leftColumnWidth, alignment: .leading)
+
+                if !isTopStepsExpanded {
                     if nav.isDeveloperDebugMode && (showControls || nav.isPickingDebugOriginOnMap) {
                         DeveloperDebugStatusPillView(
                             nav: nav,
@@ -242,79 +262,52 @@ public struct NavigationHUDView: View {
                         )
                         .transition(.opacity)
                     }
-                    Spacer(minLength: 0)
-                    TopUnifiedNavAndSpeedBannerCard(
-                        nav: nav,
-                        theme: theme,
-                        compact: true,
-                        isStepsExpanded: .constant(false),
-                        onInspectEnforcement: onInspectEnforcement,
-                        onLongPressSpeedometer: onLongPressSpeedometer,
-                        onUserInteraction: onHudInteraction
-                    )
-                }
-            }
 
-            HStack(alignment: .top, spacing: 10) {
-                VStack(alignment: .leading, spacing: 8) {
-                    if nav.driveMode == .activeNavigation && nav.isDeveloperDebugMode && (showControls || nav.isPickingDebugOriginOnMap) {
-                        DeveloperDebugStatusPillView(
-                            nav: nav,
-                            theme: theme,
-                            onOpenDebugSheet: {
-                                onHudInteraction()
-                                onOpenDeveloperDebug()
-                            }
-                        )
-                        .transition(.opacity)
-                    }
-                    // Audit #10 (v1.0.25): Always suppress secondary facility pill in compact landscape viewport
                     LiveRoadContextPillsView(
                         nav: nav,
                         theme: theme,
                         suppressSecondaryFacilityPill: true
                     )
-                    if nav.activeJunctionImage != nil || (nav.activeJunctionFallback != nil && theme.junctionFallbackMode != .customImagesOnly) {
+
+                    if showJunctionInSidebar {
                         JunctionRealViewCard(nav: nav, theme: theme, isLandscape: true)
-                            .frame(maxWidth: 320)
-                    }
-                    Spacer(minLength: 4)
-                    if nav.driveMode != .activeNavigation {
-                        CurrentRoadFooterStripView(
-                            nav: nav,
-                            theme: theme,
-                            onLongPressEmergencyCard: onLongPressRoadFooter,
-                            onTripleTapParkedFinder: onTripleTapRoadFooter
-                        )
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                VStack(alignment: .trailing, spacing: 6) {
-                    Spacer(minLength: 0)
-                    HStack(spacing: 8) {
-                        if !isFollowingMapCamera {
-                            RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
-                        }
-                        if nav.driveMode == .activeNavigation {
-                            BottomNavigationControlBarView(
-                                nav: nav,
-                                theme: theme,
-                                isExpanded: $isBottomControlsExpanded,
-                                compact: true,
-                                onOpenWaypoints: {
-                                    onHudInteraction()
-                                    onOpenWaypoints()
-                                },
-                                onUserInteraction: onHudInteraction,
-                                onLongPressRoadFooter: onLongPressRoadFooter,
-                                onTripleTapRoadFooter: onTripleTapRoadFooter
-                            )
-                            .frame(maxWidth: 340)
-                        }
+                            .frame(maxWidth: leftColumnWidth, alignment: .topLeading)
                     }
                 }
 
+                Spacer(minLength: 2)
+
+                if nav.driveMode == .activeNavigation {
+                    BottomNavigationControlBarView(
+                        nav: nav,
+                        theme: theme,
+                        isExpanded: $isBottomControlsExpanded,
+                        compact: true,
+                        onOpenWaypoints: {
+                            onHudInteraction()
+                            onOpenWaypoints()
+                        },
+                        onUserInteraction: onHudInteraction,
+                        onLongPressRoadFooter: onLongPressRoadFooter,
+                        onTripleTapRoadFooter: onTripleTapRoadFooter
+                    )
+                    .frame(maxWidth: leftColumnWidth, alignment: .leading)
+                } else {
+                    CurrentRoadFooterStripView(
+                        nav: nav,
+                        theme: theme,
+                        compact: true,
+                        onLongPressEmergencyCard: onLongPressRoadFooter,
+                        onTripleTapParkedFinder: onTripleTapRoadFooter
+                    )
+                    .frame(maxWidth: leftColumnWidth + 40, alignment: .leading)
+                }
+            }
+            .frame(width: leftColumnWidth, alignment: .leading)
+            .frame(maxHeight: .infinity, alignment: .topLeading)
+
+            // RIGHT OPEN MAP VIEWPORT: Horizontal Top-Right Orb Rail + Bottom-Right Recenter Button
+            VStack(alignment: .trailing, spacing: 8) {
                 if showControls {
                     EdgeActionIconRailView(
                         nav: nav,
@@ -330,11 +323,21 @@ public struct NavigationHUDView: View {
                         onLongPressVehicle: onLongPressVehicle,
                         onLongPressCompass: onLongPressCompass
                     )
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
+                Spacer(minLength: 0)
+
+                if !isFollowingMapCamera {
+                    RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
+                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         }
         .animation(.spring(response: 0.34, dampingFraction: 0.85), value: showControls)
+        .animation(.spring(response: 0.30, dampingFraction: 0.85), value: isTopStepsExpanded)
+        .animation(.spring(response: 0.30, dampingFraction: 0.85), value: isBottomControlsExpanded)
     }
 
     static func formatDistance(_ meters: Double) -> String {
@@ -402,7 +405,7 @@ private struct JunctionRealViewCard: View {
                 Image(uiImage: uiImage)
                     .resizable()
                     .frame(maxWidth: .infinity)
-                    .frame(height: isLandscape ? 128 : 162)
+                    .frame(height: isLandscape ? 114 : 162)
                     .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 24, style: .continuous)
@@ -494,157 +497,187 @@ private struct EdgeActionIconRailView: View {
     }
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: compactForLandscape ? 7 : 10) {
-            // 1. Settings (long-press toggles Developer Debug)
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: 19 * btnScale, weight: .medium))
-                    .foregroundStyle(nav.isDeveloperDebugMode ? Color.orange : Color.primary)
-                    .frame(width: orbSize, height: orbSize)
-
-                if nav.isDeveloperDebugMode {
-                    Circle()
-                        .fill(Color.orange)
-                        .frame(width: 8, height: 8)
-                        .overlay(Circle().strokeBorder(.white, lineWidth: 1.2))
-                        .offset(x: -5, y: 5)
+        if compactForLandscape {
+            VStack(alignment: .trailing, spacing: 7) {
+                HStack(alignment: .center, spacing: 7) {
+                    settingsOrb
+                    cctvOrb
+                    searchOrb
+                    vehicleOrbButton
+                    compassOrb
                 }
-            }
-            .shAppleMapsOrbGlass(theme, highlightedTint: nav.isDeveloperDebugMode ? .orange : nil)
-            .contentShape(Circle())
-            .onTapGesture {
-                onHudInteraction()
-                collapseVehicleDrawerIfNeeded()
-                onOpenSettings()
-            }
-            .highPriorityGesture(
-                LongPressGesture(minimumDuration: 0.65).onEnded { _ in
-                    onHudInteraction()
-                    collapseVehicleDrawerIfNeeded()
-                    onLongPressSettings()
-                }
-            )
-            .accessibilityLabel(nav.isDeveloperDebugMode ? "設定（開發者調試中，長按退出並還原定位）" : "設定（長按進入開發者調試）")
-
-            // 2. CCTV / Live Road Cameras
-            hudOrbButton(
-                symbol: "video.fill",
-                label: theme.tr("路況", "CCTV"),
-                action: {
-                    onHudInteraction()
-                    collapseVehicleDrawerIfNeeded()
-                    onOpenCctvNearMe()
-                }
-            )
-
-            // 3. Search
-            hudOrbButton(
-                symbol: "magnifyingglass",
-                label: theme.tr("搜尋", "Search"),
-                action: {
-                    onHudInteraction()
-                    collapseVehicleDrawerIfNeeded()
-                    onOpenSearch()
-                }
-            )
-
-            // 4. Vehicle Mode (tap: expandable switcher drawer; long-press: Vehicle Management)
-            VStack(alignment: .trailing, spacing: 8) {
-                Image(systemName: nav.preferences.vehicle.sfSymbolName)
-                    .font(.system(size: 19 * btnScale, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .contentTransition(.symbolEffect(.replace))
-                    .frame(width: orbSize, height: orbSize)
-                    .shAppleMapsOrbGlass(theme, highlightedTint: isVehicleDrawerExpanded ? .blue : nil)
-                    .contentShape(Circle())
-                    .onTapGesture {
-                        onHudInteraction()
-                        withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                            isVehicleDrawerExpanded.toggle()
-                        }
-                    }
-                    .highPriorityGesture(
-                        LongPressGesture(minimumDuration: 0.65).onEnded { _ in
-                            onHudInteraction()
-                            collapseVehicleDrawerIfNeeded()
-                            onLongPressVehicle()
-                        }
-                    )
-                    .accessibilityLabel("改變模式：目前 \(nav.preferences.vehicle.displayName)（長按進入車輛管理）")
 
                 if isVehicleDrawerExpanded {
-                    VStack(alignment: .trailing, spacing: 8) {
-                        ForEach(otherVehicleModes) { mode in
-                            Button {
-                                withAnimation(.spring(response: 0.34, dampingFraction: 0.80)) {
-                                    nav.setVehicleMode(mode)
-                                    isVehicleDrawerExpanded = false
-                                }
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Text(mode.localizedName(theme.appLanguage))
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                        .fixedSize()
-                                    Image(systemName: mode.sfSymbolName)
-                                        .font(.system(size: 16 * btnScale, weight: .medium))
-                                        .foregroundStyle(.primary)
-                                        .frame(width: 22 * btnScale)
-                                }
-                                .padding(.horizontal, 14)
-                                .frame(height: 40 * btnScale)
-                                .shAppleMapsSheetGlass(theme, cornerRadius: 100)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("切換至 \(mode.displayName) 模式")
-                        }
+                    vehicleDrawerOptions
+                }
+            }
+        } else {
+            VStack(alignment: .trailing, spacing: 10) {
+                settingsOrb
+                cctvOrb
+                searchOrb
+                VStack(alignment: .trailing, spacing: 8) {
+                    vehicleOrbButton
+                    if isVehicleDrawerExpanded {
+                        vehicleDrawerOptions
                     }
-                    .transition(AnyTransition.asymmetric(
-                        insertion: AnyTransition.move(edge: .top)
-                            .combined(with: AnyTransition.scale(scale: 0.78, anchor: .topTrailing))
-                            .combined(with: AnyTransition.opacity),
-                        removal: AnyTransition.move(edge: .top)
-                            .combined(with: AnyTransition.scale(scale: 0.85, anchor: .topTrailing))
-                            .combined(with: AnyTransition.opacity)
-                    ))
                 }
+                compassOrb
             }
+        }
+    }
 
-            // 5. Compass (North-Up / Heading-Up toggle; long-press Parked Vehicle Finder)
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: isNorthUpCamera ? "location.north.fill" : "safari")
-                    .font(.system(size: 20 * btnScale, weight: .medium))
-                    .foregroundStyle(isNorthUpCamera ? Color.red : Color.primary)
-                    .rotationEffect(.degrees(isNorthUpCamera ? 0.0 : -nav.currentHeading))
-                    .frame(width: orbSize, height: orbSize)
+    private var settingsOrb: some View {
+        ZStack(alignment: .topTrailing) {
+            Image(systemName: "gearshape.fill")
+                .font(.system(size: 19 * btnScale, weight: .medium))
+                .foregroundStyle(nav.isDeveloperDebugMode ? Color.orange : Color.primary)
+                .frame(width: orbSize, height: orbSize)
 
-                if isNorthUpCamera {
-                    Text("N")
-                        .font(.system(size: 7.5, weight: .black))
-                        .foregroundStyle(.white)
-                        .frame(width: 14, height: 14)
-                        .background(Color.red, in: Circle())
-                        .offset(x: -2, y: 2)
-                }
+            if nav.isDeveloperDebugMode {
+                Circle()
+                    .fill(Color.orange)
+                    .frame(width: 8, height: 8)
+                    .overlay(Circle().strokeBorder(.white, lineWidth: 1.2))
+                    .offset(x: -5, y: 5)
             }
-            .shAppleMapsOrbGlass(theme)
+        }
+        .shAppleMapsOrbGlass(theme, highlightedTint: nav.isDeveloperDebugMode ? .orange : nil)
+        .contentShape(Circle())
+        .onTapGesture {
+            onHudInteraction()
+            collapseVehicleDrawerIfNeeded()
+            onOpenSettings()
+        }
+        .highPriorityGesture(
+            LongPressGesture(minimumDuration: 0.65).onEnded { _ in
+                onHudInteraction()
+                collapseVehicleDrawerIfNeeded()
+                onLongPressSettings()
+            }
+        )
+        .accessibilityLabel(nav.isDeveloperDebugMode ? "設定（開發者調試中，長按退出並還原定位）" : "設定（長按進入開發者調試）")
+    }
+
+    private var cctvOrb: some View {
+        hudOrbButton(
+            symbol: "video.fill",
+            label: theme.tr("路況", "CCTV"),
+            action: {
+                onHudInteraction()
+                collapseVehicleDrawerIfNeeded()
+                onOpenCctvNearMe()
+            }
+        )
+    }
+
+    private var searchOrb: some View {
+        hudOrbButton(
+            symbol: "magnifyingglass",
+            label: theme.tr("搜尋", "Search"),
+            action: {
+                onHudInteraction()
+                collapseVehicleDrawerIfNeeded()
+                onOpenSearch()
+            }
+        )
+    }
+
+    private var vehicleOrbButton: some View {
+        Image(systemName: nav.preferences.vehicle.sfSymbolName)
+            .font(.system(size: 19 * btnScale, weight: .medium))
+            .foregroundStyle(.primary)
+            .contentTransition(.symbolEffect(.replace))
+            .frame(width: orbSize, height: orbSize)
+            .shAppleMapsOrbGlass(theme, highlightedTint: isVehicleDrawerExpanded ? .blue : nil)
             .contentShape(Circle())
             .onTapGesture {
                 onHudInteraction()
-                collapseVehicleDrawerIfNeeded()
-                isNorthUpCamera.toggle()
-                isFollowingMapCamera = true
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                    isVehicleDrawerExpanded.toggle()
+                }
             }
             .highPriorityGesture(
                 LongPressGesture(minimumDuration: 0.65).onEnded { _ in
                     onHudInteraction()
                     collapseVehicleDrawerIfNeeded()
-                    onLongPressCompass()
+                    onLongPressVehicle()
                 }
             )
-            .animation(.spring(response: 0.32, dampingFraction: 0.82), value: isNorthUpCamera)
-            .accessibilityLabel(isNorthUpCamera ? "指北針：正北朝上（長按開啟找車雷達）" : "指北針：朝向前進方向（長按開啟找車雷達）")
+            .accessibilityLabel("改變模式：目前 \(nav.preferences.vehicle.displayName)（長按進入車輛管理）")
+    }
+
+    private var vehicleDrawerOptions: some View {
+        VStack(alignment: .trailing, spacing: 7) {
+            ForEach(otherVehicleModes) { mode in
+                Button {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.80)) {
+                        nav.setVehicleMode(mode)
+                        isVehicleDrawerExpanded = false
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(mode.localizedName(theme.appLanguage))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .fixedSize()
+                        Image(systemName: mode.sfSymbolName)
+                            .font(.system(size: 16 * btnScale, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 22 * btnScale)
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 40 * btnScale)
+                    .shAppleMapsSheetGlass(theme, cornerRadius: 100)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("切換至 \(mode.displayName) 模式")
+            }
         }
+        .transition(AnyTransition.asymmetric(
+            insertion: AnyTransition.move(edge: .top)
+                .combined(with: AnyTransition.scale(scale: 0.78, anchor: .topTrailing))
+                .combined(with: AnyTransition.opacity),
+            removal: AnyTransition.move(edge: .top)
+                .combined(with: AnyTransition.scale(scale: 0.85, anchor: .topTrailing))
+                .combined(with: AnyTransition.opacity)
+        ))
+    }
+
+    private var compassOrb: some View {
+        ZStack(alignment: .topTrailing) {
+            Image(systemName: isNorthUpCamera ? "location.north.fill" : "safari")
+                .font(.system(size: 20 * btnScale, weight: .medium))
+                .foregroundStyle(isNorthUpCamera ? Color.red : Color.primary)
+                .rotationEffect(.degrees(isNorthUpCamera ? 0.0 : -nav.currentHeading))
+                .frame(width: orbSize, height: orbSize)
+
+            if isNorthUpCamera {
+                Text("N")
+                    .font(.system(size: 7.5, weight: .black))
+                    .foregroundStyle(.white)
+                    .frame(width: 14, height: 14)
+                    .background(Color.red, in: Circle())
+                    .offset(x: -2, y: 2)
+            }
+        }
+        .shAppleMapsOrbGlass(theme)
+        .contentShape(Circle())
+        .onTapGesture {
+            onHudInteraction()
+            collapseVehicleDrawerIfNeeded()
+            isNorthUpCamera.toggle()
+            isFollowingMapCamera = true
+        }
+        .highPriorityGesture(
+            LongPressGesture(minimumDuration: 0.65).onEnded { _ in
+                onHudInteraction()
+                collapseVehicleDrawerIfNeeded()
+                onLongPressCompass()
+            }
+        )
+        .animation(.spring(response: 0.32, dampingFraction: 0.82), value: isNorthUpCamera)
+        .accessibilityLabel(isNorthUpCamera ? "指北針：正北朝上（長按開啟找車雷達）" : "指北針：朝向前進方向（長按開啟找車雷達）")
     }
 
     private func collapseVehicleDrawerIfNeeded() {

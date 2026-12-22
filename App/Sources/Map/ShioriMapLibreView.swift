@@ -43,6 +43,7 @@ public struct ShioriMapLibreView: View {
     public let approachingCameras: [SHSpeedCameraAlert]
     public let activeSectionStartCameraID: Int32?
     public let isInTunnel: Bool
+    public let isActiveNavigation: Bool
     public let isRoutePreviewMode: Bool
     public let isLiveStopEditorMode: Bool
     public let alternativeRoutePolylines: [[CLLocationCoordinate2D]]
@@ -74,6 +75,7 @@ public struct ShioriMapLibreView: View {
         approachingCameras: [SHSpeedCameraAlert] = [],
         activeSectionStartCameraID: Int32? = nil,
         isInTunnel: Bool = false,
+        isActiveNavigation: Bool = false,
         isRoutePreviewMode: Bool = false,
         isLiveStopEditorMode: Bool = false,
         alternativeRoutePolylines: [[CLLocationCoordinate2D]] = [],
@@ -104,6 +106,7 @@ public struct ShioriMapLibreView: View {
         self.approachingCameras = approachingCameras
         self.activeSectionStartCameraID = activeSectionStartCameraID
         self.isInTunnel = isInTunnel
+        self.isActiveNavigation = isActiveNavigation
         self.isRoutePreviewMode = isRoutePreviewMode
         self.isLiveStopEditorMode = isLiveStopEditorMode
         self.alternativeRoutePolylines = alternativeRoutePolylines
@@ -138,6 +141,7 @@ public struct ShioriMapLibreView: View {
             approachingCameras: approachingCameras,
             activeSectionStartCameraID: activeSectionStartCameraID,
             isInTunnel: isInTunnel,
+            isActiveNavigation: isActiveNavigation,
             isRoutePreviewMode: isRoutePreviewMode,
             isLiveStopEditorMode: isLiveStopEditorMode,
             alternativeRoutePolylines: alternativeRoutePolylines,
@@ -301,6 +305,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
     let approachingCameras: [SHSpeedCameraAlert]
     let activeSectionStartCameraID: Int32?
     let isInTunnel: Bool
+    let isActiveNavigation: Bool
     let isRoutePreviewMode: Bool
     let isLiveStopEditorMode: Bool
     let alternativeRoutePolylines: [[CLLocationCoordinate2D]]
@@ -342,6 +347,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         mapView.decelerationRate = UIScrollView.DecelerationRate.normal.rawValue
         mapView.allowsZooming = true
         mapView.allowsTilting = true
+        mapView.automaticallyAdjustsContentInset = false
         context.coordinator.attachMapView(mapView)
         context.coordinator.applyThermalAwareFrameRate(to: mapView)
         context.coordinator.observeSystemLifecycle(for: mapView)
@@ -361,13 +367,15 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             )
             let effectiveHeading = isNorthUp ? 0.0 : userHeading
             let effectivePitch: CGFloat = isNorthUp ? 0.0 : targetPitch
+            let isInitialLandscape = initialBounds.width > initialBounds.height * 1.12
             let camCenter = isNorthUp
                 ? userCoordinate
                 : Coordinator.forwardOffsetCameraCenter(
                     from: userCoordinate,
                     acrossDistance: acrossDist,
                     headingDegrees: userHeading,
-                    immersive3D: immersive3DCamera
+                    immersive3D: immersive3DCamera,
+                    isLandscape: isInitialLandscape
                 )
             mapView.setCenter(camCenter, zoomLevel: targetZoom, direction: effectiveHeading, animated: false)
             let cam = MLNMapCamera(
@@ -448,6 +456,10 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             context.coordinator.applyThermalAwareFrameRate(to: mapView)
         }
 
+        // Sync landscape active-navigation left-sidebar contentInset so the vehicle puck centers cleanly
+        // inside the open right-hand map viewport (and resets cleanly to .zero in portrait / cruise / preview).
+        context.coordinator.syncAdaptiveContentInset(on: mapView)
+
         // New Req #8 & Mod 7m1 & Req #13 & Bug #26: Feed smooth CADisplayLink vehicle & stabilized camera interpolator!
         context.coordinator.updateTargetTelemetry(
             coordinate: userCoordinate,
@@ -521,6 +533,8 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         private var renderedAltRouteSignature: Int = -1
         private var renderedWasPreviewMode: Bool = false
         private var lastAppliedPreviewFitTrigger: Int = -1
+        private var lastAppliedPreviewBoundsSize: CGSize = .zero
+        private var lastAppliedContentInset: UIEdgeInsets = .zero
         private var lastAppliedPreviewFocusLat: Double?
         private var lastAppliedPreviewFocusLon: Double?
         private var lastRippleFrameTime: CFTimeInterval = 0
@@ -612,14 +626,21 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
 
         // Mod 7m1 Fix: Shifts camera look-at target forward along travel heading so the user's puck
         // sits comfortably in the lower-middle (~68% screen height; ~74% in immersive 3D close-tilt mode),
-        // leaving full forward visibility without being obscured by the top-left speed/camera card!
+        // leaving full forward visibility without being obscured by HUD overlays!
+        // Uses a slightly gentler offset in landscape so the puck stays well clear of the bottom edge on shorter screens.
         static func forwardOffsetCameraCenter(
             from coord: CLLocationCoordinate2D,
             acrossDistance: CLLocationDistance,
             headingDegrees: Double,
-            immersive3D: Bool = false
+            immersive3D: Bool = false,
+            isLandscape: Bool = false
         ) -> CLLocationCoordinate2D {
-            let offsetFactor = immersive3D ? 0.24 : 0.16
+            let offsetFactor: Double
+            if isLandscape {
+                offsetFactor = immersive3D ? 0.18 : 0.12
+            } else {
+                offsetFactor = immersive3D ? 0.24 : 0.16
+            }
             let offsetMeters = acrossDistance * offsetFactor
             let rad = headingDegrees * .pi / 180.0
             let dNorth = cos(rad) * offsetMeters
@@ -629,6 +650,32 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 latitude: coord.latitude + dNorth / 111_132.0,
                 longitude: coord.longitude + dEast / (111_320.0 * cosLat)
             )
+        }
+
+        func syncAdaptiveContentInset(on mapView: MLNMapView) {
+            let bounds = mapView.bounds
+            guard bounds.width > 50, bounds.height > 50 else { return }
+            let isLandscape = bounds.width > bounds.height * 1.12
+            let desiredInset: UIEdgeInsets
+            if isLandscape && parent.isActiveNavigation && !parent.isRoutePreviewMode {
+                let safeLeft = mapView.safeAreaInsets.left
+                let safeRight = mapView.safeAreaInsets.right
+                let usableW = max(320.0, bounds.width - safeLeft - safeRight - 20.0)
+                let sidebarW = min(334.0, max(276.0, usableW * 0.41))
+                let leftPad = min(bounds.width * 0.46, safeLeft + sidebarW + 14.0)
+                desiredInset = UIEdgeInsets(top: 0, left: leftPad, bottom: 0, right: 0)
+            } else {
+                desiredInset = .zero
+            }
+
+            let changed = Swift.abs(desiredInset.left - lastAppliedContentInset.left) > 2.0 ||
+                Swift.abs(desiredInset.top - lastAppliedContentInset.top) > 2.0 ||
+                Swift.abs(desiredInset.bottom - lastAppliedContentInset.bottom) > 2.0 ||
+                Swift.abs(desiredInset.right - lastAppliedContentInset.right) > 2.0
+            if changed {
+                lastAppliedContentInset = desiredInset
+                mapView.setContentInset(desiredInset, animated: true, completionHandler: nil)
+            }
         }
 
         private static func planarDistanceMeters(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
@@ -859,13 +906,15 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
 
             let effectiveHeading = isNorthUp ? 0.0 : heading
             let effectivePitch: CGFloat = isNorthUp ? 0.0 : pitch
+            let isLandscape = mapView.bounds.width > mapView.bounds.height * 1.12
             let camCenter = isNorthUp
                 ? coordinate
                 : Self.forwardOffsetCameraCenter(
                     from: coordinate,
                     acrossDistance: acrossDistance,
                     headingDegrees: heading,
-                    immersive3D: parent.immersive3DCamera
+                    immersive3D: parent.immersive3DCamera,
+                    isLandscape: isLandscape
                 )
             let cam = MLNMapCamera(
                 lookingAtCenter: camCenter,
@@ -956,6 +1005,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             }
 
             if parent.isFollowingUser && !parent.isRoutePreviewMode && mapView.bounds.width > 10 && now >= recenterAnimationUntil {
+                syncAdaptiveContentInset(on: mapView)
                 applyFollowingCamera(
                     on: mapView,
                     coordinate: displayedCoordinate,
@@ -1052,7 +1102,9 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             lastAppliedPreviewFocusLat = nil
             lastAppliedPreviewFocusLon = nil
 
-            if lastAppliedPreviewFitTrigger != parent.previewFitBoundsTrigger {
+            let boundsChangedSignificantly = Swift.abs(mapView.bounds.width - lastAppliedPreviewBoundsSize.width) > 40.0 ||
+                Swift.abs(mapView.bounds.height - lastAppliedPreviewBoundsSize.height) > 40.0
+            if lastAppliedPreviewFitTrigger != parent.previewFitBoundsTrigger || boundsChangedSignificantly {
                 var allPts = parent.activeRouteCoordinates
                 for alt in parent.alternativeRoutePolylines {
                     allPts.append(contentsOf: alt)
@@ -1067,6 +1119,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 }
                 guard allPts.count >= 2 else { return }
                 lastAppliedPreviewFitTrigger = parent.previewFitBoundsTrigger
+                lastAppliedPreviewBoundsSize = mapView.bounds.size
 
                 var minLat = Double.greatestFiniteMagnitude
                 var maxLat = -Double.greatestFiniteMagnitude
@@ -1104,10 +1157,29 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
 
                 let w = Double(mapView.bounds.width)
                 let h = Double(mapView.bounds.height)
-                let topInset = Double(mapView.safeAreaInsets.top) + (parent.isLiveStopEditorMode ? 315.0 : 148.0)
-                let bottomInset = Double(mapView.safeAreaInsets.bottom) + (parent.isLiveStopEditorMode ? 52.0 : 272.0)
-                let sideInset = 36.0
-                let availW = max(120.0, w - sideInset * 2.0)
+                let isLandscape = w > h * 1.12
+
+                let leftInset: Double
+                let rightInset: Double
+                let topInset: Double
+                let bottomInset: Double
+                if isLandscape {
+                    let safeL = Double(mapView.safeAreaInsets.left)
+                    let safeR = Double(mapView.safeAreaInsets.right)
+                    let usableW = max(320.0, w - safeL - safeR - 24.0)
+                    let sidebarW = min(356.0, max(296.0, usableW * 0.42))
+                    leftInset = min(w * 0.55, safeL + sidebarW + 24.0)
+                    rightInset = safeR + 28.0
+                    topInset = Double(mapView.safeAreaInsets.top) + 22.0
+                    bottomInset = Double(mapView.safeAreaInsets.bottom) + 22.0
+                } else {
+                    leftInset = 36.0
+                    rightInset = 36.0
+                    topInset = Double(mapView.safeAreaInsets.top) + (parent.isLiveStopEditorMode ? 315.0 : 148.0)
+                    bottomInset = Double(mapView.safeAreaInsets.bottom) + (parent.isLiveStopEditorMode ? 52.0 : 272.0)
+                }
+
+                let availW = max(120.0, w - leftInset - rightInset)
                 let availH = max(140.0, h - topInset - bottomInset)
 
                 let spanX = max(1e-6, mxMax - mxMin)
@@ -1116,15 +1188,18 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 let zoomY = log2(availH / (512.0 * spanY))
                 let targetZoom = max(5.6, min(16.2, min(zoomX, zoomY)))
 
-                // Offset camera center vertically so the route sits dead-center in the visible gap between top & bottom overlays!
+                // Offset camera center so the route sits dead-center in the visible open map window
+                // (vertically between top & bottom cards in portrait; horizontally right of the sidebar in landscape!).
                 let worldPx = 512.0 * pow(2.0, targetZoom)
                 let midMx = (mxMin + mxMax) * 0.5
                 let midMy = (myMin + myMax) * 0.5
+                let horizontalShiftPx = (rightInset - leftInset) * 0.5
                 let verticalShiftPx = (bottomInset - topInset) * 0.5
+                let centerMx = midMx + horizontalShiftPx / worldPx
                 let centerMy = max(0.01, min(0.99, midMy + verticalShiftPx / worldPx))
                 let centerCoord = CLLocationCoordinate2D(
                     latitude: mercYToLat(centerMy),
-                    longitude: midMx * 360.0 - 180.0
+                    longitude: centerMx * 360.0 - 180.0
                 )
 
                 // Cancel any leftover following camera animation, then glide smoothly to flat North-Up full-route framing!

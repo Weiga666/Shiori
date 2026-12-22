@@ -107,7 +107,7 @@ public struct JunctionFallbackSchematicView: View {
         self.onDismiss = onDismiss
     }
 
-    private var cardHeight: CGFloat { isLandscape ? 144 : 196 }
+    private var cardHeight: CGFloat { isLandscape ? 118 : 196 }
 
     public var body: some View {
         ZStack(alignment: .topTrailing) {

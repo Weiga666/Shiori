@@ -140,6 +140,7 @@ private struct ShioriMapCanvasContainerView: View {
             approachingCameras: nav.approachingCameras,
             activeSectionStartCameraID: nav.activeSectionSpeedZone?.startCameraID,
             isInTunnel: nav.isInTunnel || nav.isDeadReckoningInTunnel,
+            isActiveNavigation: nav.driveMode == .activeNavigation,
             isRoutePreviewMode: nav.driveMode == .routePreview || isLiveRouteOverviewActive,
             isLiveStopEditorMode: isLiveRouteOverviewActive,
             alternativeRoutePolylines: nav.alternativePreviewRoutePolylines,
@@ -341,6 +342,7 @@ public struct RootNavigationShellView: View {
                 VStack {
                     Spacer()
                     activeNavPlaceActionCard(pin: pin)
+                        .frame(maxWidth: 440)
                         .padding(.horizontal, 12)
                         .padding(.bottom, 14)
                 }
@@ -1048,88 +1050,140 @@ public struct RootNavigationShellView: View {
 
     /// New Req #1: Clean mainstream iOS App Welcome / Feature Introduction Screen (NO import wall!).
     private var appWelcomeIntroView: some View {
-        ZStack {
-            LinearGradient(
-                colors: [Color(hex: "#070D19"), Color(hex: "#101E34"), Color(hex: "#0B1424")],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
-
-            VStack(spacing: 26) {
-                Spacer(minLength: 24)
-
-                VStack(spacing: 14) {
-                    Image(systemName: "location.north.circle.fill")
-                        .font(.system(size: 74))
-                        .foregroundStyle(theme.routeGlowColor.gradient)
-                        .shadow(color: theme.routeGlowColor.opacity(0.45), radius: 18, y: 6)
-
-                    Text(theme.tr("歡迎使用 Shiori OSM", "Welcome to Shiori OSM"))
-                        .font(.largeTitle.bold())
-                        .foregroundStyle(.white)
-
-                    Text(theme.tr("OpenStreetMap 台灣強化路網 × Overture 3D 建築 × 零偏移三車種離線導航", "Enhanced Taiwan OSM Roads × Overture 3D Buildings × Zero-Offset 3-Vehicle Nav"))
-                        .font(.subheadline)
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(Color.white.opacity(0.75))
-                        .padding(.horizontal, 28)
-                }
-
-                VStack(alignment: .leading, spacing: 18) {
-                    introFeatureRow(
-                        icon: "moped.fill",
-                        tint: .cyan,
-                        title: theme.tr("汽車・大型重機・白牌機車專屬路權", "Car, Big Bike & Scooter Road Rights"),
-                        description: theme.tr("自動區分快慢車道、高架平面與兩段式待轉，並支援禁轉時段規則。", "Smart fast/slow lanes, viaduct/surface separation & two-stage left turns.")
-                    )
-                    introFeatureRow(
-                        icon: "camera.metering.spot",
-                        tint: .orange,
-                        title: theme.tr("精準車道測速與科技執法預警", "Directional Speed & AI Camera Alerts"),
-                        description: theme.tr("辨識行駛方向與車道，整合固定測速、區間測速與科技執法提醒。", "Direction-aware fixed cameras, average speed zones & AI enforcement.")
-                    )
-                    introFeatureRow(
-                        icon: "map.fill",
-                        tint: .mint,
-                        title: theme.tr("全台離線 3D 地圖與 668 萬門牌", "Full Offline 3D Taiwan Map & 6.68M Addresses"),
-                        description: theme.tr("零網路也能秒速搜尋台灣門牌地址、交叉路口與常用收藏資料夾。", "Instant offline search for addresses, intersections & organized favorites.")
-                    )
-                    introFeatureRow(
-                        icon: "sparkles",
-                        tint: .purple,
-                        title: theme.tr("Liquid Glass 極簡駕馭介面", "Minimalist Liquid Glass Driving UI"),
-                        description: theme.tr("動態島即時指引、行車黑盒子紀錄與可自訂語音包一次到位。", "Live Activities, Trip BlackBox recorder & custom voice studio.")
-                    )
-                }
-                .padding(20)
-                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+        GeometryReader { geo in
+            let isLandscape = geo.size.width > geo.size.height * 1.12
+            ZStack {
+                LinearGradient(
+                    colors: [Color(hex: "#070D19"), Color(hex: "#101E34"), Color(hex: "#0B1424")],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
                 )
-                .padding(.horizontal, 22)
+                .ignoresSafeArea()
 
-                Spacer()
+                if isLandscape {
+                    HStack(alignment: .center, spacing: 24) {
+                        VStack(spacing: 14) {
+                            Image(systemName: "location.north.circle.fill")
+                                .font(.system(size: 58))
+                                .foregroundStyle(theme.routeGlowColor.gradient)
+                                .shadow(color: theme.routeGlowColor.opacity(0.45), radius: 16, y: 5)
 
-                Button {
-                    withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-                        hasCompletedWelcomeIntro = true
+                            Text(theme.tr("歡迎使用 Shiori OSM", "Welcome to Shiori OSM"))
+                                .font(.title.bold())
+                                .foregroundStyle(.white)
+                                .multilineTextAlignment(.center)
+
+                            Text(theme.tr("OpenStreetMap 台灣強化路網 × Overture 3D 建築 × 零偏移三車種離線導航", "Enhanced Taiwan OSM Roads × Overture 3D Buildings × Zero-Offset 3-Vehicle Nav"))
+                                .font(.caption)
+                                .multilineTextAlignment(.center)
+                                .foregroundStyle(Color.white.opacity(0.75))
+
+                            Button {
+                                withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                                    hasCompletedWelcomeIntro = true
+                                }
+                                nav.startBrowseLocationUpdates()
+                            } label: {
+                                Text(theme.tr("開始使用", "Get Started"))
+                                    .font(.headline.bold())
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 14)
+                                    .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                    .foregroundStyle(.black)
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 8)
+                        }
+                        .frame(maxWidth: 300)
+
+                        ScrollView(.vertical, showsIndicators: false) {
+                            introFeatureCard
+                        }
+                        .frame(maxWidth: 440)
                     }
-                    nav.startBrowseLocationUpdates()
-                } label: {
-                    Text(theme.tr("開始使用", "Get Started"))
-                        .font(.headline.bold())
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 16)
-                        .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .foregroundStyle(.black)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 16)
+                } else {
+                    VStack(spacing: 26) {
+                        Spacer(minLength: 24)
+
+                        VStack(spacing: 14) {
+                            Image(systemName: "location.north.circle.fill")
+                                .font(.system(size: 74))
+                                .foregroundStyle(theme.routeGlowColor.gradient)
+                                .shadow(color: theme.routeGlowColor.opacity(0.45), radius: 18, y: 6)
+
+                            Text(theme.tr("歡迎使用 Shiori OSM", "Welcome to Shiori OSM"))
+                                .font(.largeTitle.bold())
+                                .foregroundStyle(.white)
+
+                            Text(theme.tr("OpenStreetMap 台灣強化路網 × Overture 3D 建築 × 零偏移三車種離線導航", "Enhanced Taiwan OSM Roads × Overture 3D Buildings × Zero-Offset 3-Vehicle Nav"))
+                                .font(.subheadline)
+                                .multilineTextAlignment(.center)
+                                .foregroundStyle(Color.white.opacity(0.75))
+                                .padding(.horizontal, 28)
+                        }
+
+                        introFeatureCard
+                            .padding(.horizontal, 22)
+
+                        Spacer()
+
+                        Button {
+                            withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                                hasCompletedWelcomeIntro = true
+                            }
+                            nav.startBrowseLocationUpdates()
+                        } label: {
+                            Text(theme.tr("開始使用", "Get Started"))
+                                .font(.headline.bold())
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 16)
+                                .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                                .foregroundStyle(.black)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 28)
+                    }
                 }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 24)
-                .padding(.bottom, 28)
             }
         }
+    }
+
+    private var introFeatureCard: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            introFeatureRow(
+                icon: "moped.fill",
+                tint: .cyan,
+                title: theme.tr("汽車・大型重機・白牌機車專屬路權", "Car, Big Bike & Scooter Road Rights"),
+                description: theme.tr("自動區分快慢車道、高架平面與兩段式待轉，並支援禁轉時段規則。", "Smart fast/slow lanes, viaduct/surface separation & two-stage left turns.")
+            )
+            introFeatureRow(
+                icon: "camera.metering.spot",
+                tint: .orange,
+                title: theme.tr("精準車道測速與科技執法預警", "Directional Speed & AI Camera Alerts"),
+                description: theme.tr("辨識行駛方向與車道，整合固定測速、區間測速與科技執法提醒。", "Direction-aware fixed cameras, average speed zones & AI enforcement.")
+            )
+            introFeatureRow(
+                icon: "map.fill",
+                tint: .mint,
+                title: theme.tr("全台離線 3D 地圖與 668 萬門牌", "Full Offline 3D Taiwan Map & 6.68M Addresses"),
+                description: theme.tr("零網路也能秒速搜尋台灣門牌地址、交叉路口與常用收藏資料夾。", "Instant offline search for addresses, intersections & organized favorites.")
+            )
+            introFeatureRow(
+                icon: "sparkles",
+                tint: .purple,
+                title: theme.tr("Liquid Glass 極簡駕馭介面", "Minimalist Liquid Glass Driving UI"),
+                description: theme.tr("動態島即時指引、行車黑盒子紀錄與可自訂語音包一次到位。", "Live Activities, Trip BlackBox recorder & custom voice studio.")
+            )
+        }
+        .padding(18)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+        )
     }
 
     private func introFeatureRow(icon: String, tint: Color, title: String, description: String) -> some View {
@@ -1326,8 +1380,9 @@ private struct ClipboardDestinationBanner: View {
             }
             .padding(14)
             .shLiquidGlass(theme, cornerRadius: 22, prominent: true)
+            .frame(maxWidth: 480)
             .padding(.horizontal, 16)
-            .padding(.top, 56)
+            .padding(.top, 16)
             Spacer()
         }
     }
