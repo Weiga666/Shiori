@@ -154,6 +154,7 @@ public struct ShioriMapLibreView: View {
             immersive3DCamera: theme.enableImmersive3DNavCamera,
             customPuckFileName: theme.activeCustomPuckFileName,
             customPuckVersion: theme.customPuckVersionStamp,
+            uiScale: theme.effectiveUiScale,
             mapVersionTag: mapVersionTag,
             performanceSettings: performanceSettings,
             onLongPressCoordinate: onLongPressCoordinate,
@@ -318,6 +319,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
     let immersive3DCamera: Bool
     let customPuckFileName: String?
     let customPuckVersion: Int
+    let uiScale: CGFloat
     let mapVersionTag: String
     let performanceSettings: SHPerformanceSettings
     var onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)?
@@ -661,7 +663,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 let safeLeft = mapView.safeAreaInsets.left
                 let safeRight = mapView.safeAreaInsets.right
                 let usableW = max(320.0, bounds.width - safeLeft - safeRight - 24.0)
-                let sidebarW = SHLayout.landscapeHudSidebarWidth(usableWidth: usableW, uiScale: parent.theme.effectiveUiScale)
+                let sidebarW = SHLayout.landscapeHudSidebarWidth(usableWidth: usableW, uiScale: parent.uiScale)
                 let leftPad = min(bounds.width * 0.46, safeLeft + sidebarW + 16.0)
                 desiredInset = UIEdgeInsets(top: 0, left: leftPad, bottom: 0, right: 0)
             } else {
