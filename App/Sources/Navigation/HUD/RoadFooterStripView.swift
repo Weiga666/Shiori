@@ -176,8 +176,9 @@ struct CurrentRoadFooterStripView: View {
                         .allowsTightening(true)
 
                     if !nav.currentLaneLabel.isEmpty {
+                        let badgePt = max(SHLayout.minReadableFontPt, 11 * theme.hudFontScale(compact: compact))
                         Text(SHAppLocalizer.laneLabel(nav.currentLaneLabel, lang: theme.appLanguage))
-                            .font(.system(size: SHLayout.minReadableFontPt, weight: .semibold))
+                            .font(.system(size: min(14.5, badgePt), weight: .semibold))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(laneBadgeColor.opacity(0.18), in: Capsule())
@@ -266,7 +267,7 @@ struct CurrentRoadFooterStripView: View {
             return Color.indigo
         }()
         Text(number)
-            .font(.system(size: SHLayout.minReadableFontPt, weight: .black))
+            .font(.system(size: min(14.5, max(SHLayout.minReadableFontPt, 11 * theme.hudFontScale(compact: compact))), weight: .black))
             .foregroundStyle(.white)
             .padding(.horizontal, 6.5)
             .padding(.vertical, 2)

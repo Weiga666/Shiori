@@ -21,8 +21,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
     @State private var liveDragDelta: CGFloat = 0
 
     private var btnScale: CGFloat {
-        let base: CGFloat = compact ? 0.90 : 1.0
-        return theme.isGloveLargeButtonMode ? (base * 1.12) : base
+        theme.hudControlScale(compact: compact)
     }
 
     private func nextActionableStepEntry(in route: SHCalculatedRoute, after idx: Int) -> (index: Int, step: SHRouteStep)? {
@@ -150,6 +149,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                             text: spText,
                             style: step.signpostBoardStyle,
                             compact: compact,
+                            fontScale: theme.hudFontScale(compact: compact),
                             cornerRadius: nestedRowRadius
                         )
                     }
@@ -425,12 +425,10 @@ private struct TopPrimaryManeuverHeaderView: View {
     let compact: Bool
     let btnScale: CGFloat
 
-    @ScaledMetric(relativeTo: .title2) private var distanceFontSize: CGFloat = 26
-    @ScaledMetric(relativeTo: .headline) private var roadFontSize: CGFloat = 17
-
     var body: some View {
-        let effectiveDistSize = min(32, distanceFontSize * (compact ? 0.85 : 1.0))
-        let effectiveRoadSize = min(21, roadFontSize * (compact ? 0.86 : 1.0))
+        let fontScale = theme.hudFontScale(compact: compact)
+        let effectiveDistSize = min(compact ? 29 : 36, 26 * (compact ? 0.85 : 1.0) * fontScale)
+        let effectiveRoadSize = min(compact ? 19 : 24, 17 * (compact ? 0.86 : 1.0) * fontScale)
         HStack(alignment: .center, spacing: compact ? 10 : 12) {
             Image(systemName: step.maneuver.sfSymbolName)
                 .font(.system(size: (compact ? 28 : 34) * btnScale, weight: .bold))
@@ -443,7 +441,7 @@ private struct TopPrimaryManeuverHeaderView: View {
                         .font(.system(size: effectiveDistSize, weight: .bold, design: .rounded).monospacedDigit())
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.80)
+                        .minimumScaleFactor(0.72)
                     if step.maneuver == .twoStageLeftTurn {
                         Text(theme.tr("兩段式", "2-Stage"))
                             .font(.caption2.bold())
@@ -493,9 +491,10 @@ private struct TopNextManeuverPreviewRow: View {
     }
 
     var body: some View {
+        let fontScale = theme.hudFontScale(compact: compact)
         HStack(spacing: 10) {
             Image(systemName: nextStep.maneuver.sfSymbolName)
-                .font(.system(size: compact ? 15 : 17, weight: .semibold))
+                .font(.system(size: (compact ? 15 : 17) * fontScale, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.86))
                 .frame(width: 24, alignment: .center)
 
@@ -504,10 +503,10 @@ private struct TopNextManeuverPreviewRow: View {
                 .foregroundStyle(.white.opacity(0.58))
 
             Text(nextStep.roadName.isEmpty ? fallbackActionLabel : nextStep.roadName)
-                .font(.system(size: compact ? 14 : 15, weight: .medium))
+                .font(.system(size: min(compact ? 16 : 19, (compact ? 14 : 15) * fontScale), weight: .medium))
                 .foregroundStyle(.white.opacity(0.90))
                 .lineLimit(1)
-                .minimumScaleFactor(0.80)
+                .minimumScaleFactor(0.75)
 
             Spacer(minLength: 6)
 
@@ -643,19 +642,20 @@ private struct TopExpandedManeuverStepRow: View {
     }
 
     var body: some View {
+        let fontScale = theme.hudFontScale(compact: compact)
         HStack(spacing: 10) {
             Image(systemName: step.maneuver == .arrive ? "flag.checkered" : step.maneuver.sfSymbolName)
-                .font(.system(size: compact ? 13 : 15, weight: .semibold))
+                .font(.system(size: (compact ? 13 : 15) * fontScale, weight: .semibold))
                 .foregroundStyle(step.maneuver == .arrive ? Color.green : Color.white.opacity(0.90))
                 .frame(width: 26, height: 26)
                 .background(Color.white.opacity(0.11), in: Circle())
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(step.roadName.isEmpty ? fallbackActionLabel : step.roadName)
-                    .font(.system(size: compact ? 13 : 14, weight: .semibold))
+                    .font(.system(size: min(compact ? 15 : 18, (compact ? 13 : 14) * fontScale), weight: .semibold))
                     .foregroundStyle(.white.opacity(0.92))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.82)
+                    .minimumScaleFactor(0.78)
 
                 HStack(spacing: 6) {
                     if step.distanceMeters > 0 {
@@ -726,13 +726,14 @@ private struct TopOverheadSignpostPill: View {
     let text: String
     let style: UInt8
     let compact: Bool
+    var fontScale: CGFloat = 1.0
     var cornerRadius: CGFloat = 10
 
     var body: some View {
         let boardColor: Color = (style == 1)
             ? Color(red: 0.055, green: 0.365, blue: 0.220)   // Taiwan Freeway Green
             : Color(red: 0.095, green: 0.320, blue: 0.620)   // Expressway / Arterial Blue
-        let fontSize: CGFloat = compact ? 11.5 : 12.5
+        let fontSize: CGFloat = min(16.5, (compact ? 11.5 : 12.5) * fontScale)
         let customFont: Font = .system(size: fontSize, weight: .semibold)
 
         HStack(spacing: 5) {
@@ -771,7 +772,7 @@ private struct TopMonochromeLaneBarView: View {
         if !step.laneArrowMasks.isEmpty {
             let masks = step.laneArrowMasks
             // Req #120 (v1.0.65): Slightly larger, clearer lane boxes & arrows for instant driving readability!
-            let laneScale: CGFloat = theme.isGloveLargeButtonMode ? 1.10 : 1.0
+            let laneScale: CGFloat = min(1.22, max(0.88, theme.effectiveUiScale))
             let boxMinSize: CGFloat = (masks.count >= 7 ? 24 : (masks.count >= 5 ? 26 : 29)) * laneScale
             let singleArrowPt: CGFloat = (masks.count >= 7 ? 13.5 : 15.5) * laneScale
             let dualArrowPt: CGFloat = (masks.count >= 7 ? 11.0 : 12.5) * laneScale
@@ -822,7 +823,7 @@ private struct TopCruiseLaneArrowsRow: View {
 
     var body: some View {
         let count = laneArrowMasks.count
-        let scale: CGFloat = (compact ? 0.88 : 1.0) * (theme.isGloveLargeButtonMode ? 1.08 : 1.0)
+        let scale: CGFloat = (compact ? 0.88 : 1.0) * min(1.18, max(0.88, theme.effectiveUiScale))
         let boxSize: CGFloat = (count >= 7 ? 21 : (count >= 5 ? 23 : 26)) * scale
         let singlePt: CGFloat = (count >= 7 ? 11.5 : 13.5) * scale
         let dualPt: CGFloat = (count >= 7 ? 9.5 : 11.0) * scale
@@ -916,9 +917,6 @@ private struct TopSpeedAndLimitClusterView: View {
     let onInspectEnforcement: ((SHEnforcementDetailItem) -> Void)?
     let onLongPressSpeedometer: (() -> Void)?
 
-    @ScaledMetric(relativeTo: .title) private var speedFontSize: CGFloat = 30
-    @ScaledMetric(relativeTo: .headline) private var limitFontSize: CGFloat = 18
-
     var body: some View {
         let roundedSpeed = Int(nav.currentSpeedKmh.rounded())
         let activeCam = nav.approachingCameras.first(where: { $0.speedLimitKmh > 0 }) ?? nav.approachingCameras.first
@@ -930,8 +928,9 @@ private struct TopSpeedAndLimitClusterView: View {
         let isOverGrace = theme.enableOverspeedWarning && effectiveLimit > 0 && roundedSpeed > (effectiveLimit + tol)
         let isWithinGraceOverspeed = theme.enableOverspeedWarning && effectiveLimit > 0 && roundedSpeed > effectiveLimit && !isOverGrace
         let speedTextColor: Color = isOverGrace ? Color.orange : (isWithinGraceOverspeed ? Color.yellow : Color.white)
-        let scaledSpeedPt = min(36, speedFontSize * (compact ? 0.84 : 1.0) * btnScale)
-        let scaledLimitPt = min(22, limitFontSize * (compact ? 0.84 : 1.0) * btnScale)
+        let fontScale = theme.hudFontScale(compact: compact)
+        let scaledSpeedPt = min(compact ? 33 : 42, 30 * (compact ? 0.84 : 1.0) * max(fontScale, btnScale))
+        let scaledLimitPt = min(compact ? 20 : 25, 18 * (compact ? 0.84 : 1.0) * max(fontScale, btnScale))
 
         VStack(alignment: .trailing, spacing: compact ? 5 : 7) {
             HStack(spacing: compact ? 7 : 9) {

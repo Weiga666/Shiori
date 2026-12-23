@@ -4,6 +4,85 @@ import UIKit
 #endif
 import ShioriMapCoreSwift
 
+public enum SHFontSizeScale: String, CaseIterable, Codable, Sendable, Identifiable {
+    case compact = "compact"
+    case standard = "standard"
+    case large = "large"
+    case extraLarge = "extraLarge"
+
+    public var id: String { rawValue }
+
+    public var multiplier: CGFloat {
+        switch self {
+        case .compact:    return 0.88
+        case .standard:   return 1.00
+        case .large:      return 1.14
+        case .extraLarge: return 1.28
+        }
+    }
+
+    public var dynamicTypeSize: DynamicTypeSize {
+        switch self {
+        case .compact:    return .small
+        case .standard:   return .large
+        case .large:      return .xLarge
+        case .extraLarge: return .xxLarge
+        }
+    }
+
+    public func localizedName(_ lang: SHAppLanguage) -> String {
+        switch (self, lang) {
+        case (.compact, .traditionalChinese):    return "較小"
+        case (.compact, .english):               return "Small"
+        case (.compact, .japanese):              return "小"
+        case (.standard, .traditionalChinese):   return "標準"
+        case (.standard, .english):              return "Default"
+        case (.standard, .japanese):             return "標準"
+        case (.large, .traditionalChinese):      return "較大"
+        case (.large, .english):                 return "Large"
+        case (.large, .japanese):                return "大"
+        case (.extraLarge, .traditionalChinese): return "特大"
+        case (.extraLarge, .english):            return "XL"
+        case (.extraLarge, .japanese):           return "特大"
+        }
+    }
+}
+
+public enum SHInterfaceSizeScale: String, CaseIterable, Codable, Sendable, Identifiable {
+    case compact = "compact"
+    case standard = "standard"
+    case large = "large"
+    case extraLarge = "extraLarge"
+
+    public var id: String { rawValue }
+
+    public var multiplier: CGFloat {
+        switch self {
+        case .compact:    return 0.90
+        case .standard:   return 1.00
+        case .large:      return 1.12
+        case .extraLarge: return 1.22
+        }
+    }
+
+    public func localizedName(_ lang: SHAppLanguage) -> String {
+        switch (self, lang) {
+        case (.compact, .traditionalChinese):    return "精簡"
+        case (.compact, .english):               return "Compact"
+        case (.compact, .japanese):              return "小"
+        case (.standard, .traditionalChinese):   return "標準"
+        case (.standard, .english):              return "Default"
+        case (.standard, .japanese):             return "標準"
+        case (.large, .traditionalChinese):      return "放大"
+        case (.large, .english):                 return "Large"
+        case (.large, .japanese):                return "大"
+        case (.extraLarge, .traditionalChinese): return "特大"
+        case (.extraLarge, .english):            return "XL"
+        case (.extraLarge, .japanese):           return "特大"
+        }
+    }
+}
+
 public enum SHAutoThemeScheduleMode: String, CaseIterable, Codable, Sendable, Identifiable {
     case off = "off"
     case sunsetToSunrise = "sunset_to_sunrise"
@@ -243,6 +322,10 @@ public final class ThemeManager {
     public private(set) var isCurrentlyNightScheduleSlot: Bool = false
     public var isSunlightHighContrast: Bool { didSet { persist() } }
     public var isGloveLargeButtonMode: Bool { didSet { persist() } }
+    /// User-configurable text size scale (`較小` / `標準` / `較大` / `特大`), persisted under `"shiori.ui.fontScale"`.
+    public var fontSizeScale: SHFontSizeScale { didSet { persist() } }
+    /// User-configurable HUD / control interface scale (`精簡` / `標準` / `放大` / `特大`), persisted under `"shiori.ui.interfaceScale"`.
+    public var interfaceSizeScale: SHInterfaceSizeScale { didSet { persist() } }
     public var autoRecenterMapAfterPan: Bool { didSet { persist() } }     // DEF-10a: 8s auto-recenter vs manual button only
     public var autoDetectClipboardLinks: Bool { didSet { persist() } }    // DEF-11b: Silent detectPatterns toggle
     public var showOfflineTrafficOverlay: Bool { didSet { persist() } }   // Req #67 (v1.0.29): Tasteful offline traffic overlay
@@ -423,6 +506,10 @@ public final class ThemeManager {
         self.nightStartMinuteOfDay = (savedNightMin != nil) ? max(0, min(1439, savedNightMin!)) : 1080
         self.isSunlightHighContrast = UserDefaults.standard.bool(forKey: "shiori.theme.sunlightHC")
         self.isGloveLargeButtonMode = UserDefaults.standard.bool(forKey: "shiori.theme.gloveMode")
+        self.fontSizeScale = UserDefaults.standard.string(forKey: "shiori.ui.fontScale")
+            .flatMap(SHFontSizeScale.init(rawValue:)) ?? .standard
+        self.interfaceSizeScale = UserDefaults.standard.string(forKey: "shiori.ui.interfaceScale")
+            .flatMap(SHInterfaceSizeScale.init(rawValue:)) ?? .standard
         self.autoRecenterMapAfterPan = UserDefaults.standard.object(forKey: "shiori.theme.autoRecenter") as? Bool ?? true
         self.autoDetectClipboardLinks = UserDefaults.standard.object(forKey: "shiori.theme.clipboardDetect") as? Bool ?? true
         self.showOfflineTrafficOverlay = UserDefaults.standard.object(forKey: "shiori.map.showOfflineTraffic") as? Bool ?? true
@@ -514,6 +601,10 @@ public final class ThemeManager {
         self.nightStartMinuteOfDay = (savedNightMin != nil) ? max(0, min(1439, savedNightMin!)) : 1080
         self.isSunlightHighContrast = UserDefaults.standard.bool(forKey: "shiori.theme.sunlightHC")
         self.isGloveLargeButtonMode = UserDefaults.standard.bool(forKey: "shiori.theme.gloveMode")
+        self.fontSizeScale = UserDefaults.standard.string(forKey: "shiori.ui.fontScale")
+            .flatMap(SHFontSizeScale.init(rawValue:)) ?? .standard
+        self.interfaceSizeScale = UserDefaults.standard.string(forKey: "shiori.ui.interfaceScale")
+            .flatMap(SHInterfaceSizeScale.init(rawValue:)) ?? .standard
         self.autoRecenterMapAfterPan = UserDefaults.standard.object(forKey: "shiori.theme.autoRecenter") as? Bool ?? true
         self.autoDetectClipboardLinks = UserDefaults.standard.object(forKey: "shiori.theme.clipboardDetect") as? Bool ?? true
         self.showOfflineTrafficOverlay = UserDefaults.standard.object(forKey: "shiori.map.showOfflineTraffic") as? Bool ?? true
@@ -763,6 +854,28 @@ public final class ThemeManager {
         }
     }
 
+    public var effectiveFontScale: CGFloat {
+        fontSizeScale.multiplier
+    }
+
+    public var effectiveUiScale: CGFloat {
+        min(1.30, max(0.86, interfaceSizeScale.multiplier * (isGloveLargeButtonMode ? 1.12 : 1.0)))
+    }
+
+    public var effectiveDynamicTypeSize: DynamicTypeSize {
+        fontSizeScale.dynamicTypeSize
+    }
+
+    public func hudFontScale(compact: Bool) -> CGFloat {
+        let raw = fontSizeScale.multiplier
+        return compact ? min(1.16, max(0.86, raw)) : raw
+    }
+
+    public func hudControlScale(compact: Bool) -> CGFloat {
+        let base: CGFloat = compact ? 0.90 : 1.0
+        return min(compact ? 1.12 : 1.28, max(0.82, base * effectiveUiScale))
+    }
+
     public var effectiveDarkMapMode: Bool {
         if isSunlightHighContrast && !isTunnelDarkActive {
             return false // High-luminance daytime map under direct sunlight
@@ -801,6 +914,8 @@ public final class ThemeManager {
         UserDefaults.standard.set(nightStartMinuteOfDay, forKey: "shiori.theme.nightStartMin")
         UserDefaults.standard.set(isSunlightHighContrast, forKey: "shiori.theme.sunlightHC")
         UserDefaults.standard.set(isGloveLargeButtonMode, forKey: "shiori.theme.gloveMode")
+        UserDefaults.standard.set(fontSizeScale.rawValue, forKey: "shiori.ui.fontScale")
+        UserDefaults.standard.set(interfaceSizeScale.rawValue, forKey: "shiori.ui.interfaceScale")
         UserDefaults.standard.set(autoRecenterMapAfterPan, forKey: "shiori.theme.autoRecenter")
         UserDefaults.standard.set(autoDetectClipboardLinks, forKey: "shiori.theme.clipboardDetect")
         UserDefaults.standard.set(showOfflineTrafficOverlay, forKey: "shiori.map.showOfflineTraffic")

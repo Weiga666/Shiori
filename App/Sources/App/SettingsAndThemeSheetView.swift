@@ -1267,6 +1267,89 @@ private struct ThemeAppearanceSubView: View {
                 }
             }
 
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label(
+                            theme.tr("字體大小", "Text Size", "文字サイズ"),
+                            systemImage: "textformat.size"
+                        )
+                        .font(.subheadline)
+                        Spacer()
+                        Text(theme.fontSizeScale.localizedName(theme.appLanguage))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(theme.routeGlowColor)
+                    }
+                    Picker(theme.tr("字體大小", "Text Size", "文字サイズ"), selection: $theme.fontSizeScale) {
+                        ForEach(SHFontSizeScale.allCases) { scale in
+                            Text(scale.localizedName(theme.appLanguage)).tag(scale)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .padding(.vertical, 2)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label(
+                            theme.tr("介面與按鈕大小", "Interface & Button Size", "UI・ボタンサイズ"),
+                            systemImage: "arrow.up.left.and.arrow.down.right"
+                        )
+                        .font(.subheadline)
+                        Spacer()
+                        Text(theme.interfaceSizeScale.localizedName(theme.appLanguage))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(theme.routeGlowColor)
+                    }
+                    Picker(theme.tr("介面與按鈕大小", "Interface & Button Size", "UI・ボタンサイズ"), selection: $theme.interfaceSizeScale) {
+                        ForEach(SHInterfaceSizeScale.allCases) { scale in
+                            Text(scale.localizedName(theme.appLanguage)).tag(scale)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .padding(.vertical, 2)
+
+                // Live compact HUD typography & control scale preview
+                let fScale = theme.hudFontScale(compact: false)
+                let uScale = theme.hudControlScale(compact: false)
+                HStack(spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.turn.up.right")
+                            .font(.system(size: 18 * uScale, weight: .bold))
+                            .foregroundStyle(.white)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("250 m")
+                                .font(.system(size: min(22, 16 * fScale), weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(.white)
+                            Text(theme.tr("忠孝東路四段", "Zhongxiao E. Rd.", "忠孝東路四段"))
+                                .font(.system(size: min(16, 12 * fScale), weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8 * min(1.15, max(0.88, uScale)))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .shAppleMapsTopBannerGlass(theme, cornerRadius: 16)
+
+                    Image(systemName: "speaker.wave.2.fill")
+                        .font(.system(size: 16 * uScale, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .frame(width: min(50, max(36, 40 * uScale)), height: min(50, max(36, 40 * uScale)))
+                        .shAppleMapsOrbGlass(theme)
+                }
+                .padding(.vertical, 4)
+            } header: {
+                Text(theme.tr("字體與介面大小", "Text & Interface Size", "文字・UIサイズ"))
+            } footer: {
+                Text(theme.tr(
+                    "分別調整導航字體（指引、路名、時速與選單）與右側功能鈕／面板縮放比例，即時套用至直向與橫向介面。",
+                    "Independently adjust text legibility (guidance, street names, speed & menus) and HUD button/panel scale across portrait and landscape.",
+                    "案内文字（距離・道路名・速度・メニュー）とボタン・UIサイズを個別に調整できます。縦・横画面に即時反映されます。"
+                ))
+            }
+
             Section(theme.tr("顯示與操作", "Display & Controls")) {
                 Toggle(isOn: $theme.enableImmersive3DNavCamera) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -1555,6 +1638,10 @@ private struct MapAndBackupSubView: View {
                         // Audit #12 & Bug #137 (v1.0.65): Hot-reload restored theme, voice packs & route preferences immediately!
                         theme.reloadFromUserDefaults()
                         audio.reloadFromUserDefaults()
+                        audio.isMuted = !theme.enableVoiceGuidance
+                        if !theme.enableVoiceGuidance {
+                            audio.stopAllPlayback()
+                        }
                         nav.reloadPreferencesFromUserDefaults()
                         nav.refreshIdleTimerAndPerformanceMode()
                     }

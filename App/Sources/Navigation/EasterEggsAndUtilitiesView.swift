@@ -78,7 +78,7 @@ public final class SHParkedVehicleStore {
 
 // MARK: - Easter Egg #1: Night Windshield HUD Mirror Projection Mode
 
-/// Full-screen pure OLED black, horizontally mirrored Windshield HUD projection (`Req #66`).
+/// Full-screen pure OLED black, vertically mirrored Windshield HUD projection (`Req #66`).
 /// Trigger: Long-press the right-side Speedometer cluster in the top banner.
 public struct WindshieldHudMirrorView: View {
     public let nav: NavSessionController
@@ -86,6 +86,7 @@ public struct WindshieldHudMirrorView: View {
     public var onDismiss: () -> Void
 
     @State private var isMirrored: Bool = true
+    @State private var isRotated180: Bool = false
     @State private var showControls: Bool = true
     @State private var hideControlsTask: Task<Void, Never>?
 
@@ -128,10 +129,14 @@ public struct WindshieldHudMirrorView: View {
                 verticalSizeClass: verticalSizeClass,
                 horizontalSizeClass: horizontalSizeClass
             )
+            let hudFontScale = min(1.16, max(0.88, theme.effectiveFontScale))
             ZStack {
                 Color.black.ignoresSafeArea()
 
-                // Mirrored projection canvas (place phone flat on dashboard at night to reflect onto windshield)
+                // Vertically mirrored projection canvas:
+                // When the phone lies flat on the dashboard facing UP toward the ~45° windshield,
+                // optical reflection preserves Left/Right (X) and inverts Top/Bottom (Y), so
+                // pre-mirroring uses `y: -1.0` (with optional 180° flip for cable-toward-windshield placement).
                 Group {
                     if isLandscape {
                         HStack(alignment: .center, spacing: 34) {
@@ -140,20 +145,20 @@ public struct WindshieldHudMirrorView: View {
                                     if let step = activeStep {
                                         HStack(spacing: 16) {
                                             Image(systemName: step.maneuver.sfSymbolName)
-                                                .font(.system(size: 62, weight: .bold))
+                                                .font(.system(size: 62 * hudFontScale, weight: .bold))
                                                 .foregroundStyle(Color(hex: "#22D3EE"))
 
                                             VStack(alignment: .leading, spacing: 4) {
                                                 Text(NavigationHUDView.formatDistance(nav.distanceToNextManeuverMeters))
-                                                    .font(.system(size: 46, weight: .black, design: .rounded).monospacedDigit())
+                                                    .font(.system(size: 46 * hudFontScale, weight: .black, design: .rounded).monospacedDigit())
                                                     .foregroundStyle(.white)
                                                     .lineLimit(1)
-                                                    .minimumScaleFactor(0.75)
+                                                    .minimumScaleFactor(0.70)
                                                 Text(step.roadName.isEmpty ? theme.tr("繼續行駛", "Continue") : step.roadName)
-                                                    .font(.title2.bold())
+                                                    .font(.system(size: 22 * hudFontScale, weight: .bold))
                                                     .foregroundStyle(Color.white.opacity(0.85))
                                                     .lineLimit(1)
-                                                    .minimumScaleFactor(0.75)
+                                                    .minimumScaleFactor(0.70)
                                             }
                                         }
                                     }
@@ -186,9 +191,9 @@ public struct WindshieldHudMirrorView: View {
                             HStack(alignment: .center, spacing: 22) {
                                 VStack(spacing: 0) {
                                     Text("\(roundedSpeed)")
-                                        .font(.system(size: 126, weight: .black, design: .rounded).monospacedDigit())
+                                        .font(.system(size: 126 * hudFontScale, weight: .black, design: .rounded).monospacedDigit())
                                         .foregroundStyle(speedColor)
-                                        .minimumScaleFactor(0.65)
+                                        .minimumScaleFactor(0.60)
                                         .lineLimit(1)
                                     Text("KM/H")
                                         .font(.title3.weight(.heavy))
@@ -197,9 +202,9 @@ public struct WindshieldHudMirrorView: View {
 
                                 if limit > 0 {
                                     Text("\(limit)")
-                                        .font(.system(size: 36, weight: .black, design: .rounded))
+                                        .font(.system(size: 36 * hudFontScale, weight: .black, design: .rounded))
                                         .foregroundStyle(.white)
-                                        .frame(width: 84, height: 84)
+                                        .frame(width: 84 * hudFontScale, height: 84 * hudFontScale)
                                         .overlay(Circle().strokeBorder(Color.red, lineWidth: 7))
                                 }
                             }
@@ -212,17 +217,20 @@ public struct WindshieldHudMirrorView: View {
                             if let step = activeStep {
                                 HStack(spacing: 18) {
                                     Image(systemName: step.maneuver.sfSymbolName)
-                                        .font(.system(size: 54, weight: .bold))
+                                        .font(.system(size: 54 * hudFontScale, weight: .bold))
                                         .foregroundStyle(Color(hex: "#22D3EE"))
 
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(NavigationHUDView.formatDistance(nav.distanceToNextManeuverMeters))
-                                            .font(.system(size: 42, weight: .black, design: .rounded).monospacedDigit())
+                                            .font(.system(size: 42 * hudFontScale, weight: .black, design: .rounded).monospacedDigit())
                                             .foregroundStyle(.white)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.72)
                                         Text(step.roadName.isEmpty ? theme.tr("繼續行駛", "Continue") : step.roadName)
-                                            .font(.title2.bold())
+                                            .font(.system(size: 22 * hudFontScale, weight: .bold))
                                             .foregroundStyle(Color.white.opacity(0.85))
                                             .lineLimit(1)
+                                            .minimumScaleFactor(0.72)
                                     }
                                 }
                                 .padding(.horizontal, 24)
@@ -231,9 +239,9 @@ public struct WindshieldHudMirrorView: View {
                             HStack(alignment: .center, spacing: 26) {
                                 VStack(spacing: 2) {
                                     Text("\(roundedSpeed)")
-                                        .font(.system(size: 118, weight: .black, design: .rounded).monospacedDigit())
+                                        .font(.system(size: 118 * hudFontScale, weight: .black, design: .rounded).monospacedDigit())
                                         .foregroundStyle(speedColor)
-                                        .minimumScaleFactor(0.65)
+                                        .minimumScaleFactor(0.60)
                                         .lineLimit(1)
                                     Text("KM/H")
                                         .font(.title3.weight(.heavy))
@@ -242,9 +250,9 @@ public struct WindshieldHudMirrorView: View {
 
                                 if limit > 0 {
                                     Text("\(limit)")
-                                        .font(.system(size: 36, weight: .black, design: .rounded))
+                                        .font(.system(size: 36 * hudFontScale, weight: .black, design: .rounded))
                                         .foregroundStyle(.white)
-                                        .frame(width: 82, height: 82)
+                                        .frame(width: 82 * hudFontScale, height: 82 * hudFontScale)
                                         .overlay(Circle().strokeBorder(Color.red, lineWidth: 7))
                                 }
                             }
@@ -273,7 +281,8 @@ public struct WindshieldHudMirrorView: View {
                         .padding(24)
                     }
                 }
-                .scaleEffect(x: isMirrored ? -1.0 : 1.0, y: 1.0)
+                .scaleEffect(x: 1.0, y: isMirrored ? -1.0 : 1.0)
+                .rotationEffect(.degrees(isRotated180 ? 180.0 : 0.0))
                 .allowsHitTesting(false)
 
                 // Non-mirrored subtle control strip (auto-fades after 5 seconds so windshield reflection stays pure)
@@ -295,7 +304,7 @@ public struct WindshieldHudMirrorView: View {
 
                         Spacer()
 
-                        HStack(spacing: 14) {
+                        HStack(spacing: 10) {
                             Button {
                                 withAnimation(.easeInOut(duration: 0.25)) {
                                     isMirrored.toggle()
@@ -304,12 +313,30 @@ public struct WindshieldHudMirrorView: View {
                             } label: {
                                 Label(
                                     isMirrored ? theme.tr("切換正向", "Unmirror") : theme.tr("切換鏡像", "Mirror"),
-                                    systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right.fill"
+                                    systemImage: "arrow.up.and.down.righttriangle.up.righttriangle.down.fill"
                                 )
                                     .font(.subheadline.bold())
-                                    .padding(.horizontal, 16)
+                                    .padding(.horizontal, 14)
                                     .padding(.vertical, 11)
                                     .background(Color.white.opacity(0.18), in: Capsule())
+                                    .foregroundStyle(.white)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.25)) {
+                                    isRotated180.toggle()
+                                }
+                                scheduleHideControls()
+                            } label: {
+                                Label(
+                                    theme.tr("翻轉 180°", "Flip 180°", "180°反転"),
+                                    systemImage: "arrow.trianglehead.2.clockwise.rotate.90"
+                                )
+                                    .font(.subheadline.bold())
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 11)
+                                    .background(isRotated180 ? Color.cyan.opacity(0.35) : Color.white.opacity(0.18), in: Capsule())
                                     .foregroundStyle(.white)
                             }
                             .buttonStyle(.plain)
@@ -319,7 +346,7 @@ public struct WindshieldHudMirrorView: View {
                             } label: {
                                 Label(theme.tr("結束抬頭投影", "Exit HUD"), systemImage: "xmark.circle.fill")
                                     .font(.subheadline.bold())
-                                    .padding(.horizontal, 18)
+                                    .padding(.horizontal, 16)
                                     .padding(.vertical, 11)
                                     .background(Color.red.opacity(0.85), in: Capsule())
                                     .foregroundStyle(.white)

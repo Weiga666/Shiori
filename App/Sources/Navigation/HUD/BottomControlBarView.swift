@@ -17,7 +17,6 @@ struct BottomNavigationControlBarView: View {
     var onTripleTapRoadFooter: (() -> Void)? = nil
 
     @State private var liveDragDelta: CGFloat = 0
-    @ScaledMetric(relativeTo: .title2) private var metricNumeralSize: CGFloat = 24
 
     private func arrivalTimeText(now: Date) -> String {
         let etaDate = now.addingTimeInterval(max(60.0, nav.remainingDurationSeconds))
@@ -214,7 +213,7 @@ struct BottomNavigationControlBarView: View {
                         }
                     } else {
                         // Req #112 (v1.0.62): Clean crystal capsule opening the live-map draggable Stop Editor!
-                        let btnScale: CGFloat = theme.isGloveLargeButtonMode ? 1.12 : 1.0
+                        let btnScale: CGFloat = theme.hudControlScale(compact: compact)
                         Button(action: onOpenWaypoints) {
                             HStack(spacing: 5) {
                                 Image(systemName: nav.waypoints.isEmpty ? "plus" : "list.bullet")
@@ -233,7 +232,7 @@ struct BottomNavigationControlBarView: View {
                     }
 
                     // Req #119 (v1.0.65): Larger, glove-friendly End Navigation button for effortless one-tap dismissal!
-                    let endScale: CGFloat = theme.isGloveLargeButtonMode ? 1.12 : 1.0
+                    let endScale: CGFloat = theme.hudControlScale(compact: compact)
                     Button {
                         nav.stopSession()
                     } label: {
@@ -268,13 +267,14 @@ struct BottomNavigationControlBarView: View {
     }
 
     private func metricColumn(value: String, label: String) -> some View {
-        let effectiveNumSize = min(30, metricNumeralSize * (compact ? 0.78 : 1.0))
+        let fontScale = theme.hudFontScale(compact: compact)
+        let effectiveNumSize = min(compact ? 25 : 34, 24 * (compact ? 0.78 : 1.0) * fontScale)
         return VStack(spacing: compact ? 1 : 2) {
             Text(value)
                 .font(.system(size: effectiveNumSize, weight: .bold, design: .rounded).monospacedDigit())
                 .foregroundStyle(.primary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.75)
+                .minimumScaleFactor(0.72)
             Text(label)
                 .font(compact ? .caption2.weight(.medium) : .caption.weight(.medium))
                 .foregroundStyle(.secondary)

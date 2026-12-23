@@ -76,9 +76,11 @@ public enum SHLayout {
     public static let portraitMaxFloatingWidth: CGFloat = 480
 
     /// Unified landscape HUD left telemetry column width (used by BOTH NavigationHUDView & ShioriMapLibreView).
-    public static func landscapeHudSidebarWidth(usableWidth: CGFloat) -> CGFloat {
+    public static func landscapeHudSidebarWidth(usableWidth: CGFloat, uiScale: CGFloat = 1.0) -> CGFloat {
         let safeUsable = max(320, usableWidth)
-        return min(352, max(264, safeUsable * 0.40))
+        let clampedScale = min(1.12, max(0.92, uiScale))
+        let ratio = min(0.44, 0.40 * clampedScale)
+        return min(378, max(256, safeUsable * ratio))
     }
 
     /// Unified landscape Route Preview & Live Stop Editor left sidebar width (used by BOTH SwiftUI & MapLibre).

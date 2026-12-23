@@ -159,9 +159,75 @@ private enum SHSpeechEngineMode: Equatable {
     case voicevoxOnly
 }
 
+private struct SHCustomClipSegment: Equatable, Sendable {
+    let url: URL
+    let pauseAfterSec: Double
+}
+
 private enum SHQueuedAudioItem: Equatable {
-    case customFile(URL)
+    case customClipSequence([SHCustomClipSegment])
     case speech(String, Double, SHSpeechEngineMode) // (phrase, postUtteranceDelaySeconds, engineMode)
+}
+
+/// File-scoped Swift-6-safe capture delegate for `AVSpeechSynthesizer.write(_:toBufferCallback:)`.
+/// Resolves immediately on `didFinish` / `didCancel` / empty EOF buffer OR 180ms after the last PCM chunk
+/// (avoiding the 1.5s iOS 18+ stall when Apple's write callback omits the trailing `frameLength == 0` sentinel).
+private final class SHTtsBufferCaptureBox: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var synth: AVSpeechSynthesizer?
+    private var samples: [Float] = []
+    private var sampleRate: Double = 22_050.0
+    private var finished: Bool = false
+    private var idleWorkItem: DispatchWorkItem?
+    private var continuation: CheckedContinuation<(samples: [Float], sampleRate: Double)?, Never>?
+
+    init(
+        continuation: CheckedContinuation<(samples: [Float], sampleRate: Double)?, Never>,
+        synth: AVSpeechSynthesizer
+    ) {
+        self.continuation = continuation
+        self.synth = synth
+        super.init()
+        synth.delegate = self
+    }
+
+    func appendSamples(_ chunk: [Float], sampleRate sr: Double) {
+        lock.lock()
+        guard !finished else { lock.unlock(); return }
+        if sr > 0 { sampleRate = sr }
+        samples.append(contentsOf: chunk)
+        idleWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.finishWithCollected()
+        }
+        idleWorkItem = work
+        lock.unlock()
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.18, execute: work)
+    }
+
+    func finishWithCollected() {
+        lock.lock()
+        guard !finished else { lock.unlock(); return }
+        finished = true
+        idleWorkItem?.cancel()
+        idleWorkItem = nil
+        let collected = samples
+        let sr = sampleRate
+        let cont = continuation
+        continuation = nil
+        synth?.delegate = nil
+        synth = nil
+        lock.unlock()
+        cont?.resume(returning: collected.isEmpty ? nil : (collected, sr))
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        finishWithCollected()
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        finishWithCollected()
+    }
 }
 
 /// Section 6 Voice Priority Arbitration (P1 Highest -> P4 Lowest).
@@ -632,6 +698,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             UserDefaults.standard.set(voiceBoostLevel.rawValue, forKey: "shiori.voice.boostLevel")
             UserDefaults.standard.set(voiceBoostLevel != .off, forKey: "shiori.voice.loudnessBoost")
             boostedCustomClipCache.removeAll()
+            synthesizedTtsWavCache.removeAll()
             saveCurrentSettingsToActiveDeviceProfile()
         }
     }
@@ -727,6 +794,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     @ObservationIgnored private var lastEasterEggTimestamps: [String: TimeInterval] = [:]
     @ObservationIgnored private var lastArrivedSpokenTimestamp: TimeInterval = 0
     @ObservationIgnored private var boostedCustomClipCache: [String: Data] = [:]
+    @ObservationIgnored private var synthesizedTtsWavCache: [String: Data] = [:]
 
     public static var voicePacksRootDirectory: URL {
         let dir = BackupManager.userDataDirectory.appendingPathComponent("VoicePacks", isDirectory: true)
@@ -1162,13 +1230,15 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    /// Decodes a custom clip without extra boost into 16-bit stereo PCM WAV so we can append loop silence cleanly.
+    /// Decodes a custom clip without extra boost into 16-bit stereo PCM WAV with clean adaptive leading/trailing silence trim.
     nonisolated private static func decodeRawClipToStereoWav(url: URL) -> Data? {
-        guard let (mono, sr) = decodeMonoFloatSamplesViaAVAudioFile(url: url)
+        guard let (rawMono, sr) = decodeMonoFloatSamplesViaAVAudioFile(url: url)
             ?? decodeMonoFloatSamplesViaAssetReader(url: url) else {
             return nil
         }
+        let mono = trimLeadingTrailingSilence(samples: rawMono, sampleRate: sr)
         let n = mono.count
+        guard n > 32 else { return nil }
         let srU32 = UInt32(max(8_000, Int(sr.rounded())))
         let bytesPerFrame: UInt16 = 4
         let dataBytes = UInt32(n) * UInt32(bytesPerFrame)
@@ -1199,6 +1269,52 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             ))
         }
         return header
+    }
+
+    /// Adaptive peak-relative leading/trailing dead-silence trimmer (`12ms` lead, `20ms` tail, `4ms` click-free edge ramps).
+    /// Eliminates sluggish recording pauses between concatenated `.svoice` clips without clipping soft consonants.
+    nonisolated private static func trimLeadingTrailingSilence(samples rawSamples: [Float], sampleRate: Double) -> [Float] {
+        guard rawSamples.count > 128 else { return rawSamples }
+        let sr = max(8_000.0, sampleRate)
+        var peak: Float = 0.0
+        for s in rawSamples {
+            let a = Swift.abs(s)
+            if a > peak { peak = a }
+        }
+        let thresh: Float = max(0.005, min(0.025, peak * 0.018))
+        var firstActive = 0
+        var lastActive = rawSamples.count - 1
+        var foundActive = false
+        for i in 0..<rawSamples.count {
+            if Swift.abs(rawSamples[i]) > thresh {
+                firstActive = i
+                foundActive = true
+                break
+            }
+        }
+        guard foundActive else { return rawSamples }
+        for i in stride(from: rawSamples.count - 1, through: firstActive, by: -1) {
+            if Swift.abs(rawSamples[i]) > thresh {
+                lastActive = i
+                break
+            }
+        }
+        let leadPad = Int(sr * 0.012)
+        let tailPad = Int(sr * 0.020)
+        let trimStart = max(0, firstActive - leadPad)
+        let trimEnd = min(rawSamples.count - 1, lastActive + tailPad)
+        guard trimEnd > trimStart + 64 else { return rawSamples }
+        var out = Array(rawSamples[trimStart...trimEnd])
+        let fadeFrames = min(out.count / 4, max(16, Int(sr * 0.004)))
+        if fadeFrames > 1 {
+            let denom = Float(fadeFrames)
+            for i in 0..<fadeFrames {
+                let g = Float(i) / denom
+                out[i] *= g
+                out[out.count - 1 - i] *= g
+            }
+        }
+        return out
     }
 
     /// Appends silent PCM frames to the end of a standard 44-byte PCM WAV so infinite looping has a natural pause.
@@ -1815,14 +1931,27 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
 
         for (idx, token) in tokens.enumerated() {
-            // Tier 1 (Highest Priority): Imported or recorded custom audio file for this slot
+            // Tier 1 (Highest Priority): Imported or recorded custom audio file for this slot.
+            // Coalesce consecutive custom clips into ONE gapless stitched WAV sequence so there is
+            // ZERO AVAudioPlayer teardown/startup gap between words/clauses!
             if let slotID = token.slotID,
                let pack = activePack,
                let relFile = pack.slotFiles[slotID] {
                 let fileURL = folderURL(for: pack.id).appendingPathComponent(relFile)
                 if FileManager.default.fileExists(atPath: fileURL.path) {
-                    flushClause(pauseAfterSec: isJapanese ? 0.03 : 0.08)
-                    resolved.append(.customFile(fileURL))
+                    flushClause(pauseAfterSec: 0.02)
+                    let clipPause: Double = {
+                        guard idx < tokens.count - 1 else { return 0.0 }
+                        if slotID == "connector_then" { return 0.0 }
+                        return token.pauseAfter ? 0.045 : 0.0
+                    }()
+                    let seg = SHCustomClipSegment(url: fileURL, pauseAfterSec: clipPause)
+                    if case .customClipSequence(var existing) = resolved.last {
+                        existing.append(seg)
+                        resolved[resolved.count - 1] = .customClipSequence(existing)
+                    } else {
+                        resolved.append(.customClipSequence([seg]))
+                    }
                     continue
                 }
             }
@@ -1873,10 +2002,10 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 }
                 if token.pauseAfter && idx < tokens.count - 1 {
                     if useVoicevoxPipeline {
-                        // Bug #104 & #110 (v1.0.41): For VOICEVOX `.vvm`, split into short cache-friendly clauses
-                        // with near-zero gap (`0.02s`) + background lookahead pre-synthesis while the current clause plays!
-                        if currentClause.count >= 5 {
-                            flushClause(pauseAfterSec: 0.02)
+                        // Keep short/medium Japanese sentences as ONE continuous VOICEVOX synthesis call
+                        // (only split very long multi-clause chains >= 24 chars with zero artificial sleep gap).
+                        if currentClause.count >= 24 {
+                            flushClause(pauseAfterSec: 0.0)
                         } else if !currentClause.hasSuffix("、") && !currentClause.hasSuffix("。") && !currentClause.hasSuffix("！") {
                             currentClause.append("、")
                             if !currentSystemFallbackClause.isEmpty && !currentSystemFallbackClause.hasSuffix("、") {
@@ -1887,9 +2016,20 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                         if !currentClause.hasSuffix("、") && !currentClause.hasSuffix("。") && !currentClause.hasSuffix("！") {
                             currentClause.append("、")
                         }
+                    } else if isEnglish {
+                        if token.slotID != "connector_then" &&
+                           !currentClause.hasSuffix(",") && !currentClause.hasSuffix(".") && !currentClause.hasSuffix("!") {
+                            currentClause.append(",")
+                        }
                     } else {
-                        let delay: Double = (token.slotID == "connector_then") ? 0.12 : 0.22
-                        flushClause(pauseAfterSec: delay)
+                        // Traditional Chinese System TTS: keep the entire prompt as ONE fluid continuous utterance
+                        // joined with natural Chinese commas (never splitting into separate AVSpeechSynthesizer jobs
+                        // and never pausing awkwardly right after "然後")!
+                        if token.slotID != "connector_then" &&
+                           !currentClause.hasSuffix("，") && !currentClause.hasSuffix("。") &&
+                           !currentClause.hasSuffix("！") && !currentClause.hasSuffix(",") {
+                            currentClause.append("，")
+                        }
                     }
                 }
             }
@@ -1916,8 +2056,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         switch first {
         case .speech(let text, let pause, _):
             return max(1.8, Double(text.count) * 0.16 + pause)
-        case .customFile:
-            return 1.5
+        case .customClipSequence(let segments):
+            return max(1.2, Double(segments.count) * 0.85)
         }
     }
 
@@ -2527,6 +2667,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 if player.play() {
                     armActivePlayerWatchdog(for: player, expectedEpoch: expectedEpoch)
                     refreshAudioDiagnostics(note: "系統 TTS 雙聲道增幅播放中")
+                    prefetchNextQueueItemIfNeeded(expectedEpoch: expectedEpoch)
                     return
                 } else {
                     activePlayer = nil
@@ -2544,25 +2685,17 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             )
             return
 
-        case .customFile(let customURL):
+        case .customClipSequence(let segments):
             currentSpeechPauseAfterSec = 0.0
-            // Bug #123, #124 & Req #107 (v1.0.57):
-            // - `.standard`/`.ultra`: Full broadcast speech DRC + Presence EQ + Dual-Mono Stereo boost
-            // - `.off` (原音): Losslessly upmix 1-channel mono clips to 2-channel Dual-Mono Stereo (zero compression/EQ,
-            //   100% original timbre) so CoreAudio never applies its -3 dB mono pan-law drop!
             let level = voiceBoostLevel
             isSynthesizingAudio = true
-            let processedResult: (data: Data, note: String)?
-            if level != .off {
-                processedResult = await resolveBoostedCustomClipWav(url: customURL, level: level)
-            } else {
-                processedResult = await resolveLosslessStereoRawClipWav(url: customURL)
-            }
+            let processedResult = await resolveStitchedCustomClipsWav(segments: segments, level: level)
             isSynthesizingAudio = false
             guard !Task.isCancelled, expectedEpoch == playbackEpoch, !isMuted else { return }
+            let fallbackURL = segments.first?.url
             let player: AVAudioPlayer? = processedResult.flatMap {
                 try? AVAudioPlayer(data: $0.data, fileTypeHint: AVFileType.wav.rawValue)
-            } ?? (try? AVAudioPlayer(contentsOf: customURL))
+            } ?? fallbackURL.flatMap { try? AVAudioPlayer(contentsOf: $0) }
             if let player {
                 player.delegate = self
                 player.volume = targetVol
@@ -2583,30 +2716,48 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    /// Bug #110 + #123: Pre-synthesizes the next VOICEVOX clause OR pre-boosts the next custom `.svoice` clip
-    /// in background while the current clip plays, eliminating inter-clip gaps on Bluetooth headsets!
+    /// Bug #110 + #123 + Gapless Continuity: Pre-synthesizes/pre-stitches the next queued OR deferred
+    /// follow-up utterance (Custom `.svoice` sequence, VOICEVOX `.vvm`, OR System TTS) while the current
+    /// audio plays, eliminating dead pauses between consecutive prompts!
     private func prefetchNextQueueItemIfNeeded(expectedEpoch: UInt64) {
-        guard let nextItem = promptQueue.first else { return }
+        let nextItem: SHQueuedAudioItem? = promptQueue.first
+            ?? pendingSafetyFollowUp?.items.first
+            ?? pendingNavFollowUp?.items.first
+        guard let nextItem else { return }
         switch nextItem {
-        case .customFile(let nextURL):
+        case .customClipSequence(let segments):
             let level = voiceBoostLevel
             prefetchTask?.cancel()
             prefetchTask = Task { @MainActor [weak self] in
                 guard let self, !Task.isCancelled, self.playbackEpoch == expectedEpoch else { return }
-                if level != .off {
-                    _ = await self.resolveBoostedCustomClipWav(url: nextURL, level: level)
-                } else {
-                    _ = await self.resolveLosslessStereoRawClipWav(url: nextURL)
-                }
+                _ = await self.resolveStitchedCustomClipsWav(segments: segments, level: level)
             }
         case .speech(let nextPhrase, _, let mode):
-            guard isVoicevoxSpeechActive else { return }
-            if case .systemTtsOnly = mode { return }
-            let boost = voiceLoudnessBoost
-            prefetchTask?.cancel()
-            prefetchTask = Task { @MainActor [weak self] in
-                guard let self, !Task.isCancelled, self.playbackEpoch == expectedEpoch else { return }
-                _ = await self.voicevox.synthesizeLoudnessBoostedWav(phrase: nextPhrase, highBoost: boost, applyTone: false)
+            switch mode {
+            case .systemTtsOnly(let nextLang):
+                prefetchTask?.cancel()
+                prefetchTask = Task { @MainActor [weak self] in
+                    guard let self, !Task.isCancelled, self.playbackEpoch == expectedEpoch else { return }
+                    _ = await self.synthesizeBoostedSpeechWav(phrase: nextPhrase, language: nextLang)
+                }
+            case .voicevoxOnly, .auto:
+                guard isVoicevoxSpeechActive else {
+                    if case .auto(let fallback?) = mode, !fallback.isEmpty {
+                        let lang = voiceLanguage
+                        prefetchTask?.cancel()
+                        prefetchTask = Task { @MainActor [weak self] in
+                            guard let self, !Task.isCancelled, self.playbackEpoch == expectedEpoch else { return }
+                            _ = await self.synthesizeBoostedSpeechWav(phrase: fallback, language: lang)
+                        }
+                    }
+                    return
+                }
+                let boost = voiceLoudnessBoost
+                prefetchTask?.cancel()
+                prefetchTask = Task { @MainActor [weak self] in
+                    guard let self, !Task.isCancelled, self.playbackEpoch == expectedEpoch else { return }
+                    _ = await self.voicevox.synthesizeLoudnessBoostedWav(phrase: nextPhrase, highBoost: boost, applyTone: false)
+                }
             }
         }
     }
@@ -2623,13 +2774,199 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         return dir
     }
 
+    /// Stitches one or more consecutive custom `.svoice` clips into a single gapless Dual-Mono Stereo WAV
+    /// with adaptive silence trimming and crisp micro-pauses, eliminating inter-clip CoreAudio startup stalls!
+    private func resolveStitchedCustomClipsWav(
+        segments: [SHCustomClipSegment],
+        level: SHVoiceBoostLevel
+    ) async -> (data: Data, note: String)? {
+        guard !segments.isEmpty else { return nil }
+        if segments.count == 1, let only = segments.first {
+            if level != .off {
+                return await resolveBoostedCustomClipWav(url: only.url, level: level)
+            }
+            return await resolveLosslessStereoRawClipWav(url: only.url)
+        }
+
+        var keyParts = ["v5_stitch|\(level.rawValue)"]
+        for seg in segments {
+            let attrs = try? FileManager.default.attributesOfItem(atPath: seg.url.path)
+            let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            let mtime = Int64(((attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0).rounded())
+            let pauseMs = Int((seg.pauseAfterSec * 1000.0).rounded())
+            keyParts.append("\(seg.url.path)|\(size)|\(mtime)|\(pauseMs)")
+        }
+        let stitchKey = keyParts.joined(separator: ";")
+        if let mem = boostedCustomClipCache[stitchKey] {
+            return (mem, "語音包無縫串接（快取，\(segments.count) 段）")
+        }
+
+        var clipWavs: [(wav: Data, pauseAfterSec: Double)] = []
+        clipWavs.reserveCapacity(segments.count)
+        for seg in segments {
+            let single: (data: Data, note: String)?
+            if level != .off {
+                single = await resolveBoostedCustomClipWav(url: seg.url, level: level)
+            } else {
+                single = await resolveLosslessStereoRawClipWav(url: seg.url)
+            }
+            if let wav = single?.data {
+                clipWavs.append((wav, seg.pauseAfterSec))
+            }
+        }
+        guard !clipWavs.isEmpty else { return nil }
+        if clipWavs.count == 1 {
+            return (clipWavs[0].wav, "語音包單段播放")
+        }
+
+        let stitched: Data? = await Task.detached(priority: .userInitiated) {
+            Self.stitchStereoPcm16Wavs(clipWavs)
+        }.value
+
+        guard let stitched else {
+            return (clipWavs[0].wav, "語音包串接回退")
+        }
+        if boostedCustomClipCache.count >= 180 {
+            boostedCustomClipCache.removeAll(keepingCapacity: true)
+        }
+        boostedCustomClipCache[stitchKey] = stitched
+        return (stitched, "語音包無縫串接（\(clipWavs.count) 段，零斷句延遲）")
+    }
+
+    /// Concatenates multiple 16-bit Dual-Mono Stereo RIFF WAV buffers into one continuous WAV buffer,
+    /// linearly resampling if sample rates differ and inserting exact requested micro-pauses.
+    nonisolated private static func stitchStereoPcm16Wavs(_ items: [(wav: Data, pauseAfterSec: Double)]) -> Data? {
+        struct DecodedWav {
+            let sampleRate: Int
+            let frames: [Int16] // interleaved L, R
+            let pauseAfterSec: Double
+        }
+        var decoded: [DecodedWav] = []
+        decoded.reserveCapacity(items.count)
+
+        for item in items {
+            let wav = item.wav
+            guard wav.count > 44,
+                  String(data: wav.prefix(4), encoding: .ascii) == "RIFF" else { continue }
+            var offset = 12
+            var channels = 2
+            var sr = 24_000
+            var bits = 16
+            var dataRange: Range<Int>?
+            while offset + 8 <= wav.count {
+                let cid = String(data: wav[offset..<(offset + 4)], encoding: .ascii) ?? ""
+                let sz = Int(wav[offset + 4]) |
+                         (Int(wav[offset + 5]) << 8) |
+                         (Int(wav[offset + 6]) << 16) |
+                         (Int(wav[offset + 7]) << 24)
+                let bodyStart = offset + 8
+                let bodyEnd = min(wav.count, bodyStart + max(0, sz))
+                if cid == "fmt " && bodyEnd - bodyStart >= 16 {
+                    channels = Int(wav[bodyStart + 2]) | (Int(wav[bodyStart + 3]) << 8)
+                    sr = Int(wav[bodyStart + 4]) |
+                         (Int(wav[bodyStart + 5]) << 8) |
+                         (Int(wav[bodyStart + 6]) << 16) |
+                         (Int(wav[bodyStart + 7]) << 24)
+                    bits = Int(wav[bodyStart + 14]) | (Int(wav[bodyStart + 15]) << 8)
+                } else if cid == "data" {
+                    dataRange = bodyStart..<bodyEnd
+                    break
+                }
+                offset = bodyStart + max(0, sz) + (sz & 1)
+            }
+            guard let range = dataRange, bits == 16, channels >= 1, sr >= 8_000 else { continue }
+            let frameStride = channels * 2
+            let frameCount = (range.upperBound - range.lowerBound) / frameStride
+            guard frameCount > 0 else { continue }
+            var stereo = [Int16](repeating: 0, count: frameCount * 2)
+            wav.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                let ptr = base.advanced(by: range.lowerBound).assumingMemoryBound(to: UInt8.self)
+                for i in 0..<frameCount {
+                    let b0 = UInt16(ptr[i * frameStride])
+                    let b1 = UInt16(ptr[i * frameStride + 1])
+                    let left = Int16(bitPattern: b0 | (b1 << 8))
+                    let right: Int16
+                    if channels >= 2 {
+                        let r0 = UInt16(ptr[i * frameStride + 2])
+                        let r1 = UInt16(ptr[i * frameStride + 3])
+                        right = Int16(bitPattern: r0 | (r1 << 8))
+                    } else {
+                        right = left
+                    }
+                    stereo[i * 2] = left
+                    stereo[i * 2 + 1] = right
+                }
+            }
+            decoded.append(DecodedWav(sampleRate: sr, frames: stereo, pauseAfterSec: item.pauseAfterSec))
+        }
+        guard let first = decoded.first else { return nil }
+        let targetSR = first.sampleRate
+        var merged: [Int16] = []
+        merged.reserveCapacity(decoded.reduce(0) { $0 + $1.frames.count } + targetSR / 2)
+
+        for (idx, seg) in decoded.enumerated() {
+            if seg.sampleRate == targetSR {
+                merged.append(contentsOf: seg.frames)
+            } else {
+                let srcFrames = seg.frames.count / 2
+                let ratio = Double(seg.sampleRate) / Double(targetSR)
+                let dstFrames = max(1, Int((Double(srcFrames) / ratio).rounded()))
+                for j in 0..<dstFrames {
+                    let srcPos = Double(j) * ratio
+                    let i0 = min(srcFrames - 1, Int(srcPos))
+                    let i1 = min(srcFrames - 1, i0 + 1)
+                    let frac = Float(srcPos - Double(i0))
+                    let l = Float(seg.frames[i0 * 2]) * (1 - frac) + Float(seg.frames[i1 * 2]) * frac
+                    let r = Float(seg.frames[i0 * 2 + 1]) * (1 - frac) + Float(seg.frames[i1 * 2 + 1]) * frac
+                    merged.append(Int16(max(-32767.0, min(32767.0, l.rounded()))))
+                    merged.append(Int16(max(-32767.0, min(32767.0, r.rounded()))))
+                }
+            }
+            if idx < decoded.count - 1 && seg.pauseAfterSec > 0.001 {
+                let pauseFrames = Int(Double(targetSR) * seg.pauseAfterSec)
+                if pauseFrames > 0 {
+                    merged.append(contentsOf: repeatElement(Int16(0), count: pauseFrames * 2))
+                }
+            }
+        }
+
+        let totalFrames = merged.count / 2
+        guard totalFrames > 0 else { return nil }
+        let srU32 = UInt32(targetSR)
+        let bytesPerFrame: UInt16 = 4
+        let dataBytes = UInt32(totalFrames) * UInt32(bytesPerFrame)
+        let riffSize = 36 + dataBytes
+
+        var header = Data(capacity: 44 + Int(dataBytes))
+        header.append("RIFF".data(using: .ascii)!)
+        withUnsafeBytes(of: riffSize.littleEndian) { header.append(contentsOf: $0) }
+        header.append("WAVEfmt ".data(using: .ascii)!)
+        withUnsafeBytes(of: UInt32(16).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(1).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(2).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: srU32.littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: (srU32 * 4).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: bytesPerFrame.littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(16).littleEndian) { header.append(contentsOf: $0) }
+        header.append("data".data(using: .ascii)!)
+        withUnsafeBytes(of: dataBytes.littleEndian) { header.append(contentsOf: $0) }
+        merged.withUnsafeBufferPointer { buf in
+            header.append(UnsafeBufferPointer(
+                start: UnsafeRawPointer(buf.baseAddress)?.assumingMemoryBound(to: UInt8.self),
+                count: Int(dataBytes)
+            ))
+        }
+        return header
+    }
+
     /// Returns a cached loudness-boosted 16-bit dual-mono stereo WAV for any custom voice pack clip (WAV/MP3/M4A/AAC/CAF).
     private func resolveBoostedCustomClipWav(url: URL, level: SHVoiceBoostLevel) async -> (data: Data, note: String)? {
         guard level != .off else { return nil }
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
         let mtime = Int64(((attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0).rounded())
-        let cacheKey = "v4|\(level.rawValue)|\(url.path)|\(size)|\(mtime)"
+        let cacheKey = "v5|\(level.rawValue)|\(url.path)|\(size)|\(mtime)"
         if let mem = boostedCustomClipCache[cacheKey] {
             return (mem, "語音包雙聲道增幅（快取命中，\(level == .ultra ? "超強" : "標準")）")
         }
@@ -2657,22 +2994,19 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         return result
     }
 
-    /// Req #107 (v1.0.57): In `原音` (`.off`) mode, losslessly converts 1-channel mono voice-pack files to
-    /// 2-channel Dual-Mono Stereo (L = R, zero compression/EQ) so CoreAudio never applies its -3 dB mono pan-law drop!
-    /// Already-stereo files return `nil` and play directly via `AVAudioPlayer(contentsOf:)`.
+    /// Req #107 (v1.0.57) + Gapless Trim: In `原音` (`.off`) mode, trims leading/trailing dead silence
+    /// cleanly (zero compression/EQ, 100% original timbre) and outputs 2-channel Dual-Mono Stereo WAV
+    /// so custom clips never have long recording pauses or CoreAudio's -3 dB mono pan-law drop!
     private func resolveLosslessStereoRawClipWav(url: URL) async -> (data: Data, note: String)? {
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
         let mtime = Int64(((attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0).rounded())
-        let cacheKey = "v4_raw_stereo|\(url.path)|\(size)|\(mtime)"
+        let cacheKey = "v5_raw_stereo|\(url.path)|\(size)|\(mtime)"
         if let mem = boostedCustomClipCache[cacheKey] {
             return (mem, "原音雙聲道（無損，快取命中）")
         }
         let cacheDir = Self.customClipBoostCacheDir
         let result: (data: Data, note: String)? = await Task.detached(priority: .userInitiated) {
-            if let inFile = try? AVAudioFile(forReading: url), inFile.processingFormat.channelCount >= 2 {
-                return nil
-            }
             let digest = SHA256.hash(data: Data(cacheKey.utf8))
             let hex = digest.compactMap { String(format: "%02x", $0) }.joined()
             let diskURL = cacheDir.appendingPathComponent("\(hex).wav")
@@ -2683,7 +3017,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 return nil
             }
             try? wav.write(to: diskURL, options: .atomic)
-            return (wav, "原音無損雙聲道（消除 -3 dB 單聲道衰減）")
+            return (wav, "原音無損雙聲道（已裁切前後靜音）")
         }.value
 
         if let result {
@@ -2833,63 +3167,37 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         return AVSpeechSynthesisVoice(language: language.bcp47Code)
     }
 
-    /// Bug #100 (v1.0.31): Renders `AVSpeechUtterance` offscreen via Apple's documented `write(_:toBufferCallback:)`,
-    /// RMS-normalizes + boosts loudness (+8 to +12 dB with smooth `tanh` soft-clipping so zero harsh clipping occurs),
-    /// and packs into a ready-to-play 16-bit mono WAV for full-power `AVAudioPlayer` playback!
+    /// Bug #100 (v1.0.31) + Fast Completion Fix: Renders `AVSpeechUtterance` offscreen via Apple's documented
+    /// `write(_:toBufferCallback:)` with a real `AVSpeechSynthesizerDelegate` + 180ms idle-buffer completion guard
+    /// (eliminating the 1.5s iOS 18+ stall when EOF `frameLength == 0` is omitted) and in-memory WAV caching!
     private func synthesizeBoostedSpeechWav(phrase: String, language: SHVoiceLanguage) async -> Data? {
+        let level = voiceBoostLevel
+        let ttsCacheKey = "\(language.rawValue)|\(level.rawValue)|\(phrase)"
+        if let cached = synthesizedTtsWavCache[ttsCacheKey] {
+            return cached
+        }
+
         let utterance = AVSpeechUtterance(string: phrase)
         utterance.voice = Self.bestVoice(for: language)
         utterance.rate = voiceLoudnessBoost ? 0.51 : 0.52
         utterance.pitchMultiplier = 1.0
         utterance.volume = 1.0
 
-        let level = voiceBoostLevel
         let pcmResult: (samples: [Float], sampleRate: Double)? = await withCheckedContinuation { continuation in
-            final class CaptureBox: @unchecked Sendable {
-                let lock = NSLock()
-                var synth: AVSpeechSynthesizer?
-                var samples: [Float] = []
-                var sampleRate: Double = 22_050.0
-                var finished: Bool = false
-                var continuation: CheckedContinuation<(samples: [Float], sampleRate: Double)?, Never>?
-                init(_ cont: CheckedContinuation<(samples: [Float], sampleRate: Double)?, Never>, synth: AVSpeechSynthesizer) {
-                    self.continuation = cont
-                    self.synth = synth
-                }
-                func finish(_ val: (samples: [Float], sampleRate: Double)?) {
-                    lock.lock()
-                    guard !finished else { lock.unlock(); return }
-                    finished = true
-                    let c = continuation
-                    continuation = nil
-                    synth = nil
-                    lock.unlock()
-                    c?.resume(returning: val)
-                }
-            }
             let localSynth = AVSpeechSynthesizer()
             localSynth.usesApplicationAudioSession = true
-            let box = CaptureBox(continuation, synth: localSynth)
+            let box = SHTtsBufferCaptureBox(continuation: continuation, synth: localSynth)
 
-            // Safety timeout (1.5s) so a slow/unavailable offline voice asset falls back immediately to direct speak()
+            // Hard safety ceiling (1.5s) ONLY if the voice asset completely stalls before delivering buffers
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1.5) {
-                box.lock.lock()
-                let hasSamples = !box.samples.isEmpty
-                let collected = box.samples
-                let sr = box.sampleRate
-                box.lock.unlock()
-                box.finish(hasSamples ? (collected, sr) : nil)
+                box.finishWithCollected()
             }
 
             localSynth.write(utterance) { buffer in
                 guard let pcm = buffer as? AVAudioPCMBuffer else { return }
                 let count = Int(pcm.frameLength)
                 if count == 0 {
-                    box.lock.lock()
-                    let collected = box.samples
-                    let sr = box.sampleRate
-                    box.lock.unlock()
-                    box.finish(collected.isEmpty ? nil : (collected, sr))
+                    box.finishWithCollected()
                     return
                 }
                 let sr = pcm.format.sampleRate
@@ -2905,10 +3213,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                     for i in 0..<count { chunk.append(Float(i32Data[i]) * inv) }
                 }
                 if !chunk.isEmpty {
-                    box.lock.lock()
-                    if sr > 0 { box.sampleRate = sr }
-                    box.samples.append(contentsOf: chunk)
-                    box.lock.unlock()
+                    box.appendSamples(chunk, sampleRate: sr)
                 }
             }
         }
@@ -2916,7 +3221,12 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         guard let (rawSamples, sr) = pcmResult, rawSamples.count > 128 else {
             return nil
         }
-        return Self.encodeLoudnessBoostedWav(samples: rawSamples, sampleRate: sr, boostLevel: level)
+        let encoded = Self.encodeLoudnessBoostedWav(samples: rawSamples, sampleRate: sr, boostLevel: level)
+        if synthesizedTtsWavCache.count >= 120 {
+            synthesizedTtsWavCache.removeAll(keepingCapacity: true)
+        }
+        synthesizedTtsWavCache[ttsCacheKey] = encoded
+        return encoded
     }
 
     /// Req #77 & Bug #123: Parses a 16-bit mono/stereo PCM RIFF WAVE buffer (such as VOICEVOX Core output)
@@ -2996,33 +3306,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         boostLevel: SHVoiceBoostLevel
     ) -> (data: Data, inputDb: Double, outputDb: Double) {
         let sr = max(8_000.0, sampleRate)
-        // 1. Trim excess leading/trailing dead silence down to crisp 20ms lead-in + 30ms tail
-        var firstActive = 0
-        var lastActive = rawSamples.count - 1
-        var foundActive = false
-        for i in 0..<rawSamples.count {
-            if Swift.abs(rawSamples[i]) > 0.003 {
-                firstActive = i
-                foundActive = true
-                break
-            }
-        }
-        let trimmed: ArraySlice<Float>
-        if foundActive {
-            for i in stride(from: rawSamples.count - 1, through: firstActive, by: -1) {
-                if Swift.abs(rawSamples[i]) > 0.003 {
-                    lastActive = i
-                    break
-                }
-            }
-            let leadPad = Int(sr * 0.020)
-            let tailPad = Int(sr * 0.030)
-            let trimStart = max(0, firstActive - leadPad)
-            let trimEnd = min(rawSamples.count - 1, lastActive + tailPad)
-            trimmed = (trimEnd > trimStart + 64) ? rawSamples[trimStart...trimEnd] : rawSamples[...]
-        } else {
-            trimmed = rawSamples[...]
-        }
+        // 1. Adaptive leading/trailing dead-silence trim (`12ms` lead-in, `20ms` tail, click-free ramps)
+        let trimmed = trimLeadingTrailingSilence(samples: rawSamples, sampleRate: sr)
 
         let n = trimmed.count
         // Measure original active RMS for telemetry

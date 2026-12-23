@@ -850,8 +850,8 @@ public final class VoicevoxEngineManager {
     }
 
     private static func cacheFileURL(styleID: UInt32, speedScale: Double, highBoost: Bool, text: String) -> URL {
-        // v2 cache key invalidates pre-v1.0.39 untrimmed-silence WAV files automatically (Bug #104)
-        let key = "v2|\(styleID)|\(String(format: "%.2f", speedScale))|\(highBoost ? 1 : 0)|\(text)"
+        // v3 cache key invalidates pre-v3.1.27 longer-pause VOICEVOX WAV files automatically
+        let key = "v3|\(styleID)|\(String(format: "%.2f", speedScale))|\(highBoost ? 1 : 0)|\(text)"
         let digest = SHA256.hash(data: Data(key.utf8))
         let hashHex = digest.compactMap { String(format: "%02x", $0) }.joined()
         let styleDir = wavCacheDirectory.appendingPathComponent("style_\(styleID)", isDirectory: true)

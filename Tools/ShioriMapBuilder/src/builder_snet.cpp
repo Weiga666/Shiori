@@ -351,16 +351,18 @@ bool buildRoutingSnet(sqlite3* db, const std::filesystem::path& out_snet, BuildS
         adj_edges[write_pos[cl.v_node]++] = {gl, cl.u_node, 0, {0, 0, 0}};
     }
 
-    // 5. Build 500m Uniform Spatial Grid across Taiwan TWD97 bounds
+    // 5. Build 500m Uniform Spatial Grid across Taiwan + Penghu + Kinmen + Matsu TWD97 bounds
+    // Note: Kinmen (lon ~118.2..118.5) projects to negative TWD97 Easting (x_twd97 ~ -39,000..-3,000),
+    // and Matsu reaches y_twd97 ~ 2,920,000. Must NOT drop x < 50000!
     int32_t min_x = INT32_MAX, max_x = INT32_MIN, min_y = INT32_MAX, max_y = INT32_MIN;
     for (const auto& nd : nodes) {
-        if (nd.x < 50000 || nd.x > 450000 || nd.y < 2350000 || nd.y > 2950000) continue;
+        if (nd.x < -60000 || nd.x > 450000 || nd.y < 2350000 || nd.y > 2960000) continue;
         min_x = std::min(min_x, nd.x); max_x = std::max(max_x, nd.x);
         min_y = std::min(min_y, nd.y); max_y = std::max(max_y, nd.y);
     }
     constexpr int32_t kCell = 500;
-    hdr.grid_min_x = (min_x / kCell - 1) * kCell;
-    hdr.grid_min_y = (min_y / kCell - 1) * kCell;
+    hdr.grid_min_x = static_cast<int32_t>(std::floor(static_cast<double>(min_x) / kCell) - 1.0) * kCell;
+    hdr.grid_min_y = static_cast<int32_t>(std::floor(static_cast<double>(min_y) / kCell) - 1.0) * kCell;
     hdr.grid_cell_m = kCell;
     hdr.grid_nx = std::max(1, (max_x - hdr.grid_min_x) / kCell + 2);
     hdr.grid_ny = std::max(1, (max_y - hdr.grid_min_y) / kCell + 2);

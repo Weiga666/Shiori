@@ -693,7 +693,9 @@ double ShioriRouter::edgeCostSeconds(uint32_t global_link_id, const SnetLink& cl
     cost *= frc_weight;
 
     if (cl.isRestrictedLane()) {
-        cost *= 1.35;
+        // Valhalla destination-only / private-access deterrence: allows origin/destination inside
+        // campuses, industrial compounds, and unverified service tracks without peak rat-running.
+        cost *= 2.50;
     }
     if (opts.avoid_tolls && cl.frc == 0) {
         cost *= 4.0;
@@ -841,17 +843,27 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
     const double max_mps = (opts.vehicle == VehicleType::Scooter) ? (80.0 / 3.6) : (115.0 / 3.6);
     const uint32_t alt_dest_node = e_link.allowSE() ? e_link.u_node : e_link.v_node;
     const uint32_t alt_orig_node = s_link.allowSE() ? s_link.v_node : s_link.u_node;
-    auto h_fwd = [&](uint32_t node_id) -> float {
+    // Goldberg-Harrelson (2005) consistent average-potential Bidirectional ALT:
+    // Because p_f(n) + p_b(n) == 0 identically at every node n, pq_f.top() + pq_b.top()
+    // is a mathematically exact admissible lower bound on C(P*) (unlike raw h_fwd + h_bwd,
+    // which double-counted the heuristic and could terminate prematurely on suboptimal routes!).
+    auto raw_h_fwd = [&](uint32_t node_id) -> float {
         const auto& nd = net_.node(node_id);
         const float euclid = static_cast<float>(std::hypot(nd.x - dest_twd.x, nd.y - dest_twd.y) / max_mps);
         const float alt = net_.altLowerBoundSec(node_id, alt_dest_node) * 0.98f;
         return std::max(euclid, alt);
     };
-    auto h_bwd = [&](uint32_t node_id) -> float {
+    auto raw_h_bwd = [&](uint32_t node_id) -> float {
         const auto& nd = net_.node(node_id);
         const float euclid = static_cast<float>(std::hypot(nd.x - orig_twd.x, nd.y - orig_twd.y) / max_mps);
         const float alt = net_.altLowerBoundSec(alt_orig_node, node_id) * 0.98f;
         return std::max(euclid, alt);
+    };
+    auto h_fwd = [&](uint32_t node_id) -> float {
+        return 0.5f * (raw_h_fwd(node_id) - raw_h_bwd(node_id));
+    };
+    auto h_bwd = [&](uint32_t node_id) -> float {
+        return 0.5f * (raw_h_bwd(node_id) - raw_h_fwd(node_id));
     };
 
     auto fullStateCost = [&](uint32_t state) noexcept -> float {
@@ -1023,7 +1035,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
     };
 
     while (!pq_f.empty() && !pq_b.empty()) {
-        if (meet_state != UINT32_MAX && pq_f.top().first + pq_b.top().first >= best_total + 20.0f) {
+        if (meet_state != UINT32_MAX && pq_f.top().first + pq_b.top().first >= best_total) {
             break;
         }
 
@@ -1222,7 +1234,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
 
         best_total = kInf;
         while (!pq_f.empty() && !pq_b.empty()) {
-            if (meet_state != UINT32_MAX && pq_f.top().first + pq_b.top().first >= best_total + 20.0f) {
+            if (meet_state != UINT32_MAX && pq_f.top().first + pq_b.top().first >= best_total) {
                 break;
             }
             {

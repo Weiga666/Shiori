@@ -30,6 +30,7 @@ public struct NavigationHUDView: View {
     public var onLongPressCompass: () -> Void
     public var onLongPressRoadFooter: () -> Void
     public var onTripleTapRoadFooter: () -> Void
+    public var onToggleVoiceMute: ((Bool) -> Void)?
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -63,7 +64,8 @@ public struct NavigationHUDView: View {
         onLongPressVehicle: @escaping () -> Void = {},
         onLongPressCompass: @escaping () -> Void = {},
         onLongPressRoadFooter: @escaping () -> Void = {},
-        onTripleTapRoadFooter: @escaping () -> Void = {}
+        onTripleTapRoadFooter: @escaping () -> Void = {},
+        onToggleVoiceMute: ((Bool) -> Void)? = nil
     ) {
         self.nav = nav
         self.theme = theme
@@ -85,6 +87,7 @@ public struct NavigationHUDView: View {
         self.onLongPressCompass = onLongPressCompass
         self.onLongPressRoadFooter = onLongPressRoadFooter
         self.onTripleTapRoadFooter = onTripleTapRoadFooter
+        self.onToggleVoiceMute = onToggleVoiceMute
     }
 
     public var body: some View {
@@ -105,7 +108,7 @@ public struct NavigationHUDView: View {
             .padding(.bottom, bottomMargin)
             .frame(width: geo.size.width, height: geo.size.height)
         }
-        .dynamicTypeSize(.xSmall ... .xxLarge)
+        .dynamicTypeSize(theme.effectiveDynamicTypeSize)
         .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
         .onChange(of: nav.driveMode) { _, newMode in
             if newMode != .activeNavigation {
@@ -200,7 +203,8 @@ public struct NavigationHUDView: View {
                         onOpenSettings: onOpenSettings,
                         onLongPressSettings: onLongPressSettings,
                         onLongPressVehicle: onLongPressVehicle,
-                        onLongPressCompass: onLongPressCompass
+                        onLongPressCompass: onLongPressCompass,
+                        onToggleVoiceMute: onToggleVoiceMute
                     )
                     .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
@@ -254,7 +258,7 @@ public struct NavigationHUDView: View {
     private func landscapeHUDLayout(viewportSize: CGSize, horizontalMargin: CGFloat) -> some View {
         let showControls = isHudControlsVisible || !theme.autoHideHudControls
         let usableWidth = max(320, viewportSize.width - horizontalMargin * 2)
-        let leftColumnWidth = SHLayout.landscapeHudSidebarWidth(usableWidth: usableWidth)
+        let leftColumnWidth = SHLayout.landscapeHudSidebarWidth(usableWidth: usableWidth, uiScale: theme.effectiveUiScale)
         let isShort = SHLayout.isShortLandscape(viewportSize.height)
         let hasJunctionCard = nav.activeJunctionImage != nil ||
             (nav.activeJunctionFallback != nil && theme.junctionFallbackMode != .customImagesOnly)
@@ -347,7 +351,8 @@ public struct NavigationHUDView: View {
                         onOpenSettings: onOpenSettings,
                         onLongPressSettings: onLongPressSettings,
                         onLongPressVehicle: onLongPressVehicle,
-                        onLongPressCompass: onLongPressCompass
+                        onLongPressCompass: onLongPressCompass,
+                        onToggleVoiceMute: onToggleVoiceMute
                     )
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
@@ -482,7 +487,7 @@ private struct RecenterCameraButtonView: View {
     let theme: ThemeManager
     @Binding var isFollowingMapCamera: Bool
 
-    private var btnScale: CGFloat { theme.isGloveLargeButtonMode ? 1.18 : 1.0 }
+    private var btnScale: CGFloat { theme.effectiveUiScale }
 
     var body: some View {
         Button {
@@ -502,8 +507,8 @@ private struct RecenterCameraButtonView: View {
 }
 
 /// Req #109 (v1.0.61): Authentic iOS 26 Apple Maps Trailing-Edge Floating Circular Liquid Glass Orbs.
-/// Preserves ALL 5 controls (zero buttons removed):
-/// 1. 設定 (長按切換開發者調試)  2. CCTV  3. 搜尋  4. 改變模式 (downward drawer)  5. 指北針 (正北 / 車頭，長按找車雷達)
+/// Preserves ALL 6 controls:
+/// 1. 設定 (長按切換開發者調試)  2. 語音靜音／開啟  3. CCTV  4. 搜尋  5. 改變模式 (downward drawer)  6. 指北針 (正北 / 車頭，長按找車雷達)
 private struct EdgeActionIconRailView: View {
     let nav: NavSessionController
     let theme: ThemeManager
@@ -517,15 +522,26 @@ private struct EdgeActionIconRailView: View {
     let onLongPressSettings: () -> Void
     let onLongPressVehicle: () -> Void
     let onLongPressCompass: () -> Void
+    let onToggleVoiceMute: ((Bool) -> Void)?
 
     @State private var isVehicleDrawerExpanded: Bool = false
 
     private var btnScale: CGFloat {
-        let base: CGFloat = compactForLandscape ? 0.96 : 1.0
-        return theme.isGloveLargeButtonMode ? (base * 1.12) : base
+        let base: CGFloat = compactForLandscape ? 0.94 : 1.0
+        let scaled = base * theme.effectiveUiScale
+        return compactForLandscape ? min(1.08, max(0.88, scaled)) : min(1.26, max(0.88, scaled))
     }
-    /// Apple HIG strictly requires >= 44x44 pt touch targets even in landscape!
-    private var orbSize: CGFloat { max(SHLayout.minTouchTarget, (compactForLandscape ? 44 : 46) * btnScale) }
+    /// Apple HIG strictly requires >= 44x44 pt touch targets even in landscape (capped at 48pt in landscape so 6 orbs never crowd narrow screens).
+    private var orbSize: CGFloat {
+        let raw = (compactForLandscape ? 44 : 46) * btnScale
+        return compactForLandscape
+            ? min(48, max(SHLayout.minTouchTarget, raw))
+            : max(SHLayout.minTouchTarget, raw)
+    }
+
+    private var isVoiceMuted: Bool {
+        !theme.enableVoiceGuidance || (!theme.enableEnforcementVoiceGroup && !theme.enableNavigationVoiceGroup)
+    }
 
     private var otherVehicleModes: [SHVehicleMode] {
         SHVehicleMode.allCases.filter { $0 != nav.preferences.vehicle }
@@ -536,6 +552,7 @@ private struct EdgeActionIconRailView: View {
             VStack(alignment: .trailing, spacing: 6) {
                 HStack(alignment: .center, spacing: 6) {
                     settingsOrb
+                    voiceMuteOrb
                     cctvOrb
                     searchOrb
                     vehicleOrbButton
@@ -549,6 +566,7 @@ private struct EdgeActionIconRailView: View {
         } else {
             VStack(alignment: .trailing, spacing: 10) {
                 settingsOrb
+                voiceMuteOrb
                 cctvOrb
                 searchOrb
                 VStack(alignment: .trailing, spacing: 8) {
@@ -560,6 +578,38 @@ private struct EdgeActionIconRailView: View {
                 compassOrb
             }
         }
+    }
+
+    private var voiceMuteOrb: some View {
+        let muted = isVoiceMuted
+        return Button {
+            onHudInteraction()
+            collapseVehicleDrawerIfNeeded()
+            let nextEnabled = muted
+            theme.enableVoiceGuidance = nextEnabled
+            if nextEnabled && !theme.enableEnforcementVoiceGroup && !theme.enableNavigationVoiceGroup {
+                theme.enableEnforcementVoiceGroup = true
+                theme.enableNavigationVoiceGroup = true
+            }
+            nav.audioManager.isMuted = !nextEnabled
+            if !nextEnabled {
+                nav.audioManager.stopAllPlayback()
+            }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            onToggleVoiceMute?(nextEnabled)
+        } label: {
+            Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                .font(.system(size: 19 * btnScale, weight: .medium))
+                .foregroundStyle(muted ? Color.red : Color.primary)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: orbSize, height: orbSize)
+                .shAppleMapsOrbGlass(theme, highlightedTint: muted ? .red : nil)
+        }
+        .buttonStyle(.plain)
+        .animation(.spring(response: 0.28, dampingFraction: 0.82), value: muted)
+        .accessibilityLabel(muted
+            ? theme.tr("語音已靜音（點擊開啟語音播報）", "Voice muted (tap to unmute)", "音声ミュート中（タップで解除）")
+            : theme.tr("語音播報中（點擊快速靜音）", "Voice on (tap to mute)", "音声案内オン（タップでミュート）"))
     }
 
     private var settingsOrb: some View {

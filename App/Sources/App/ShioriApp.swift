@@ -354,7 +354,7 @@ public struct RootNavigationShellView: View {
                     let bMargin = SHLayout.hudBottomMargin(isLandscape: isLandscape, bottomSafeInset: geo.safeAreaInsets.bottom)
                     let usableW = max(320, geo.size.width - hMargin * 2)
                     let cardWidth: CGFloat = isLandscape
-                        ? SHLayout.landscapeHudSidebarWidth(usableWidth: usableW)
+                        ? SHLayout.landscapeHudSidebarWidth(usableWidth: usableW, uiScale: theme.effectiveUiScale)
                         : min(usableW, SHLayout.portraitMaxFloatingWidth)
 
                     VStack {
@@ -373,8 +373,10 @@ public struct RootNavigationShellView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .dynamicTypeSize(theme.effectiveDynamicTypeSize)
         .defersSystemGestures(on: .bottom)
         .task {
+            audio.isMuted = !theme.enableVoiceGuidance
             nav.setSceneActive(scenePhase == .active)
             theme.evaluateScheduledThemeIfNeeded(
                 latitude: nav.currentCoordinate.latitude,
@@ -422,6 +424,12 @@ public struct RootNavigationShellView: View {
         .onChange(of: theme.performanceSettings) { _, _ in
             nav.refreshIdleTimerAndPerformanceMode()
         }
+        .onChange(of: theme.enableVoiceGuidance) { _, enabled in
+            audio.isMuted = !enabled
+            if !enabled {
+                audio.stopAllPlayback()
+            }
+        }
         .onChange(of: theme.autoHideHudControls) { _, enabled in
             if enabled {
                 scheduleHudAutoHide()
@@ -455,6 +463,7 @@ public struct RootNavigationShellView: View {
                 theme: theme,
                 onDismiss: { showWindshieldHud = false }
             )
+            .dynamicTypeSize(theme.effectiveDynamicTypeSize)
         }
         .sheet(item: $activeSheet) { sheet in
             Group {
@@ -552,6 +561,7 @@ public struct RootNavigationShellView: View {
                     )
                 }
             }
+            .dynamicTypeSize(theme.effectiveDynamicTypeSize)
             .modelContainer(modelContainer)
         }
     }
@@ -722,6 +732,11 @@ public struct RootNavigationShellView: View {
                     onTripleTapRoadFooter: {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         activeSheet = .parkedFinder
+                    },
+                    onToggleVoiceMute: { enabled in
+                        showTransientToast(enabled
+                            ? theme.tr("已開啟語音播報", "Voice Guidance On", "音声案内オン")
+                            : theme.tr("已關閉語音播報", "Voice Muted", "音声をミュートしました"))
                     }
                 )
                 .onAppear {
@@ -1342,6 +1357,10 @@ public struct RootNavigationShellView: View {
                 try? await backup.restoreBackupArchive(from: url)
                 theme.reloadFromUserDefaults()
                 audio.reloadFromUserDefaults()
+                audio.isMuted = !theme.enableVoiceGuidance
+                if !theme.enableVoiceGuidance {
+                    audio.stopAllPlayback()
+                }
                 nav.reloadPreferencesFromUserDefaults()
                 audio.reloadInstalledPacks()
                 await recorder.refreshTrips()

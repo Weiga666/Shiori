@@ -124,7 +124,7 @@ public struct RoutePreviewOverlayView: View {
                 .frame(width: geo.size.width, height: geo.size.height)
             }
         }
-        .dynamicTypeSize(.xSmall ... .xxLarge)
+        .dynamicTypeSize(theme.effectiveDynamicTypeSize)
         .animation(.spring(response: 0.32, dampingFraction: 0.85), value: showStepsDrawer)
         .animation(.spring(response: 0.30, dampingFraction: 0.85), value: showOptionsRow)
         .sheet(isPresented: $showSaveFavoriteSheet) {

@@ -272,35 +272,54 @@ static BOOL SHParseUuid16Hex(NSString *hex, uint8_t outUuid[16]) {
     uint8_t *wavBytes = nullptr;
     VoicevoxResultCode rc = VOICEVOX_RESULT_OK;
 
-    if (std::fabs(speedScale - 1.0) < 0.02) {
-        struct VoicevoxTtsOptions ttsOpts = voicevox_make_default_tts_options();
-        rc = voicevox_synthesizer_tts(_synthesizer, utf8Text, styleId, ttsOpts, &wavLength, &wavBytes);
-    } else {
-        char *queryJsonC = nullptr;
-        rc = voicevox_synthesizer_create_audio_query(_synthesizer, utf8Text, styleId, &queryJsonC);
-        if (rc == VOICEVOX_RESULT_OK && queryJsonC != nullptr) {
-            NSData *rawQuery = [NSData dataWithBytes:queryJsonC length:strlen(queryJsonC)];
-            voicevox_string_free(queryJsonC);
-            id parsed = [NSJSONSerialization JSONObjectWithData:rawQuery options:NSJSONReadingMutableContainers error:nil];
-            NSString *finalQueryStr = nil;
-            if ([parsed isKindOfClass:[NSMutableDictionary class]]) {
-                NSMutableDictionary *dict = (NSMutableDictionary *)parsed;
-                dict[@"speedScale"] = @(speedScale);
-                NSData *modData = [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil];
-                if (modData) {
-                    finalQueryStr = [[NSString alloc] initWithData:modData encoding:NSUTF8StringEncoding];
+    char *queryJsonC = nullptr;
+    rc = voicevox_synthesizer_create_audio_query(_synthesizer, utf8Text, styleId, &queryJsonC);
+    if (rc == VOICEVOX_RESULT_OK && queryJsonC != nullptr) {
+        NSData *rawQuery = [NSData dataWithBytes:queryJsonC length:strlen(queryJsonC)];
+        voicevox_string_free(queryJsonC);
+        id parsed = [NSJSONSerialization JSONObjectWithData:rawQuery options:NSJSONReadingMutableContainers error:nil];
+        NSString *finalQueryStr = nil;
+        if ([parsed isKindOfClass:[NSMutableDictionary class]]) {
+            NSMutableDictionary *dict = (NSMutableDictionary *)parsed;
+            dict[@"speedScale"] = @(speedScale);
+            if (dict[@"prePhonemeLength"] != nil) {
+                dict[@"prePhonemeLength"] = @(0.03);
+            }
+            if (dict[@"postPhonemeLength"] != nil) {
+                dict[@"postPhonemeLength"] = @(0.03);
+            }
+            if (dict[@"pauseLengthScale"] != nil) {
+                dict[@"pauseLengthScale"] = @(0.65);
+            }
+            id accentPhrases = dict[@"accent_phrases"];
+            if ([accentPhrases isKindOfClass:[NSMutableArray class]]) {
+                for (id phraseObj in (NSMutableArray *)accentPhrases) {
+                    if ([phraseObj isKindOfClass:[NSMutableDictionary class]]) {
+                        id pauseMora = ((NSMutableDictionary *)phraseObj)[@"pause_mora"];
+                        if ([pauseMora isKindOfClass:[NSMutableDictionary class]]) {
+                            NSMutableDictionary *pmDict = (NSMutableDictionary *)pauseMora;
+                            id vl = pmDict[@"vowel_length"];
+                            if ([vl isKindOfClass:[NSNumber class]] && [vl doubleValue] > 0.14) {
+                                pmDict[@"vowel_length"] = @(0.14);
+                            }
+                        }
+                    }
                 }
             }
-            if (finalQueryStr.UTF8String != nullptr) {
-                struct VoicevoxSynthesisOptions synthOpts = voicevox_make_default_synthesis_options();
-                rc = voicevox_synthesizer_synthesis(_synthesizer, finalQueryStr.UTF8String, styleId, synthOpts, &wavLength, &wavBytes);
-            } else {
-                struct VoicevoxTtsOptions ttsOpts = voicevox_make_default_tts_options();
-                rc = voicevox_synthesizer_tts(_synthesizer, utf8Text, styleId, ttsOpts, &wavLength, &wavBytes);
+            NSData *modData = [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil];
+            if (modData) {
+                finalQueryStr = [[NSString alloc] initWithData:modData encoding:NSUTF8StringEncoding];
             }
-        } else if (queryJsonC != nullptr) {
-            voicevox_string_free(queryJsonC);
         }
+        if (finalQueryStr.UTF8String != nullptr) {
+            struct VoicevoxSynthesisOptions synthOpts = voicevox_make_default_synthesis_options();
+            rc = voicevox_synthesizer_synthesis(_synthesizer, finalQueryStr.UTF8String, styleId, synthOpts, &wavLength, &wavBytes);
+        } else {
+            struct VoicevoxTtsOptions ttsOpts = voicevox_make_default_tts_options();
+            rc = voicevox_synthesizer_tts(_synthesizer, utf8Text, styleId, ttsOpts, &wavLength, &wavBytes);
+        }
+    } else if (queryJsonC != nullptr) {
+        voicevox_string_free(queryJsonC);
     }
 
     if (rc != VOICEVOX_RESULT_OK || wavBytes == nullptr || wavLength == 0) {
