@@ -15,8 +15,11 @@ public final class ShioriTileURLProtocol: URLProtocol, @unchecked Sendable {
         var task: Task<Void, Never>?
     }
 
-    private struct WeakProtocolBox: @unchecked Sendable {
+    private final class WeakProtocolBox: @unchecked Sendable {
         weak var value: ShioriTileURLProtocol?
+        init(_ value: ShioriTileURLProtocol) {
+            self.value = value
+        }
     }
 
     private static let registrationLock = Mutex(false)
@@ -85,14 +88,10 @@ public final class ShioriTileURLProtocol: URLProtocol, @unchecked Sendable {
         }
 
         let path = url.path
-        let box = WeakProtocolBox(value: self)
+        let box = WeakProtocolBox(self)
 
         if path.contains("/glyphs/") {
-            let glyphTask = Task.detached(priority: .userInitiated) {
-                let pbfData = await Self.resolveGlyphPbfData(for: url)
-                box.value?.deliverResponse(url: url, data: pbfData, contentType: "application/x-protobuf", statusCode: 200, allowDiskCache: true)
-            }
-            storeOrCancel(glyphTask)
+            storeOrCancel(Self.startGlyphTask(url: url, box: box))
             return
         }
 
@@ -102,7 +101,25 @@ public final class ShioriTileURLProtocol: URLProtocol, @unchecked Sendable {
         }
 
         let isLiveTile = path.contains("/live/")
-        let tileTask = Task.detached(priority: .utility) {
+        storeOrCancel(Self.startTileTask(url: url, z: z, x: x, y: y, isLiveTile: isLiveTile, box: box))
+    }
+
+    private static func startGlyphTask(url: URL, box: WeakProtocolBox) -> Task<Void, Never> {
+        Task.detached(priority: .userInitiated) {
+            let pbfData = await Self.resolveGlyphPbfData(for: url)
+            box.value?.deliverResponse(url: url, data: pbfData, contentType: "application/x-protobuf", statusCode: 200, allowDiskCache: true)
+        }
+    }
+
+    private static func startTileTask(
+        url: URL,
+        z: Int32,
+        x: Int32,
+        y: Int32,
+        isLiveTile: Bool,
+        box: WeakProtocolBox
+    ) -> Task<Void, Never> {
+        Task.detached(priority: .utility) {
             let mvtData: Data
             if isLiveTile {
                 mvtData = await ShioriMapEngine.shared.liveVectorTileMvtData(z: z, x: x, y: y, includeTraffic: true)
@@ -115,7 +132,6 @@ public final class ShioriTileURLProtocol: URLProtocol, @unchecked Sendable {
                 box.value?.deliverResponse(url: url, data: mvtData, contentType: "application/vnd.mapbox-vector-tile", statusCode: 200, allowDiskCache: false)
             }
         }
-        storeOrCancel(tileTask)
     }
 
     private func storeOrCancel(_ newTask: Task<Void, Never>) {
