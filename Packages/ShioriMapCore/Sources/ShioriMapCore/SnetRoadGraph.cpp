@@ -1174,10 +1174,35 @@ void SnetRoadGraph::deriveRouteNumberAndDirection(
     if (route_num >= 0) {
         double hdg = std::fmod(travel_heading_deg, 360.0);
         if (hdg < 0.0) hdg += 360.0;
-        if ((route_num % 2) == 1) {
-            out_direction = (hdg < 90.0 || hdg >= 270.0) ? "\xE5\x8C\x97\xE4\xB8\x8A" : "\xE5\x8D\x97\xE4\xB8\x8B";
+        const bool is_fwy = (out_route_number.find("\xE5\x9C\x8B\xE9\x81\x93") != std::string::npos);
+        const bool is_branch =
+            (out_route_number.find("\xE7\x94\xB2") != std::string::npos) ||
+            (out_route_number.find("\xE4\xB9\x99") != std::string::npos) ||
+            (out_route_number.find("\xE4\xB8\x99") != std::string::npos) ||
+            (out_route_number.find("\xE4\xB8\x81") != std::string::npos);
+        const bool is_prov_expwy =
+            (!is_fwy && !is_branch &&
+             out_route_number.find("\xE5\x8F\xB0") != std::string::npos &&
+             route_num >= 61 && route_num <= 88);
+        if (is_fwy || is_prov_expwy) {
+            // National freeways & main numbered expressways follow official odd=N/S, even=E/W axis
+            if ((route_num % 2) == 1) {
+                out_direction = (hdg < 90.0 || hdg >= 270.0) ? "\xE5\x8C\x97\xE4\xB8\x8A" : "\xE5\x8D\x97\xE4\xB8\x8B";
+            } else {
+                out_direction = (hdg < 180.0) ? "\xE6\x9D\xB1\xE5\x90\x91" : "\xE8\xA5\xBF\xE5\x90\x91";
+            }
         } else {
-            out_direction = (hdg < 180.0) ? "\xE6\x9D\xB1\xE5\x90\x91" : "\xE8\xA5\xBF\xE5\x90\x91";
+            // Ordinary provincial routes, branch highways (e.g. 台17乙線), and county/city routes
+            // follow actual geometric travel axis so east-west branches never mislabel West as 北上!
+            if (hdg >= 45.0 && hdg < 135.0) {
+                out_direction = "\xE6\x9D\xB1\xE5\x90\x91";
+            } else if (hdg >= 225.0 && hdg < 315.0) {
+                out_direction = "\xE8\xA5\xBF\xE5\x90\x91";
+            } else if (hdg < 45.0 || hdg >= 315.0) {
+                out_direction = "\xE5\x8C\x97\xE4\xB8\x8A";
+            } else {
+                out_direction = "\xE5\x8D\x97\xE4\xB8\x8B";
+            }
         }
     }
 }
@@ -1679,6 +1704,13 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
                             } else if ((pcl.isElevated() || pcl.isRamp()) != (cl.isElevated() || cl.isRamp())) {
                                 disc_grade = true;
                                 eff_score += 18.0;
+                            } else if (prev_on_route && !cand_on_route &&
+                                       pcl.name_str_off != 0 && pcl.name_str_off == cl.name_str_off &&
+                                       ((pcl.isFastLane() && cl.isSlowLane()) || (pcl.isSlowLane() && cl.isFastLane()))) {
+                                // Median-island separation: when actively driving along a planned fast/slow lane
+                                // carriageway, prevent ±8-10m GPS drift from jumping sideways across the physical island
+                                // onto an unconnected parallel lane (genuine cutout transitions satisfy `fc == true`!).
+                                eff_score += 10.0;
                             } else if (div_sib) {
                                 eff_score += 7.5;
                             }

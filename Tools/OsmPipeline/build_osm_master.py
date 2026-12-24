@@ -1042,43 +1042,49 @@ class OsmSpatialIndex:
         self.start_grid: dict[tuple[int, int], list[tuple[int, bool, float, float, float]]] = collections.defaultdict(list)
         inv = 1.0 / cell_m
         for l in links:
-            lid = l["link_id"]
-            pts = l["pts97"]
-            xs = [p[0] for p in pts]
-            ys = [p[1] for p in pts]
-            gx0 = int(math.floor(min(xs) * inv))
-            gx1 = int(math.floor(max(xs) * inv))
-            gy0 = int(math.floor(min(ys) * inv))
-            gy1 = int(math.floor(max(ys) * inv))
-            if gx1 - gx0 <= 40 and gy1 - gy0 <= 40:
-                for gx in range(gx0, gx1 + 1):
-                    for gy in range(gy0, gy1 + 1):
-                        self.grid[(gx, gy)].append(lid)
+            self.add_link(l)
 
-            # Index approach endpoints (arriving at junction) & entry endpoints (departing junction)
-            ow = l["oneway"]
-            if ow in ("both", "forward"):
-                p1, p2 = pts[-2], pts[-1]
-                brg = bearing_deg(p1[0], p1[1], p2[0], p2[1])
-                self.end_grid[(int(math.floor(p2[0] * inv)), int(math.floor(p2[1] * inv)))].append(
-                    (lid, True, p2[0], p2[1], brg)
-                )
-                s1, s2 = pts[0], pts[1]
-                sbrg = bearing_deg(s1[0], s1[1], s2[0], s2[1])
-                self.start_grid[(int(math.floor(s1[0] * inv)), int(math.floor(s1[1] * inv)))].append(
-                    (lid, True, s1[0], s1[1], sbrg)
-                )
-            if ow in ("both", "backward"):
-                p1, p2 = pts[1], pts[0]
-                brg = bearing_deg(p1[0], p1[1], p2[0], p2[1])
-                self.end_grid[(int(math.floor(p2[0] * inv)), int(math.floor(p2[1] * inv)))].append(
-                    (lid, False, p2[0], p2[1], brg)
-                )
-                s1, s2 = pts[-1], pts[-2]
-                sbrg = bearing_deg(s1[0], s1[1], s2[0], s2[1])
-                self.start_grid[(int(math.floor(s1[0] * inv)), int(math.floor(s1[1] * inv)))].append(
-                    (lid, False, s1[0], s1[1], sbrg)
-                )
+    def add_link(self, l: dict) -> None:
+        inv = 1.0 / self.cell_m
+        lid = l["link_id"]
+        pts = l["pts97"]
+        if len(pts) < 2:
+            return
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        gx0 = int(math.floor(min(xs) * inv))
+        gx1 = int(math.floor(max(xs) * inv))
+        gy0 = int(math.floor(min(ys) * inv))
+        gy1 = int(math.floor(max(ys) * inv))
+        if gx1 - gx0 <= 40 and gy1 - gy0 <= 40:
+            for gx in range(gx0, gx1 + 1):
+                for gy in range(gy0, gy1 + 1):
+                    self.grid[(gx, gy)].append(lid)
+
+        # Index approach endpoints (arriving at junction) & entry endpoints (departing junction)
+        ow = l["oneway"]
+        if ow in ("both", "forward"):
+            p1, p2 = pts[-2], pts[-1]
+            brg = bearing_deg(p1[0], p1[1], p2[0], p2[1])
+            self.end_grid[(int(math.floor(p2[0] * inv)), int(math.floor(p2[1] * inv)))].append(
+                (lid, True, p2[0], p2[1], brg)
+            )
+            s1, s2 = pts[0], pts[1]
+            sbrg = bearing_deg(s1[0], s1[1], s2[0], s2[1])
+            self.start_grid[(int(math.floor(s1[0] * inv)), int(math.floor(s1[1] * inv)))].append(
+                (lid, True, s1[0], s1[1], sbrg)
+            )
+        if ow in ("both", "backward"):
+            p1, p2 = pts[1], pts[0]
+            brg = bearing_deg(p1[0], p1[1], p2[0], p2[1])
+            self.end_grid[(int(math.floor(p2[0] * inv)), int(math.floor(p2[1] * inv)))].append(
+                (lid, False, p2[0], p2[1], brg)
+            )
+            s1, s2 = pts[-1], pts[-2]
+            sbrg = bearing_deg(s1[0], s1[1], s2[0], s2[1])
+            self.start_grid[(int(math.floor(s1[0] * inv)), int(math.floor(s1[1] * inv)))].append(
+                (lid, False, s1[0], s1[1], sbrg)
+            )
 
     def _project_point_to_link(self, x: float, y: float, pts: list[tuple[float, float]]) -> tuple[float, float, float]:
         """Returns (dist_m, offset_from_u_m, fwd_bearing_deg)."""
@@ -3446,20 +3452,249 @@ def apply_custom_overrides(
     sidx: OsmSpatialIndex,
     hooks_list: list[tuple],
     turn_restrictions: list[tuple],
+    nodes: list[tuple] | None = None,
+    time_windows: list[tuple] | None = None,
 ) -> tuple[list[tuple], list[tuple], int]:
     if not overrides_path or not os.path.exists(overrides_path):
         return hooks_list, turn_restrictions, 0
     with open(overrides_path, "r", encoding="utf-8") as f:
         cfg = json.load(f)
 
+    def _polyline_len_m(pts97: list[tuple[float, float]]) -> int:
+        tot = 0.0
+        for i in range(len(pts97) - 1):
+            tot += math.hypot(pts97[i + 1][0] - pts97[i][0], pts97[i + 1][1] - pts97[i][1])
+        return max(1, int(round(tot)))
+
+    def _split_coords_at_xy(coords: list[tuple[float, float]], pts97: list[tuple[float, float]], x: float, y: float):
+        best_i = 0
+        best_t = 0.5
+        best_d2 = 1e18
+        for i in range(len(pts97) - 1):
+            x0, y0 = pts97[i]
+            x1, y1 = pts97[i + 1]
+            dx, dy = x1 - x0, y1 - y0
+            l2 = dx * dx + dy * dy
+            if l2 < 1e-6:
+                continue
+            t = max(0.0, min(1.0, ((x - x0) * dx + (y - y0) * dy) / l2))
+            px, py = x0 + t * dx, y0 + t * dy
+            d2 = (x - px) ** 2 + (y - py) ** 2
+            if d2 < best_d2:
+                best_d2 = d2
+                best_i = i
+                best_t = t
+        lon0, lat0 = coords[best_i]
+        lon1, lat1 = coords[best_i + 1]
+        mlon = lon0 + best_t * (lon1 - lon0)
+        mlat = lat0 + best_t * (lat1 - lat0)
+        mx, my = wgs84_to_twd97(mlon, mlat)
+        c1 = list(coords[: best_i + 1]) + [(mlon, mlat)]
+        c2 = [(mlon, mlat)] + list(coords[best_i + 1 :])
+        p1 = list(pts97[: best_i + 1]) + [(mx, my)]
+        p2 = [(mx, my)] + list(pts97[best_i + 1 :])
+        return (mlon, mlat, mx, my), c1, p1, c2, p2
+
+    # Build fast spatial node lookup only if topology edits are present
+    node_grid: dict[tuple[int, int], list[int]] = collections.defaultdict(list)
+    if nodes is not None and (cfg.get("split_links") or cfg.get("added_links")):
+        for nid, (nx, ny, _nlon, _nlat) in enumerate(nodes):
+            node_grid[(int(math.floor(nx / 50.0)), int(math.floor(ny / 50.0)))].append(nid)
+
+    def _find_or_create_node(lon: float, lat: float, snap_m: float = 12.0, allow_split: bool = False) -> int:
+        assert nodes is not None
+        x97, y97 = wgs84_to_twd97(lon, lat)
+        gx, gy = int(math.floor(x97 / 50.0)), int(math.floor(y97 / 50.0))
+        best_nid = -1
+        best_d = snap_m
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for nid in node_grid.get((gx + dx, gy + dy), ()):
+                    nx, ny, _, _ = nodes[nid]
+                    d = math.hypot(nx - x97, ny - y97)
+                    if d <= best_d:
+                        best_d = d
+                        best_nid = nid
+        if best_nid >= 0:
+            return best_nid
+        if allow_split:
+            m = sidx.match_link(x97, y97, heading=None, max_dist_m=snap_m, max_angle_deg=180.0)
+            if m:
+                split_nid = _split_link_by_id(m[0], x97, y97)
+                if split_nid is not None:
+                    return split_nid
+        nid = len(nodes)
+        nodes.append((int(round(x97)), int(round(y97)), lon, lat))
+        node_grid[(gx, gy)].append(nid)
+        return nid
+
+    def _split_link_by_id(lid: int, x97: float, y97: float) -> int | None:
+        if nodes is None or lid < 0 or lid >= len(links):
+            return None
+        l = links[lid]
+        if len(l["coords"]) < 2:
+            return None
+        (mlon, mlat, mx, my), c1, p1, c2, p2 = _split_coords_at_xy(l["coords"], l["pts97"], x97, y97)
+        if _polyline_len_m(p1) < 2 or _polyline_len_m(p2) < 2:
+            return None
+        mid_nid = len(nodes)
+        nodes.append((int(round(mx)), int(round(my)), mlon, mlat))
+        node_grid[(int(math.floor(mx / 50.0)), int(math.floor(my / 50.0)))].append(mid_nid)
+        orig_to = l["to_node"]
+        new_lid = len(links)
+        l2 = dict(l)
+        l2["link_id"] = new_lid
+        l2["from_node"] = mid_nid
+        l2["to_node"] = orig_to
+        l2["coords"] = c2
+        l2["pts97"] = p2
+        l2["length_m"] = _polyline_len_m(p2)
+        l["to_node"] = mid_nid
+        l["coords"] = c1
+        l["pts97"] = p1
+        l["length_m"] = _polyline_len_m(p1)
+        links.append(l2)
+        sidx.add_link(l)
+        sidx.add_link(l2)
+        return mid_nid
+
     applied = 0
+
+    # 1. Explicit link splits (topology)
+    if nodes is not None:
+        for rule in cfg.get("split_links", []):
+            if not rule.get("enabled", True):
+                continue
+            x97, y97 = wgs84_to_twd97(float(rule["lon"]), float(rule["lat"]))
+            m = sidx.match_link(
+                x97, y97,
+                heading=float(rule["heading_deg"]) if rule.get("heading_deg") is not None else None,
+                max_dist_m=float(rule.get("radius_m", 25.0)),
+                max_angle_deg=45.0,
+            )
+            if m and _split_link_by_id(m[0], x97, y97) is not None:
+                applied += 1
+
+    # 2. Newly drawn roads / ramps / connectors
+    if nodes is not None:
+        for rule in cfg.get("added_links", []):
+            if not rule.get("enabled", True):
+                continue
+            raw_coords = rule.get("coords") or []
+            if len(raw_coords) < 2:
+                continue
+            coords = [(float(pt[0]), float(pt[1])) for pt in raw_coords]
+            snap_m = float(rule.get("snap_radius_m", 12.0))
+            auto_split = bool(rule.get("auto_split_on_snap", True))
+            u_nid = _find_or_create_node(coords[0][0], coords[0][1], snap_m=snap_m, allow_split=auto_split)
+            v_nid = _find_or_create_node(coords[-1][0], coords[-1][1], snap_m=snap_m, allow_split=auto_split)
+            if u_nid == v_nid:
+                continue
+            coords[0] = (nodes[u_nid][2], nodes[u_nid][3])
+            coords[-1] = (nodes[v_nid][2], nodes[v_nid][3])
+            pts97 = [wgs84_to_twd97(lon, lat) for lon, lat in coords]
+            new_lid = len(links)
+            rc = str(rule.get("road_class", "local"))
+            rf = str(rule.get("road_form", "normal"))
+            spd_f = int(rule.get("speed_fwd_kmh", 40))
+            spd_b = int(rule.get("speed_bwd_kmh", spd_f))
+            new_link = {
+                "link_id": new_lid,
+                "from_node": u_nid,
+                "to_node": v_nid,
+                "name": str(rule.get("name", "")),
+                "route_ref": str(rule.get("route_ref", "")),
+                "road_class": rc,
+                "road_form": rf,
+                "oneway": str(rule.get("oneway", "both")),
+                "length_m": _polyline_len_m(pts97),
+                "speed_fwd_kmh": spd_f,
+                "speed_bwd_kmh": spd_b,
+                "allow_car": int(rule.get("allow_car", 1)),
+                "allow_bigbike": int(rule.get("allow_bigbike", 1)),
+                "allow_scooter": int(rule.get("allow_scooter", 1)),
+                "is_elevated": int(rule.get("is_elevated", 0)),
+                "is_tunnel": int(rule.get("is_tunnel", 0)),
+                "is_ramp": int(rule.get("is_ramp", 0)),
+                "signal_fwd": int(rule.get("signal_fwd", 0)),
+                "signal_bwd": int(rule.get("signal_bwd", 0)),
+                "freeway_connected": int(rule.get("freeway_connected", 0)),
+                "width_level": int(rule.get("width_level", 2)),
+                "height_limit_m": float(rule.get("height_limit_m", 0.0)),
+                "weight_limit_t": float(rule.get("weight_limit_t", 0.0)),
+                "traffic_tracked_fwd": 0,
+                "traffic_tracked_bwd": 0,
+                "traffic_region_tier": 0,
+                "traffic_profile_slot": 0,
+                "coords": coords,
+                "pts97": pts97,
+            }
+            links.append(new_link)
+            sidx.add_link(new_link)
+            applied += 1
+
+    # 3. Geometry overrides for existing links
+    for rule in cfg.get("geometry_overrides", []):
+        if not rule.get("enabled", True):
+            continue
+        new_coords = rule.get("new_coords") or []
+        if len(new_coords) < 2:
+            continue
+        x97, y97 = wgs84_to_twd97(float(rule["lon"]), float(rule["lat"]))
+        m = sidx.match_link(
+            x97, y97,
+            heading=float(rule["heading_deg"]) if rule.get("heading_deg") is not None else None,
+            max_dist_m=float(rule.get("radius_m", 35.0)),
+            max_angle_deg=45.0,
+        )
+        if not m:
+            continue
+        l = links[m[0]]
+        coords = [(float(pt[0]), float(pt[1])) for pt in new_coords]
+        pts97 = [wgs84_to_twd97(lon, lat) for lon, lat in coords]
+        l["coords"] = coords
+        l["pts97"] = pts97
+        l["length_m"] = _polyline_len_m(pts97)
+        sidx.add_link(l)
+        applied += 1
+
+    # 4. Deleted / closed links
+    for rule in cfg.get("deleted_links", []):
+        if not rule.get("enabled", True):
+            continue
+        x97, y97 = wgs84_to_twd97(float(rule["lon"]), float(rule["lat"]))
+        m = sidx.match_link(
+            x97, y97,
+            heading=float(rule["heading_deg"]) if rule.get("heading_deg") is not None else None,
+            max_dist_m=float(rule.get("radius_m", 30.0)),
+            max_angle_deg=45.0,
+        )
+        if not m:
+            continue
+        l = links[m[0]]
+        l["oneway"] = "closed"
+        l["allow_car"] = 0
+        l["allow_bigbike"] = 0
+        l["allow_scooter"] = 0
+        applied += 1
+
+    # 5. Link attribute overrides
+    _ALLOWED_LINK_FIELDS = {
+        "name", "route_ref",
+        "allow_car", "allow_bigbike", "allow_scooter",
+        "speed_fwd_kmh", "speed_bwd_kmh",
+        "road_class", "road_form", "oneway",
+        "is_elevated", "is_tunnel", "is_ramp",
+        "signal_fwd", "signal_bwd", "freeway_connected",
+        "width_level", "height_limit_m", "weight_limit_t",
+    }
     for rule in cfg.get("link_overrides", []):
         if not rule.get("enabled", True):
             continue
         x97, y97 = wgs84_to_twd97(float(rule["lon"]), float(rule["lat"]))
         m = sidx.match_link(
             x97, y97,
-            heading=float(rule["heading_deg"]) if "heading_deg" in rule else None,
+            heading=float(rule["heading_deg"]) if rule.get("heading_deg") is not None else None,
             max_dist_m=float(rule.get("radius_m", 35.0)),
             max_angle_deg=45.0,
         )
@@ -3467,10 +3702,11 @@ def apply_custom_overrides(
             continue
         l = links[m[0]]
         for k, v in rule.get("set", {}).items():
-            if k in ("allow_car", "allow_bigbike", "allow_scooter", "speed_fwd_kmh", "speed_bwd_kmh", "road_class", "road_form", "oneway", "signal_fwd", "signal_bwd", "height_limit_m"):
+            if k in _ALLOWED_LINK_FIELDS:
                 l[k] = v
         applied += 1
 
+    # 6. Scooter 2-stage left turns
     hook_map = {(lid, d): src for lid, d, src in hooks_list}
     for rule in cfg.get("two_stage_left_turns", []):
         if not rule.get("enabled", True):
@@ -3483,6 +3719,10 @@ def apply_custom_overrides(
             max_angle_deg=45.0,
         )
         if not m:
+            ml = sidx.match_link(x97, y97, heading=float(rule["heading_deg"]), max_dist_m=float(rule.get("radius_m", 35.0)), max_angle_deg=45.0)
+            if ml:
+                m = (ml[0], ml[1])
+        if not m:
             continue
         action = rule.get("action", "add")
         if action == "remove":
@@ -3492,28 +3732,112 @@ def apply_custom_overrides(
         applied += 1
     hooks_out = [(lid, d, src) for (lid, d), src in sorted(hook_map.items())]
 
+    # 7. Turn restriction removals
+    tr_work = list(turn_restrictions)
+    for rule in cfg.get("turn_restriction_removals", []):
+        if not rule.get("enabled", True):
+            continue
+        pts = rule.get("links")
+        if pts and len(pts) >= 2:
+            matched_tokens = []
+            for p in pts:
+                px, py = wgs84_to_twd97(float(p["lon"]), float(p["lat"]))
+                mp = sidx.match_link(px, py, float(p["heading_deg"]), max_dist_m=40.0, max_angle_deg=45.0)
+                if not mp:
+                    matched_tokens = []
+                    break
+                matched_tokens.append(f"{'+' if mp[1] == 'forward' else '-'}{mp[0]}")
+            if matched_tokens:
+                target_path = ",".join(matched_tokens)
+                before = len(tr_work)
+                tr_work = [r for r in tr_work if r[1] != target_path]
+                if len(tr_work) < before:
+                    applied += 1
+        elif "from_lon" in rule and "to_lon" in rule:
+            fx, fy = wgs84_to_twd97(float(rule["from_lon"]), float(rule["from_lat"]))
+            tx, ty = wgs84_to_twd97(float(rule["to_lon"]), float(rule["to_lat"]))
+            mf = sidx.match_link(fx, fy, float(rule["from_heading_deg"]), max_dist_m=40.0, max_angle_deg=45.0)
+            mt = sidx.match_link(tx, ty, float(rule["to_heading_deg"]), max_dist_m=40.0, max_angle_deg=45.0)
+            if mf and mt:
+                ftok = f"{'+' if mf[1] == 'forward' else '-'}{mf[0]}"
+                ttok = f"{'+' if mt[1] == 'forward' else '-'}{mt[0]}"
+                before = len(tr_work)
+                tr_work = [r for r in tr_work if not (r[1].startswith(ftok + ",") and r[1].endswith("," + ttok))]
+                if len(tr_work) < before:
+                    applied += 1
+
+    # 8. Turn restrictions (2-link or multi-hop + optional time windows)
+    tw_lookup: dict[tuple[str, str, str, str], int] = {}
+    next_tw_id = 0
+    if time_windows is not None:
+        for wid, df, dt, tf, tt in time_windows:
+            tw_lookup[(df, dt, tf, tt)] = int(wid)
+            if int(wid) >= next_tw_id:
+                next_tw_id = int(wid) + 1
+
+    def _intern_time_window(df: str, dt: str, tf: str, tt: str) -> str:
+        nonlocal next_tw_id
+        if time_windows is None:
+            return ""
+        key = (df, dt, tf, tt)
+        if key in tw_lookup:
+            return str(tw_lookup[key])
+        wid = next_tw_id
+        next_tw_id += 1
+        tw_lookup[key] = wid
+        time_windows.append((wid, df, dt, tf, tt))
+        return str(wid)
+
     for rule in cfg.get("turn_restrictions", []):
         if not rule.get("enabled", True):
             continue
-        fx, fy = wgs84_to_twd97(float(rule["from_lon"]), float(rule["from_lat"]))
-        tx, ty = wgs84_to_twd97(float(rule["to_lon"]), float(rule["to_lat"]))
-        mf = sidx.match_link(fx, fy, float(rule["from_heading_deg"]), max_dist_m=40.0, max_angle_deg=45.0)
-        mt = sidx.match_link(tx, ty, float(rule["to_heading_deg"]), max_dist_m=40.0, max_angle_deg=45.0)
-        if mf and mt:
-            path = f"{'+' if mf[1] == 'forward' else '-'}{mf[0]},{'+' if mt[1] == 'forward' else '-'}{mt[0]}"
-            turn_restrictions.append((
-                "no_turn", path,
-                int(rule.get("applies_car", 1)),
-                int(rule.get("applies_bigbike", 1)),
-                int(rule.get("applies_scooter", 1)),
-                rule.get("days", "all"),
-                "",
-                "custom_override",
-            ))
-            applied += 1
+        path = ""
+        pts = rule.get("links")
+        if pts and len(pts) >= 2:
+            tokens = []
+            for p in pts:
+                px, py = wgs84_to_twd97(float(p["lon"]), float(p["lat"]))
+                mp = sidx.match_link(px, py, float(p["heading_deg"]), max_dist_m=40.0, max_angle_deg=45.0)
+                if not mp:
+                    tokens = []
+                    break
+                tokens.append(f"{'+' if mp[1] == 'forward' else '-'}{mp[0]}")
+            if tokens:
+                path = ",".join(tokens)
+        elif "from_lon" in rule and "to_lon" in rule:
+            fx, fy = wgs84_to_twd97(float(rule["from_lon"]), float(rule["from_lat"]))
+            tx, ty = wgs84_to_twd97(float(rule["to_lon"]), float(rule["to_lat"]))
+            mf = sidx.match_link(fx, fy, float(rule["from_heading_deg"]), max_dist_m=40.0, max_angle_deg=45.0)
+            mt = sidx.match_link(tx, ty, float(rule["to_heading_deg"]), max_dist_m=40.0, max_angle_deg=45.0)
+            if mf and mt:
+                path = f"{'+' if mf[1] == 'forward' else '-'}{mf[0]},{'+' if mt[1] == 'forward' else '-'}{mt[0]}"
+        if not path:
+            continue
+        tw_ids_list = []
+        for tw in rule.get("time_windows", []):
+            wid_s = _intern_time_window(
+                str(tw.get("date_from", "01-01")),
+                str(tw.get("date_to", "12-31")),
+                str(tw.get("time_from", "00:00")),
+                str(tw.get("time_to", "24:00")),
+            )
+            if wid_s:
+                tw_ids_list.append(wid_s)
+        tw_ids_str = ",".join(tw_ids_list) if tw_ids_list else str(rule.get("time_window_ids", ""))
+        tr_work.append((
+            str(rule.get("rule_type", "no_turn")),
+            path,
+            int(rule.get("applies_car", 1)),
+            int(rule.get("applies_bigbike", 1)),
+            int(rule.get("applies_scooter", 1)),
+            str(rule.get("days", "all")),
+            tw_ids_str,
+            "custom_override",
+        ))
+        applied += 1
 
     print(f"[Overrides] Applied {applied} active rules from {overrides_path}", flush=True)
-    return hooks_out, turn_restrictions, applied
+    return hooks_out, tr_work, applied
 
 
 # =============================================================================
@@ -17622,7 +17946,8 @@ def main() -> None:
     # Pass 3: User Custom Overrides (`custom_overrides.json`)
     # -------------------------------------------------------------------------
     hooks_final, tr_final, ov_count = apply_custom_overrides(
-        args.overrides, links, sidx, mig["hooks"], mig["turn_restrictions"]
+        args.overrides, links, sidx, mig["hooks"], mig["turn_restrictions"],
+        nodes=nodes, time_windows=mig["time_windows"],
     )
     lanes_final = mig["lanes"]
 

@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "description": "Shiori OSM 台灣自訂路權與導航規則覆寫檔（每次重編 OSM 都會自動套用，不會被上游覆蓋）",
   "link_overrides": [
     {
@@ -45,5 +45,48 @@
       "applies_scooter": 1,
       "days": "all"
     }
-  ]
+  ],
+  "split_links": [],
+  "added_links": [
+    {
+      "id": "anji_rd_sec2_fast_to_slow_slip_cutout",
+      "enabled": true,
+      "note": "台南安南區安吉路二段南下快車道切出慢車道進台江大道三段右轉引道（依內政部航照補齊漏畫缺口）",
+      "link_id_hint": 1300690,
+      "coords": [
+        [
+          120.191649,
+          23.062107
+        ],
+        [
+          120.1915195,
+          23.0618818
+        ]
+      ],
+      "snap_radius_m": 12.0,
+      "auto_split_on_snap": true,
+      "name": "安吉路二段",
+      "route_ref": "",
+      "road_class": "arterial",
+      "road_form": "lane_connector",
+      "oneway": "forward",
+      "speed_fwd_kmh": 50,
+      "speed_bwd_kmh": 50,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    }
+  ],
+  "geometry_overrides": [],
+  "deleted_links": [],
+  "turn_restriction_removals": []
 }

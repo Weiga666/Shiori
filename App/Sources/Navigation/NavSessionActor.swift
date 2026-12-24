@@ -1419,8 +1419,15 @@ public final class NavSessionController {
                     guard !connected, driveMode == .activeNavigation, let r = activeRoute, !r.linkIDs.isEmpty else { return false }
                     return !r.linkIDs.contains(prevID) && r.linkIDs.contains(candidate.globalLinkID)
                 }()
+                let disconnectedParallelFastSlowDrift: Bool = {
+                    guard !connected, driveMode == .activeNavigation, let r = activeRoute, !r.linkIDs.isEmpty else { return false }
+                    guard r.linkIDs.contains(prevID), !r.linkIDs.contains(candidate.globalLinkID) else { return false }
+                    guard !prevSnap.roadName.isEmpty, prevSnap.roadName == candidate.roadName else { return false }
+                    return (prevSnap.laneLabel == "快車道" && candidate.laneLabel == "慢車道") ||
+                           (prevSnap.laneLabel == "慢車道" && candidate.laneLabel == "快車道")
+                }()
                 let clearlyOffActiveRouteCand: Bool = {
-                    guard !disconnectedLayerOrRampJump && !exitingTunnelWithoutPortal else { return false }
+                    guard !disconnectedLayerOrRampJump && !exitingTunnelWithoutPortal && !disconnectedParallelFastSlowDrift else { return false }
                     guard driveMode == .activeNavigation, let r = activeRoute, !r.linkIDs.isEmpty else { return false }
                     guard sample.horizontalAccuracyMeters <= 25.0 else { return false }
                     let candOff = !r.linkIDs.contains(candidate.globalLinkID)
@@ -1434,10 +1441,11 @@ public final class NavSessionController {
                 let escapedDistantPrevSnap = !candidate.isWrongWay &&
                     !exitingTunnelWithoutPortal &&
                     !disconnectedLayerOrRampJump &&
+                    !disconnectedParallelFastSlowDrift &&
                     liveDistFromPrevSnap > 28.0 &&
                     candidate.distanceMeters <= 14.0
                 if connected || clearlyOffActiveRouteCand || escapedDistantPrevSnap ||
-                   (!disconnectedLayerOrRampJump && !pullingOffRouteBackToRoute &&
+                   (!disconnectedLayerOrRampJump && !disconnectedParallelFastSlowDrift && !pullingOffRouteBackToRoute &&
                     candidate.distanceMeters < 3.0 && prevSnap.distanceMeters > 14.0) {
                     pendingSwitchLinkID = nil
                     pendingSwitchCount = 0
@@ -1446,6 +1454,14 @@ public final class NavSessionController {
                     if prevSnap.isTunnel && !candidate.isTunnel && sample.horizontalAccuracyMeters <= 12.0 {
                         sensorFusion.clearUnderpassBarometerLatch()
                     }
+                } else if disconnectedParallelFastSlowDrift &&
+                          liveDistFromPrevSnap <= 20.0 &&
+                          prevSnap.distanceMeters <= 16.0 {
+                    // Prevent ±8-10m GPS drift across a physical median island from falsely flipping HUD lane/speed
+                    // onto an unconnected parallel fast/slow carriageway while actively following the planned lane.
+                    pendingSwitchLinkID = nil
+                    pendingSwitchCount = 0
+                    effectiveSnap = prevSnap
                 } else if exitingTunnelWithoutPortal &&
                           (sample.isDeadReckoningInTunnel || sample.horizontalAccuracyMeters > 12.0 || (sample.verticalLayerHint < 0 && !crispOpenSkyOnSurface)) {
                     // Concrete-wall protection: never allow degraded multipath GPS or DR inside an underpass

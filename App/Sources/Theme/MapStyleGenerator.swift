@@ -610,8 +610,8 @@ public enum MapStyleGenerator {
                     "text-field": ["get", "name"],
                     "text-font": ["Noto Sans Regular"],
                     "text-size": ["interpolate", ["linear"], ["zoom"], 13, highContrast ? 12.0 : 10.5, 16, highContrast ? 14.5 : 12.5, 18, highContrast ? 16.0 : 14.0],
-                    "text-rotation-alignment": "map",
-                    "text-rotate": ["coalesce", ["get", "angle_deg"], 0],
+                    "text-rotation-alignment": "viewport",
+                    "text-pitch-alignment": "viewport",
                     "text-padding": 18,
                     "text-allow-overlap": false,
                     "text-ignore-placement": false

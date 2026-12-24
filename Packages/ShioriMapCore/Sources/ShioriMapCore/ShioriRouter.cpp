@@ -495,6 +495,11 @@ inline float turnTransitionPenaltySec(const SnetRoadGraph& net,
         if (is_layer_gore_hairpin || is_parallel_lane_gore_hairpin) {
             routing_extra += 180.0f;
         }
+    } else if (abs_d >= 122.0) {
+        // Acute hairpin reversal (122..135 deg, e.g. T-junction dual-carriageway stub reversal):
+        // prevent bypassing signalized/two-stage turns via sharp hairpin shortcuts.
+        real_turn = 12.0f;
+        routing_extra = opts.is_reroute ? 28.0f : 14.0f;
     } else if (delta <= -45.0) {
         real_turn = 8.0f;  // Left turn yielding to oncoming traffic
         routing_extra = (opts.vehicle == VehicleType::Scooter) ? 4.0f : 2.0f;
@@ -705,7 +710,7 @@ double ShioriRouter::edgeCostSeconds(uint32_t global_link_id, const SnetLink& cl
     }
 
     const bool has_tl = forward_se ? cl.hasTrafficLightSE() : cl.hasTrafficLightES();
-    if (has_tl && opts.fewer_traffic_lights && cl.frc >= 2) {
+    if (has_tl && opts.fewer_traffic_lights && cl.frc >= 2 && !cl.isJunctionConnector() && cl.length_m >= 24u) {
         cost += 15.0;
     }
     return cost;
@@ -972,6 +977,85 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         return false;
     };
 
+    // Hard-block degree-2 dead-end T-junction triangle hairpin spikes (e.g. two <=35m one-way stubs
+    // forming a 100..180 deg V-spike at a degree-2 node whose base endpoints are directly connected).
+    auto isDeadEndTriangleHairpin = [&](const SnetNode& jnd,
+                                        const SnetLink& in_cl, bool in_se,
+                                        const SnetLink& out_cl, bool out_se) noexcept -> bool {
+        if ((jnd.adj_end - jnd.adj_begin) != 2u) return false;
+        if (in_cl.length_m > 35u || out_cl.length_m > 35u) return false;
+        const double b_in = linkChordBearingDeg(net_, in_cl, in_se);
+        const double b_out = linkChordBearingDeg(net_, out_cl, out_se);
+        if (angleDiffDeg(b_in, b_out) < 100.0) return false;
+        const uint32_t u_base = in_se ? in_cl.u_node : in_cl.v_node;
+        const uint32_t v_base = out_se ? out_cl.v_node : out_cl.u_node;
+        if (u_base == v_base) return true;
+        const auto& u_nd = net_.node(u_base);
+        for (uint32_t k = u_nd.adj_begin; k < u_nd.adj_end; ++k) {
+            if (adj[k].to_node == v_base && net_.link(adj[k].link_id).length_m <= 45u) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // Hard-block closed intersection-box self-loops (e.g. 270 deg counter-clockwise square box loop
+    // inside a divided 4-way intersection revisiting an already-traversed junction node within <=160m
+    // across short <=50m internal edges to bypass a no-right-turn / no-left-turn restriction).
+    auto formsForwardBoxLoop = [&](uint32_t next_head_node, uint16_t out_len_m,
+                                   const uint32_t* rev_prev, size_t prev_cnt) noexcept -> bool {
+        if (out_len_m > 50u) return false;
+        uint32_t cyc_len = out_len_m;
+        for (size_t k = 0; k < prev_cnt; ++k) {
+            const uint32_t ast = rev_prev[k];
+            const auto& acl = net_.link(ast >> 1);
+            if (acl.length_m > 50u) return false;
+            cyc_len += acl.length_m;
+            if (cyc_len > 160u) return false;
+            const bool ase = ((ast & 1u) == 0);
+            const uint32_t anc_tail = ase ? acl.u_node : acl.v_node;
+            if (anc_tail == next_head_node) return true;
+        }
+        return false;
+    };
+
+    auto formsBackwardBoxLoop = [&](uint32_t prev_tail_node, uint16_t in_len_m,
+                                    const uint32_t* fwd_next, size_t next_cnt) noexcept -> bool {
+        if (in_len_m > 50u) return false;
+        uint32_t cyc_len = in_len_m;
+        for (size_t k = 0; k < next_cnt; ++k) {
+            const uint32_t nst = fwd_next[k];
+            const auto& ncl = net_.link(nst >> 1);
+            if (ncl.length_m > 50u) return false;
+            cyc_len += ncl.length_m;
+            if (cyc_len > 160u) return false;
+            const bool nse = ((nst & 1u) == 0);
+            const uint32_t next_head = nse ? ncl.v_node : ncl.u_node;
+            if (next_head == prev_tail_node) return true;
+        }
+        return false;
+    };
+
+    auto windowHasBoxLoop = [&](const uint32_t* win, size_t wlen) noexcept -> bool {
+        for (size_t i = 0; i < wlen; ++i) {
+            const auto& ci = net_.link(win[i] >> 1);
+            if (ci.length_m > 50u) continue;
+            const bool sei = ((win[i] & 1u) == 0);
+            const uint32_t start_node = sei ? ci.u_node : ci.v_node;
+            uint32_t cyc_len = ci.length_m;
+            for (size_t j = i + 1; j < wlen && (j - i) <= 7u; ++j) {
+                const auto& cj = net_.link(win[j] >> 1);
+                if (cj.length_m > 50u) break;
+                cyc_len += cj.length_m;
+                if (cyc_len > 160u) break;
+                const bool sej = ((win[j] & 1u) == 0);
+                const uint32_t end_node = sej ? cj.v_node : cj.u_node;
+                if (end_node == start_node) return true;
+            }
+        }
+        return false;
+    };
+
     auto tryUpdateMeet = [&](uint32_t st) noexcept {
         const float gf = ws.getGf(st);
         const float gb = ws.getGb(st);
@@ -1025,7 +1109,8 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                 for (uint32_t cur = ws.parent_b[st]; cur != UINT32_MAX && wlen < 15; cur = ws.parent_b[cur]) {
                     window[wlen++] = cur;
                 }
-                if (net_.hasProhibitedSubsequence(window, wlen, opts.vehicle, eval_mmdd, eval_hhmm, eval_wday_bit)) {
+                if (net_.hasProhibitedSubsequence(window, wlen, opts.vehicle, eval_mmdd, eval_hhmm, eval_wday_bit) ||
+                    windowHasBoxLoop(window, wlen)) {
                     return;
                 }
                 best_total = total;
@@ -1088,6 +1173,8 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                         const double b_out_h = linkChordBearingDeg(net_, out_cl, ed.forward_se);
                         if (angleDiffDeg(b_in_h, b_out_h) >= 150.0) continue;
                     }
+                    if (isDeadEndTriangleHairpin(nd, in_cl, in_se, out_cl, ed.forward_se)) continue;
+                    if (formsForwardBoxLoop(ed.to_node, out_cl.length_m, rev_prev, prev_cnt)) continue;
 
                     const uint32_t st_next = (out_gl << 1) | (ed.forward_se ? 0u : 1u);
                     if (net_.isForwardSequenceProhibited(
@@ -1152,6 +1239,8 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                         const double b_out_h = linkChordBearingDeg(net_, out_cl, out_se);
                         if (angleDiffDeg(b_in_h, b_out_h) >= 150.0) continue;
                     }
+                    if (isDeadEndTriangleHairpin(nd, in_cl, real_in_se, out_cl, out_se)) continue;
+                    if (formsBackwardBoxLoop(ed.to_node, in_cl.length_m, fwd_next, next_cnt)) continue;
 
                     const uint32_t st_prev = (in_gl << 1) | (real_in_se ? 0u : 1u);
                     if (net_.isBackwardSequenceProhibited(
@@ -1268,6 +1357,8 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                         const double b_out_h = linkChordBearingDeg(net_, out_cl, ed.forward_se);
                         if (angleDiffDeg(b_in_h, b_out_h) >= 150.0) continue;
                     }
+                    if (isDeadEndTriangleHairpin(nd, in_cl, in_se, out_cl, ed.forward_se)) continue;
+                    if (formsForwardBoxLoop(ed.to_node, out_cl.length_m, rev_prev, prev_cnt)) continue;
                         const uint32_t st_next = (out_gl << 1) | (ed.forward_se ? 0u : 1u);
                         if (net_.isForwardSequenceProhibited(
                                 st_next, rev_prev, prev_cnt, opts.vehicle, eval_mmdd, eval_hhmm, eval_wday_bit)) {
@@ -1315,6 +1406,8 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                         const double b_out_h = linkChordBearingDeg(net_, out_cl, out_se);
                         if (angleDiffDeg(b_in_h, b_out_h) >= 150.0) continue;
                     }
+                    if (isDeadEndTriangleHairpin(nd, in_cl, real_in_se, out_cl, out_se)) continue;
+                    if (formsBackwardBoxLoop(ed.to_node, in_cl.length_m, fwd_next, next_cnt)) continue;
                         const uint32_t st_prev = (in_gl << 1) | (real_in_se ? 0u : 1u);
                         if (net_.isBackwardSequenceProhibited(
                                 st_prev, fwd_next, next_cnt, opts.vehicle, eval_mmdd, eval_hhmm, eval_wday_bit)) {

@@ -58,6 +58,44 @@ struct CurrentRoadFooterStripView: View {
         nav.availableParallelRoadOptions.count >= 2 || nav.preferences.startLayer != .automatic
     }
 
+    private var displayAdminDistrict: String {
+        let raw = nav.currentAdminDistrict
+        guard compact, raw.count >= 5 else { return raw }
+        // In compact landscape sidebar, abbreviate "台南市安南區" -> "安南區" so the primary road name never truncates!
+        for suffix in ["市", "縣"] {
+            if let range = raw.range(of: suffix), range.upperBound < raw.endIndex {
+                let tail = String(raw[range.upperBound...])
+                if tail.count >= 2 { return tail }
+            }
+        }
+        return raw
+    }
+
+    private var shouldShowDoorplateInStrip: Bool {
+        guard !nav.currentNearbyDoorplate.isEmpty else { return false }
+        // In compact landscape navigation sidebar, omit low-priority doorplate when a lane/route badge is also shown
+        // so the road name and lane pill stay 100% legible without awkward "安吉路..." / "1之17..." truncation.
+        if compact && embeddedInBottomCard && (!nav.currentLaneLabel.isEmpty || !nav.currentRouteNumber.isEmpty) {
+            return false
+        }
+        return true
+    }
+
+    private static func isTaiwanExpresswayBadge(_ number: String) -> Bool {
+        let norm = number.replacingOccurrences(of: "臺", with: "台")
+        guard norm.hasPrefix("台") else { return false }
+        if norm.hasPrefix("台2己") { return true }
+        let after = norm.dropFirst()
+        var digits = ""
+        for ch in after {
+            if ch.isASCII && ch.isNumber { digits.append(ch) } else { break }
+        }
+        if let n = Int(digits), n >= 61 && n <= 88 {
+            return true
+        }
+        return false
+    }
+
     var body: some View {
         VStack(spacing: 8) {
             if showNoParallelToast {
@@ -160,11 +198,13 @@ struct CurrentRoadFooterStripView: View {
                         Image(systemName: "road.lanes")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
-                        if !nav.currentAdminDistrict.isEmpty {
-                            Text(nav.currentAdminDistrict)
+                        if !displayAdminDistrict.isEmpty {
+                            Text(displayAdminDistrict)
                                 .font(.caption2.weight(.medium))
                                 .foregroundStyle(.secondary)
-                                .fixedSize()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .layoutPriority(0.6)
                         }
                     }
 
@@ -172,8 +212,9 @@ struct CurrentRoadFooterStripView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.82)
+                        .minimumScaleFactor(0.80)
                         .allowsTightening(true)
+                        .layoutPriority(2.0)
 
                     if !nav.currentLaneLabel.isEmpty {
                         let badgePt = max(SHLayout.minReadableFontPt, 11 * theme.hudFontScale(compact: compact))
@@ -184,6 +225,7 @@ struct CurrentRoadFooterStripView: View {
                             .background(laneBadgeColor.opacity(0.18), in: Capsule())
                             .foregroundStyle(laneBadgeColor)
                             .fixedSize()
+                            .layoutPriority(1.5)
                     }
 
                     if nav.preferences.startLayer != .automatic {
@@ -192,7 +234,7 @@ struct CurrentRoadFooterStripView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    if !nav.currentNearbyDoorplate.isEmpty {
+                    if shouldShowDoorplateInStrip {
                         Text("•")
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
@@ -200,7 +242,8 @@ struct CurrentRoadFooterStripView: View {
                             .font(.caption.weight(.medium).monospacedDigit())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.72)
+                            .minimumScaleFactor(0.75)
+                            .layoutPriority(0.2)
                     }
 
                     if !nav.currentRouteNumber.isEmpty,
@@ -263,7 +306,8 @@ struct CurrentRoadFooterStripView: View {
     private func routeShieldBadge(_ number: String) -> some View {
         let bg: Color = {
             if number.hasPrefix("國道") { return Color.green }
-            if number.hasPrefix("台") { return Color.red }
+            if Self.isTaiwanExpresswayBadge(number) { return Color.red }
+            if number.hasPrefix("台") || number.hasPrefix("臺") { return Color.blue }
             return Color.indigo
         }()
         Text(number)

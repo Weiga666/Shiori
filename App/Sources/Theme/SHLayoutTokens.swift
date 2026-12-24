@@ -63,11 +63,11 @@ public enum SHLayout {
     }
 
     public static func hudTopMargin(isLandscape: Bool) -> CGFloat {
-        isLandscape ? 6 : 8
+        isLandscape ? 12 : 8
     }
 
     public static func hudBottomMargin(isLandscape: Bool, bottomSafeInset: CGFloat) -> CGFloat {
-        if isLandscape { return 8 }
+        if isLandscape { return 12 }
         // Give extra breathing room above the Home Indicator / curved bottom corners
         return bottomSafeInset > 0 ? 10 : 14
     }
@@ -79,8 +79,8 @@ public enum SHLayout {
     public static func landscapeHudSidebarWidth(usableWidth: CGFloat, uiScale: CGFloat = 1.0) -> CGFloat {
         let safeUsable = max(320, usableWidth)
         let clampedScale = min(1.12, max(0.92, uiScale))
-        let ratio = min(0.44, 0.40 * clampedScale)
-        return min(378, max(256, safeUsable * ratio))
+        let ratio = min(0.45, 0.41 * clampedScale)
+        return min(392, max(280, safeUsable * ratio))
     }
 
     /// Unified landscape Route Preview & Live Stop Editor left sidebar width (used by BOTH SwiftUI & MapLibre).

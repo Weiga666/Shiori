@@ -639,7 +639,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         ) -> CLLocationCoordinate2D {
             let offsetFactor: Double
             if isLandscape {
-                offsetFactor = immersive3D ? 0.18 : 0.12
+                offsetFactor = immersive3D ? 0.11 : 0.07
             } else {
                 offsetFactor = immersive3D ? 0.24 : 0.16
             }
