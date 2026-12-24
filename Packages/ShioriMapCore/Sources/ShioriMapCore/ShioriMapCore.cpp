@@ -452,6 +452,12 @@ std::vector<VirtualGatePassEvent> ShioriMapContext::evaluateVirtualGate(
         prev_pos, prev_time_sec, prev_speed_kmh, curr_pos, curr_time_sec, curr_speed_kmh);
 }
 
+SectionCorridorFix ShioriMapContext::locateOnSectionCorridor(int32_t start_camera_id, Wgs84Coord pos) const {
+    auto snap = impl_->loadSnapshot();
+    if (!snap || !snap->valid) return {};
+    return snap->alerts.locateOnSectionCorridor(start_camera_id, pos);
+}
+
 ByteVector ShioriMapContext::copyJunctionAsset(const std::string& asset_key) const {
     auto snap = impl_->loadSnapshot();
     if (!snap || !snap->junctions.isOpen()) return {};

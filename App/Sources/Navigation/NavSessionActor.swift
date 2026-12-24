@@ -125,6 +125,16 @@ public final class NavSessionController {
     var recentlyExitedTunnelName: String = ""
     var recentlyExitedTunnelTimestamp: TimeInterval = 0
     public internal(set) var currentSpeedLimitKmh: Int = 50
+    /// Legal speed limit shown on the HUD speed-limit sign, Dynamic Island and utility gauges:
+    /// the active section-speed zone limit while inside a zone, otherwise the CURRENT road's limit.
+    /// Approaching cameras keep their own limit on the camera alert row and never replace the road sign
+    /// (e.g. a 70 km/h expressway section gate 270m ahead must NOT show 70 while still on a 30 km/h local street).
+    public var displaySpeedLimitKmh: Int {
+        if let zone = activeSectionSpeedZone, zone.speedLimitKmh > 0 {
+            return zone.speedLimitKmh
+        }
+        return currentSpeedLimitKmh
+    }
     public internal(set) var currentFreeDriveLaneArrows: [UInt16] = []
     public internal(set) var isOnElevatedRoad: Bool = false
     public internal(set) var isInTunnel: Bool = false
@@ -195,6 +205,13 @@ public final class NavSessionController {
     var sectionStartedIsTunnel: Bool = false
     var sectionStartedRoadName: String = ""
     var sectionOffCorridorSamples: Int = 0
+    /// Corridor baseline (layer + road name) is locked from the first committed NON-ramp snap inside the zone,
+    /// so a start gate placed at an on-ramp merge (e.g. 台64 新店端 surface ramp -> elevated mainline) never
+    /// mistakes the ramp-to-viaduct climb for leaving the corridor.
+    var sectionBaselineLocked: Bool = false
+    var sectionLastEndCamDistanceMeters: Double?
+    var sectionLastEndCamCoordinate: CLLocationCoordinate2D?
+    var sectionEndCamMissingSamples: Int = 0
     // Req #53 (v1.0.24): Section speed overspeed recovery target speed cadence state
     var lastSectionOverspeedVoiceTimestamp: TimeInterval = 0
     var lastSectionTargetSpeedKmh: Int?
@@ -1602,7 +1619,12 @@ public final class NavSessionController {
             guard let ttt = predictedSecondsToNextP2 else { return false }
             return ttt > 0.0 && ttt <= 3.5
         }()
-        let queryLookaheadDist = sectionStartCamDist + earlyCameraLeadInBoost
+        var queryLookaheadDist = sectionStartCamDist + earlyCameraLeadInBoost
+        // While inside a Section Speed zone, extend the topology lookahead to cover the remaining corridor so the
+        // paired END gate stays continuously tracked along the road/route (proves the vehicle is still in the zone).
+        if let zone = activeSectionSpeedZone {
+            queryLookaheadDist = max(queryLookaheadDist, min(20_000.0, zone.remainingMeters + 300.0))
+        }
         let rawCams: [SHSpeedCameraAlert]
         if let snap = effectiveSnap {
             if driveMode == .activeNavigation, let route = activeRoute, !route.linkIDs.isEmpty {
@@ -1906,10 +1928,18 @@ public final class NavSessionController {
                 virtualGateEvents: gateEvents
             )
         }
+        var sectionCorridorFix: SHSectionCorridorFix? = nil
+        if !sample.isPredictedSubTick, let zone = activeSectionSpeedZone {
+            sectionCorridorFix = await routingClient.sectionCorridorFix(
+                startCameraID: zone.startCameraID,
+                coordinate: currentCoordinate
+            )
+        }
         updateSectionSpeedZoneMonitor(
             rawCams: rawCams,
             gateEvents: gateEvents,
             snap: effectiveSnap,
+            corridorFix: sectionCorridorFix,
             timestamp: sample.timestamp,
             isPredictedSubTick: sample.isPredictedSubTick
         )
@@ -1967,7 +1997,7 @@ public final class NavSessionController {
                 distanceMeters: Int(approachingCameras.first?.distanceMeters ?? 0),
                 etaMinutes: 0,
                 speedKmh: Int(currentSpeedKmh.rounded()),
-                speedLimitKmh: approachingCameras.first?.speedLimitKmh ?? currentSpeedLimitKmh,
+                speedLimitKmh: displaySpeedLimitKmh,
                 cameraAlertText: camText
             )
         }

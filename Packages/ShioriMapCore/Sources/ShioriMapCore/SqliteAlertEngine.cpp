@@ -870,5 +870,50 @@ std::vector<CctvStation> SqliteAlertEngine::findNearbyCctv(Wgs84Coord center, do
     return out;
 }
 
+SectionCorridorFix SqliteAlertEngine::locateOnSectionCorridor(int32_t start_camera_id, Wgs84Coord pos) const {
+    SectionCorridorFix fix{};
+    if (!loaded_ || start_camera_id <= 0) return fix;
+    const SectionSpeedCorridor* corr = nullptr;
+    for (const auto& sc : section_corridors_) {
+        if (sc.start_camera_id == start_camera_id && sc.polyline.size() >= 2) {
+            corr = &sc;
+            break;
+        }
+    }
+    if (!corr) return fix;
+
+    const Twd97Coord p = GeoProjection::wgs84ToTwd97(pos.lon, pos.lat);
+    double total = 0.0;
+    for (size_t i = 0; i + 1 < corr->polyline.size(); ++i) {
+        total += GeoProjection::planarDistance(corr->polyline[i].x, corr->polyline[i].y,
+                                               corr->polyline[i + 1].x, corr->polyline[i + 1].y);
+    }
+    if (total < 1.0) return fix;
+
+    double best_d = 1e18, best_along = 0.0, best_brg = 0.0, cum = 0.0;
+    for (size_t i = 0; i + 1 < corr->polyline.size(); ++i) {
+        const auto& a = corr->polyline[i];
+        const auto& b = corr->polyline[i + 1];
+        const double dx = b.x - a.x, dy = b.y - a.y;
+        const double l2 = dx * dx + dy * dy;
+        const double seg = std::sqrt(l2);
+        const double t = (l2 < 1e-9) ? 0.0 : std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / l2, 0.0, 1.0);
+        const double qx = a.x + t * dx, qy = a.y + t * dy;
+        const double d = std::hypot(p.x - qx, p.y - qy);
+        if (d < best_d) {
+            best_d = d;
+            best_along = cum + t * seg;
+            best_brg = GeoProjection::planarBearingDeg(a.x, a.y, b.x, b.y);
+        }
+        cum += seg;
+    }
+    fix.found = true;
+    fix.lateral_m = best_d;
+    fix.along_m = best_along;
+    fix.remaining_m = std::max(0.0, total - best_along);
+    fix.corridor_heading_deg = best_brg;
+    return fix;
+}
+
 } // namespace shiori
 

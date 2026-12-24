@@ -97,13 +97,7 @@ public struct WindshieldHudMirrorView: View {
     }
 
     private var effectiveSpeedLimit: Int {
-        if let cam = nav.approachingCameras.first, cam.speedLimitKmh > 0 {
-            return cam.speedLimitKmh
-        }
-        if let zone = nav.activeSectionSpeedZone, zone.speedLimitKmh > 0 {
-            return zone.speedLimitKmh
-        }
-        return nav.currentSpeedLimitKmh
+        nav.displaySpeedLimitKmh
     }
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass

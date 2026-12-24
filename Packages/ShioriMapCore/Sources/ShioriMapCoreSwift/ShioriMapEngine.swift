@@ -653,6 +653,21 @@ public struct SHSpeedCameraAlert: Identifiable, Sendable {
     }
 }
 
+/// Projection of the vehicle onto an active section-speed zone corridor (start gate -> end gate) from `alerts.sqlite`.
+public struct SHSectionCorridorFix: Sendable, Equatable {
+    public let lateralMeters: Double
+    public let alongMeters: Double
+    public let remainingMeters: Double
+    public let corridorHeadingDegrees: Double
+
+    public init(lateralMeters: Double, alongMeters: Double, remainingMeters: Double, corridorHeadingDegrees: Double) {
+        self.lateralMeters = lateralMeters
+        self.alongMeters = alongMeters
+        self.remainingMeters = remainingMeters
+        self.corridorHeadingDegrees = corridorHeadingDegrees
+    }
+}
+
 public struct SHSectionSpeedZoneState: Sendable, Equatable {
     public let startCameraID: Int32
     public let endCameraID: Int32
@@ -998,6 +1013,15 @@ public protocol ShioriMapRoutingClient: Sendable {
     ) async -> SHJunctionLocalGeometry?
 
     func cameraDetails(id: Int32) async -> SHEnforcementDetailItem?
+
+    /// Projects `coordinate` onto the section-speed corridor that starts at `startCameraID` (nil when unavailable).
+    func sectionCorridorFix(startCameraID: Int32, coordinate: CLLocationCoordinate2D) async -> SHSectionCorridorFix?
+}
+
+public extension ShioriMapRoutingClient {
+    func sectionCorridorFix(startCameraID: Int32, coordinate: CLLocationCoordinate2D) async -> SHSectionCorridorFix? {
+        nil
+    }
 }
 
 public extension ShioriMapRoutingClient {
@@ -1958,6 +1982,20 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
                 out.append(Self.mapCameraAlert(vec[i]))
             }
             return out
+        }
+    }
+
+    public func sectionCorridorFix(startCameraID: Int32, coordinate: CLLocationCoordinate2D) async -> SHSectionCorridorFix? {
+        await runOnEngineQueue { [self] () -> SHSectionCorridorFix? in
+            guard ctx.isOpen(), startCameraID > 0 else { return nil }
+            let fix = ctx.locateOnSectionCorridor(startCameraID, Self.makeWgs(coordinate))
+            guard fix.found else { return nil }
+            return SHSectionCorridorFix(
+                lateralMeters: fix.lateral_m,
+                alongMeters: fix.along_m,
+                remainingMeters: fix.remaining_m,
+                corridorHeadingDegrees: fix.corridor_heading_deg
+            )
         }
     }
 

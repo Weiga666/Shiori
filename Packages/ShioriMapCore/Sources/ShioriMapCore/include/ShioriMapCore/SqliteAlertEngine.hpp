@@ -81,6 +81,15 @@ struct SectionSpeedCorridor {
     std::vector<Twd97Coord> polyline;
 };
 
+// Projection of the vehicle onto an active section-speed zone corridor polyline (start gate -> end gate).
+struct SectionCorridorFix {
+    bool found = false;
+    double lateral_m = 0.0;            // perpendicular distance from the corridor centreline
+    double along_m = 0.0;              // distance travelled along the corridor from the start gate
+    double remaining_m = 0.0;          // distance left along the corridor to the end gate
+    double corridor_heading_deg = 0.0; // corridor travel direction at the projected point
+};
+
 struct CctvStation {
     std::string name;
     Wgs84Coord wgs84{};
@@ -147,6 +156,9 @@ public:
         double gate_half_width_m = 35.0) const;
 
     std::vector<CctvStation> findNearbyCctv(Wgs84Coord center, double radius_m = 2000.0) const;
+
+    // Projects `pos` onto the section-speed corridor that starts at `start_camera_id` (found=false if no corridor).
+    SectionCorridorFix locateOnSectionCorridor(int32_t start_camera_id, Wgs84Coord pos) const;
 
 private:
     struct StateCameraBinding {

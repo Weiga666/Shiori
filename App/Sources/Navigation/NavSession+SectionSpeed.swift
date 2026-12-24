@@ -17,6 +17,10 @@ extension NavSessionController {
         sectionOffCorridorSamples = 0
         lastSectionOverspeedVoiceTimestamp = 0
         lastSectionTargetSpeedKmh = nil
+        sectionBaselineLocked = false
+        sectionLastEndCamDistanceMeters = nil
+        sectionLastEndCamCoordinate = nil
+        sectionEndCamMissingSamples = 0
         tripRecorder.syncActiveSectionZoneAverage(nil)
     }
 
@@ -24,6 +28,7 @@ extension NavSessionController {
         rawCams: [SHSpeedCameraAlert],
         gateEvents: [SHVirtualGateEvent],
         snap: SHRoadSnapInfo?,
+        corridorFix: SHSectionCorridorFix? = nil,
         timestamp: TimeInterval,
         isPredictedSubTick: Bool = false
     ) {
@@ -41,47 +46,118 @@ extension NavSessionController {
         }
 
         // Bug #43 & #44 Fix: Strictly stay active from Start Gate until paired section_end gate is crossed,
-        // OR cleanly cancel if the vehicle exited/switched off the section corridor's vertical layer or road!
+        // OR cleanly cancel if the vehicle genuinely left the section corridor.
         if var zone = activeSectionSpeedZone {
             let endCam = rawCams.first(where: { $0.id == zone.endCameraID })
-            if endCam != nil {
+
+            // Lock the corridor baseline from the first committed NON-ramp snap (start gates frequently sit at an
+            // on-ramp merge, e.g. 台64 新店端: surface ramp `elv=0` -> elevated mainline `elv=1`).
+            if !sectionBaselineLocked, !isPredictedSubTick, let s = snap, !s.isRamp {
+                sectionStartedIsElevated = s.isElevated
+                sectionStartedIsTunnel = s.isTunnel
+                sectionStartedRoadName = s.roadName
+                sectionBaselineLocked = true
+            }
+
+            if let endC = endCam {
+                // Primary corridor proof: the paired END gate is reachable ahead along the road / active route topology.
                 sawSectionEndGateAhead = true
+                sectionLastEndCamDistanceMeters = endC.distanceMeters
+                sectionLastEndCamCoordinate = endC.coordinate
                 sectionOffCorridorSamples = 0
-            } else if !isPredictedSubTick, let s = snap {
-                let verticalLayerExited: Bool =
-                    (sectionStartedIsElevated && !s.isElevated && !s.isRamp && s.distanceMeters <= 16.0) ||
-                    (sectionStartedIsTunnel && !s.isTunnel && !isDeadReckoningInTunnel && s.distanceMeters <= 14.0) ||
-                    (!sectionStartedIsElevated && !sectionStartedIsTunnel && s.isElevated && s.distanceMeters <= 16.0)
-                let roadNameDiverged: Bool = {
-                    guard !sawSectionEndGateAhead, sectionTraveledMeters >= 80.0 else { return false }
-                    guard !s.roadName.isEmpty, !sectionStartedRoadName.isEmpty else { return false }
-                    return s.roadName != sectionStartedRoadName &&
-                        !s.roadName.contains(sectionStartedRoadName) &&
-                        !sectionStartedRoadName.contains(s.roadName)
+                sectionEndCamMissingSamples = 0
+            } else if !isPredictedSubTick {
+                // Vertical-layer exit (e.g. leaving the 64 viaduct for the surface road directly underneath, which the
+                // horizontal corridor distance alone cannot tell apart). Baseline is locked from a non-ramp snap.
+                let layerExited: Bool = {
+                    guard sectionBaselineLocked, let s = snap else { return false }
+                    return (sectionStartedIsElevated && !s.isElevated && !s.isRamp && s.distanceMeters <= 16.0) ||
+                        (sectionStartedIsTunnel && !s.isTunnel && !isDeadReckoningInTunnel && s.distanceMeters <= 14.0) ||
+                        (!sectionStartedIsElevated && !sectionStartedIsTunnel && s.isElevated && !s.isRamp && s.distanceMeters <= 16.0)
                 }()
-                let openSkyNoEndGateAhead = !sawSectionEndGateAhead &&
-                    !isDeadReckoningInTunnel &&
-                    !s.isTunnel &&
-                    sectionTraveledMeters >= 280.0
-                if verticalLayerExited || roadNameDiverged || openSkyNoEndGateAhead {
-                    sectionOffCorridorSamples += 1
-                    let cancelThreshold = verticalLayerExited ? 3 : 4
-                    if sectionOffCorridorSamples >= cancelThreshold {
-                        cancelActiveSectionSpeedZone()
-                        return
+                if let fix = corridorFix {
+                    // Secondary corridor proof: stay within the official zone corridor polyline (alerts.sqlite)
+                    // while travelling in its direction. Robust on mountain roads / tunnels / forks where the
+                    // cruise topology follower may not reach the END gate.
+                    let headingDiff = abs(fmod(currentHeading - fix.corridorHeadingDegrees + 540.0, 360.0) - 180.0)
+                    let headingOK = currentSpeedKmh < 8.0 || headingDiff <= 60.0
+                    let lateralOK = fix.lateralMeters <= 40.0 && headingOK
+                    if layerExited || !lateralOK {
+                        sectionOffCorridorSamples += 1
+                        if sectionOffCorridorSamples >= (layerExited ? 3 : 4) {
+                            cancelActiveSectionSpeedZone()
+                            return
+                        }
+                    } else {
+                        sectionOffCorridorSamples = 0
                     }
-                } else {
-                    sectionOffCorridorSamples = 0
+                } else if sawSectionEndGateAhead {
+                    // No corridor polyline: the END gate was being tracked but vanished while still far away ->
+                    // the vehicle exited at an intermediate interchange. Cancel silently (no "區間測速結束" / no record).
+                    let lastEndDist = sectionLastEndCamDistanceMeters ?? 0.0
+                    let distToEndGate = sectionLastEndCamCoordinate.map {
+                        Self.planarApproxDistanceMeters(currentCoordinate, $0)
+                    } ?? 0.0
+                    if lastEndDist > 150.0 && distToEndGate > 150.0 {
+                        sectionEndCamMissingSamples += 1
+                        if sectionEndCamMissingSamples >= 4 {
+                            cancelActiveSectionSpeedZone()
+                            return
+                        }
+                    }
+                } else if let s = snap {
+                    // Last-resort fallback (no corridor polyline AND END gate never resolved along topology).
+                    let roadNameDiverged: Bool = {
+                        guard sectionBaselineLocked, sectionTraveledMeters >= 80.0, !s.isRamp else { return false }
+                        guard !s.roadName.isEmpty, !sectionStartedRoadName.isEmpty else { return false }
+                        return s.roadName != sectionStartedRoadName &&
+                            !s.roadName.contains(sectionStartedRoadName) &&
+                            !sectionStartedRoadName.contains(s.roadName)
+                    }()
+                    let openSkyNoEndGateAhead = !isDeadReckoningInTunnel &&
+                        !s.isTunnel &&
+                        sectionTraveledMeters >= 280.0
+                    if layerExited || roadNameDiverged || openSkyNoEndGateAhead {
+                        sectionOffCorridorSamples += 1
+                        let cancelThreshold = layerExited ? 3 : 4
+                        if sectionOffCorridorSamples >= cancelThreshold {
+                            cancelActiveSectionSpeedZone()
+                            return
+                        }
+                    } else {
+                        sectionOffCorridorSamples = 0
+                    }
                 }
             }
             // User Request #7 (v1.0.26): Do NOT announce "前方即將通過區間測速終點" before the end gate.
 
             let crossedEndGate = zone.endCameraID > 0 && gateEvents.contains(where: { $0.cameraID == zone.endCameraID })
             let nearEndGateCam = (endCam?.distanceMeters ?? 9999.0) <= 15.0
-            let passedEndGate = sawSectionEndGateAhead && endCam == nil && (currentSpeedKmh >= 5.0 || isSimulating)
+            // Corridor along/remaining is trusted only when it agrees with the distance actually driven (guards against
+            // mis-paired zones whose corridor loops back onto itself, where the projection is ambiguous).
+            let consistentFix: SHSectionCorridorFix? = corridorFix.flatMap { fix in
+                let expectedRemaining = Double(zone.zoneLengthMeters) - sectionTraveledMeters
+                let tolerance = max(300.0, Double(zone.zoneLengthMeters) * 0.25)
+                return (fix.lateralMeters <= 40.0 && abs(expectedRemaining - fix.remainingMeters) <= tolerance) ? fix : nil
+            }
+            // Only treat the END gate as passed when it was last seen right in front of the vehicle (<= 150m) and the
+            // corridor projection (when available) agrees we reached its end, never when it merely disappeared because
+            // the vehicle exited the corridor far before it or the topology follower briefly lost it.
+            let corridorConfirmsEnd = consistentFix.map { $0.remainingMeters <= 40.0 } ?? true
+            let passedEndGate = sawSectionEndGateAhead && endCam == nil &&
+                (sectionLastEndCamDistanceMeters ?? .infinity) <= 150.0 &&
+                corridorConfirmsEnd &&
+                (currentSpeedKmh >= 5.0 || isSimulating)
+            // END reached along the official corridor polyline (covers zones whose END gate the topology follower misses).
+            let corridorEndReached: Bool = {
+                guard endCam == nil, let fix = consistentFix else { return false }
+                return fix.remainingMeters <= 20.0 &&
+                    sectionTraveledMeters >= Double(zone.zoneLengthMeters) * 0.6 &&
+                    (currentSpeedKmh >= 5.0 || isSimulating)
+            }()
             let corridorTimeout = sectionTraveledMeters >= Double(zone.zoneLengthMeters) + 500.0
-            if crossedEndGate || nearEndGateCam || passedEndGate || corridorTimeout {
-                let verifiedEndPass = crossedEndGate || nearEndGateCam || passedEndGate
+            if crossedEndGate || nearEndGateCam || passedEndGate || corridorEndReached || corridorTimeout {
+                let verifiedEndPass = crossedEndGate || nearEndGateCam || passedEndGate || corridorEndReached
                 if verifiedEndPass {
                     let finalElapsed = max(0.5, timestamp - sectionStartTimestamp)
                     let finalAvgKmh = (sectionTraveledMeters > 20.0)
@@ -127,6 +203,8 @@ extension NavSessionController {
             zone.averageSpeedKmh = (sectionTraveledMeters / elapsed) * 3.6
             if let endC = endCam {
                 zone.remainingMeters = max(0.0, endC.distanceMeters)
+            } else if let fix = consistentFix {
+                zone.remainingMeters = max(0.0, fix.remainingMeters)
             } else {
                 zone.remainingMeters = max(0.0, Double(zone.zoneLengthMeters) - sectionTraveledMeters)
             }
@@ -278,9 +356,22 @@ extension NavSessionController {
         sectionLastCoord = currentCoordinate
         sawSectionEndGateAhead = false
         announcedSectionEndApproaching = false
-        sectionStartedIsElevated = snap?.isElevated ?? isOnElevatedRoad
-        sectionStartedIsTunnel = snap?.isTunnel ?? isInTunnel
-        sectionStartedRoadName = !(snap?.roadName.isEmpty ?? true) ? (snap?.roadName ?? roadName) : roadName
+        sectionLastEndCamDistanceMeters = nil
+        sectionLastEndCamCoordinate = nil
+        sectionEndCamMissingSamples = 0
+        // Lock the corridor baseline right away only when already on the main carriageway; when the start gate is
+        // crossed while still on an on-ramp, defer locking until the first non-ramp snap inside the zone.
+        if let s = snap, !s.isRamp {
+            sectionStartedIsElevated = s.isElevated
+            sectionStartedIsTunnel = s.isTunnel
+            sectionStartedRoadName = s.roadName.isEmpty ? roadName : s.roadName
+            sectionBaselineLocked = true
+        } else {
+            sectionStartedIsElevated = false
+            sectionStartedIsTunnel = false
+            sectionStartedRoadName = ""
+            sectionBaselineLocked = false
+        }
         sectionOffCorridorSamples = 0
         lastSectionOverspeedVoiceTimestamp = 0
         lastSectionTargetSpeedKmh = nil

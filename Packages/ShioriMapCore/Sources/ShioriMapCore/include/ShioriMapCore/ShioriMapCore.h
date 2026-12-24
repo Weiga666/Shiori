@@ -144,6 +144,7 @@ public:
     std::vector<VirtualGatePassEvent> evaluateVirtualGate(
         Wgs84Coord prev_pos, double prev_time_sec, double prev_speed_kmh,
         Wgs84Coord curr_pos, double curr_time_sec, double curr_speed_kmh) const;
+    SectionCorridorFix locateOnSectionCorridor(int32_t start_camera_id, Wgs84Coord pos) const;
 
     // Junction Assets (.spack WebP/PNG) + Top-Down Tactical Junction Geometry Fallback + Live CCTV
     ByteVector copyJunctionAsset(const std::string& asset_key) const;

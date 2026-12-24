@@ -923,11 +923,8 @@ private struct TopSpeedAndLimitClusterView: View {
 
     var body: some View {
         let roundedSpeed = Int(nav.currentSpeedKmh.rounded())
-        let activeCam = nav.approachingCameras.first(where: { $0.speedLimitKmh > 0 }) ?? nav.approachingCameras.first
         let activeSectionZone = nav.activeSectionSpeedZone
-        let effectiveLimit = (activeCam?.speedLimitKmh ?? 0) > 0
-            ? (activeCam?.speedLimitKmh ?? 0)
-            : ((activeSectionZone?.speedLimitKmh ?? 0) > 0 ? (activeSectionZone?.speedLimitKmh ?? 0) : nav.currentSpeedLimitKmh)
+        let effectiveLimit = nav.displaySpeedLimitKmh
         let tol = theme.overspeedToleranceKmh
         let isOverGrace = theme.enableOverspeedWarning && effectiveLimit > 0 && roundedSpeed > (effectiveLimit + tol)
         let isWithinGraceOverspeed = theme.enableOverspeedWarning && effectiveLimit > 0 && roundedSpeed > effectiveLimit && !isOverGrace
