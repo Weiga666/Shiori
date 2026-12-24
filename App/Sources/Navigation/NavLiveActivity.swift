@@ -19,7 +19,7 @@ public final class NavLiveActivityController {
     public static let shared = NavLiveActivityController()
 
     #if canImport(ActivityKit)
-    private var currentActivity: Activity<ShioriActivityAttributes>?
+    private var currentActivityID: String?
     private var lastUpdateTimestamp: TimeInterval = 0
     private var lastSignature: String = ""
     #endif
@@ -55,27 +55,36 @@ public final class NavLiveActivityController {
         let importantSig = "\(modeLabel)|\(state.nextRoad)|\(maneuverSymbol)|\(state.etaMinutes)|\(cameraAlertText ?? "")"
         let staleDeadline = Date().addingTimeInterval(45)
 
-        if let activity = currentActivity {
+        if let activeID = currentActivityID,
+           Activity<ShioriActivityAttributes>.activities.contains(where: { $0.id == activeID }) {
             // v1.0.21 Thermal Fix: Throttle routine Live Activity IPC wakeups to 4.0s (immediate on road/turn/ETA/camera change)
             if importantSig == lastSignature && (now - lastUpdateTimestamp) < 4.0 {
                 return
             }
             lastSignature = importantSig
             lastUpdateTimestamp = now
-            Task {
-                await activity.update(ActivityContent(state: state, staleDate: staleDeadline))
+            Task.detached(priority: .userInitiated) {
+                if let activity = Activity<ShioriActivityAttributes>.activities.first(where: { $0.id == activeID }) {
+                    await activity.update(ActivityContent(state: state, staleDate: staleDeadline))
+                }
             }
         } else {
             // Clean up any stale activities left over from a prior terminated session
-            for stale in Activity<ShioriActivityAttributes>.activities {
-                Task { await stale.end(nil, dismissalPolicy: .immediate) }
+            let staleIDs = Set(Activity<ShioriActivityAttributes>.activities.map(\.id))
+            if !staleIDs.isEmpty {
+                Task.detached(priority: .utility) {
+                    for stale in Activity<ShioriActivityAttributes>.activities where staleIDs.contains(stale.id) {
+                        await stale.end(nil, dismissalPolicy: .immediate)
+                    }
+                }
             }
             let attrs = ShioriActivityAttributes(destinationName: destination.isEmpty ? modeLabel : destination)
-            currentActivity = try? Activity.request(
+            let created = try? Activity.request(
                 attributes: attrs,
                 content: ActivityContent(state: state, staleDate: staleDeadline),
                 pushType: nil // Local-only updates: zero paid Push Notification entitlement needed!
             )
+            currentActivityID = created?.id
             lastSignature = importantSig
             lastUpdateTimestamp = now
         }
@@ -84,17 +93,13 @@ public final class NavLiveActivityController {
 
     public func end() {
         #if canImport(ActivityKit)
-        let active = currentActivity
-        currentActivity = nil
+        currentActivityID = nil
         lastSignature = ""
         lastUpdateTimestamp = 0
-        if let active {
-            Task {
-                await active.end(nil, dismissalPolicy: .immediate)
+        Task.detached(priority: .userInitiated) {
+            for activity in Activity<ShioriActivityAttributes>.activities {
+                await activity.end(nil, dismissalPolicy: .immediate)
             }
-        }
-        for stale in Activity<ShioriActivityAttributes>.activities {
-            Task { await stale.end(nil, dismissalPolicy: .immediate) }
         }
         #endif
     }
@@ -103,7 +108,7 @@ public final class NavLiveActivityController {
     /// during `applicationWillTerminate(_:)` before iOS destroys the process, preventing orphaned Dynamic Island banners.
     public func endSynchronouslyForTermination() {
         #if canImport(ActivityKit)
-        currentActivity = nil
+        currentActivityID = nil
         lastSignature = ""
         lastUpdateTimestamp = 0
         guard !Activity<ShioriActivityAttributes>.activities.isEmpty else { return }

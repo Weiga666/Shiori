@@ -2819,8 +2819,9 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             return (clipWavs[0].wav, "語音包單段播放")
         }
 
+        let clipsToStitch = clipWavs
         let stitched: Data? = await Task.detached(priority: .userInitiated) {
-            Self.stitchStereoPcm16Wavs(clipWavs)
+            Self.stitchStereoPcm16Wavs(clipsToStitch)
         }.value
 
         guard let stitched else {

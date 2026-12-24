@@ -15,6 +15,10 @@ public final class ShioriTileURLProtocol: URLProtocol, @unchecked Sendable {
         var task: Task<Void, Never>?
     }
 
+    private struct WeakProtocolBox: @unchecked Sendable {
+        weak var value: ShioriTileURLProtocol?
+    }
+
     private static let registrationLock = Mutex(false)
     private let stateMutex = Mutex(LoadState())
 
@@ -81,11 +85,12 @@ public final class ShioriTileURLProtocol: URLProtocol, @unchecked Sendable {
         }
 
         let path = url.path
+        let box = WeakProtocolBox(value: self)
 
         if path.contains("/glyphs/") {
-            let glyphTask = Task(priority: .userInitiated) { [weak self] in
+            let glyphTask = Task.detached(priority: .userInitiated) {
                 let pbfData = await Self.resolveGlyphPbfData(for: url)
-                self?.deliverResponse(url: url, data: pbfData, contentType: "application/x-protobuf", statusCode: 200, allowDiskCache: true)
+                box.value?.deliverResponse(url: url, data: pbfData, contentType: "application/x-protobuf", statusCode: 200, allowDiskCache: true)
             }
             storeOrCancel(glyphTask)
             return
@@ -97,7 +102,7 @@ public final class ShioriTileURLProtocol: URLProtocol, @unchecked Sendable {
         }
 
         let isLiveTile = path.contains("/live/")
-        let tileTask = Task(priority: .utility) { [weak self] in
+        let tileTask = Task.detached(priority: .utility) {
             let mvtData: Data
             if isLiveTile {
                 mvtData = await ShioriMapEngine.shared.liveVectorTileMvtData(z: z, x: x, y: y, includeTraffic: true)
@@ -105,9 +110,9 @@ public final class ShioriTileURLProtocol: URLProtocol, @unchecked Sendable {
                 mvtData = await ShioriMapEngine.shared.baseVectorTileMvtData(z: z, x: x, y: y)
             }
             if mvtData.isEmpty {
-                self?.deliverResponse(url: url, data: Data(), contentType: "application/vnd.mapbox-vector-tile", statusCode: 204, allowDiskCache: false)
+                box.value?.deliverResponse(url: url, data: Data(), contentType: "application/vnd.mapbox-vector-tile", statusCode: 204, allowDiskCache: false)
             } else {
-                self?.deliverResponse(url: url, data: mvtData, contentType: "application/vnd.mapbox-vector-tile", statusCode: 200, allowDiskCache: false)
+                box.value?.deliverResponse(url: url, data: mvtData, contentType: "application/vnd.mapbox-vector-tile", statusCode: 200, allowDiskCache: false)
             }
         }
         storeOrCancel(tileTask)
