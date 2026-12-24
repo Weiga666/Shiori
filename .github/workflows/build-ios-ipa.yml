@@ -82,6 +82,18 @@ jobs:
           test -d ThirdParty/Voicevox/voicevox_onnxruntime.xcframework
           test -f App/Resources/open_jtalk_dic_utf_8-1.11/sys.dic
 
+          # Sanitize upstream XCFramework Info.plist CFBundleIdentifier ('_' -> '-') for Xcode 26 builtin-validationUtility
+          for plist in ThirdParty/Voicevox/*.xcframework/*/voicevox_*.framework/Info.plist; do
+            if [ -f "$plist" ]; then
+              cur_id=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$plist" 2>/dev/null || true)
+              clean_id="${cur_id//_/-}"
+              if [ -n "$cur_id" ] && [ "$cur_id" != "$clean_id" ]; then
+                /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $clean_id" "$plist"
+                echo "Sanitized $plist CFBundleIdentifier: $cur_id -> $clean_id"
+              fi
+            fi
+          done
+
       - name: Generate Xcode Project
         run: xcodegen generate --spec project.yml
 
