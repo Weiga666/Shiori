@@ -18262,6 +18262,66 @@ def harden_v37_in_gpkg(gpkg_path: str, legacy_path: str, dry_run: bool = False) 
     return res
 
 
+def fix_section_speed_pairs_in_gpkg(gpkg_path: str, fixes_path: str, dry_run: bool = False) -> dict:
+    """Apply verified section-speed start/end pair corrections (see section_pair_fixes.json).
+
+    The Reference data pairs several section_start gates with the opposite-direction section_end at the same pole
+    (producing a zero-length / looping zone) or leaves them unpaired. Each correction was resolved by directed road
+    distance on the OSM network and verified against official announcements and/or the mirror zone. Rewrites
+    `enforcement_cameras.paired_camera_id/section_length_m` and the matching `section_corridors` polyline.
+    """
+    with open(fixes_path, "r", encoding="utf-8") as f:
+        doc = json.load(f)
+    con = sqlite3.connect(gpkg_path)
+    cams = {
+        cid: (ctype, spd)
+        for cid, ctype, spd in con.execute(
+            "SELECT camera_id, camera_type, speed_limit_kmh FROM enforcement_cameras "
+            "WHERE camera_type IN ('section_start','section_end')"
+        )
+    }
+
+    def corridor_blob(coords: list) -> bytes:
+        xs = [c[0] for c in coords]
+        ys = [c[1] for c in coords]
+        header = b"GP" + bytes([0, 0x03]) + struct.pack("<i", 4326)
+        envelope = struct.pack("<dddd", min(xs), max(xs), min(ys), max(ys))
+        wkb = struct.pack("<BII", 1, 2, len(coords)) + b"".join(struct.pack("<dd", x, y) for x, y in coords)
+        return header + envelope + wkb
+
+    applied, skipped, disabled = [], [], []
+    for p in doc.get("pairs", []):
+        s, e, length, coords = int(p["start"]), int(p["end"]), int(p["length_m"]), p["coords"]
+        if cams.get(s, (None,))[0] != "section_start" or cams.get(e, (None,))[0] != "section_end" or len(coords) < 2:
+            skipped.append((s, e))
+            continue
+        if not dry_run:
+            con.execute(
+                "UPDATE enforcement_cameras SET paired_camera_id = ?, section_length_m = ? WHERE camera_id = ?",
+                (e, length, s),
+            )
+            con.execute(
+                "INSERT OR REPLACE INTO section_corridors (start_camera_id, speed_limit_kmh, length_m, geom) VALUES (?,?,?,?)",
+                (s, int(cams[s][1] or 0), length, corridor_blob(coords)),
+            )
+        applied.append((s, e, length))
+    for d in doc.get("disable_starts", []):
+        s = int(d["start"])
+        if cams.get(s, (None,))[0] != "section_start":
+            skipped.append((s, 0))
+            continue
+        if not dry_run:
+            con.execute("UPDATE enforcement_cameras SET paired_camera_id = 0, section_length_m = 0 WHERE camera_id = ?", (s,))
+            con.execute("DELETE FROM section_corridors WHERE start_camera_id = ?", (s,))
+        disabled.append(s)
+    if not dry_run:
+        con.commit()
+    con.close()
+    res = {"section_pairs_applied": applied, "section_starts_disabled": disabled, "skipped": skipped, "dry_run": dry_run}
+    print(json.dumps(res, ensure_ascii=False))
+    return res
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build ShioriOsmMaster.gpkg from OSM PBF + Overture 3D + rule migration.")
     parser.add_argument("--osm", default="", help="Input taiwan-latest.osm.pbf")
@@ -18295,7 +18355,18 @@ def main() -> None:
     parser.add_argument("--harden-v36", action="store_true", help="All-22-counties exhaustive island-wide v36 hardening: 24/7 cbs=100 BigBike parity, Taiwan Car-Only One-Way streets (both + cbs=100 guards), expressway ramp BigBike access, remaining dead/collision nodes, timed TR polish & diamond-interchange slip-lane phantom purge")
     parser.add_argument("--harden-v37", action="store_true", help="All-22-counties Plan-B exhaustive island-wide v37 hardening: Tarjan SCC multi-node one-way traps, deg-1 cul-de-sac stubs, local/lane/alley strict 3-pt one-ways, bypass-guarded missing 24/7 and timed TRs, over-migrated Y-junction phantom purge, and stale hook-turn cleanup")
     parser.add_argument("--dry-run", action="store_true", help="Run hardening pass in read-only dry-run mode (prints counts & samples without mutating GPKG)")
+    parser.add_argument("--fix-section-pairs", action="store_true", help="Apply verified section-speed start/end pair corrections from section_pair_fixes.json to --out")
+    parser.add_argument("--section-pair-fixes", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "section_pair_fixes.json"), help="Path to section_pair_fixes.json")
     args = parser.parse_args()
+
+    if args.fix_section_pairs:
+        if not os.path.exists(args.out):
+            raise SystemExit("--fix-section-pairs requires existing --out (ShioriOsmMaster.gpkg)")
+        res = fix_section_speed_pairs_in_gpkg(args.out, args.section_pair_fixes, dry_run=args.dry_run)
+        if args.stats_json:
+            with open(args.stats_json, "w", encoding="utf-8") as f:
+                json.dump(res, f, ensure_ascii=False, indent=2)
+        return
 
     if args.harden_v37:
         if not os.path.exists(args.out) or not args.legacy or not os.path.exists(args.legacy):
