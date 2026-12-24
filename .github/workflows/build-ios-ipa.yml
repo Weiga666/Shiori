@@ -4,19 +4,21 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "macOS runner label (default macos-15 arm64; optional macos-15-intel x86_64)"
+        description: "macOS runner label (default macos-26 arm64; optional macos-15 / macos-26-intel / macos-15-intel)"
         required: false
-        default: "macos-15"
+        default: "macos-26"
         type: choice
         options:
+          - macos-26
           - macos-15
+          - macos-26-intel
           - macos-15-intel
   push:
     branches: [ main, osm-map ]
 
 jobs:
   build-ipa:
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
