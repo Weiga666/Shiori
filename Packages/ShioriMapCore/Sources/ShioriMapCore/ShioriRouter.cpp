@@ -554,7 +554,8 @@ inline StepLaneGuidance computeStepLaneGuidance(
     bool has_junction_img,
     std::string_view vcode,
     VehicleType vt,
-    bool allow_straight_trap = false) {
+    bool allow_straight_trap = false,
+    double turn_delta_deg = 0.0) {
     if (step_idx == 0 || step_idx >= state_seq.size()) return {};
     if (mtype == ManeuverType::Depart || mtype == ManeuverType::Arrive) return {};
     // Suppress on generic straight continuation unless there is a multi-branch fork, junction diagram,
@@ -572,9 +573,11 @@ inline StepLaneGuidance computeStepLaneGuidance(
     const uint32_t prev_gl = state_seq[step_idx - 1] >> 1;
     const int8_t prev_fwd = ((state_seq[step_idx - 1] & 1u) == 0u) ? 1 : 0;
     const auto& prev_cl = net.link(prev_gl);
-    LaneGuidanceResult lg = net.queryLaneGuidance(prev_gl, next_gls, next_cnt, prev_fwd);
+    LaneGuidanceResult lg = net.queryLaneGuidance(prev_gl, next_gls, next_cnt, prev_fwd, 1u);
 
-    // If prev_cl is a short intersection box without its own LaneCon entry, walk back one link to the real approach
+    // If prev_cl is a short intersection box / stub without its own LaneCon entry, walk back up to 2 short stubs
+    // (<= 32m cumulative) to the real approach, REQUIRING `min_match_len = walk_hops + 1` so a 1-hop straight entry
+    // ending inside the intersection box NEVER leaks into a downstream right/left turn or ramp!
     if (lg.lane_count < 2u && step_idx >= 2u &&
         (prev_cl.length_m <= 28u || prev_cl.isJunctionConnector())) {
         uint32_t prev_next[6]{};
@@ -584,7 +587,22 @@ inline StepLaneGuidance computeStepLaneGuidance(
         }
         const uint32_t prev2_gl = state_seq[step_idx - 2] >> 1;
         const int8_t prev2_fwd = ((state_seq[step_idx - 2] & 1u) == 0u) ? 1 : 0;
-        lg = net.queryLaneGuidance(prev2_gl, prev_next, pcnt, prev2_fwd);
+        lg = net.queryLaneGuidance(prev2_gl, prev_next, pcnt, prev2_fwd, 2u);
+
+        if (lg.lane_count < 2u && step_idx >= 3u) {
+            const auto& prev2_cl = net.link(prev2_gl);
+            if ((prev2_cl.length_m <= 24u || prev2_cl.isJunctionConnector()) &&
+                static_cast<uint32_t>(prev_cl.length_m) + static_cast<uint32_t>(prev2_cl.length_m) <= 32u) {
+                uint32_t prev2_next[6]{};
+                size_t p2cnt = 0;
+                for (size_t k = step_idx - 2; k < state_seq.size() && p2cnt < 6u; ++k) {
+                    prev2_next[p2cnt++] = state_seq[k] >> 1;
+                }
+                const uint32_t prev3_gl = state_seq[step_idx - 3] >> 1;
+                const int8_t prev3_fwd = ((state_seq[step_idx - 3] & 1u) == 0u) ? 1 : 0;
+                lg = net.queryLaneGuidance(prev3_gl, prev2_next, p2cnt, prev3_fwd, 3u);
+            }
+        }
     }
 
     if (lg.lane_count < 2u || lg.recommended_mask == 0u) {
@@ -598,9 +616,42 @@ inline StepLaneGuidance computeStepLaneGuidance(
         return {};
     }
 
+    // Reject gapped / incomplete approaches where any lane has zero arrow bits (instead of fabricating fake straight arrows)
     std::vector<uint16_t> arrows(lg.lane_count);
     for (uint8_t idx = 0; idx < lg.lane_count; ++idx) {
-        arrows[idx] = lg.lane_arrows[idx] ? lg.lane_arrows[idx] : 0x02u;
+        if (lg.lane_arrows[idx] == 0u) {
+            return {};
+        }
+        arrows[idx] = lg.lane_arrows[idx];
+    }
+
+    // Direction-vs-arrow consistency guard: NEVER display contradictory lane guidance on genuine right/left turns
+    // (e.g., recommending a straight-only or left-turn leftmost lane for a >= 45 deg right turn when right lanes exist).
+    const bool is_right_turn_dir = (mtype == ManeuverType::TurnRight || mtype == ManeuverType::SharpRight ||
+                                    (mtype == ManeuverType::EnterRamp && turn_delta_deg >= 45.0));
+    const bool is_left_turn_dir = (mtype == ManeuverType::TurnLeft || mtype == ManeuverType::SharpLeft ||
+                                   (mtype == ManeuverType::EnterRampLeft && turn_delta_deg <= -45.0));
+    if (!is_hook && (is_right_turn_dir || is_left_turn_dir)) {
+        uint16_t rec_arrows = 0u;
+        uint16_t excl_arrows = 0u;
+        for (uint8_t idx = 0; idx < lg.lane_count; ++idx) {
+            if ((mask & static_cast<uint8_t>(1u << idx)) != 0u) rec_arrows |= arrows[idx];
+            else excl_arrows |= arrows[idx];
+        }
+        if (is_right_turn_dir) {
+            if (((rec_arrows & kLaneMaskRight) == 0u && (excl_arrows & kLaneMaskRight) != 0u) ||
+                ((rec_arrows & kLaneMaskLeft) != 0u && (rec_arrows & kLaneMaskRight) == 0u) ||
+                (mask == 0x01u && (rec_arrows & kLaneMaskRight) == 0u && (excl_arrows & (kLaneMaskStraight | kLaneMaskRight)) != 0u)) {
+                return {};
+            }
+        } else if (is_left_turn_dir) {
+            const uint8_t rightmost_bit = static_cast<uint8_t>(1u << (lg.lane_count - 1u));
+            if (((rec_arrows & kLaneMaskLeft) == 0u && (excl_arrows & kLaneMaskLeft) != 0u) ||
+                ((rec_arrows & kLaneMaskRight) != 0u && (rec_arrows & kLaneMaskLeft) == 0u) ||
+                (mask == rightmost_bit && (rec_arrows & kLaneMaskLeft) == 0u && (excl_arrows & (kLaneMaskStraight | kLaneMaskLeft)) != 0u)) {
+                return {};
+            }
+        }
     }
 
     // Bug #92 (v1.0.27) Fix: On Taiwan surface boulevards (e.g. 新店復興路->建國路, 中山路, 重新路, 三民路),
@@ -659,6 +710,11 @@ inline bool isGenuineStraightLaneTrap(
                 has_rec_straight = true;
             }
         } else {
+            // Reject inverted lateral traps (Right-only on lane 0 or Left-only on rightmost lane N-1)
+            if ((k == 0u && (arrow & kLaneMaskRight) != 0u && (arrow & kLaneMaskLeft) == 0u) ||
+                (k == lg.lane_count - 1u && (arrow & kLaneMaskLeft) != 0u && (arrow & kLaneMaskRight) == 0u)) {
+                return false;
+            }
             // On 3+ lane urban roads, lane 0 is already prohibited for white-plate scooters;
             // only treat lane 0 as a fresh trap on 2-lane roads or for cars/heavy motorcycles.
             if (vt == VehicleType::Scooter && lg.lane_count >= 3u && prev_cl.frc >= 2u && k == 0u) {
@@ -2203,11 +2259,17 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                     consumed_until_idx = std::max(consumed_until_idx, i + 1);
                 }
             } else if (entered_ramp) {
-                // Bug #51 + Item #1 (v1.0.20) Fix: Consult lane connectivity approach lane side FIRST!
-                // On inner/fast-lane viaduct up-ramps (e.g. 建國高架 / 信義路入口匝道 where LaneCon recommends leftmost lane bit 0),
-                // ALWAYS classify as 靠左上匝道 (ramp_keep_left) even if the ramp curves slightly right as it climbs onto the viaduct!
+                // Bug #51 + Item #1 (v1.0.20) + v3.1.29 Fix:
+                // Genuine orthogonal turns onto ramps (`delta > 52` right turn / `delta < -52` left turn) ALWAYS take
+                // precedence over shallow lane-side heuristics so a +90 deg right turn (e.g. 長安東路二段 -> 長安東路入口匝道)
+                // NEVER gets misclassified as `靠左上匝道`!
+                // On shallow inner/fast-lane viaduct up-ramps (`-52 <= delta <= 35`, e.g. 建國平面 -> 建國高架 / 信義路入口匝道),
+                // `ramp_lane_left_only` still classifies cleanly as `靠左上匝道` (`ramp_keep_left`).
+                const ManeuverType prelim_ramp_mtype = (delta > 52.0) ? ManeuverType::TurnRight
+                                                     : ((delta < -52.0) ? ManeuverType::TurnLeft : ManeuverType::EnterRamp);
                 const auto r_lg = computeStepLaneGuidance(
-                    net_, state_seq, i, ManeuverType::EnterRamp, false, has_fork, !junc_img.empty(), voice::kRampKeepRight, opts.vehicle);
+                    net_, state_seq, i, prelim_ramp_mtype, false, has_fork, !junc_img.empty(),
+                    voice::kRampKeepRight, opts.vehicle, false, delta);
                 const uint8_t r_lanes = r_lg.lane_count;
                 const uint8_t r_mask = r_lg.recommended_mask;
                 const bool ramp_lane_left_only = (r_lanes >= 2u && r_mask != 0u &&
@@ -2224,17 +2286,15 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                                                    (trans_arrow & (kLaneMaskLeft | kLaneMaskStraight)) == 0u);
                 const bool lane_conn_pure_left = ((trans_arrow & kLaneMaskLeft) != 0u &&
                                                   (trans_arrow & (kLaneMaskRight | kLaneMaskStraight)) == 0u);
-                if (ramp_lane_left_only) {
-                    if (delta < -52.0) {
-                        mtype = ManeuverType::TurnLeft;
-                        vcode = voice::kRampTurnLeft; // 左轉上匝道
-                    } else {
-                        mtype = ManeuverType::EnterRampLeft;
-                        vcode = voice::kRampKeepLeft; // 靠左上匝道
-                    }
-                } else if (delta > 52.0 && (!fork_side || fork_side > 0 || ramp_lane_right_only || lane_conn_pure_right)) {
+                if (delta > 52.0) {
                     mtype = ManeuverType::TurnRight;
                     vcode = voice::kRampTurnRight; // 右轉上匝道
+                } else if (delta < -52.0) {
+                    mtype = ManeuverType::TurnLeft;
+                    vcode = voice::kRampTurnLeft; // 左轉上匝道
+                } else if (ramp_lane_left_only && delta <= 35.0 && !lane_conn_pure_right) {
+                    mtype = ManeuverType::EnterRampLeft;
+                    vcode = voice::kRampKeepLeft; // 靠左上匝道
                 } else if (lane_conn_pure_right && (delta > 3.0 || ramp_net_delta >= 22.0)) {
                     if (delta >= 32.0 || ramp_net_delta >= 32.0) {
                         mtype = ManeuverType::TurnRight;
@@ -2243,10 +2303,10 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                         mtype = ManeuverType::SlightRight;
                         vcode = voice::kTurnSlightRight; // 往右前方行駛
                     }
-                } else if (delta < -52.0 || (lane_conn_pure_left && delta < -25.0)) {
+                } else if (lane_conn_pure_left && delta < -25.0) {
                     mtype = ManeuverType::TurnLeft;
                     vcode = voice::kRampTurnLeft; // 左轉上匝道
-                } else if (!ramp_lane_right_only && !lane_conn_pure_right &&
+                } else if (!(ramp_lane_right_only && delta >= -35.0) && !lane_conn_pure_right &&
                            (delta < -8.0 || ramp_net_delta < -16.0 || fork_side < 0 || (has_fork && delta < -2.5))) {
                     mtype = ManeuverType::EnterRampLeft;
                     vcode = voice::kRampKeepLeft; // 靠左上匝道
@@ -2419,7 +2479,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                                                      !prev_cl.isRamp() && !cl.isRamp() && std::abs(delta) < 30.0);
                 step_lg = computeStepLaneGuidance(
                     net_, state_seq, i, mtype, is_hook, has_fork, !junc_img.empty(), vcode, opts.vehicle,
-                    check_name_change_trap);
+                    check_name_change_trap, delta);
                 if (check_name_change_trap) {
                     if (isGenuineStraightLaneTrap(step_lg, prev_cl, opts.vehicle)) {
                         const uint16_t sig = static_cast<uint16_t>(

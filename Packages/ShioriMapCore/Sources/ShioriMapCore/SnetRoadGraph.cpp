@@ -685,9 +685,11 @@ bool SnetRoadGraph::hasProhibitedSubsequence(
 }
 
 LaneGuidanceResult SnetRoadGraph::queryLaneGuidance(
-    uint32_t in_link_id, const uint32_t* next_links, size_t next_count, int8_t in_forward_se_hint) const {
+    uint32_t in_link_id, const uint32_t* next_links, size_t next_count,
+    int8_t in_forward_se_hint, size_t min_match_len) const {
     LaneGuidanceResult out{};
-    if (lane_conns_.empty() || next_links == nullptr || next_count == 0 || in_link_id >= links_.size()) return out;
+    const size_t req_len = std::max<size_t>(1u, min_match_len);
+    if (lane_conns_.empty() || next_links == nullptr || next_count < req_len || in_link_id >= links_.size()) return out;
 
     const auto& cl = links_[in_link_id];
     uint32_t exit_node = UINT32_MAX;
@@ -738,9 +740,10 @@ LaneGuidanceResult SnetRoadGraph::queryLaneGuidance(
             if (i >= 1u && (mb & static_cast<uint8_t>(turn_bits | kLaneArrowStraight)) == kLaneArrowStraight) lane_shares_straight_with_left[lidx] = true;
         }
 
-        if (it->target_count > 0 && static_cast<size_t>(it->target_begin) + it->target_count <= lane_targets_.size()) {
+        if (it->target_count >= req_len &&
+            static_cast<size_t>(it->target_begin) + it->target_count <= lane_targets_.size()) {
             const size_t cmp_len = std::min<size_t>(it->target_count, next_count);
-            bool matched = (cmp_len > 0);
+            bool matched = (cmp_len >= req_len);
             for (size_t k = 0; k < cmp_len; ++k) {
                 if (lane_targets_[it->target_begin + k] != next_links[k]) { matched = false; break; }
             }

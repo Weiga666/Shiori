@@ -210,7 +210,8 @@ public:
     LaneGuidanceResult queryLaneGuidance(uint32_t in_link_id,
                                          const uint32_t* next_links,
                                          size_t next_count,
-                                         int8_t in_forward_se_hint = -1) const;
+                                         int8_t in_forward_se_hint = -1,
+                                         size_t min_match_len = 1) const;
     // Returns union of kLaneMask* arrow bits for a specific in_link -> out_link transition (including 1-lane approaches).
     uint16_t queryTransitionArrowMask(uint32_t in_link_id,
                                       uint32_t out_link_id,

@@ -444,7 +444,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         )
         XCTAssertEqual(emInit?.priority, .p4PostManeuver)
         XCTAssertEqual(eng.state, .preview)
-        // Cross into <= D_preview(50) with < 35m to 1st light -> P3 switches to direct signal wording
+        // Cross into <= D_preview(50) with < 35m to 1st light -> P3 keeps distance prefix (never strips to bare P2 200m early!)
         let em = eng.evaluateWithCurrentSpeed(
             remainingDistanceToStep: { _ in 210.0 },
             currentRouteStepIndex: 1,
@@ -453,7 +453,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             }
         )
         XCTAssertEqual(em?.priority, .p3Preview)
-        XCTAssertEqual(em?.renderedDefaultText, "在紅綠燈右轉")
+        XCTAssertEqual(em?.renderedDefaultText, "200 公尺後，在紅綠燈右轉")
 
         // Item #2: Consecutive urban turns 85m apart while slowing to 25 km/h MUST still chain with 「然後」!
         let c1 = makeStep(routeIdx: 1, distFromPrev: 300, atSignal: true, actionSlot: "turn_right", actionText: "右轉")

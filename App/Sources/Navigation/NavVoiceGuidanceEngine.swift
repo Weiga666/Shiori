@@ -572,8 +572,10 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     steps[activeIndex].previewAnnounced = true
                     state = .preManeuver
                     let sigCtx = signalContextForStep(step)
-                    // Req #22 + Bug #133 (v1.0.60): Require genuine two-intersection spacing (`40m..240m`) before
-                    // using dual-signal wording OR switching to direct signal wording when close to 1st light!
+                    // Req #22 + Bug #133 (v1.0.60) + v3.1.29 Fix: Require genuine two-intersection spacing (`40m..240m`)
+                    // AND `distToFirstLightMeters >= 35m` before using dual-signal wording ("過下個紅綠燈後，在第二個紅綠燈").
+                    // When `< 35m` from the 1st light (e.g. stopped at the intervening red light 200m before the turn),
+                    // emit normal distance-prefixed P3 ("200 公尺後，…在紅綠燈…") instead of stripping distance into bare P2!
                     let validDualSpacing = Self.isValidDualSignalSpacing(sigCtx)
                     let nearPrevSignal = step.atSignal &&
                         sigCtx.countAhead == 2 &&
@@ -582,30 +584,15 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     if nearPrevSignal {
                         steps[activeIndex].dualSignalPreAnnounced = true
                     }
-                    let directSignalBecauseTooCloseToFirst = step.atSignal &&
-                        sigCtx.countAhead == 2 &&
-                        validDualSpacing &&
-                        sigCtx.distToFirstLightMeters < 35.0
-                    let tokens: [SHVoiceToken]
-                    if directSignalBecauseTooCloseToFirst {
-                        tokens = Self.buildPreAnnouncement(
-                            step: spokenStep,
-                            nextStep: spokenNextStep,
-                            dCloseMeters: dChainCloseVal,
-                            depth: 0,
-                            language: language
-                        )
-                    } else {
-                        tokens = Self.buildPreviewAnnouncement(
-                            step: spokenStep,
-                            nextStep: spokenNextStep,
-                            remainingMeters: rem,
-                            nearPreviousSignal: nearPrevSignal,
-                            dCloseMeters: dChainCloseVal,
-                            depth: 0,
-                            language: language
-                        )
-                    }
+                    let tokens = Self.buildPreviewAnnouncement(
+                        step: spokenStep,
+                        nextStep: spokenNextStep,
+                        remainingMeters: rem,
+                        nearPreviousSignal: nearPrevSignal,
+                        dCloseMeters: dChainCloseVal,
+                        depth: 0,
+                        language: language
+                    )
                     return SHVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens)
                 }
                 return nil
