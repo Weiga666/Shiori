@@ -1850,20 +1850,38 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         const bool entered_roundabout = cl.isRoundabout() && !prev_cl.isRoundabout();
         const bool exited_roundabout = !cl.isRoundabout() && prev_cl.isRoundabout();
         const bool inside_roundabout = cl.isRoundabout() && prev_cl.isRoundabout();
-        // Scan ahead through consecutive ramp links (up to 3.5 km) to find the destination road FRC beyond the ramp.
-        // A freeway->ramp->freeway interchange (e.g. 國3->國5, 國1->國3) is NEVER "離開高速公路", and an
-        // expressway->ramp->expressway/freeway interchange (e.g. 環河路->國3, 台65->台64) is NEVER "離開快速道路"!
-        auto rampDestinationFrc = [&](size_t start_idx) -> uint8_t {
+        // Scan ahead through consecutive ramp links (up to 3.5 km) to find the destination road FRC & elevation beyond the ramp.
+        // - Freeway->ramp->freeway interchange (e.g. 國3->國5) is NEVER "離開高速公路".
+        // - Expressway->ramp->expressway/freeway interchange (e.g. 環河路->國3, 台65->台64) is NEVER "離開快速道路".
+        // - Elevated viaduct/bridge->ramp->surface road (frc>=2, !elv, e.g. 新港社大道 / 台北大橋 / 高屏大橋) is ALWAYS "下匝道".
+        // - Flat surface->surface_ramp->surface channelized slip lane (frc>=2, !elv) is a normal surface turn, NEVER "上匝道".
+        struct RampDestInfo {
+            uint8_t frc = 255u;
+            bool is_elevated = false;
+            bool any_ramp_elevated = false;
+            double total_ramp_len_m = 0.0;
+            size_t dest_idx = SIZE_MAX;
+        };
+        auto rampDestinationInfo = [&](size_t start_idx) -> RampDestInfo {
+            RampDestInfo info{};
             double dist_acc = 0.0;
             for (size_t k = start_idx; k < n_links && dist_acc < 3500.0; ++k) {
                 const auto& kcl = net_.link(state_seq[k] >> 1);
-                if (!kcl.isRamp()) return kcl.frc;
+                if (!kcl.isRamp()) {
+                    info.frc = kcl.frc;
+                    info.is_elevated = kcl.isElevated();
+                    info.dest_idx = k;
+                    return info;
+                }
+                if (kcl.isElevated()) info.any_ramp_elevated = true;
+                info.total_ramp_len_m += link_seg_dist[k];
                 dist_acc += link_seg_dist[k];
             }
-            return 255u;
+            return info;
         };
-        const bool ramp_stays_freeway = (cl.isRamp() && !prev_cl.isRamp() && prev_cl.frc == 0 && rampDestinationFrc(i) == 0);
-        const bool ramp_stays_expressway_or_freeway = (cl.isRamp() && !prev_cl.isRamp() && prev_cl.frc == 1 && rampDestinationFrc(i) <= 1);
+        const RampDestInfo entered_ramp_dest = entered_ramp ? rampDestinationInfo(i) : RampDestInfo{};
+        const bool ramp_stays_freeway = (entered_ramp && prev_cl.frc == 0 && entered_ramp_dest.frc == 0);
+        const bool ramp_stays_expressway_or_freeway = (entered_ramp && prev_cl.frc == 1 && entered_ramp_dest.frc <= 1);
         const bool entered_freeway = (cl.frc == 0 && prev_cl.frc != 0);
         const bool exited_freeway = (prev_cl.frc == 0 && !prev_cl.isRamp() && !ramp_stays_freeway && (cl.frc != 0 || cl.isRamp()));
         const bool entered_expressway = (cl.frc == 1 && prev_cl.frc > 1);
@@ -2086,6 +2104,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             bool is_rb_exit = false;
             bool rb_exit_enters_fast = false;
             bool rb_exit_enters_slow = false;
+            size_t slip_dest_idx = i;
 
             // Helper: measure ramp curvature ahead up to max_dist_m for smooth left/right ramp side disambiguation
             // Samples BOTH interior vertices of a long curved ramp link (e.g. 敦化南路入口匝道 413m curving +52 deg right)
@@ -2259,60 +2278,116 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                     consumed_until_idx = std::max(consumed_until_idx, i + 1);
                 }
             } else if (entered_ramp) {
-                // Bug #51 + Item #1 (v1.0.20) + v3.1.29 Fix:
-                // Genuine orthogonal turns onto ramps (`delta > 52` right turn / `delta < -52` left turn) ALWAYS take
-                // precedence over shallow lane-side heuristics so a +90 deg right turn (e.g. 長安東路二段 -> 長安東路入口匝道)
-                // NEVER gets misclassified as `靠左上匝道`!
-                // On shallow inner/fast-lane viaduct up-ramps (`-52 <= delta <= 35`, e.g. 建國平面 -> 建國高架 / 信義路入口匝道),
-                // `ramp_lane_left_only` still classifies cleanly as `靠左上匝道` (`ramp_keep_left`).
-                const ManeuverType prelim_ramp_mtype = (delta > 52.0) ? ManeuverType::TurnRight
-                                                     : ((delta < -52.0) ? ManeuverType::TurnLeft : ManeuverType::EnterRamp);
-                const auto r_lg = computeStepLaneGuidance(
-                    net_, state_seq, i, prelim_ramp_mtype, false, has_fork, !junc_img.empty(),
-                    voice::kRampKeepRight, opts.vehicle, false, delta);
-                const uint8_t r_lanes = r_lg.lane_count;
-                const uint8_t r_mask = r_lg.recommended_mask;
-                const bool ramp_lane_left_only = (r_lanes >= 2u && r_mask != 0u &&
-                                                  (r_mask & 0x01u) != 0u &&
-                                                  (r_mask & static_cast<uint8_t>(1u << (r_lanes - 1u))) == 0u);
-                const bool ramp_lane_right_only = (r_lanes >= 2u && r_mask != 0u &&
-                                                   (r_mask & static_cast<uint8_t>(1u << (r_lanes - 1u))) != 0u &&
-                                                   (r_mask & 0x01u) == 0u);
                 const double ramp_net_delta = measureRampCurvature(160.0);
-                // Also inspect direct lane_connections arrow mask (works for 1-lane dedicated ramp approaches
-                // like 敦化南路快車道 -> 敦化南路入口匝道 where lane_connections explicitly marks 'R'!)
-                const uint16_t trans_arrow = net_.queryTransitionArrowMask(prev_gl, gl_id, prev_forward_se ? 1 : 0);
-                const bool lane_conn_pure_right = ((trans_arrow & kLaneMaskRight) != 0u &&
-                                                   (trans_arrow & (kLaneMaskLeft | kLaneMaskStraight)) == 0u);
-                const bool lane_conn_pure_left = ((trans_arrow & kLaneMaskLeft) != 0u &&
-                                                  (trans_arrow & (kLaneMaskRight | kLaneMaskStraight)) == 0u);
-                if (delta > 52.0) {
-                    mtype = ManeuverType::TurnRight;
-                    vcode = voice::kRampTurnRight; // 右轉上匝道
-                } else if (delta < -52.0) {
-                    mtype = ManeuverType::TurnLeft;
-                    vcode = voice::kRampTurnLeft; // 左轉上匝道
-                } else if (ramp_lane_left_only && delta <= 35.0 && !lane_conn_pure_right) {
-                    mtype = ManeuverType::EnterRampLeft;
-                    vcode = voice::kRampKeepLeft; // 靠左上匝道
-                } else if (lane_conn_pure_right && (delta > 3.0 || ramp_net_delta >= 22.0)) {
-                    if (delta >= 32.0 || ramp_net_delta >= 32.0) {
+                // 1) Elevated viaduct/bridge (frc >= 2, elv=1) descending via an off-ramp onto a surface road
+                //    (frc >= 2, elv=0, e.g. 新港社大道 / 台北大橋 / 高屏大橋 / 華翠大橋) -> ALWAYS "下匝道" (`ramp_exit_right` / `ramp_exit_left`)!
+                const bool is_viaduct_off_ramp =
+                    prev_cl.isElevated() && prev_cl.frc >= 2u &&
+                    entered_ramp_dest.frc >= 2u && entered_ramp_dest.frc < 255u &&
+                    !entered_ramp_dest.is_elevated;
+                // 2) Flat surface-to-surface channelized slip lane (`primary_link`/`secondary_link`/`tertiary_link` with elv=0 throughout
+                //    connecting two surface non-highway roads, e.g. 新港社大道平面 -> 民生路) -> normal surface turn, NEVER "上匝道"!
+                const bool is_surface_slip_lane =
+                    !prev_cl.isElevated() && !entered_ramp_dest.any_ramp_elevated &&
+                    !entered_ramp_dest.is_elevated &&
+                    entered_ramp_dest.frc >= 2u && entered_ramp_dest.frc < 255u;
+
+                if (is_surface_slip_lane) {
+                    if (delta >= 130.0) {
+                        mtype = ManeuverType::SharpRight;
+                        vcode = voice::kTurnSharpRight;
+                    } else if (delta <= -130.0) {
+                        mtype = ManeuverType::SharpLeft;
+                        vcode = voice::kTurnSharpLeft;
+                    } else if (delta > 45.0 || (ramp_net_delta >= 55.0 && delta > 8.0)) {
+                        mtype = ManeuverType::TurnRight;
+                        vcode = voice::kTurnRight;
+                    } else if (delta < -45.0 || (ramp_net_delta <= -55.0 && delta < -8.0)) {
+                        mtype = ManeuverType::TurnLeft;
+                        vcode = voice::kTurnLeft;
+                    } else if (delta > 15.0 || (ramp_net_delta >= 22.0 && delta > 3.0) || fork_side > 0) {
+                        mtype = ManeuverType::SlightRight;
+                        vcode = voice::kTurnSlightRight;
+                    } else if (delta < -15.0 || (ramp_net_delta <= -22.0 && delta < -3.0) || fork_side < 0) {
+                        mtype = ManeuverType::SlightLeft;
+                        vcode = voice::kTurnSlightLeft;
+                    } else {
+                        mtype = ManeuverType::Continue;
+                        vcode = voice::kGoStraight;
+                    }
+                    if (vcode != voice::kGoStraight &&
+                        entered_ramp_dest.dest_idx > i && entered_ramp_dest.dest_idx < n_links &&
+                        entered_ramp_dest.total_ramp_len_m <= 120.0) {
+                        slip_dest_idx = entered_ramp_dest.dest_idx;
+                    }
+                } else {
+                    // Bug #51 + Item #1 (v1.0.20) + v3.1.29 Fix:
+                    // Genuine orthogonal turns onto ramps (`delta > 52` right turn / `delta < -52` left turn) ALWAYS take
+                    // precedence over shallow lane-side heuristics so a +90 deg right turn (e.g. 長安東路二段 -> 長安東路入口匝道)
+                    // NEVER gets misclassified as `靠左上匝道`!
+                    // On shallow inner/fast-lane viaduct up-ramps (`-52 <= delta <= 35`, e.g. 建國平面 -> 建國高架 / 信義路入口匝道),
+                    // `ramp_lane_left_only` still classifies cleanly as `靠左上匝道` (`ramp_keep_left`).
+                    const ManeuverType prelim_ramp_mtype =
+                        is_viaduct_off_ramp ? ManeuverType::EnterRamp
+                                            : ((delta > 52.0) ? ManeuverType::TurnRight
+                                                              : ((delta < -52.0) ? ManeuverType::TurnLeft : ManeuverType::EnterRamp));
+                    const auto r_lg = computeStepLaneGuidance(
+                        net_, state_seq, i, prelim_ramp_mtype, false, has_fork, !junc_img.empty(),
+                        is_viaduct_off_ramp ? voice::kRampExitRight : voice::kRampKeepRight,
+                        opts.vehicle, false, delta);
+                    const uint8_t r_lanes = r_lg.lane_count;
+                    const uint8_t r_mask = r_lg.recommended_mask;
+                    const bool ramp_lane_left_only = (r_lanes >= 2u && r_mask != 0u &&
+                                                      (r_mask & 0x01u) != 0u &&
+                                                      (r_mask & static_cast<uint8_t>(1u << (r_lanes - 1u))) == 0u);
+                    const bool ramp_lane_right_only = (r_lanes >= 2u && r_mask != 0u &&
+                                                       (r_mask & static_cast<uint8_t>(1u << (r_lanes - 1u))) != 0u &&
+                                                       (r_mask & 0x01u) == 0u);
+                    // Also inspect direct lane_connections arrow mask (works for 1-lane dedicated ramp approaches
+                    // like 敦化南路快車道 -> 敦化南路入口匝道 where lane_connections explicitly marks 'R'!)
+                    const uint16_t trans_arrow = net_.queryTransitionArrowMask(prev_gl, gl_id, prev_forward_se ? 1 : 0);
+                    const bool lane_conn_pure_right = ((trans_arrow & kLaneMaskRight) != 0u &&
+                                                       (trans_arrow & (kLaneMaskLeft | kLaneMaskStraight)) == 0u);
+                    const bool lane_conn_pure_left = ((trans_arrow & kLaneMaskLeft) != 0u &&
+                                                      (trans_arrow & (kLaneMaskRight | kLaneMaskStraight)) == 0u);
+                    if (is_viaduct_off_ramp) {
+                        if ((ramp_lane_left_only && delta <= 35.0 && !lane_conn_pure_right) ||
+                            (!(ramp_lane_right_only && delta >= -35.0) && !lane_conn_pure_right &&
+                             (delta < -8.0 || ramp_net_delta < -16.0 || fork_side < 0 || (has_fork && delta < -2.5)))) {
+                            mtype = ManeuverType::EnterRampLeft;
+                            vcode = voice::kRampExitLeft; // 靠左下匝道
+                        } else {
+                            mtype = ManeuverType::EnterRamp;
+                            vcode = voice::kRampExitRight; // 靠右下匝道
+                        }
+                    } else if (delta > 52.0) {
                         mtype = ManeuverType::TurnRight;
                         vcode = voice::kRampTurnRight; // 右轉上匝道
+                    } else if (delta < -52.0) {
+                        mtype = ManeuverType::TurnLeft;
+                        vcode = voice::kRampTurnLeft; // 左轉上匝道
+                    } else if (ramp_lane_left_only && delta <= 35.0 && !lane_conn_pure_right) {
+                        mtype = ManeuverType::EnterRampLeft;
+                        vcode = voice::kRampKeepLeft; // 靠左上匝道
+                    } else if (lane_conn_pure_right && (delta > 3.0 || ramp_net_delta >= 22.0)) {
+                        if (delta >= 32.0 || ramp_net_delta >= 32.0) {
+                            mtype = ManeuverType::TurnRight;
+                            vcode = voice::kRampTurnRight; // 右轉上匝道
+                        } else {
+                            mtype = ManeuverType::SlightRight;
+                            vcode = voice::kTurnSlightRight; // 往右前方行駛
+                        }
+                    } else if (lane_conn_pure_left && delta < -25.0) {
+                        mtype = ManeuverType::TurnLeft;
+                        vcode = voice::kRampTurnLeft; // 左轉上匝道
+                    } else if (!(ramp_lane_right_only && delta >= -35.0) && !lane_conn_pure_right &&
+                               (delta < -8.0 || ramp_net_delta < -16.0 || fork_side < 0 || (has_fork && delta < -2.5))) {
+                        mtype = ManeuverType::EnterRampLeft;
+                        vcode = voice::kRampKeepLeft; // 靠左上匝道
                     } else {
-                        mtype = ManeuverType::SlightRight;
-                        vcode = voice::kTurnSlightRight; // 往右前方行駛
+                        mtype = ManeuverType::EnterRamp;
+                        vcode = voice::kRampKeepRight; // 靠右上匝道
                     }
-                } else if (lane_conn_pure_left && delta < -25.0) {
-                    mtype = ManeuverType::TurnLeft;
-                    vcode = voice::kRampTurnLeft; // 左轉上匝道
-                } else if (!(ramp_lane_right_only && delta >= -35.0) && !lane_conn_pure_right &&
-                           (delta < -8.0 || ramp_net_delta < -16.0 || fork_side < 0 || (has_fork && delta < -2.5))) {
-                    mtype = ManeuverType::EnterRampLeft;
-                    vcode = voice::kRampKeepLeft; // 靠左上匝道
-                } else {
-                    mtype = ManeuverType::EnterRamp;
-                    vcode = voice::kRampKeepRight; // 靠右上匝道
                 }
             } else if (entered_freeway) {
                 // Item #3 Fix: If merging naturally from an on-ramp (prev_cl.isRamp()) with no fork or turn,
@@ -2436,21 +2511,24 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             }
             suppressed_flare_pre_brg = -1.0;
 
-            // If we peeked through short intersection connector(s) to emit this turn, display the destination road
-            // name of lookthrough_end_idx and suppress duplicate turn creation for intermediate connector links!
+            // If we peeked through short intersection connector(s) or a short surface slip lane to emit this turn,
+            // display the destination road name and suppress duplicate turn creation at the merge exit!
             std::string display_rname = rname;
             uint8_t display_frc = cl.frc;
-            if (lookthrough_end_idx > i && vcode != voice::kGoStraight && lookthrough_end_idx < n_links) {
-                const auto& next_cl = net_.link(state_seq[lookthrough_end_idx] >> 1);
+            const size_t effective_lookthrough_idx =
+                (lookthrough_end_idx > i && lookthrough_end_idx < n_links) ? lookthrough_end_idx :
+                (slip_dest_idx > i && slip_dest_idx < n_links) ? slip_dest_idx : i;
+            if (effective_lookthrough_idx > i && vcode != voice::kGoStraight) {
+                const auto& next_cl = net_.link(state_seq[effective_lookthrough_idx] >> 1);
                 const std::string next_rname = net_.roadName(next_cl.name_str_off);
                 if (!next_rname.empty()) display_rname = next_rname;
                 display_frc = next_cl.frc;
-                consumed_until_idx = lookthrough_end_idx;
+                consumed_until_idx = std::max(consumed_until_idx, effective_lookthrough_idx);
             }
 
             // Req #17: Detect turning/merging onto a boulevard fast lane (fast_lane) or slow lane (slow_lane)
-            const auto& dest_cl = (lookthrough_end_idx > i && lookthrough_end_idx < n_links)
-                                      ? net_.link(state_seq[lookthrough_end_idx] >> 1)
+            const auto& dest_cl = (effective_lookthrough_idx > i && effective_lookthrough_idx < n_links)
+                                      ? net_.link(state_seq[effective_lookthrough_idx] >> 1)
                                       : cl;
             const bool is_real_turn_for_lane = (vcode != voice::kGoStraight && vcode != voice::kEnterFastLane && vcode != voice::kEnterSlowLane && !entered_tunnel);
             const bool enters_fast = rb_exit_enters_fast || (is_real_turn_for_lane && dest_cl.frc > 1 && dest_cl.isFastLane() && !prev_cl.isFastLane());

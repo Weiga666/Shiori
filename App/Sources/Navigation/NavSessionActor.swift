@@ -2653,9 +2653,10 @@ public final class NavSessionController {
     static func isHardTurnCameraBarrier(_ m: SHManeuverKind) -> Bool {
         switch m {
         case .turnRight, .sharpRight, .turnLeft, .sharpLeft,
-             .uTurn, .twoStageLeftTurn, .enterRamp, .enterRampLeft, .enterRoundabout:
+             .uTurn, .twoStageLeftTurn, .enterRoundabout:
             return true
-        case .depart, .straight, .slightLeft, .slightRight, .enterTunnel, .arrive:
+        case .depart, .straight, .slightLeft, .slightRight,
+             .enterRamp, .enterRampLeft, .enterTunnel, .arrive:
             return false
         }
     }
@@ -2777,7 +2778,8 @@ public final class NavSessionController {
         case "enter_slow_lane": return "請進入慢車道"
         case "exit_freeway": return "請離開高速公路"
         case "enter_freeway": return "請進入高速公路"
-        case "ramp_exit_right": return "請出匝道"
+        case "ramp_exit_right": return "請靠右下匝道"
+        case "ramp_exit_left": return "請靠左下匝道"
         case "enter_expressway": return "請進入快速道路"
         case "ramp_keep_right": return "請靠右進匝道"
         case "exit_freeway_left": return "請靠左離開高速公路"

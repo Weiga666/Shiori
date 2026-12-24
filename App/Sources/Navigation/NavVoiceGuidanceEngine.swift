@@ -1324,7 +1324,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
         switch voiceCode {
         case "enter_underpass", "enter_tunnel", "roundabout_enter", "roundabout_exit":
             return .facilityOrSpecial
-        case "enter_viaduct", "exit_freeway", "enter_freeway", "ramp_exit_right", "enter_expressway", "enter_fast_lane", "enter_slow_lane",
+        case "enter_viaduct", "exit_freeway", "enter_freeway", "ramp_exit_right", "ramp_exit_left", "enter_expressway", "enter_fast_lane", "enter_slow_lane",
              "ramp_keep_right", "exit_freeway_left", "exit_freeway_right", "ramp_keep_left", "ramp_turn_left", "ramp_turn_right", "enter_expressway_left", "enter_expressway_right",
              "enter_freeway_left", "enter_freeway_right", "exit_expressway", "exit_expressway_left", "exit_expressway_right", "keep_right", "keep_left":
             return .rampOrHighway

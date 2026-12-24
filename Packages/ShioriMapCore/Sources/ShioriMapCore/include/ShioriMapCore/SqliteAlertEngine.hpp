@@ -149,9 +149,14 @@ public:
     std::vector<CctvStation> findNearbyCctv(Wgs84Coord center, double radius_m = 2000.0) const;
 
 private:
+    struct StateCameraBinding {
+        uint32_t cam_idx = 0;
+        uint16_t dist_along_link_m = 0;
+    };
+
     std::vector<SpeedCameraRecord> cameras_;
     std::unordered_map<int32_t, size_t> id_to_idx_;
-    std::unordered_map<uint32_t, std::vector<uint32_t>> cameras_by_state_;
+    std::unordered_map<uint32_t, std::vector<StateCameraBinding>> cameras_by_state_;
     std::unordered_map<int64_t, std::vector<uint32_t>> camera_grid_;
     // Map-display camera list where multi-direction AI enforcement cameras at the same
     // intersection are merged into a single centroid icon (directional `cameras_` stays untouched).

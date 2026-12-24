@@ -153,7 +153,6 @@ public final class ShioriMapVault {
     nonisolated public static let defaultUpdateFeedURLString = ""
     nonisolated private static let updateFeedDefaultsKey = "shiori.map.updateFeedURL"
     nonisolated private static let autoSilentUpdateKey = "shiori.map.autoSilentUpdate"
-    nonisolated private static let autoSilentUpdateMaxMBKey = "shiori.map.autoSilentUpdateMaxMB"
 
     public enum State: Sendable, Equatable {
         case notInstalled
@@ -221,16 +220,11 @@ public final class ShioriMapVault {
         }
     }
 
-    /// When enabled, micro-delta updates (<= `autoSilentUpdateMaxMB`, typically 0.3–15 MB) auto-download & RCU hot-swap on launch in ~1–5s!
+    /// When enabled, online map updates auto-download & RCU hot-swap on launch regardless of file size,
+    /// and obsolete older map packs are automatically removed after activation.
     public var autoSilentUpdateEnabled: Bool {
         didSet {
             UserDefaults.standard.set(autoSilentUpdateEnabled, forKey: Self.autoSilentUpdateKey)
-        }
-    }
-
-    public var autoSilentUpdateMaxMB: Int {
-        didSet {
-            UserDefaults.standard.set(autoSilentUpdateMaxMB, forKey: Self.autoSilentUpdateMaxMBKey)
         }
     }
 
@@ -301,8 +295,6 @@ public final class ShioriMapVault {
         self.mapFeedKeyID = SHMapFeedKeychain.loadKeyID()
         self.mapFeedCredentialLabel = SHMapFeedKeychain.loadLabel()
         self.autoSilentUpdateEnabled = UserDefaults.standard.object(forKey: Self.autoSilentUpdateKey) as? Bool ?? true
-        let savedMax = UserDefaults.standard.integer(forKey: Self.autoSilentUpdateMaxMBKey)
-        self.autoSilentUpdateMaxMB = (savedMax >= 5 && savedMax <= 500) ? savedMax : 25
     }
 
     public func clearPrivateFeedConfiguration() {
@@ -345,6 +337,9 @@ public final class ShioriMapVault {
             return
         }
         await mountRelease(version: targetVersion)
+        if case .ready(let info) = state {
+            pruneOldReleases(keeping: info.mapVersion)
+        }
     }
 
     public func refreshCatalog() {
@@ -439,7 +434,7 @@ public final class ShioriMapVault {
 
     /// Checks remote `manifest.json` (< 2 KB) from the configured private feed and picks the smallest transfer per module:
     ///   unchanged (0 B) > tile overlay / 64KB block patch (0.2–10 MB) > gzip (~300 KB) > full module.
-    /// If `autoInstallIfSmall == true` and total delta <= `autoSilentUpdateMaxMB`, automatically updates in ~1–5s!
+    /// If `autoInstallIfSmall == true` and `autoSilentUpdateEnabled == true`, automatically downloads & hot-swaps updates of any size!
     public func checkForOnlineMapUpdate(silent: Bool = false, autoInstallIfSmall: Bool = false) async {
         switch onlineUpdateState {
         case .downloading, .installing:
@@ -593,9 +588,8 @@ public final class ShioriMapVault {
                 )
                 onlineUpdateState = .available(plan)
 
-                // Fast ~1–5s silent auto-update on launch when delta fits within user's threshold!
-                let maxAutoBytes = UInt64(max(1, autoSilentUpdateMaxMB)) * 1_048_576
-                if autoInstallIfSmall && autoSilentUpdateEnabled && !isInitialInstall && totalDownloadBytes <= maxAutoBytes {
+                // Auto-update on launch with no file size limit when enabled!
+                if autoInstallIfSmall && autoSilentUpdateEnabled && !isInitialInstall {
                     await installOnlineMapUpdate(isAutoSilent: true)
                 }
             }
@@ -621,6 +615,9 @@ public final class ShioriMapVault {
         let requiredBytes = Int64(plan.totalDownloadBytes) + 180 * 1024 * 1024
         if Self.availableDiskBytes() < requiredBytes {
             purgeIncompatibleReleases()
+            if let cur = activeReleaseVersion {
+                pruneOldReleases(keeping: cur)
+            }
         }
         let availableBytes = Self.availableDiskBytes()
         if availableBytes < requiredBytes {
@@ -822,6 +819,9 @@ public final class ShioriMapVault {
                 ))
                 self.refreshCatalog()
                 await self.mountRelease(version: plan.targetVersion)
+                if case .ready(let info) = self.state, info.mapVersion == plan.targetVersion {
+                    self.pruneOldReleases(keeping: info.mapVersion)
+                }
                 self.onlineUpdateState = .upToDate(version: plan.targetVersion)
                 if isAutoSilent {
                     let dlLabel = ByteCountFormatter.string(fromByteCount: Int64(plan.totalDownloadBytes), countStyle: .file)
@@ -941,6 +941,9 @@ public final class ShioriMapVault {
             ))
             refreshCatalog()
             await mountRelease(version: newVersion)
+            if case .ready(let info) = state, info.mapVersion == newVersion {
+                pruneOldReleases(keeping: info.mapVersion)
+            }
             Self.cleanupInboxCopyIfNeeded(url: securityScopedURL)
         } catch {
             try? fm.removeItem(at: stagingDir)
@@ -963,6 +966,9 @@ public final class ShioriMapVault {
         let requiredBytes = Self.uncompressedSize(ofZip: securityScopedURL) + 300 * 1024 * 1024
         if Self.availableDiskBytes() < requiredBytes {
             purgeIncompatibleReleases()
+            if let cur = activeReleaseVersion {
+                pruneOldReleases(keeping: cur)
+            }
         }
         let availableBytes = Self.availableDiskBytes()
         if availableBytes < requiredBytes {
@@ -1055,13 +1061,17 @@ public final class ShioriMapVault {
             try? FileManager.default.removeItem(at: stagingDir)
             Self.excludeFromCloudBackup(directoryURL: targetDir)
 
+            let installedVersion = manifest?.pack_version ?? safeVersion
             saveActivePointer(ActivePointer(
-                activeReleaseVersion: manifest?.pack_version ?? safeVersion,
+                activeReleaseVersion: installedVersion,
                 alertsOverrideFile: activeAlertsOverrideFile,
                 junctionsOverrideFile: activeJunctionsOverrideFile
             ))
             refreshCatalog()
-            await mountRelease(version: manifest?.pack_version ?? safeVersion)
+            await mountRelease(version: installedVersion)
+            if case .ready(let info) = state, info.mapVersion == installedVersion {
+                pruneOldReleases(keeping: info.mapVersion)
+            }
             Self.cleanupInboxCopyIfNeeded(url: securityScopedURL)
         } catch {
             try? FileManager.default.removeItem(at: stagingDir)
@@ -1346,6 +1356,29 @@ public final class ShioriMapVault {
             NSLocalizedDescriptionKey: "ZIPFoundation 未啟用，請使用線上更新匯入圖資。"
         ])
         #endif
+    }
+
+    /// Deletes all installed or orphaned release directories other than the verified active release
+    /// to automatically reclaim storage after mounting or updating maps.
+    private func pruneOldReleases(keeping activeVersion: String) {
+        guard let activeRelease = installedReleases.first(where: { $0.version == activeVersion }) else {
+            return
+        }
+        let fm = FileManager.default
+        let activePath = activeRelease.directoryURL.standardizedFileURL.path
+        if let entries = try? fm.contentsOfDirectory(
+            at: Self.releasesDirectory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) {
+            for entry in entries {
+                if entry.standardizedFileURL.path != activePath {
+                    try? fm.removeItem(at: entry)
+                }
+            }
+        }
+        Self.removeLeftoverStagingFolders()
+        refreshCatalog()
     }
 
     /// Deletes installed releases whose manifest format is older than `minimumFormatVersion`

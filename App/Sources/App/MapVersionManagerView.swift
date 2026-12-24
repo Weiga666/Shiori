@@ -446,36 +446,22 @@ public struct MapVersionManagerView: View {
 
             if vault.hasConfiguredPrivateFeed {
                 Toggle(
-                    theme.tr("開啟時自動更新（≤ \(vault.autoSilentUpdateMaxMB) MB）", "Auto-Update on Launch (≤ \(vault.autoSilentUpdateMaxMB) MB)", "起動時に自動更新（≤ \(vault.autoSilentUpdateMaxMB) MB）"),
+                    theme.tr("開啟時自動更新圖資（不限大小）", "Auto-Update Maps on Launch (No Size Limit)", "起動時に地図を自動更新（サイズ制限なし）"),
                     isOn: Binding(
                         get: { vault.autoSilentUpdateEnabled },
                         set: { vault.autoSilentUpdateEnabled = $0 }
                     )
                 )
                 .font(.caption)
-
-                if vault.autoSilentUpdateEnabled {
-                    HStack {
-                        Text(theme.tr("自動更新上限", "Auto Limit", "自動上限"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Picker("", selection: Binding(
-                            get: { vault.autoSilentUpdateMaxMB },
-                            set: { vault.autoSilentUpdateMaxMB = $0 }
-                        )) {
-                            Text("10 MB").tag(10)
-                            Text("25 MB").tag(25)
-                            Text("50 MB").tag(50)
-                            Text("100 MB").tag(100)
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(maxWidth: 230)
-                    }
-                }
             }
         } header: {
             Text(theme.tr("線上自動更新", "Online Auto-Update", "オンライン自動更新"))
+        } footer: {
+            Text(theme.tr(
+                "開啟自動更新後，不限檔案大小皆會於啟動時背景更新，且更新完成後會自動刪除舊版圖資以節省空間。",
+                "When enabled, updates of any size download automatically on launch and older map packs are automatically removed after activation.",
+                "自動更新を有効にするとサイズ制限なく起動時に自動更新され、完了後に古い地図データは自動削除されます。"
+            ))
         }
     }
 }

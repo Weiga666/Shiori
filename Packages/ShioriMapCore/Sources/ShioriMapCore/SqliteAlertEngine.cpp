@@ -207,13 +207,98 @@ bool SqliteAlertEngine::open(const std::filesystem::path& alerts_sqlite_path, co
             const uint32_t idx = static_cast<uint32_t>(cameras_.size());
             id_to_idx_[c.camera_id] = idx;
             const uint32_t dstate = (c.global_link_id << 1) | (c.forward_se ? 0u : 1u);
-            cameras_by_state_[dstate].push_back(idx);
+            cameras_by_state_[dstate].push_back({idx, c.dist_along_link_m});
             const int32_t gx = static_cast<int32_t>(std::floor(c.x / 1000.0));
             const int32_t gy = static_cast<int32_t>(std::floor(c.y / 1000.0));
             camera_grid_[gridKey(gx, gy)].push_back(idx);
             cameras_.push_back(std::move(c));
         }
         sqlite3_finalize(st);
+    }
+
+    // Shared-deck / gore sibling binding for point cameras (FixedSpeed, MobileSpeed, RedLight, RedLightSpeed, AI):
+    // On wide elevated viaducts/bridges/highways where a mainline and off-ramp/on-ramp split from (or merge into)
+    // the exact same node on the same vertical deck (<= 9.5m laterally, same elevation/tunnel, same direction <= 25 deg,
+    // compatible fast/slow lane class), bind the camera onto the parallel sibling link as well so both mainline and
+    // off-ramp traffic reliably receive the alert (e.g. 新港社大道 northbound viaduct split L#99356 <-> L#431593).
+    // Section speed gates (`SectionStart`/`SectionEnd`) are intentionally excluded to avoid false zone entry on off-ramps.
+    if (road_graph && road_graph->isOpen() && !cameras_.empty()) {
+        const auto adj = road_graph->adjEdges();
+        auto projectOntoPolyline = [](double px, double py, const std::vector<Twd97Coord>& poly,
+                                      double& out_dist, double& out_off_u, double& out_total, double& out_seg_brg) -> bool {
+            if (poly.size() < 2) return false;
+            out_dist = 1e9;
+            out_off_u = 0.0;
+            out_seg_brg = 0.0;
+            double cum = 0.0;
+            for (size_t i = 0; i + 1 < poly.size(); ++i) {
+                const double x1 = poly[i].x, y1 = poly[i].y;
+                const double x2 = poly[i + 1].x, y2 = poly[i + 1].y;
+                const double dx = x2 - x1, dy = y2 - y1;
+                const double l2 = dx * dx + dy * dy;
+                const double seg_len = std::sqrt(l2);
+                const double t = (l2 < 1e-12) ? 0.0 : std::clamp(((px - x1) * dx + (py - y1) * dy) / l2, 0.0, 1.0);
+                const double qx = x1 + t * dx, qy = y1 + t * dy;
+                const double d = std::hypot(px - qx, py - qy);
+                if (d < out_dist) {
+                    out_dist = d;
+                    out_off_u = cum + t * seg_len;
+                    out_seg_brg = GeoProjection::planarBearingDeg(x1, y1, x2, y2);
+                }
+                cum += seg_len;
+            }
+            out_total = cum;
+            return out_total > 0.5;
+        };
+
+        auto tryBindSiblingsAtNode = [&](uint32_t cam_idx, const SpeedCameraRecord& c, const SnetLink& lnk,
+                                         uint32_t nd_id, bool is_split_entry) {
+            if (nd_id >= road_graph->nodeCount()) return;
+            const auto& nd = road_graph->node(nd_id);
+            for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+                const auto& e = adj[ei];
+                if (e.link_id == c.global_link_id || e.link_id >= road_graph->linkCount()) continue;
+                const bool sib_fwd = is_split_entry ? (e.forward_se != 0) : (e.forward_se == 0);
+                const auto& sib_lnk = road_graph->link(e.link_id);
+                if (!(sib_fwd ? sib_lnk.allowSE() : sib_lnk.allowES())) continue;
+                if (sib_lnk.isElevated() != lnk.isElevated() || sib_lnk.isTunnel() != lnk.isTunnel()) continue;
+                if ((lnk.isFastLane() && sib_lnk.isSlowLane()) || (lnk.isSlowLane() && sib_lnk.isFastLane())) continue;
+
+                const uint32_t sib_dstate = (e.link_id << 1) | (sib_fwd ? 0u : 1u);
+                auto& bucket = cameras_by_state_[sib_dstate];
+                bool already_bound = false;
+                for (const auto& b : bucket) {
+                    if (b.cam_idx == cam_idx) { already_bound = true; break; }
+                }
+                if (already_bound) continue;
+
+                const auto sib_poly = road_graph->linkPolyline(e.link_id);
+                double best_d = 1e9, off_u = 0.0, total_len = 0.0, seg_brg = 0.0;
+                if (!projectOntoPolyline(c.x, c.y, sib_poly, best_d, off_u, total_len, seg_brg)) continue;
+                if (best_d > 9.5) continue;
+
+                double sib_brg = sib_fwd ? seg_brg : std::fmod(seg_brg + 180.0, 360.0);
+                if (angleDiffDeg(c.heading_deg, sib_brg) > 25.0) continue;
+
+                const double sib_dist_along = sib_fwd ? off_u : (total_len - off_u);
+                if (is_split_entry && total_len > 15.0 && sib_dist_along >= total_len - 0.5) continue;
+                if (!is_split_entry && total_len > 15.0 && sib_dist_along <= 0.5) continue;
+
+                const uint16_t clamped_off = static_cast<uint16_t>(
+                    std::clamp(std::llround(sib_dist_along), 0LL, static_cast<long long>(sib_lnk.length_m)));
+                bucket.push_back({cam_idx, clamped_off});
+            }
+        };
+
+        for (uint32_t idx = 0; idx < static_cast<uint32_t>(cameras_.size()); ++idx) {
+            const auto& c = cameras_[idx];
+            if (c.isSection() || c.global_link_id >= road_graph->linkCount()) continue;
+            const auto& lnk = road_graph->link(c.global_link_id);
+            const uint32_t entry_node = c.forward_se ? lnk.u_node : lnk.v_node;
+            const uint32_t exit_node = c.forward_se ? lnk.v_node : lnk.u_node;
+            tryBindSiblingsAtNode(idx, c, lnk, entry_node, true);
+            tryBindSiblingsAtNode(idx, c, lnk, exit_node, false);
+        }
     }
 
     // Load section speed corridors
@@ -582,9 +667,9 @@ std::vector<ApproachingCameraAlert> SqliteAlertEngine::findCamerasAlongRoute(
 
         const uint32_t dstate = (gl << 1) | (fwd ? 0u : 1u);
         if (auto it = cameras_by_state_.find(dstate); it != cameras_by_state_.end()) {
-            for (uint32_t idx : it->second) {
-                const auto& c = cameras_[idx];
-                const double c_pos = std::clamp<double>(c.dist_along_link_m, 0.0, len);
+            for (const auto& binding : it->second) {
+                const auto& c = cameras_[binding.cam_idx];
+                const double c_pos = std::clamp<double>(binding.dist_along_link_m, 0.0, len);
                 const double d_ahead = acc_dist + (c_pos - traveled_on_link);
                 if (d_ahead >= -15.0 && d_ahead <= lookahead_m && seen_ids.insert(c.camera_id).second) {
                     out.push_back(makeAlert(c, std::max(0.0, d_ahead), speed_kmh));
@@ -635,9 +720,9 @@ std::vector<ApproachingCameraAlert> SqliteAlertEngine::findCamerasAlongRoadCorri
         const uint32_t dstate = (cur.link_id << 1) | (cur.fwd ? 0u : 1u);
 
         if (auto it = cameras_by_state_.find(dstate); it != cameras_by_state_.end()) {
-            for (uint32_t idx : it->second) {
-                const auto& c = cameras_[idx];
-                const double c_pos = std::clamp<double>(c.dist_along_link_m, 0.0, len);
+            for (const auto& binding : it->second) {
+                const auto& c = cameras_[binding.cam_idx];
+                const double c_pos = std::clamp<double>(binding.dist_along_link_m, 0.0, len);
                 const double d_ahead = cur.dist_before + c_pos;
                 if (d_ahead >= -15.0 && d_ahead <= lookahead_m && seen_ids.insert(c.camera_id).second) {
                     out.push_back(makeAlert(c, std::max(0.0, d_ahead), speed_kmh));

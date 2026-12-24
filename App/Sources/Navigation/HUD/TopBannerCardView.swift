@@ -479,6 +479,8 @@ private struct TopNextManeuverPreviewRow: View {
     let compact: Bool
 
     private var fallbackActionLabel: String {
+        if nextStep.voiceKey == "ramp_exit_right" { return theme.tr("靠右下匝道", "Exit ramp right", "右出口ランプへ") }
+        if nextStep.voiceKey == "ramp_exit_left" { return theme.tr("靠左下匝道", "Exit ramp left", "左出口ランプへ") }
         switch nextStep.maneuver {
         case .turnLeft, .slightLeft, .sharpLeft: return theme.tr("左轉", "Turn left", "左折")
         case .turnRight, .slightRight, .sharpRight: return theme.tr("右轉", "Turn right", "右折")
@@ -623,6 +625,8 @@ private struct TopExpandedManeuverStepRow: View {
     var cornerRadius: CGFloat = 12
 
     private var fallbackActionLabel: String {
+        if step.voiceKey == "ramp_exit_right" { return theme.tr("靠右下匝道", "Exit ramp right", "右出口ランプへ") }
+        if step.voiceKey == "ramp_exit_left" { return theme.tr("靠左下匝道", "Exit ramp left", "左出口ランプへ") }
         switch step.maneuver {
         case .turnLeft: return theme.tr("左轉", "Turn left", "左折")
         case .slightLeft: return theme.tr("靠左行駛", "Keep left", "左寄り")
