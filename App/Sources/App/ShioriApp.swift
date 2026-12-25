@@ -144,8 +144,11 @@ private struct ShioriMapCanvasContainerView: View {
     let nav: NavSessionController
     let mapManager: ShioriMapVault
     let theme: ThemeManager
+    let music: SHMusicControlManager
     let isSceneActive: Bool
     let isLiveRouteOverviewActive: Bool
+    let isBottomControlsExpanded: Bool
+    let isPlaceActionCardVisible: Bool
     @Binding var isFollowingMapCamera: Bool
     @Binding var isNorthUpCamera: Bool
     let visibleParkingLots: [SHParkingLotItem]
@@ -155,6 +158,14 @@ private struct ShioriMapCanvasContainerView: View {
     let onMapTappedBackground: () -> Void
 
     var body: some View {
+        let isActiveNav = (nav.driveMode == .activeNavigation)
+        let bottomOcclusion = ShioriMapLibreView.portraitBottomHudClearance(
+            isActiveNavigation: isActiveNav,
+            isBottomControlsExpanded: isBottomControlsExpanded,
+            isMusicExpanded: music.isExpanded,
+            isPlaceActionCardVisible: isPlaceActionCardVisible,
+            uiScale: theme.effectiveUiScale
+        )
         ShioriMapLibreView(
             userCoordinate: nav.currentCoordinate,
             userHeading: nav.currentHeading,
@@ -163,7 +174,7 @@ private struct ShioriMapCanvasContainerView: View {
             isFollowingUser: $isFollowingMapCamera,
             isNorthUp: $isNorthUpCamera,
             autoRecenterAfterPan: theme.autoRecenterMapAfterPan,
-            distanceToNextManeuverMeters: nav.driveMode == .activeNavigation ? nav.distanceToNextManeuverMeters : nil,
+            distanceToNextManeuverMeters: isActiveNav ? nav.distanceToNextManeuverMeters : nil,
             activeRouteID: nav.activeRoute?.id,
             activeRouteCoordinates: nav.activeRoute?.coordinates ?? [],
             activeRouteSegmentIndex: nav.activePolylineSegmentIndex,
@@ -174,7 +185,7 @@ private struct ShioriMapCanvasContainerView: View {
             approachingCameras: nav.approachingCameras,
             activeSectionStartCameraID: nav.activeSectionSpeedZone?.startCameraID,
             isInTunnel: nav.isInTunnel || nav.isDeadReckoningInTunnel,
-            isActiveNavigation: nav.driveMode == .activeNavigation,
+            isActiveNavigation: isActiveNav,
             isRoutePreviewMode: nav.driveMode == .routePreview || isLiveRouteOverviewActive,
             isLiveStopEditorMode: isLiveRouteOverviewActive,
             alternativeRoutePolylines: nav.alternativePreviewRoutePolylines,
@@ -184,6 +195,8 @@ private struct ShioriMapCanvasContainerView: View {
             mapVersionTag: mapManager.tileVersionStamp,
             performanceSettings: theme.performanceSettings,
             visibleParkingLots: visibleParkingLots,
+            bottomHudOcclusionHeight: bottomOcclusion,
+            isMusicExpanded: music.isExpanded,
             onLongPressCoordinate: onLongPressCoordinate,
             onSelectEnforcement: onSelectEnforcement,
             onSelectParkingLot: onSelectParkingLot,
@@ -827,8 +840,11 @@ public struct RootNavigationShellView: View {
                 nav: nav,
                 mapManager: mapManager,
                 theme: theme,
+                music: music,
                 isSceneActive: scenePhase == .active,
                 isLiveRouteOverviewActive: isEditingRouteStops,
+                isBottomControlsExpanded: isBottomControlsExpanded,
+                isPlaceActionCardVisible: pendingLongPressPin != nil,
                 isFollowingMapCamera: $isFollowingMapCamera,
                 isNorthUpCamera: $isNorthUpCamera,
                 visibleParkingLots: showParkingMapLayer ? visibleParkingLots : [],

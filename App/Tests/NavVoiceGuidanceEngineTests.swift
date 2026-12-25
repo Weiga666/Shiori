@@ -1,6 +1,9 @@
 import XCTest
 import AVFoundation
 import CoreLocation
+#if canImport(UIKit)
+import UIKit
+#endif
 import ShioriMapCoreSwift
 @testable import Shiori
 
@@ -1988,6 +1991,196 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertTrue(SHMusicControlManager.shouldUseAppleMusicTransport(
             preferredApp: .spotify,
             isSystemMusicPlaying: true
+        ))
+    }
+
+    // MARK: - v3.3.1: Dynamic Bottom HUD Camera Lift + Parallel Corridor & Red-Light Stationary Reroute
+
+    func testV331PortraitBottomHudClearance() {
+        let cruiseCollapsed = ShioriMapLibreView.portraitBottomHudClearance(
+            isActiveNavigation: false,
+            isBottomControlsExpanded: false,
+            isMusicExpanded: false
+        )
+        let navCollapsed = ShioriMapLibreView.portraitBottomHudClearance(
+            isActiveNavigation: true,
+            isBottomControlsExpanded: false,
+            isMusicExpanded: false
+        )
+        let navExpanded = ShioriMapLibreView.portraitBottomHudClearance(
+            isActiveNavigation: true,
+            isBottomControlsExpanded: true,
+            isMusicExpanded: false
+        )
+        let navMusicExpanded = ShioriMapLibreView.portraitBottomHudClearance(
+            isActiveNavigation: true,
+            isBottomControlsExpanded: false,
+            isMusicExpanded: true
+        )
+        let navBothExpanded = ShioriMapLibreView.portraitBottomHudClearance(
+            isActiveNavigation: true,
+            isBottomControlsExpanded: true,
+            isMusicExpanded: true
+        )
+
+        XCTAssertEqual(cruiseCollapsed, 76.0, accuracy: 0.1)
+        XCTAssertEqual(navCollapsed, 116.0, accuracy: 0.1)
+        XCTAssertEqual(navExpanded, 260.0, accuracy: 0.1)
+        XCTAssertEqual(navMusicExpanded, 280.0, accuracy: 0.1)
+        XCTAssertEqual(navBothExpanded, 424.0, accuracy: 0.1)
+        XCTAssertGreaterThan(navExpanded, navCollapsed + 130.0)
+        XCTAssertGreaterThan(navMusicExpanded, navCollapsed + 150.0)
+
+        #if canImport(UIKit)
+        // Adaptive inset clamps cleanly at 48% of viewport height when both are expanded so puck never hits top banner
+        let inset = ShioriMapLibreView.adaptiveContentInset(
+            viewportSize: CGSize(width: 393, height: 852),
+            safeAreaInsets: UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0),
+            isActiveNavigation: true,
+            isRoutePreviewMode: false,
+            bottomHudOcclusionHeight: navBothExpanded,
+            isMusicExpanded: true,
+            uiScale: 1.0
+        )
+        XCTAssertLessThanOrEqual(inset.bottom, 852.0 * 0.48 + 0.1)
+        XCTAssertLessThanOrEqual(inset.top + inset.bottom, 852.0 * 0.68 + 0.1)
+        XCTAssertGreaterThan(inset.bottom, 350.0)
+        #endif
+    }
+
+    func testV331CorridorRoadNameNormalizationAndParallelDivergence() {
+        XCTAssertEqual(NavSessionController.normalizedCorridorRoadName("環河南路三段"), "環河南路")
+        XCTAssertEqual(NavSessionController.normalizedCorridorRoadName("環河快速道路"), "環河快速道路")
+        XCTAssertEqual(NavSessionController.normalizedCorridorRoadName("忠孝東路四段慢車道"), "忠孝東路")
+        XCTAssertEqual(NavSessionController.normalizedCorridorRoadName("雙園街"), "雙園街")
+
+        // 1. Wanhua real test: surface 環河南路三段 (frc=5) vs surface 環河快速道路 (frc=1) at 14m -> MUST trigger!
+        XCTAssertTrue(NavSessionController.evaluateParallelCorridorDiverged(
+            snapDistanceMeters: 4.5,
+            snapIsRamp: false,
+            snapIsTunnel: false,
+            routeContainsSnapLink: false,
+            snapRoadFRC: 5,
+            snapRoadName: "環河南路三段",
+            snapLaneLabel: "",
+            curLegIsTunnel: false,
+            curLegRoadFRC: 1,
+            curLegRoadName: "環河快速道路",
+            curLegEntersFastLane: false,
+            curLegEntersSlowLane: false,
+            effectiveOffRouteDist: 14.0,
+            isNearIntersectionTurn: false,
+            isNearRampTransition: false
+        ))
+
+        // 2. Normal driving on same road (different section) 8m drift -> MUST NOT false-trigger!
+        XCTAssertFalse(NavSessionController.evaluateParallelCorridorDiverged(
+            snapDistanceMeters: 4.0,
+            snapIsRamp: false,
+            snapIsTunnel: false,
+            routeContainsSnapLink: false,
+            snapRoadFRC: 4,
+            snapRoadName: "忠孝東路四段",
+            snapLaneLabel: "",
+            curLegIsTunnel: false,
+            curLegRoadFRC: 4,
+            curLegRoadName: "忠孝東路三段",
+            curLegEntersFastLane: false,
+            curLegEntersSlowLane: false,
+            effectiveOffRouteDist: 8.0,
+            isNearIntersectionTurn: false,
+            isNearRampTransition: false
+        ))
+
+        // 3. Different parallel road near intersection turn (<25m) -> suppressed so normal turn completes cleanly
+        XCTAssertFalse(NavSessionController.evaluateParallelCorridorDiverged(
+            snapDistanceMeters: 5.0,
+            snapIsRamp: false,
+            snapIsTunnel: false,
+            routeContainsSnapLink: false,
+            snapRoadFRC: 5,
+            snapRoadName: "雙園街",
+            snapLaneLabel: "",
+            curLegIsTunnel: false,
+            curLegRoadFRC: 4,
+            curLegRoadName: "艋舺大道",
+            curLegEntersFastLane: false,
+            curLegEntersSlowLane: false,
+            effectiveOffRouteDist: 12.0,
+            isNearIntersectionTurn: true,
+            isNearRampTransition: false
+        ))
+
+        // 4. Slow lane vs route fast lane at 11.5m -> triggers parallel corridor divergence
+        XCTAssertTrue(NavSessionController.evaluateParallelCorridorDiverged(
+            snapDistanceMeters: 3.5,
+            snapIsRamp: false,
+            snapIsTunnel: false,
+            routeContainsSnapLink: false,
+            snapRoadFRC: 4,
+            snapRoadName: "中華路一段",
+            snapLaneLabel: "慢車道",
+            curLegIsTunnel: false,
+            curLegRoadFRC: 4,
+            curLegRoadName: "中華路一段",
+            curLegEntersFastLane: true,
+            curLegEntersSlowLane: false,
+            effectiveOffRouteDist: 11.5,
+            isNearIntersectionTurn: false,
+            isNearRampTransition: false
+        ))
+    }
+
+    func testV331StationaryRedLightOffRouteDetection() {
+        // 1. Wanhua real test: stopped at 0 km/h on 雙園街 24m off 艋舺大道 -> triggers stationary reroute!
+        XCTAssertTrue(NavSessionController.evaluateStationaryClearlyOffRoute(
+            speedKmh: 0.0,
+            gpsTrustworthyForReroute: true,
+            effectiveOffRouteDist: 24.0,
+            snapDistanceMeters: 4.0,
+            routeContainsSnapLink: false,
+            snapRoadName: "雙園街",
+            curLegRoadName: "艋舺大道"
+        ))
+
+        // 2. Normal red light stop only 12m off or on same road -> MUST NOT trigger!
+        XCTAssertFalse(NavSessionController.evaluateStationaryClearlyOffRoute(
+            speedKmh: 0.0,
+            gpsTrustworthyForReroute: true,
+            effectiveOffRouteDist: 12.0,
+            snapDistanceMeters: 4.0,
+            routeContainsSnapLink: false,
+            snapRoadName: "雙園街",
+            curLegRoadName: "艋舺大道"
+        ))
+        XCTAssertFalse(NavSessionController.evaluateStationaryClearlyOffRoute(
+            speedKmh: 0.0,
+            gpsTrustworthyForReroute: true,
+            effectiveOffRouteDist: 24.0,
+            snapDistanceMeters: 4.0,
+            routeContainsSnapLink: false,
+            snapRoadName: "艋舺大道一段",
+            curLegRoadName: "艋舺大道二段"
+        ))
+
+        // 3. Moving > 6 km/h or untrustworthy GPS -> handled by moving path / suppressed
+        XCTAssertFalse(NavSessionController.evaluateStationaryClearlyOffRoute(
+            speedKmh: 10.0,
+            gpsTrustworthyForReroute: true,
+            effectiveOffRouteDist: 25.0,
+            snapDistanceMeters: 4.0,
+            routeContainsSnapLink: false,
+            snapRoadName: "雙園街",
+            curLegRoadName: "艋舺大道"
+        ))
+        XCTAssertFalse(NavSessionController.evaluateStationaryClearlyOffRoute(
+            speedKmh: 0.0,
+            gpsTrustworthyForReroute: false,
+            effectiveOffRouteDist: 25.0,
+            snapDistanceMeters: 4.0,
+            routeContainsSnapLink: false,
+            snapRoadName: "雙園街",
+            curLegRoadName: "艋舺大道"
         ))
     }
 }

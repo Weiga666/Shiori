@@ -2143,29 +2143,32 @@ public final class NavSessionController {
             return (!curStepRoad.isEmpty && snap.roadName == curStepRoad) ||
                    (!prevStepRoad.isEmpty && snap.roadName == prevStepRoad)
         }()
-        let verticalLayerDiverged: Bool = {
-            guard !route.linkIDs.isEmpty, !route.steps.isEmpty else { return false }
-            let checkSnap = effectiveSnap ?? rawMatchedSnap
-            guard let snap = checkSnap, snap.distanceMeters <= 16.0 else { return false }
-            guard !snap.isRamp, !snap.isTunnel else { return false }
-            guard !route.linkIDs.contains(snap.globalLinkID) else { return false }
-            // Resolve the route step currently active at `proj.segmentIndex`
-            var curLegIdx = 0
-            for idx in 0..<route.steps.count {
-                if route.steps[idx].polylineVertexIndex <= proj.segmentIndex {
-                    curLegIdx = idx
+        let activeCorridorLegIndex: Int? = {
+            guard !route.steps.isEmpty else { return nil }
+            var idx = 0
+            for i in 0..<route.steps.count {
+                if route.steps[i].polylineVertexIndex <= proj.segmentIndex {
+                    idx = i
                 } else {
                     break
                 }
             }
+            return idx
+        }()
+        let curRemM = (proj.segmentIndex < cumulativeRemainingMeters.count)
+            ? cumulativeRemainingMeters[proj.segmentIndex]
+            : remainingDistanceMeters
+        let verticalLayerDiverged: Bool = {
+            guard !route.linkIDs.isEmpty, let curLegIdx = activeCorridorLegIndex else { return false }
+            let checkSnap = effectiveSnap ?? rawMatchedSnap
+            guard let snap = checkSnap, snap.distanceMeters <= 16.0 else { return false }
+            guard !snap.isRamp, !snap.isTunnel else { return false }
+            guard !route.linkIDs.contains(snap.globalLinkID) else { return false }
             let curLeg = route.steps[curLegIdx]
             guard !curLeg.isTunnel else { return false }
             // Trigger ONLY when the vehicle's committed vertical tier strictly disagrees with the active route leg
             // (e.g. driving on surface 建國南路一段 16m beside an active elevated route on 建國快速道路!)
             guard snap.isElevated != curLeg.isElevated else { return false }
-            let curRemM = (proj.segmentIndex < cumulativeRemainingMeters.count)
-                ? cumulativeRemainingMeters[proj.segmentIndex]
-                : remainingDistanceMeters
             let isRampOrLayerStep: (SHRouteStep) -> Bool = { st in
                 st.maneuver == .enterRamp || st.maneuver == .enterRampLeft ||
                 st.isElevated != curLeg.isElevated
@@ -2187,6 +2190,79 @@ public final class NavSessionController {
             }
             return effectiveOffRouteDist >= 8.0 || snap.hasParallelElevatedOrSurface
         }()
+        // v3.3.1 Blind Spot A Fix: Same-elevation parallel expressway/frontage/fast-slow corridor divergence
+        // (e.g. surface 環河南路三段 frc=5 vs surface 環河快速道路 frc=1 separated by only ~14-15m!).
+        let parallelCorridorDiverged: Bool = {
+            guard !route.linkIDs.isEmpty, let curLegIdx = activeCorridorLegIndex else { return false }
+            let checkSnap = effectiveSnap ?? rawMatchedSnap
+            guard let snap = checkSnap else { return false }
+            let curLeg = route.steps[curLegIdx]
+            let nextLeg = (curLegIdx + 1 < route.steps.count) ? route.steps[curLegIdx + 1] : nil
+            let isNearTurn: Bool = {
+                if Self.isTurningManeuver(curLeg.maneuver) {
+                    let v = min(curLeg.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+                    if v < cumulativeRemainingMeters.count && Swift.abs(cumulativeRemainingMeters[v] - curRemM) < 25.0 {
+                        return true
+                    }
+                }
+                if let nxt = nextLeg, Self.isTurningManeuver(nxt.maneuver) {
+                    let v = min(nxt.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+                    if v < cumulativeRemainingMeters.count && Swift.abs(curRemM - cumulativeRemainingMeters[v]) < 25.0 {
+                        return true
+                    }
+                }
+                return false
+            }()
+            let isNearRampTransition: Bool = {
+                let isRampStep: (SHRouteStep) -> Bool = { $0.maneuver == .enterRamp || $0.maneuver == .enterRampLeft }
+                if isRampStep(curLeg) {
+                    let v = min(curLeg.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+                    if v < cumulativeRemainingMeters.count && Swift.abs(cumulativeRemainingMeters[v] - curRemM) < 45.0 {
+                        return true
+                    }
+                }
+                if let nxt = nextLeg, isRampStep(nxt) {
+                    let v = min(nxt.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+                    if v < cumulativeRemainingMeters.count && Swift.abs(curRemM - cumulativeRemainingMeters[v]) < 45.0 {
+                        return true
+                    }
+                }
+                return false
+            }()
+            return Self.evaluateParallelCorridorDiverged(
+                snapDistanceMeters: snap.distanceMeters,
+                snapIsRamp: snap.isRamp,
+                snapIsTunnel: snap.isTunnel,
+                routeContainsSnapLink: route.linkIDs.contains(snap.globalLinkID),
+                snapRoadFRC: snap.roadFRC,
+                snapRoadName: snap.roadName,
+                snapLaneLabel: snap.laneLabel,
+                curLegIsTunnel: curLeg.isTunnel,
+                curLegRoadFRC: curLeg.roadFRC,
+                curLegRoadName: curLeg.roadName,
+                curLegEntersFastLane: curLeg.entersFastLane,
+                curLegEntersSlowLane: curLeg.entersSlowLane,
+                effectiveOffRouteDist: effectiveOffRouteDist,
+                isNearIntersectionTurn: isNearTurn,
+                isNearRampTransition: isNearRampTransition
+            )
+        }()
+        // v3.3.1 Blind Spot B Fix: Stationary red-light off-route recovery (e.g. stopped at 0 km/h on 雙園街 25m off route)
+        let stationaryClearlyOffRoute: Bool = {
+            guard !route.linkIDs.isEmpty, let curLegIdx = activeCorridorLegIndex else { return false }
+            let checkSnap = effectiveSnap ?? rawMatchedSnap
+            guard let snap = checkSnap else { return false }
+            let curLeg = route.steps[curLegIdx]
+            return Self.evaluateStationaryClearlyOffRoute(
+                speedKmh: sample.speedKmh,
+                gpsTrustworthyForReroute: gpsTrustworthyForReroute,
+                effectiveOffRouteDist: effectiveOffRouteDist,
+                snapDistanceMeters: snap.distanceMeters,
+                routeContainsSnapLink: route.linkIDs.contains(snap.globalLinkID),
+                snapRoadName: snap.roadName,
+                curLegRoadName: curLeg.roadName
+            )
+        }()
         let isStrongOffRoute =
             (effectiveOffRouteDist > max(45.0, gpsAcc * 2.2 + 16.0)) ||
             (snappedOffRouteLink && !sameRoadParallelSnap && routeSegHeadingDivergence >= 55.0 && effectiveOffRouteDist > 20.0) ||
@@ -2194,6 +2270,7 @@ public final class NavSessionController {
         let isClearlyOffRoute = gpsTrustworthyForReroute && (
             isStrongOffRoute ||
             verticalLayerDiverged ||
+            parallelCorridorDiverged ||
             (effectiveOffRouteDist > lateralOffRouteThreshold) ||
             (snappedOffRouteLink && (!sameRoadParallelSnap || effectiveOffRouteDist > max(26.0, lateralOffRouteThreshold * 0.85)))
         )
@@ -2201,7 +2278,7 @@ public final class NavSessionController {
         // and require 3–4 samples for parallel / same-road / vertical-layer drift.
         let requiredOffRouteSamples: Int = isStrongOffRoute
             ? 2
-            : (verticalLayerDiverged ? 3 : (sameRoadParallelSnap ? 4 : 3))
+            : ((verticalLayerDiverged || parallelCorridorDiverged) ? 3 : (sameRoadParallelSnap ? 4 : 3))
 
         // Bug #130 & #138 (v1.0.65): Center arrival detection on the road-snapped destination endpoint
         // (`route.coordinates.last`, projected onto the road) rather than an off-road building pin, and
@@ -2226,11 +2303,16 @@ public final class NavSessionController {
             remainingDistanceMeters <= NavVoiceGuidanceEngine.arrivalTriggerRadiusMeters + 6.0
         )
 
-        if !sample.isPredictedSubTick && !isSimulating && !isInTunnel && !nearFinalDestination && sample.speedKmh > 6.0 && isClearlyOffRoute {
+        let canTriggerMovingOffRoute = sample.speedKmh > 6.0 && isClearlyOffRoute
+        let canTriggerStationaryOffRoute = stationaryClearlyOffRoute
+        if !sample.isPredictedSubTick && !isSimulating && !isInTunnel && !nearFinalDestination &&
+           (canTriggerMovingOffRoute || canTriggerStationaryOffRoute) {
             consecutiveOffRouteSamples += 1
-            if consecutiveOffRouteSamples >= requiredOffRouteSamples &&
+            let neededOffRouteSamples = canTriggerMovingOffRoute ? requiredOffRouteSamples : 3
+            let rerouteCooldownSec: TimeInterval = canTriggerMovingOffRoute ? 4.0 : 12.0
+            if consecutiveOffRouteSamples >= neededOffRouteSamples &&
                !isRerouting &&
-               (sample.timestamp - lastRerouteTimestamp) >= 4.0,
+               (sample.timestamp - lastRerouteTimestamp) >= rerouteCooldownSec,
                let dest = destinationCoordinate {
                 isRerouting = true
                 lastRerouteTimestamp = sample.timestamp
@@ -2239,9 +2321,14 @@ public final class NavSessionController {
                 if themeManager.canSpeakReroute {
                     audioManager.enqueuePrompt(slotID: "reroute")
                 }
-                // Bug #23, #47 & #128 Fix: Preserve committed surface/elevated layer on reroute (never let a rejected raw snap override!)
+                // Bug #23, #47, #128 & v3.3.1 Contract C Fix: Preserve committed surface/elevated layer AND
+                // pin origin link ID (local reroutePrefs only — never persisted!) so C++ routing starts strictly
+                // on the actual road instead of snapping back onto an adjacent parallel expressway!
                 var reroutePrefs = preferences
                 let rerouteSnap = effectiveSnap ?? rawMatchedSnap
+                if let snap = rerouteSnap, snap.distanceMeters <= 16.0 {
+                    reroutePrefs.pinnedOriginLinkID = snap.globalLinkID
+                }
                 if reroutePrefs.startLayer == .automatic, let snap = rerouteSnap {
                     if snap.isElevated {
                         reroutePrefs.startLayer = .elevatedOnly
@@ -3089,5 +3176,112 @@ public final class NavSessionController {
     private static func angleDifferenceDegrees(_ a: Double, _ b: Double) -> Double {
         let d = fmod(a - b + 540.0, 360.0) - 180.0
         return Swift.abs(d)
+    }
+
+    // MARK: - v3.3.1: Parallel Corridor & Stationary Red-Light Off-Route Policies (Pure, Unit-Testable)
+
+    /// Strips Taiwan road section suffixes (一段..十段) and fast/slow lane suffixes while preserving
+    /// expressway identity (e.g. `環河南路三段` -> `環河南路`, `環河快速道路` -> `環河快速道路`).
+    nonisolated public static func normalizedCorridorRoadName(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+        let laneSuffixes = ["機慢車道", "快慢車道", "平面車道", "混合車道", "快車道", "慢車道"]
+        for suffix in laneSuffixes {
+            if s.hasSuffix(suffix) {
+                s.removeLast(suffix.count)
+                s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        let sectionSuffixes = [
+            "十段", "一段", "二段", "三段", "四段", "五段", "六段", "七段", "八段", "九段",
+            "1段", "2段", "3段", "4段", "5段", "6段", "7段", "8段", "9段"
+        ]
+        for suffix in sectionSuffixes {
+            if s.hasSuffix(suffix) {
+                s.removeLast(suffix.count)
+                s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+        }
+        return s
+    }
+
+    /// Blind Spot A (v3.3.1): Detects same-elevation parallel corridor divergence (e.g. surface frontage road
+    /// `環河南路三段` frc=5 vs surface expressway `環河快速道路` frc=1 separated by only 12–15m, or fast vs slow lane).
+    nonisolated public static func evaluateParallelCorridorDiverged(
+        snapDistanceMeters: Double,
+        snapIsRamp: Bool,
+        snapIsTunnel: Bool,
+        routeContainsSnapLink: Bool,
+        snapRoadFRC: UInt8,
+        snapRoadName: String,
+        snapLaneLabel: String,
+        curLegIsTunnel: Bool,
+        curLegRoadFRC: UInt8,
+        curLegRoadName: String,
+        curLegEntersFastLane: Bool,
+        curLegEntersSlowLane: Bool,
+        effectiveOffRouteDist: Double,
+        isNearIntersectionTurn: Bool,
+        isNearRampTransition: Bool
+    ) -> Bool {
+        guard snapDistanceMeters <= 10.5,
+              !snapIsRamp,
+              !snapIsTunnel,
+              !curLegIsTunnel,
+              !routeContainsSnapLink else {
+            return false
+        }
+
+        // 1. Road class tier divergence on same elevation (expressway/freeway frc <= 1 vs surface local road frc >= 2)
+        if !isNearRampTransition && (snapRoadFRC <= 1) != (curLegRoadFRC <= 1) && effectiveOffRouteDist >= 8.0 {
+            return true
+        }
+
+        // 2. Different normalized road name on parallel street (suppressed within 25m of normal turning intersections)
+        let normSnap = normalizedCorridorRoadName(snapRoadName)
+        let normLeg = normalizedCorridorRoadName(curLegRoadName)
+        if !isNearIntersectionTurn &&
+           !normSnap.isEmpty &&
+           !normLeg.isEmpty &&
+           normSnap != normLeg &&
+           effectiveOffRouteDist >= 10.5 {
+            return true
+        }
+
+        // 3. Explicit fast-lane vs slow-lane physical carriageway separation
+        if !isNearIntersectionTurn && effectiveOffRouteDist >= 10.5 {
+            let legIsFast = curLegEntersFastLane || curLegRoadName.contains("快車道")
+            let legIsSlow = curLegEntersSlowLane || curLegRoadName.contains("慢車道")
+            if (snapLaneLabel == "慢車道" && legIsFast) || (snapLaneLabel == "快車道" && legIsSlow) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    /// Blind Spot B (v3.3.1): Allows a clean off-route reroute while stopped at a red light (`<= 6 km/h`)
+    /// ONLY when GPS is trustworthy, tightly snapped (`<= 10m`) onto an off-route link with a different
+    /// normalized road name, and clearly separated (`>= 18m`) from the active route polyline.
+    nonisolated public static func evaluateStationaryClearlyOffRoute(
+        speedKmh: Double,
+        gpsTrustworthyForReroute: Bool,
+        effectiveOffRouteDist: Double,
+        snapDistanceMeters: Double,
+        routeContainsSnapLink: Bool,
+        snapRoadName: String,
+        curLegRoadName: String
+    ) -> Bool {
+        guard speedKmh <= 6.0,
+              gpsTrustworthyForReroute,
+              effectiveOffRouteDist >= 18.0,
+              snapDistanceMeters <= 10.0,
+              !routeContainsSnapLink else {
+            return false
+        }
+        let normSnap = normalizedCorridorRoadName(snapRoadName)
+        let normLeg = normalizedCorridorRoadName(curLegRoadName)
+        return !normSnap.isEmpty && !normLeg.isEmpty && normSnap != normLeg
     }
 }

@@ -280,7 +280,10 @@ extension NavSessionController {
 
         for (legIdx, stopCoord) in stopCoords.enumerated() {
             var curPrefs = legPrefs
-            if legIdx > 0 { curPrefs.startLayer = .automatic }
+            if legIdx > 0 {
+                curPrefs.startLayer = .automatic
+                curPrefs.pinnedOriginLinkID = nil
+            }
             guard let leg = await routingClient.calculateRoute(
                 from: legOrigin,
                 to: stopCoord,

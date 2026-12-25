@@ -53,6 +53,8 @@ public struct ShioriMapLibreView: View {
     public let mapVersionTag: String
     public let performanceSettings: SHPerformanceSettings
     public let visibleParkingLots: [SHParkingLotItem]
+    public let bottomHudOcclusionHeight: CGFloat
+    public let isMusicExpanded: Bool
     public var onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)?
     public var onSelectEnforcement: ((SHEnforcementDetailItem) -> Void)?
     public var onSelectParkingLot: ((SHParkingLotItem) -> Void)?
@@ -87,6 +89,8 @@ public struct ShioriMapLibreView: View {
         mapVersionTag: String = "1",
         performanceSettings: SHPerformanceSettings = SHPerformanceSettings(),
         visibleParkingLots: [SHParkingLotItem] = [],
+        bottomHudOcclusionHeight: CGFloat = 0.0,
+        isMusicExpanded: Bool = false,
         onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)? = nil,
         onSelectEnforcement: ((SHEnforcementDetailItem) -> Void)? = nil,
         onSelectParkingLot: ((SHParkingLotItem) -> Void)? = nil,
@@ -120,6 +124,8 @@ public struct ShioriMapLibreView: View {
         self.mapVersionTag = mapVersionTag
         self.performanceSettings = performanceSettings
         self.visibleParkingLots = visibleParkingLots
+        self.bottomHudOcclusionHeight = bottomHudOcclusionHeight
+        self.isMusicExpanded = isMusicExpanded
         self.onLongPressCoordinate = onLongPressCoordinate
         self.onSelectEnforcement = onSelectEnforcement
         self.onSelectParkingLot = onSelectParkingLot
@@ -164,6 +170,8 @@ public struct ShioriMapLibreView: View {
             mapVersionTag: mapVersionTag,
             performanceSettings: performanceSettings,
             visibleParkingLots: visibleParkingLots,
+            bottomHudOcclusionHeight: bottomHudOcclusionHeight,
+            isMusicExpanded: isMusicExpanded,
             onLongPressCoordinate: onLongPressCoordinate,
             onSelectEnforcement: onSelectEnforcement,
             onSelectParkingLot: onSelectParkingLot,
@@ -231,6 +239,85 @@ public struct ShioriMapLibreView: View {
         }
         return (across, zoom, pitch)
     }
+
+    /// v3.3.1: Pure calculation of portrait bottom HUD occlusion clearance (above `safeAreaInsets.bottom`)
+    /// so the vehicle puck dynamically lifts above `BottomNavigationControlBarView`, expanded bottom controls,
+    /// expanded Music Mini-Player, and Active-Nav Place Action Card — never obscured!
+    nonisolated public static func portraitBottomHudClearance(
+        isActiveNavigation: Bool,
+        isBottomControlsExpanded: Bool,
+        isMusicExpanded: Bool,
+        isPlaceActionCardVisible: Bool = false,
+        uiScale: CGFloat = 1.0
+    ) -> CGFloat {
+        let scale = min(1.22, max(0.92, uiScale))
+        var clearance: CGFloat
+        if isPlaceActionCardVisible {
+            clearance = 196.0 * scale
+        } else if isActiveNavigation {
+            clearance = 116.0 * scale
+            if isBottomControlsExpanded {
+                clearance += 144.0 * scale
+            }
+        } else {
+            clearance = 76.0 * scale
+        }
+        if isMusicExpanded && !isPlaceActionCardVisible {
+            clearance += 164.0 * scale
+        }
+        return clearance
+    }
+
+    #if canImport(UIKit)
+    /// v3.3.1: Computes adaptive MapLibre camera `contentInset` across Portrait and Landscape so the
+    /// puck sits cleanly inside the unobstructed center-lower viewport regardless of expanded bottom HUD cards.
+    nonisolated public static func adaptiveContentInset(
+        viewportSize: CGSize,
+        safeAreaInsets: UIEdgeInsets,
+        isActiveNavigation: Bool,
+        isRoutePreviewMode: Bool,
+        bottomHudOcclusionHeight: CGFloat,
+        isMusicExpanded: Bool,
+        uiScale: CGFloat
+    ) -> UIEdgeInsets {
+        guard viewportSize.width > 50, viewportSize.height > 50, !isRoutePreviewMode else {
+            return .zero
+        }
+        let isLandscape = viewportSize.width > viewportSize.height * 1.12
+        if isLandscape {
+            let leftPad: CGFloat
+            if isActiveNavigation {
+                let usableW = max(320.0, viewportSize.width - safeAreaInsets.left - safeAreaInsets.right - 24.0)
+                let sidebarW = SHLayout.landscapeHudSidebarWidth(usableWidth: usableW, uiScale: uiScale)
+                leftPad = min(viewportSize.width * 0.46, safeAreaInsets.left + sidebarW + 16.0)
+            } else {
+                leftPad = 0.0
+            }
+            let bottomPad: CGFloat = isMusicExpanded
+                ? min(viewportSize.height * 0.28, safeAreaInsets.bottom + 88.0)
+                : 0.0
+            return UIEdgeInsets(top: 0, left: leftPad, bottom: bottomPad, right: 0)
+        }
+
+        // Portrait: dynamically lift the camera viewport clear of bottom HUD cards & keep clear of Top Banner!
+        let fallbackBottom = portraitBottomHudClearance(
+            isActiveNavigation: isActiveNavigation,
+            isBottomControlsExpanded: false,
+            isMusicExpanded: isMusicExpanded,
+            isPlaceActionCardVisible: false,
+            uiScale: uiScale
+        )
+        let effectiveBottomHud = bottomHudOcclusionHeight > 1.0 ? bottomHudOcclusionHeight : fallbackBottom
+        let rawBottom = safeAreaInsets.bottom + effectiveBottomHud
+        let clampedBottom = min(viewportSize.height * 0.48, max(0.0, rawBottom))
+
+        let rawTop: CGFloat = safeAreaInsets.top + (isActiveNavigation ? 88.0 : 20.0)
+        // Guarantee at least 32% of screen height remains open between top banner and bottom cards
+        let maxTopAllowed = max(safeAreaInsets.top, viewportSize.height * 0.68 - clampedBottom)
+        let clampedTop = min(rawTop, maxTopAllowed)
+        return UIEdgeInsets(top: clampedTop, left: 0, bottom: clampedBottom, right: 0)
+    }
+    #endif
 }
 
 #if canImport(MapLibre)
@@ -331,6 +418,8 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
     let mapVersionTag: String
     let performanceSettings: SHPerformanceSettings
     let visibleParkingLots: [SHParkingLotItem]
+    let bottomHudOcclusionHeight: CGFloat
+    let isMusicExpanded: Bool
     var onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)?
     var onSelectEnforcement: ((SHEnforcementDetailItem) -> Void)?
     var onSelectParkingLot: ((SHParkingLotItem) -> Void)?
@@ -370,6 +459,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         // Bug #6 Fix: Disable MapLibre's raw GPS blue dot so ONLY our single road-snapped vehicle puck renders!
         mapView.showsUserLocation = false
         mapView.showsUserHeadingIndicator = false
+        context.coordinator.syncAdaptiveContentInset(on: mapView)
 
         if CLLocationCoordinate2DIsValid(userCoordinate) {
             let (acrossDist, targetZoom, targetPitch) = ShioriMapLibreView.adaptiveCamera(
@@ -638,10 +728,11 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             lastAppliedCamHeading = .nan
         }
 
-        // Mod 7m1 Fix: Shifts camera look-at target forward along travel heading so the user's puck
-        // sits comfortably in the lower-middle (~68% screen height; ~74% in immersive 3D close-tilt mode),
-        // leaving full forward visibility without being obscured by HUD overlays!
-        // Uses a slightly gentler offset in landscape so the puck stays well clear of the bottom edge on shorter screens.
+        // Mod 7m1 + v3.3.1 Fix: Shifts camera look-at target gently forward along travel heading.
+        // Because `syncAdaptiveContentInset` now dynamically lifts Portrait `contentInset.bottom` above
+        // BottomNavigationControlBarView / expanded controls / expanded Music Card, Portrait uses a calmer
+        // offsetFactor (`0.14` immersive / `0.10` standard) so the puck stays cleanly centered-low inside
+        // the unobstructed viewport and NEVER gets clipped by expanding bottom capsules!
         static func forwardOffsetCameraCenter(
             from coord: CLLocationCoordinate2D,
             acrossDistance: CLLocationDistance,
@@ -653,7 +744,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             if isLandscape {
                 offsetFactor = immersive3D ? 0.11 : 0.07
             } else {
-                offsetFactor = immersive3D ? 0.24 : 0.16
+                offsetFactor = immersive3D ? 0.14 : 0.10
             }
             let offsetMeters = acrossDistance * offsetFactor
             let rad = headingDegrees * .pi / 180.0
@@ -669,18 +760,15 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         func syncAdaptiveContentInset(on mapView: MLNMapView) {
             let bounds = mapView.bounds
             guard bounds.width > 50, bounds.height > 50 else { return }
-            let isLandscape = bounds.width > bounds.height * 1.12
-            let desiredInset: UIEdgeInsets
-            if isLandscape && parent.isActiveNavigation && !parent.isRoutePreviewMode {
-                let safeLeft = mapView.safeAreaInsets.left
-                let safeRight = mapView.safeAreaInsets.right
-                let usableW = max(320.0, bounds.width - safeLeft - safeRight - 24.0)
-                let sidebarW = SHLayout.landscapeHudSidebarWidth(usableWidth: usableW, uiScale: parent.uiScale)
-                let leftPad = min(bounds.width * 0.46, safeLeft + sidebarW + 16.0)
-                desiredInset = UIEdgeInsets(top: 0, left: leftPad, bottom: 0, right: 0)
-            } else {
-                desiredInset = .zero
-            }
+            let desiredInset = ShioriMapLibreView.adaptiveContentInset(
+                viewportSize: bounds.size,
+                safeAreaInsets: mapView.safeAreaInsets,
+                isActiveNavigation: parent.isActiveNavigation,
+                isRoutePreviewMode: parent.isRoutePreviewMode,
+                bottomHudOcclusionHeight: parent.bottomHudOcclusionHeight,
+                isMusicExpanded: parent.isMusicExpanded,
+                uiScale: parent.uiScale
+            )
 
             let changed = Swift.abs(desiredInset.left - lastAppliedContentInset.left) > 2.0 ||
                 Swift.abs(desiredInset.top - lastAppliedContentInset.top) > 2.0 ||
@@ -689,6 +777,21 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             if changed {
                 lastAppliedContentInset = desiredInset
                 mapView.setContentInset(desiredInset, animated: true, completionHandler: nil)
+                // v3.3.1: Smoothly re-focus the following camera over 0.32s the instant bottom cards expand/collapse,
+                // so the vehicle puck glides upward out of the way even when stationary at a red light!
+                if parent.isFollowingUser && !parent.isRoutePreviewMode && hasInitialPosition {
+                    lastAppliedCamCoord = kCLLocationCoordinate2DInvalid
+                    recenterAnimationUntil = CACurrentMediaTime() + 0.36
+                    scheduleAnimatedCameraTransition(
+                        on: mapView,
+                        coordinate: displayedCoordinate,
+                        heading: cameraSmoothedHeading,
+                        acrossDistance: smoothedAcrossDistance,
+                        pitch: smoothedPitch,
+                        isNorthUp: parent.isNorthUp,
+                        duration: 0.32
+                    )
+                }
             }
         }
 
