@@ -12,6 +12,7 @@ import ShioriMapCoreSwift
 public struct ParkingDetailSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     public let lot: SHParkingLotItem
     public let vehicleMode: SHVehicleMode
@@ -75,9 +76,10 @@ public struct ParkingDetailSheetView: View {
     }
 
     public var body: some View {
+        let isCompactHeight = (verticalSizeClass == .compact)
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: isCompactHeight ? 10 : 14) {
                     headerBannerCard
 
                     if hasHeightWarning {
@@ -98,14 +100,14 @@ public struct ParkingDetailSheetView: View {
                         parkingTagReportCard(reportService: reportService)
                     }
                 }
-                .padding(16)
+                .padding(isCompactHeight ? 12 : 16)
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if onNavigateToLot != nil || onAddAsWaypoint != nil {
-                    actionButtonsSection
-                        .padding(.horizontal, 16)
-                        .padding(.top, 10)
-                        .padding(.bottom, 12)
+                    actionButtonsSection(compact: isCompactHeight)
+                        .padding(.horizontal, isCompactHeight ? 12 : 16)
+                        .padding(.top, isCompactHeight ? 6 : 10)
+                        .padding(.bottom, isCompactHeight ? 8 : 12)
                         .background(.ultraThinMaterial)
                         .overlay(alignment: .top) {
                             Divider()
@@ -537,8 +539,11 @@ public struct ParkingDetailSheetView: View {
         .shLiquidGlass(theme, cornerRadius: 20)
     }
 
-    private var actionButtonsSection: some View {
-        HStack(spacing: 10) {
+    private func actionButtonsSection(compact: Bool) -> some View {
+        let btnHeight: CGFloat = compact
+            ? SHLayout.minTouchTarget
+            : max(SHLayout.minTouchTarget, theme.isGloveLargeButtonMode ? 54 : 48)
+        return HStack(spacing: 10) {
             if let onAddAsWaypoint {
                 Button {
                     #if canImport(UIKit)
@@ -554,7 +559,7 @@ public struct ParkingDetailSheetView: View {
                     .font(.subheadline.bold())
                     .lineLimit(1)
                     .padding(.horizontal, 14)
-                    .frame(minHeight: max(SHLayout.minTouchTarget, theme.isGloveLargeButtonMode ? 54 : 48))
+                    .frame(minHeight: btnHeight)
                     .shLiquidGlass(theme, cornerRadius: 15, prominent: true)
                 }
                 .buttonStyle(.plain)
@@ -578,7 +583,7 @@ public struct ParkingDetailSheetView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
                     .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: max(SHLayout.minTouchTarget, theme.isGloveLargeButtonMode ? 54 : 48))
+                    .frame(maxWidth: .infinity, minHeight: btnHeight)
                     .background(accentColor.gradient, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
                 }
                 .buttonStyle(.plain)

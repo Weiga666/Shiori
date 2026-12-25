@@ -103,7 +103,8 @@ public struct CctvPlayerSheet: View {
                         HStack(alignment: .top, spacing: 12) {
                             playerCard(
                                 station: st,
-                                videoHeight: min(215, max(128, geo.size.height - 92))
+                                videoHeight: min(215, max(128, geo.size.height - 92)),
+                                compactTitle: false
                             )
                             .frame(width: min(370, max(240, geo.size.width * 0.48)))
 
@@ -115,15 +116,57 @@ public struct CctvPlayerSheet: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.top, 4)
+                    } else if (isLandscape && geo.size.width < 540) || geo.size.height < 520 {
+                        // Compact-height / narrow landscape side drawer (~340-390pt):
+                        // Unified ScrollViewReader + ScrollView + LazyVStack so the entire drawer scrolls smoothly
+                        // and tapping any station auto-scrolls smoothly back to the live video player!
+                        let compactVideoH: CGFloat = min(136, max(116, geo.size.height * 0.36))
+                        ScrollViewReader { scrollProxy in
+                            ScrollView {
+                                LazyVStack(spacing: 8) {
+                                    if let st = activeStation {
+                                        playerCard(
+                                            station: st,
+                                            videoHeight: compactVideoH,
+                                            compactTitle: true
+                                        )
+                                        .id("cctv-player-top")
+                                    }
+
+                                    stationSearchField
+
+                                    if filteredStations.isEmpty {
+                                        emptyFilteredStationsView
+                                            .padding(.vertical, 16)
+                                    } else {
+                                        ForEach(filteredStations) { st in
+                                            VStack(spacing: 0) {
+                                                stationRowButton(st) {
+                                                    withAnimation(.easeInOut(duration: 0.25)) {
+                                                        scrollProxy.scrollTo("cctv-player-top", anchor: .top)
+                                                    }
+                                                }
+                                                .padding(.vertical, 4)
+                                                Divider()
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.top, 4)
+                                .padding(.bottom, 16)
+                            }
+                            .scrollDismissesKeyboard(.interactively)
+                        }
                     } else {
-                        // Portrait or compact-width side drawer: cap video height so list always stays usable
-                        let videoH: CGFloat = isLandscape
-                            ? min(165, max(116, geo.size.height * 0.40))
-                            : (compactPortrait ? min(175, max(124, geo.size.height * 0.36)) : min(220, max(150, geo.size.height * 0.34)))
+                        // Tall portrait drawer: fixed player + search above generous scrollable list
+                        let videoH: CGFloat = compactPortrait
+                            ? min(175, max(124, geo.size.height * 0.36))
+                            : min(220, max(150, geo.size.height * 0.34))
 
                         VStack(spacing: 10) {
                             if let st = activeStation {
-                                playerCard(station: st, videoHeight: videoH)
+                                playerCard(station: st, videoHeight: videoH, compactTitle: false)
                                     .padding(.horizontal)
                             }
 
@@ -169,17 +212,21 @@ public struct CctvPlayerSheet: View {
 
     // MARK: - Subviews
 
-    private func playerCard(station st: SHLiveCctvStation, videoHeight: CGFloat) -> some View {
+    private func playerCard(
+        station st: SHLiveCctvStation,
+        videoHeight: CGFloat,
+        compactTitle: Bool = false
+    ) -> some View {
         let streamErrText = streamController.streamError?.localizedMessage(theme.appLanguage)
         let isLiveActive = (streamController.currentFrame != nil && streamErrText == nil && !streamController.isConnecting)
         let isMidStreamLost = (streamController.currentFrame != nil && streamErrText != nil)
 
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: compactTitle ? 6 : 8) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(st.displayTitle)
-                        .font(.headline)
-                        .lineLimit(2)
+                        .font(compactTitle ? .subheadline.bold() : .headline)
+                        .lineLimit(compactTitle ? 1 : 2)
                     Text(String(
                         format: theme.tr("距目前位置 %.1f km • %@", "%.1f km away • %@", "現在地から %.1f km • %@"),
                         st.distanceMeters / 1000.0,
@@ -187,6 +234,7 @@ public struct CctvPlayerSheet: View {
                     ))
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 }
                 Spacer(minLength: 4)
                 Button {
@@ -345,63 +393,72 @@ public struct CctvPlayerSheet: View {
         .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
+    private var emptyFilteredStationsView: some View {
+        ContentUnavailableView {
+            Label(
+                theme.tr("找不到相符監視器", "No Matching Cameras", "一致するカメラがありません"),
+                systemImage: "video.slash"
+            )
+        } description: {
+            Text(theme.tr("試著清除篩選關鍵字或改用交流道名稱。", "Try clearing the filter or searching by interchange name.", "検索語をクリアして再試行してください。"))
+        } actions: {
+            if !searchFilter.isEmpty {
+                Button(theme.tr("清除篩選", "Clear Filter", "クリア")) {
+                    searchFilter = ""
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+    }
+
+    private func stationRowButton(_ st: SHLiveCctvStation, onSelected: (() -> Void)? = nil) -> some View {
+        Button {
+            activeStation = st
+            streamController.start(url: st.streamURL)
+            onSelected?()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: activeStation?.id == st.id ? "video.circle.fill" : "video.fill")
+                    .font(.title3)
+                    .foregroundStyle(activeStation?.id == st.id ? Color.orange : Color.cyan)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(st.displayTitle)
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(String(
+                        format: theme.tr("距 %.1f km • %@", "%.1f km • %@", "約 %.1f km • %@"),
+                        st.distanceMeters / 1000.0,
+                        st.id
+                    ))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if activeStation?.id == st.id {
+                    Text(theme.tr("播放中", "Live", "再生中"))
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.orange.opacity(0.22), in: Capsule())
+                        .foregroundStyle(.orange)
+                }
+            }
+            .frame(minHeight: SHLayout.minTouchTarget - 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     @ViewBuilder
     private var stationListContent: some View {
         if filteredStations.isEmpty {
-            ContentUnavailableView {
-                Label(
-                    theme.tr("找不到相符監視器", "No Matching Cameras", "一致するカメラがありません"),
-                    systemImage: "video.slash"
-                )
-            } description: {
-                Text(theme.tr("試著清除篩選關鍵字或改用交流道名稱。", "Try clearing the filter or searching by interchange name.", "検索語をクリアして再試行してください。"))
-            } actions: {
-                if !searchFilter.isEmpty {
-                    Button(theme.tr("清除篩選", "Clear Filter", "クリア")) {
-                        searchFilter = ""
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            emptyFilteredStationsView
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             List(filteredStations) { st in
-                Button {
-                    activeStation = st
-                    streamController.start(url: st.streamURL)
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: activeStation?.id == st.id ? "video.circle.fill" : "video.fill")
-                            .font(.title3)
-                            .foregroundStyle(activeStation?.id == st.id ? Color.orange : Color.cyan)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(st.displayTitle)
-                                .font(.subheadline.bold())
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Text(String(
-                                format: theme.tr("距 %.1f km • %@", "%.1f km • %@", "約 %.1f km • %@"),
-                                st.distanceMeters / 1000.0,
-                                st.id
-                            ))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if activeStation?.id == st.id {
-                            Text(theme.tr("播放中", "Live", "再生中"))
-                                .font(.caption2.bold())
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Color.orange.opacity(0.22), in: Capsule())
-                                .foregroundStyle(.orange)
-                        }
-                    }
-                    .frame(minHeight: SHLayout.minTouchTarget - 8)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .listRowBackground(Color.clear)
+                stationRowButton(st)
+                    .listRowBackground(Color.clear)
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
