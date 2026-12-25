@@ -274,6 +274,7 @@ RoadSnapResult ShioriMapContext::snapLocationWithToken(
         const uint8_t dir_spd = res.snapped_forward_se ? lnk.speed_se : lnk.speed_es;
         const uint8_t max_spd = std::max(lnk.speed_se, lnk.speed_es);
         res.speed_limit_kmh = dir_spd > 0 ? dir_spd : max_spd;
+        res.road_frc = lnk.frc;
         res.is_elevated = lnk.isElevated();
         res.is_ramp = lnk.isRamp();
         res.is_tunnel = lnk.isTunnel() || lnk.isUnderpass() || lnk.isTrueTunnel();

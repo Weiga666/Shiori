@@ -102,6 +102,7 @@ struct RoadSnapResult {
     std::string lane_label;
     std::string nearby_doorplate;
     uint8_t speed_limit_kmh = 0;
+    uint8_t road_frc = 5;
     bool is_elevated = false;
     bool is_ramp = false;
     bool is_tunnel = false;

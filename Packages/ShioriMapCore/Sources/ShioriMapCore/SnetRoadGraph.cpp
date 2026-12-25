@@ -1531,6 +1531,9 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
     auto runPass = [&](RoadLayerFilter active_filter) -> std::optional<RoadSnapResult> {
         double best_fwd_score = max_search_radius_m + 200.0;
         RoadSnapResult best_fwd{}; bool found_fwd = false;
+        double best_fwd_non_exp_score = max_search_radius_m + 200.0;
+        RoadSnapResult best_fwd_non_exp{}; bool found_fwd_non_exp = false;
+        bool has_near_ordinary_surface = false;
         double best_any_score = max_search_radius_m + 400.0;
         RoadSnapResult best_any{}; bool found_any = false;
         bool seen_elevated_near = false, seen_surface_near = false;
@@ -1739,10 +1742,37 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
             cand.fraction_along_link = (total_len > 1e-3) ? std::clamp(best_arc / total_len, 0.0, 1.0) : 0.0;
             cand.snapped_forward_se = chosen_se;
             cand.road_heading_deg = chosen_hdg;
+            cand.road_frc = cl.frc;
             cand.is_ramp = cl.isRamp();
             cand.is_wrong_way = is_wrong;
-            if (!is_wrong && eff_score < best_fwd_score) { best_fwd_score = eff_score; best_fwd = cand; found_fwd = true; }
+            if (!is_wrong) {
+                if (active_filter == RoadLayerFilter::SurfaceOnly &&
+                    cl.frc >= 2 && !cl.isElevated() && !cl.isTunnel() && dist <= 14.0) {
+                    has_near_ordinary_surface = true;
+                }
+                const bool is_at_grade_expwy =
+                    (active_filter == RoadLayerFilter::SurfaceOnly && cl.frc <= 1 && !cl.isElevated());
+                if (!is_at_grade_expwy && eff_score < best_fwd_non_exp_score) {
+                    best_fwd_non_exp_score = eff_score;
+                    best_fwd_non_exp = cand;
+                    found_fwd_non_exp = true;
+                }
+                if (eff_score < best_fwd_score) { best_fwd_score = eff_score; best_fwd = cand; found_fwd = true; }
+            }
             if (eff_score < best_any_score) { best_any_score = eff_score; best_any = std::move(cand); found_any = true; }
+        }
+
+        // SurfaceOnly at-grade expressway guard: when an explicit SurfaceOnly snap has a same-direction
+        // ordinary surface road (frc >= 2) within <= 14m, apply +14.0 score penalty to at-grade
+        // expressway/freeway links (frc <= 1, !isElevated) so parallel surface roads are not hijacked
+        // by an adjacent at-grade expressway (e.g. 環河南路三段 vs 環河快速道路).
+        if (active_filter == RoadLayerFilter::SurfaceOnly && has_near_ordinary_surface && found_fwd) {
+            const auto& best_cl = links_[best_fwd.global_link_id];
+            if (best_cl.frc <= 1 && !best_cl.isElevated() &&
+                found_fwd_non_exp && best_fwd_non_exp_score < best_fwd_score + 14.0) {
+                best_fwd = best_fwd_non_exp;
+                best_fwd_score = best_fwd_non_exp_score;
+            }
         }
 
         if (found_fwd && (!found_any || best_fwd.distance_m <= 115.0 || best_fwd.distance_m <= best_any.distance_m + 35.0)) {
@@ -1846,6 +1876,7 @@ std::vector<RoadSnapResult> SnetRoadGraph::collectCandidateSnaps(
         sr.distance_m = dist;
         sr.fraction_along_link = t;
         sr.snapped_forward_se = cl.allowSE();
+        sr.road_frc = cl.frc;
         cands.push_back(sr);
     }
     std::sort(cands.begin(), cands.end(), [](const auto& a, const auto& b) { return a.distance_m < b.distance_m; });

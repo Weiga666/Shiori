@@ -155,6 +155,7 @@ public struct SHRoutePreferences: Sendable, Codable, Equatable {
     public var unlockBigBikeFreeway: Bool = false
     public var startLayer: SHRoadLayerLock = .automatic
     public var useOfflineTraffic: Bool = true
+    public var pinnedOriginLinkID: UInt32? = nil
 
     public init(
         vehicle: SHVehicleMode = .car,
@@ -163,7 +164,8 @@ public struct SHRoutePreferences: Sendable, Codable, Equatable {
         avoidNarrowAlleys: Bool = true,
         unlockBigBikeFreeway: Bool = false,
         startLayer: SHRoadLayerLock = .automatic,
-        useOfflineTraffic: Bool = true
+        useOfflineTraffic: Bool = true,
+        pinnedOriginLinkID: UInt32? = nil
     ) {
         self.vehicle = vehicle
         self.avoidTolls = avoidTolls
@@ -172,6 +174,7 @@ public struct SHRoutePreferences: Sendable, Codable, Equatable {
         self.unlockBigBikeFreeway = unlockBigBikeFreeway
         self.startLayer = startLayer
         self.useOfflineTraffic = useOfflineTraffic
+        self.pinnedOriginLinkID = pinnedOriginLinkID
     }
 }
 
@@ -347,6 +350,7 @@ public struct SHRoadSnapInfo: Sendable {
     public let nextHighwayFacilityName: String
     public let nextHighwayFacilityDistMeters: Double
     public let upcomingLaneArrows: [UInt16]
+    public let roadFRC: UInt8
 
     public init(
         globalLinkID: UInt32,
@@ -377,7 +381,8 @@ public struct SHRoadSnapInfo: Sendable {
         roadkillDistanceMeters: Double = 0.0,
         nextHighwayFacilityName: String = "",
         nextHighwayFacilityDistMeters: Double = 0.0,
-        upcomingLaneArrows: [UInt16] = []
+        upcomingLaneArrows: [UInt16] = [],
+        roadFRC: UInt8 = 5
     ) {
         self.globalLinkID = globalLinkID
         self.snappedCoordinate = snappedCoordinate
@@ -408,6 +413,7 @@ public struct SHRoadSnapInfo: Sendable {
         self.nextHighwayFacilityName = nextHighwayFacilityName
         self.nextHighwayFacilityDistMeters = nextHighwayFacilityDistMeters
         self.upcomingLaneArrows = upcomingLaneArrows
+        self.roadFRC = roadFRC
     }
 }
 
@@ -1492,6 +1498,10 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
         opts.unlock_bigbike_freeway = preferences.unlockBigBikeFreeway
         opts.start_layer = preferences.startLayer.cxxValue
         opts.use_offline_traffic = preferences.useOfflineTraffic
+        if let pinnedID = preferences.pinnedOriginLinkID {
+            opts.has_pinned_origin_link = true
+            opts.pinned_origin_link_id = pinnedID
+        }
         opts.is_reroute = isReroute
         opts.reroute_buffer_m = rerouteBufferMeters
         if let hdg = originHeadingDegrees, hdg >= 0 {
@@ -1742,7 +1752,8 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
                 roadkillDistanceMeters: snap.roadkill_distance_m,
                 nextHighwayFacilityName: String(snap.next_highway_facility_name),
                 nextHighwayFacilityDistMeters: snap.next_highway_facility_dist_m,
-                upcomingLaneArrows: upcomingLanes
+                upcomingLaneArrows: upcomingLanes,
+                roadFRC: snap.road_frc
             )
         }
     }

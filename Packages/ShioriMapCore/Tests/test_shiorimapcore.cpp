@@ -319,6 +319,204 @@ int main(int argc, char** argv) {
         }
     }
 
+    // 10. v3.3.1 Regression Suite: Contract C (Origin Pinning + road_frc) + SurfaceOnly Guard + Anti-Ping-Pong
+    {
+        shiori::SnetRoadGraph rg;
+        ASSERT_TRUE(rg.open(paths.routing_snet), "SnetRoadGraph open for v3.3.1 tests failed");
+
+        // Test C: RoadSnapResult.road_frc verification on L603104 (環河快速道路, frc=1) vs L27136 (環河南路三段, frc>=4)
+        ASSERT_TRUE(603104u < rg.linkCount() && 27136u < rg.linkCount(),
+                    "Expected links 603104 and 27136 in OSM routing.snet");
+        const auto& lnk_expwy = rg.link(603104u);
+        const auto& lnk_surf = rg.link(27136u);
+        std::printf("[INFO] L603104 name='%s' frc=%u elev=%d | L27136 name='%s' frc=%u elev=%d\n",
+                    rg.roadName(lnk_expwy.name_str_off).c_str(), lnk_expwy.frc, lnk_expwy.isElevated() ? 1 : 0,
+                    rg.roadName(lnk_surf.name_str_off).c_str(), lnk_surf.frc, lnk_surf.isElevated() ? 1 : 0);
+
+        auto midpointAndHeading = [&](uint32_t gl_id, shiori::Wgs84Coord& out_wgs, double& out_hdg) {
+            const auto poly = rg.linkPolyline(gl_id);
+            const size_t mid = poly.size() / 2;
+            const auto& p0 = poly[mid > 0 ? mid - 1 : 0];
+            const auto& p1 = poly[mid > 0 ? mid : (poly.size() > 1 ? 1 : 0)];
+            const double mx = 0.5 * (p0.x + p1.x);
+            const double my = 0.5 * (p0.y + p1.y);
+            out_wgs = shiori::GeoProjection::twd97ToWgs84(mx, my);
+            const double brg_se = shiori::GeoProjection::planarBearingDeg(p0.x, p0.y, p1.x, p1.y);
+            const auto& cl = rg.link(gl_id);
+            out_hdg = cl.allowSE() ? brg_se : std::fmod(brg_se + 180.0, 360.0);
+        };
+
+        {
+            shiori::Wgs84Coord w_exp{}; double h_exp = 0.0;
+            shiori::Wgs84Coord w_srf{}; double h_srf = 0.0;
+            midpointAndHeading(603104u, w_exp, h_exp);
+            midpointAndHeading(27136u, w_srf, h_srf);
+
+            const auto snap_exp = ctx.snapLocation(w_exp, shiori::VehicleType::BigBike,
+                                                   shiori::RoadLayerFilter::Auto, true, h_exp, false);
+            const auto snap_srf = ctx.snapLocation(w_srf, shiori::VehicleType::BigBike,
+                                                   shiori::RoadLayerFilter::Auto, true, h_srf, false);
+            std::printf("[PASS] Test C road_frc: expwy link=%u ('%s', frc=%u, dist=%.1fm) | surf link=%u ('%s', frc=%u, dist=%.1fm)\n",
+                        snap_exp.global_link_id, snap_exp.road_name.c_str(), snap_exp.road_frc, snap_exp.distance_m,
+                        snap_srf.global_link_id, snap_srf.road_name.c_str(), snap_srf.road_frc, snap_srf.distance_m);
+            ASSERT_TRUE(snap_exp.global_link_id == 603104u && snap_exp.road_frc == 1u,
+                        "Expected snap on L603104 to report global_link_id=603104 and road_frc=1");
+            ASSERT_TRUE(snap_srf.global_link_id == 27136u && snap_srf.road_frc >= 4u,
+                        "Expected snap on L27136 to report global_link_id=27136 and road_frc>=4");
+        }
+
+        // Test A: Origin Link Pinning (環河南路三段 L27135/L27136) + SurfaceOnly Surface Expressway Guard
+        {
+            const shiori::Wgs84Coord orig_huanhe{121.492069, 25.022013};
+            const shiori::Wgs84Coord orig_between_603104_27136{121.491250, 25.023350};
+            const shiori::Wgs84Coord dest_banqiao{121.463700, 25.014300};
+
+            // A1a: Pinned origin on L27135 at (25.022013, 121.492069) heading northbound (~338 deg)
+            shiori::RouteOptions pin_opts{};
+            pin_opts.vehicle = shiori::VehicleType::BigBike;
+            pin_opts.has_pinned_origin_link = true;
+            pin_opts.pinned_origin_link_id = 27135u;
+            pin_opts.has_origin_heading = true;
+            pin_opts.origin_heading_deg = 338.0;
+            pin_opts.use_offline_traffic = true;
+            pin_opts.has_eval_time = true;
+            pin_opts.eval_mmdd = 1225;
+            pin_opts.eval_hhmm = 1800;
+            pin_opts.eval_weekday_bit = static_cast<uint8_t>(1u << 5); // Friday 18:00 peak
+
+            const auto pinned_27135 = ctx.calculateRoute(orig_huanhe, dest_banqiao, pin_opts);
+            ASSERT_TRUE(pinned_27135.success && !pinned_27135.link_ids.empty(),
+                        "Test A1a pinned origin route (L27135) to Banqiao failed");
+            ASSERT_TRUE(pinned_27135.link_ids.front() == 27135u,
+                        "Test A1a pinned origin route must start directly on L27135");
+            for (uint32_t lid : pinned_27135.link_ids) {
+                ASSERT_TRUE(lid != 603104u, "Test A1a pinned route on L27135 must NOT jump onto L603104");
+                ASSERT_TRUE(lid != 445401u, "Test A1a pinned route on L27135 must NOT zigzag through L445401");
+            }
+
+            // A1b: Even when GPS sits closer to L603104 than L27136, pinning L27136 MUST start on L27136!
+            shiori::RouteOptions pin_27136_opts = pin_opts;
+            pin_27136_opts.pinned_origin_link_id = 27136u;
+            const auto pinned_27136 = ctx.calculateRoute(orig_between_603104_27136, dest_banqiao, pin_27136_opts);
+            ASSERT_TRUE(pinned_27136.success && !pinned_27136.link_ids.empty(),
+                        "Test A1b pinned origin route (L27136) to Banqiao failed");
+            ASSERT_TRUE(pinned_27136.link_ids.front() == 27136u,
+                        "Test A1b pinned origin route must start directly on L27136");
+            for (uint32_t lid : pinned_27136.link_ids) {
+                ASSERT_TRUE(lid != 603104u, "Test A1b pinned route on L27136 must NOT snap back to L603104");
+                ASSERT_TRUE(lid != 445401u, "Test A1b pinned route on L27136 must NOT zigzag through L445401");
+            }
+
+            // A2: SurfaceOnly snap between L603104 (frc=1, elev=0) and L27136 (frc=5, elev=0)
+            // Auto snaps to closer L603104, whereas SurfaceOnly must prefer L27136 (road_frc >= 2)!
+            const auto auto_snap = ctx.snapLocation(orig_between_603104_27136, shiori::VehicleType::BigBike,
+                                                    shiori::RoadLayerFilter::Auto, true, 338.0, false);
+            const auto surf_snap = ctx.snapLocation(orig_between_603104_27136, shiori::VehicleType::BigBike,
+                                                    shiori::RoadLayerFilter::SurfaceOnly, true, 338.0, false);
+            ASSERT_TRUE(surf_snap.distance_m >= 0.0 && surf_snap.road_frc >= 2u && surf_snap.global_link_id != 603104u,
+                        "Test A2 SurfaceOnly snap near L27136/L603104 must NOT hijack onto at-grade expressway L603104");
+
+            // A3: Far (>55m) pinned link must cleanly fall back to normal snapToRoad
+            shiori::RouteOptions far_pin_opts = pin_opts;
+            far_pin_opts.pinned_origin_link_id = 27136u; // 99.8m away from orig_huanhe
+            const auto fb_route = ctx.calculateRoute(orig_huanhe, dest_banqiao, far_pin_opts);
+            ASSERT_TRUE(fb_route.success && !fb_route.link_ids.empty() && fb_route.link_ids.front() != 27136u,
+                        "Test A3 far pinned origin link (>55m) must fall back cleanly to snapToRoad");
+
+            std::printf("[PASS] Test A Origin Pinning & SurfaceOnly: L27135->Banqiao (%.1fkm, %zu steps) | L27136->Banqiao (%.1fkm, %zu steps) | Auto=%u(frc=%u,%.1fm) vs SurfaceOnly=%u('%s',frc=%u,%.1fm)\n",
+                        pinned_27135.total_distance_m / 1000.0, pinned_27135.steps.size(),
+                        pinned_27136.total_distance_m / 1000.0, pinned_27136.steps.size(),
+                        auto_snap.global_link_id, auto_snap.road_frc, auto_snap.distance_m,
+                        surf_snap.global_link_id, surf_snap.road_name.c_str(), surf_snap.road_frc, surf_snap.distance_m);
+        }
+
+        // Test B: Anti-Ping-Pong Expressway/Freeway Routing under Weekday 18:00 Peak Offline Traffic
+        {
+            auto countSameCorridorPingPongs = [&](const std::vector<uint32_t>& links) -> int {
+                int ping_pongs = 0;
+                std::string last_corridor;
+                bool currently_on_high = false;
+                bool exited_to_surface_or_ramp = false;
+                for (uint32_t lid : links) {
+                    const auto& cl = rg.link(lid);
+                    const bool is_high_main = (cl.frc <= 1u && !cl.isRamp());
+                    const bool is_exit_surface_or_ramp = (cl.isRamp() || (!cl.isElevated() && cl.frc >= 2u));
+                    if (is_high_main) {
+                        const std::string cname = rg.roadName(cl.name_str_off);
+                        if (!currently_on_high && exited_to_surface_or_ramp && !cname.empty() && cname == last_corridor) {
+                            ++ping_pongs;
+                        }
+                        if (!cname.empty()) {
+                            last_corridor = cname;
+                        }
+                        currently_on_high = true;
+                        exited_to_surface_or_ramp = false;
+                    } else if (is_exit_surface_or_ramp) {
+                        if (currently_on_high) {
+                            currently_on_high = false;
+                            exited_to_surface_or_ramp = true;
+                        }
+                    }
+                }
+                return ping_pongs;
+            };
+
+            struct CorridorCase {
+                const char* label;
+                shiori::Wgs84Coord orig;
+                shiori::Wgs84Coord dest;
+                shiori::VehicleType vehicle;
+                double heading_deg;
+                bool has_heading;
+            };
+            const CorridorCase cases[] = {
+                {"Huanhe Expwy (Car)",    {121.5015, 25.0485}, {121.4820, 25.0160}, shiori::VehicleType::Car,     195.0, true},
+                {"Huanhe Expwy (BigBike)",{121.4960, 25.0330}, {121.4637, 25.0143}, shiori::VehicleType::BigBike, 200.0, true},
+                {"TW64 Wugu->ZH (Car)",   {121.4545, 25.0955}, {121.4980, 24.9960}, shiori::VehicleType::Car,     150.0, true},
+                {"TW64 Wugu->ZH (BigBike)",{121.4545, 25.0955},{121.4980, 24.9960}, shiori::VehicleType::BigBike, 150.0, true},
+                {"TW64 Wugu->XD (BigBike)",{121.4385, 25.0840},{121.5175, 24.9915}, shiori::VehicleType::BigBike, 145.0, true},
+                {"Civic Viaduct (Car)",   {121.5170, 25.0475}, {121.5820, 25.0485}, shiori::VehicleType::Car,      90.0, true},
+                {"Jianguo Viaduct (Car)", {121.5370, 25.0685}, {121.5372, 25.0215}, shiori::VehicleType::Car,     180.0, true},
+                {"Freeway N1 (Car)",      {121.5680, 25.0720}, {121.2400, 24.9600}, shiori::VehicleType::Car,     250.0, true},
+            };
+
+            for (const auto& tc : cases) {
+                shiori::RouteOptions opts{};
+                opts.vehicle = tc.vehicle;
+                opts.has_origin_heading = tc.has_heading;
+                opts.origin_heading_deg = tc.heading_deg;
+                opts.use_offline_traffic = true;
+                opts.has_eval_time = true;
+                opts.eval_mmdd = 1225;
+                opts.eval_hhmm = 1800;
+                opts.eval_weekday_bit = static_cast<uint8_t>(1u << 5); // Friday 18:00 peak
+
+                const auto route = ctx.calculateRoute(tc.orig, tc.dest, opts);
+                ASSERT_TRUE(route.success && !route.link_ids.empty(), "Test B corridor route failed");
+                const int pp = countSameCorridorPingPongs(route.link_ids);
+                std::printf("[PASS] Test B %-24s: %.1f km, %.1f min (delay %.1fs), %zu steps, ping_pong=%d\n",
+                            tc.label, route.total_distance_m / 1000.0, route.total_duration_sec / 60.0,
+                            route.traffic_delay_sec, route.steps.size(), pp);
+                if (pp > 0) {
+                    std::string prev_n;
+                    uint8_t prev_frc = 255;
+                    bool prev_r = false;
+                    for (size_t i = 0; i < route.link_ids.size(); ++i) {
+                        const uint32_t lid = route.link_ids[i];
+                        const auto& cl = rg.link(lid);
+                        const std::string nm = rg.roadName(cl.name_str_off);
+                        if (nm != prev_n || cl.frc != prev_frc || cl.isRamp() != prev_r) {
+                            std::printf("   idx=%zu L%u '%s' frc=%u ramp=%d elev=%d len=%um\n",
+                                        i, lid, nm.c_str(), cl.frc, cl.isRamp() ? 1 : 0, cl.isElevated() ? 1 : 0, cl.length_m);
+                            prev_n = nm; prev_frc = cl.frc; prev_r = cl.isRamp();
+                        }
+                    }
+                }
+                ASSERT_TRUE(pp == 0, "Test B detected expressway/freeway exit-and-reenter ping-pong under peak traffic");
+            }
+        }
+    }
+
     ctx.close();
     std::printf("=== ALL SHIORIMAPCORE V2 TESTS PASSED ===\n");
     return 0;

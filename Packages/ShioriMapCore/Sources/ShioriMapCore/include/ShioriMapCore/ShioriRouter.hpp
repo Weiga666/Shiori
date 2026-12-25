@@ -22,6 +22,8 @@ struct RouteOptions {
     uint16_t eval_hhmm = 1200;
     uint8_t eval_weekday_bit = 0x7Fu;
     bool use_offline_traffic = true;
+    bool has_pinned_origin_link = false;
+    uint32_t pinned_origin_link_id = 0;
 };
 
 enum class ManeuverType : uint8_t {
