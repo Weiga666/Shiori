@@ -36,6 +36,7 @@ public struct NavigationHUDView: View {
     public var onLongPressRoadFooter: () -> Void
     public var onTripleTapRoadFooter: () -> Void
     public var onToggleVoiceMute: ((Bool) -> Void)?
+    public var onFooterWheelPickerVisibilityChanged: ((Bool) -> Void)?
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -75,7 +76,8 @@ public struct NavigationHUDView: View {
         onLongPressCompass: @escaping () -> Void = {},
         onLongPressRoadFooter: @escaping () -> Void = {},
         onTripleTapRoadFooter: @escaping () -> Void = {},
-        onToggleVoiceMute: ((Bool) -> Void)? = nil
+        onToggleVoiceMute: ((Bool) -> Void)? = nil,
+        onFooterWheelPickerVisibilityChanged: ((Bool) -> Void)? = nil
     ) {
         self.nav = nav
         self.theme = theme
@@ -103,6 +105,7 @@ public struct NavigationHUDView: View {
         self.onLongPressRoadFooter = onLongPressRoadFooter
         self.onTripleTapRoadFooter = onTripleTapRoadFooter
         self.onToggleVoiceMute = onToggleVoiceMute
+        self.onFooterWheelPickerVisibilityChanged = onFooterWheelPickerVisibilityChanged
     }
 
     /// v3.3 Req #2: Last 500m dynamic destination-parking HUD visibility policy.
@@ -144,26 +147,48 @@ public struct NavigationHUDView: View {
                 isBottomControlsExpanded = false
             }
         }
+        .onChange(of: music?.isExpanded ?? false) { _, expanded in
+            if expanded && isBottomControlsExpanded {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                    isBottomControlsExpanded = false
+                }
+            }
+        }
+        .onChange(of: isBottomControlsExpanded) { _, expanded in
+            if expanded, let music, music.isExpanded {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                    music.isExpanded = false
+                }
+            }
+        }
+        .onChange(of: isTopStepsExpanded) { _, expanded in
+            if expanded {
+                if isBottomControlsExpanded {
+                    isBottomControlsExpanded = false
+                }
+                if let music, music.isExpanded {
+                    music.isExpanded = false
+                }
+            }
+        }
     }
 
     private func portraitHUDLayout(viewportSize: CGSize) -> some View {
         let showControls = isHudControlsVisible || !theme.autoHideHudControls
         let isNarrow = SHLayout.isNarrowViewport(viewportSize.width)
+        let isShortPortrait = viewportSize.height < 720
         let cardMaxW: CGFloat = SHLayout.isRegularCanvas(viewport: viewportSize, horizontalSizeClass: horizontalSizeClass)
             ? SHLayout.portraitMaxFloatingWidth
             : .infinity
         let showDevPill = nav.isDeveloperDebugMode &&
             !isTopStepsExpanded &&
             (showControls || nav.isPickingDebugOriginOnMap)
-        let hasJunctionCard = nav.activeJunctionImage != nil ||
-            (nav.activeJunctionFallback != nil && theme.junctionFallbackMode != .customImagesOnly)
         let showMusicOnHUD = (music?.shouldShowOnHUD == true) && !suppressBottomBar && !isTopStepsExpanded
         let musicExpanded = (music?.isExpanded == true) && showMusicOnHUD
-        let showLast500mParking = Self.shouldShowLast500mParkingDock(
-            isActiveNavigation: nav.driveMode == .activeNavigation,
-            remainingDistanceMeters: nav.remainingDistanceMeters,
-            hasParkingAction: onOpenParking != nil
-        ) && !suppressBottomBar && !isTopStepsExpanded
+        let hasJunctionCard = (nav.activeJunctionImage != nil ||
+            (nav.activeJunctionFallback != nil && theme.junctionFallbackMode != .customImagesOnly)) &&
+            !(isShortPortrait && (musicExpanded || isBottomControlsExpanded))
+        let allowLast500mParkingDock = (onOpenParking != nil) && !suppressBottomBar && !isTopStepsExpanded
 
         return VStack(spacing: isNarrow ? 8 : 10) {
             // Row 1 (Req #4 Fix): TopUnifiedNavAndSpeedBannerCard ALWAYS owns Row 1 exclusively in both
@@ -219,7 +244,7 @@ public struct NavigationHUDView: View {
                             suppressSecondaryFacilityPill: hasJunctionCard
                         )
                         if hasJunctionCard {
-                            JunctionRealViewCard(nav: nav, theme: theme, isLandscape: false, isShortViewport: viewportSize.height < 700)
+                            JunctionRealViewCard(nav: nav, theme: theme, isLandscape: false, isShortViewport: isShortPortrait)
                                 .frame(maxWidth: cardMaxW, alignment: .topLeading)
                         }
                     }
@@ -250,14 +275,16 @@ public struct NavigationHUDView: View {
 
             // Row 3 (v3.3 Req #2 & #3): Independent Left Edge Mini Dock (Last 500m Parking + 44pt Music Orb)
             // completely separate from the right orb rail, expanding smoothly above bottom bar with zero road obstruction!
+            // v3.4.0 Perf Fix: `Last500mDestinationParkingOrbButton` observes `nav.remainingDistanceMeters` inside its own
+            // isolated subview so 1Hz countdown ticks NEVER force full-HUD re-evaluation!
             if !suppressBottomBar {
                 if musicExpanded, let music {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .bottom, spacing: 8) {
-                            if showLast500mParking {
+                            if allowLast500mParkingDock {
                                 Last500mDestinationParkingOrbButton(
+                                    nav: nav,
                                     theme: theme,
-                                    remainingMeters: nav.remainingDistanceMeters,
                                     isParkingLayerVisible: isParkingLayerVisible,
                                     compact: isNarrow,
                                     onTap: {
@@ -269,7 +296,6 @@ public struct NavigationHUDView: View {
                                         onToggleParkingLayer?()
                                     }
                                 )
-                                .transition(.move(edge: .leading).combined(with: .opacity))
                             }
                             Spacer(minLength: 4)
                             if !isFollowingMapCamera {
@@ -292,12 +318,12 @@ public struct NavigationHUDView: View {
                     .frame(maxWidth: cardMaxW, alignment: .leading)
                 } else {
                     HStack(alignment: .bottom, spacing: 8) {
-                        if showLast500mParking || showMusicOnHUD {
+                        if allowLast500mParkingDock || showMusicOnHUD {
                             VStack(alignment: .leading, spacing: 8) {
-                                if showLast500mParking {
+                                if allowLast500mParkingDock {
                                     Last500mDestinationParkingOrbButton(
+                                        nav: nav,
                                         theme: theme,
-                                        remainingMeters: nav.remainingDistanceMeters,
                                         isParkingLayerVisible: isParkingLayerVisible,
                                         compact: isNarrow,
                                         onTap: {
@@ -309,7 +335,6 @@ public struct NavigationHUDView: View {
                                             onToggleParkingLayer?()
                                         }
                                     )
-                                    .transition(.move(edge: .leading).combined(with: .opacity))
                                 }
                                 if showMusicOnHUD, let music {
                                     HUDMusicCollapsedOrbButton(
@@ -346,7 +371,8 @@ public struct NavigationHUDView: View {
                         },
                         onUserInteraction: onHudInteraction,
                         onLongPressRoadFooter: onLongPressRoadFooter,
-                        onTripleTapRoadFooter: onTripleTapRoadFooter
+                        onTripleTapRoadFooter: onTripleTapRoadFooter,
+                        onWheelPickerVisibilityChanged: onFooterWheelPickerVisibilityChanged
                     )
                     .frame(maxWidth: cardMaxW)
                 } else {
@@ -355,7 +381,8 @@ public struct NavigationHUDView: View {
                         theme: theme,
                         compact: isNarrow,
                         onLongPressEmergencyCard: onLongPressRoadFooter,
-                        onTripleTapParkedFinder: onTripleTapRoadFooter
+                        onTripleTapParkedFinder: onTripleTapRoadFooter,
+                        onWheelPickerVisibilityChanged: onFooterWheelPickerVisibilityChanged
                     )
                     .frame(maxWidth: cardMaxW)
                 }
@@ -364,13 +391,12 @@ public struct NavigationHUDView: View {
         .animation(.spring(response: 0.34, dampingFraction: 0.85), value: showControls)
         .animation(.spring(response: 0.30, dampingFraction: 0.86), value: suppressBottomBar)
         .animation(.spring(response: 0.30, dampingFraction: 0.85), value: musicExpanded)
-        .animation(.spring(response: 0.30, dampingFraction: 0.85), value: showLast500mParking)
     }
 
-    /// Apple Maps / CarPlay-style Split-Column Landscape HUD (v3.3 Zero-Overlap 375–430pt Safe):
+    /// Apple Maps / CarPlay-style Split-Column Landscape HUD (v3.4.0 Zero-Overlap 375–430pt Safe):
     /// - Left Telemetry Column: Strictly budgeted to Top Banner + (Junction OR Context Pills when space allows) + Bottom Card.
     /// - Open Right Viewport (~55% width): Top-Right horizontal 6-orb rail + Dev Debug Pill directly beneath it;
-    ///   Bottom-Leading independent Mini Dock (Last 500m Parking + 44pt Music Orb / Mini-Player) & Bottom-Trailing Recenter — ZERO overflow!
+    ///   Bottom-Leading independent Mini Dock (Last 500m Parking + 44pt Music Orb / Mini-Player) & Recenter cleanly stacked above expanded music — ZERO collision!
     private func landscapeHUDLayout(viewportSize: CGSize, horizontalMargin: CGFloat) -> some View {
         let showControls = isHudControlsVisible || !theme.autoHideHudControls
         let usableWidth = max(320, viewportSize.width - horizontalMargin * 2)
@@ -388,14 +414,12 @@ public struct NavigationHUDView: View {
         // so the left telemetry column NEVER overflows vertically!
         let showContextPillsInSidebar = !isTopStepsExpanded &&
             !(isShort && (showJunctionInSidebar || isBottomControlsExpanded))
+        let showBottomInSidebar = !suppressBottomBar && !(isShort && isTopStepsExpanded)
+        let landscapeExpandedStepsMaxH = max(76, viewportSize.height - (showBottomInSidebar ? 236 : 164))
         let showDevPillInRightCanvas = nav.isDeveloperDebugMode && (showControls || nav.isPickingDebugOriginOnMap)
         let showMusicInRightCanvas = (music?.shouldShowOnHUD == true) && !suppressBottomBar
         let musicExpanded = (music?.isExpanded == true) && showMusicInRightCanvas
-        let showLast500mParking = Self.shouldShowLast500mParkingDock(
-            isActiveNavigation: nav.driveMode == .activeNavigation,
-            remainingDistanceMeters: nav.remainingDistanceMeters,
-            hasParkingAction: onOpenParking != nil
-        ) && !suppressBottomBar
+        let allowLast500mParkingDock = (onOpenParking != nil) && !suppressBottomBar
 
         return HStack(alignment: .top, spacing: 10) {
             // LEFT COLUMN: Primary Navigation / Cruise Telemetry (Strict Vertical Density Budget)
@@ -407,7 +431,8 @@ public struct NavigationHUDView: View {
                     isStepsExpanded: nav.driveMode == .activeNavigation ? $isTopStepsExpanded : .constant(false),
                     onInspectEnforcement: onInspectEnforcement,
                     onLongPressSpeedometer: onLongPressSpeedometer,
-                    onUserInteraction: onHudInteraction
+                    onUserInteraction: onHudInteraction,
+                    maxExpandedStepsHeight: landscapeExpandedStepsMaxH
                 )
                 .frame(maxWidth: leftColumnWidth, alignment: .leading)
 
@@ -426,7 +451,7 @@ public struct NavigationHUDView: View {
 
                 Spacer(minLength: 2)
 
-                if !suppressBottomBar {
+                if showBottomInSidebar {
                     if nav.driveMode == .activeNavigation {
                         BottomNavigationControlBarView(
                             nav: nav,
@@ -439,7 +464,8 @@ public struct NavigationHUDView: View {
                             },
                             onUserInteraction: onHudInteraction,
                             onLongPressRoadFooter: onLongPressRoadFooter,
-                            onTripleTapRoadFooter: onTripleTapRoadFooter
+                            onTripleTapRoadFooter: onTripleTapRoadFooter,
+                            onWheelPickerVisibilityChanged: onFooterWheelPickerVisibilityChanged
                         )
                         .frame(maxWidth: leftColumnWidth, alignment: .leading)
                     } else {
@@ -448,7 +474,8 @@ public struct NavigationHUDView: View {
                             theme: theme,
                             compact: true,
                             onLongPressEmergencyCard: onLongPressRoadFooter,
-                            onTripleTapParkedFinder: onTripleTapRoadFooter
+                            onTripleTapParkedFinder: onTripleTapRoadFooter,
+                            onWheelPickerVisibilityChanged: onFooterWheelPickerVisibilityChanged
                         )
                         .frame(maxWidth: leftColumnWidth, alignment: .leading)
                     }
@@ -496,14 +523,14 @@ public struct NavigationHUDView: View {
                 Spacer(minLength: 4)
 
                 if !suppressBottomBar {
-                    HStack(alignment: .bottom, spacing: 8) {
-                        // Independent Left Edge Mini Dock inside the open map canvas (hugging leading edge, opposite the right rail)
-                        if musicExpanded, let music {
-                            VStack(alignment: .leading, spacing: 6) {
-                                if showLast500mParking {
+                    if musicExpanded, let music {
+                        // v3.4.0 P0 Fix: Stack Recenter ABOVE expanded music card (never side-by-side in narrow rightViewportWidth!)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .bottom, spacing: 8) {
+                                if allowLast500mParkingDock {
                                     Last500mDestinationParkingOrbButton(
+                                        nav: nav,
                                         theme: theme,
-                                        remainingMeters: nav.remainingDistanceMeters,
                                         isParkingLayerVisible: isParkingLayerVisible,
                                         compact: true,
                                         onTap: {
@@ -515,57 +542,65 @@ public struct NavigationHUDView: View {
                                             onToggleParkingLayer?()
                                         }
                                     )
-                                    .transition(.move(edge: .leading).combined(with: .opacity))
                                 }
-                                HUDMusicExpandedMiniPlayerCard(
-                                    music: music,
-                                    theme: theme,
-                                    compact: true,
-                                    maxExpandedWidth: min(304, rightViewportWidth),
-                                    onUserInteraction: onHudInteraction,
-                                    onOpenMediaLibraryPicker: { onOpenMusicLibraryPicker?() }
-                                )
-                                .transition(.scale(scale: 0.90, anchor: .bottomLeading).combined(with: .opacity))
-                            }
-                        } else if showLast500mParking || showMusicInRightCanvas {
-                            VStack(alignment: .leading, spacing: 6) {
-                                if showLast500mParking {
-                                    Last500mDestinationParkingOrbButton(
-                                        theme: theme,
-                                        remainingMeters: nav.remainingDistanceMeters,
-                                        isParkingLayerVisible: isParkingLayerVisible,
-                                        compact: true,
-                                        onTap: {
-                                            onHudInteraction()
-                                            onOpenParking?()
-                                        },
-                                        onLongPress: {
-                                            onHudInteraction()
-                                            onToggleParkingLayer?()
-                                        }
-                                    )
-                                    .transition(.move(edge: .leading).combined(with: .opacity))
-                                }
-                                if showMusicInRightCanvas, let music {
-                                    HUDMusicCollapsedOrbButton(
-                                        music: music,
-                                        theme: theme,
-                                        compact: true,
-                                        onUserInteraction: onHudInteraction
-                                    )
-                                    .transition(.scale(scale: 0.88).combined(with: .opacity))
+                                Spacer(minLength: 4)
+                                if !isFollowingMapCamera {
+                                    RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
+                                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
                                 }
                             }
+                            HUDMusicExpandedMiniPlayerCard(
+                                music: music,
+                                theme: theme,
+                                compact: true,
+                                maxExpandedWidth: min(304, rightViewportWidth),
+                                onUserInteraction: onHudInteraction,
+                                onOpenMediaLibraryPicker: { onOpenMusicLibraryPicker?() }
+                            )
+                            .transition(.scale(scale: 0.90, anchor: .bottomLeading).combined(with: .opacity))
                         }
+                        .frame(maxWidth: .infinity, alignment: .bottomLeading)
+                    } else {
+                        HStack(alignment: .bottom, spacing: 8) {
+                            if allowLast500mParkingDock || showMusicInRightCanvas {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    if allowLast500mParkingDock {
+                                        Last500mDestinationParkingOrbButton(
+                                            nav: nav,
+                                            theme: theme,
+                                            isParkingLayerVisible: isParkingLayerVisible,
+                                            compact: true,
+                                            onTap: {
+                                                onHudInteraction()
+                                                onOpenParking?()
+                                            },
+                                            onLongPress: {
+                                                onHudInteraction()
+                                                onToggleParkingLayer?()
+                                            }
+                                        )
+                                    }
+                                    if showMusicInRightCanvas, let music {
+                                        HUDMusicCollapsedOrbButton(
+                                            music: music,
+                                            theme: theme,
+                                            compact: true,
+                                            onUserInteraction: onHudInteraction
+                                        )
+                                        .transition(.scale(scale: 0.88).combined(with: .opacity))
+                                    }
+                                }
+                            }
 
-                        Spacer(minLength: 4)
+                            Spacer(minLength: 4)
 
-                        if !isFollowingMapCamera {
-                            RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
-                                .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                            if !isFollowingMapCamera {
+                                RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
+                                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .bottomLeading)
                     }
-                    .frame(maxWidth: .infinity, alignment: .bottomLeading)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
@@ -575,7 +610,6 @@ public struct NavigationHUDView: View {
         .animation(.spring(response: 0.30, dampingFraction: 0.85), value: isBottomControlsExpanded)
         .animation(.spring(response: 0.30, dampingFraction: 0.86), value: suppressBottomBar)
         .animation(.spring(response: 0.30, dampingFraction: 0.85), value: musicExpanded)
-        .animation(.spring(response: 0.30, dampingFraction: 0.85), value: showLast500mParking)
     }
 
     static func formatDistance(_ meters: Double) -> String {
@@ -611,7 +645,7 @@ private struct DeveloperDebugStatusPillView: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .shMinimumTouchTarget(minWidth: 32, minHeight: 32)
+                        .shMinimumTouchTarget()
                 }
                 .buttonStyle(.plain)
             } else {
@@ -627,77 +661,81 @@ private struct DeveloperDebugStatusPillView: View {
                             .foregroundStyle(.orange)
                             .lineLimit(1)
                     }
-                    .frame(minHeight: compact ? 24 : 28)
+                    .frame(minHeight: SHLayout.minTouchTarget)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, compact ? 10 : 12)
-        .padding(.vertical, compact ? 4 : 6)
-        .frame(minHeight: compact ? 32 : 38)
+        .frame(minHeight: SHLayout.minTouchTarget)
         .shAppleMapsCapsuleGlass(theme, interactive: true)
     }
 }
 
-/// v3.3 Req #2: Independent Left-Edge Mini Dock Destination Parking Orb (appears ONLY in the final 500m of active nav).
-/// Tap opens destination parking search; long-press toggles map P markers.
+/// v3.3 Req #2 & v3.4.0 Perf Fix: Observation-isolated Last 500m Destination Parking Orb.
+/// Reads `nav.remainingDistanceMeters` ONLY inside this leaf view so 1Hz navigation ticks NEVER redraw the entire HUD!
 private struct Last500mDestinationParkingOrbButton: View {
+    let nav: NavSessionController
     let theme: ThemeManager
-    let remainingMeters: Double
     let isParkingLayerVisible: Bool
     let compact: Bool
     let onTap: () -> Void
     let onLongPress: () -> Void
 
-    private var distanceLabel: String {
-        let rounded = max(10, Int((remainingMeters / 10.0).rounded() * 10))
-        return "\(rounded)m"
-    }
-
     var body: some View {
-        let orbSize: CGFloat = compact ? SHLayout.minTouchTarget : 46
-        HStack(spacing: 5) {
-            ZStack {
-                Circle()
-                    .fill(Color.blue.gradient)
-                    .frame(width: 28, height: 28)
-                Text("P")
-                    .font(.system(size: 16, weight: .black, design: .rounded))
-                    .foregroundStyle(.white)
-            }
+        let rem = nav.remainingDistanceMeters
+        let visible = NavigationHUDView.shouldShowLast500mParkingDock(
+            isActiveNavigation: nav.driveMode == .activeNavigation,
+            remainingDistanceMeters: rem,
+            hasParkingAction: true
+        )
+        if visible {
+            let rounded = max(10, Int((rem / 10.0).rounded() * 10))
+            let orbSize: CGFloat = compact ? SHLayout.minTouchTarget : 46
+            HStack(spacing: 5) {
+                ZStack {
+                    Circle()
+                        .fill(Color.blue.gradient)
+                        .frame(width: 28, height: 28)
+                    Text("P")
+                        .font(.system(size: 16, weight: .black, design: .rounded))
+                        .foregroundStyle(.white)
+                }
 
-            VStack(alignment: .leading, spacing: 0.5) {
-                Text(theme.tr("車位", "Park", "駐車"))
-                    .font(.system(size: SHLayout.minReadableFontPt, weight: .bold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text(distanceLabel)
-                    .font(.system(size: SHLayout.minReadableFontPt, weight: .heavy, design: .rounded).monospacedDigit())
-                    .foregroundStyle(Color.blue)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 0.5) {
+                    Text(theme.tr("車位", "Park", "駐車"))
+                        .font(.system(size: SHLayout.minReadableFontPt, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text("\(rounded)m")
+                        .font(.system(size: SHLayout.minReadableFontPt, weight: .heavy, design: .rounded).monospacedDigit())
+                        .foregroundStyle(Color.blue)
+                        .lineLimit(1)
+                }
             }
+            .padding(.leading, 8)
+            .padding(.trailing, 11)
+            .frame(minHeight: orbSize)
+            .shAppleMapsCapsuleGlass(theme, interactive: true)
+            .overlay(
+                Capsule()
+                    .strokeBorder(isParkingLayerVisible ? Color.blue.opacity(0.65) : Color.clear, lineWidth: 1.4)
+            )
+            .contentShape(Capsule())
+            .onTapGesture(perform: onTap)
+            .highPriorityGesture(
+                LongPressGesture(minimumDuration: 0.55).onEnded { _ in
+                    onLongPress()
+                }
+            )
+            .accessibilityLabel(theme.tr(
+                "即將抵達，點擊搜尋目的地附近停車場，長按切換地圖 P 標記",
+                "Arriving soon — tap to find destination parking, long-press to toggle P layer",
+                "まもなく到着・タップで周辺駐車場を検索、長押しでP表示切替"
+            ))
+            .transition(.move(edge: .leading).combined(with: .opacity))
         }
-        .padding(.leading, 8)
-        .padding(.trailing, 11)
-        .frame(minHeight: orbSize)
-        .shAppleMapsCapsuleGlass(theme, interactive: true)
-        .overlay(
-            Capsule()
-                .strokeBorder(isParkingLayerVisible ? Color.blue.opacity(0.65) : Color.clear, lineWidth: 1.4)
-        )
-        .contentShape(Capsule())
-        .onTapGesture(perform: onTap)
-        .highPriorityGesture(
-            LongPressGesture(minimumDuration: 0.55).onEnded { _ in
-                onLongPress()
-            }
-        )
-        .accessibilityLabel(theme.tr(
-            "即將抵達，點擊搜尋目的地附近停車場，長按切換地圖 P 標記",
-            "Arriving soon — tap to find destination parking, long-press to toggle P layer",
-            "まもなく到着・タップで周辺駐車場を検索、長押しでP表示切替"
-        ))
     }
 }
 
@@ -733,7 +771,7 @@ private struct JunctionRealViewCard: View {
                         .shMinimumTouchTarget()
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("關閉路口實景圖")
+                .accessibilityLabel(theme.tr("關閉路口實景圖", "Dismiss Junction Photo", "交差点画像を閉じる"))
             }
             .transition(AnyTransition.move(edge: .top).combined(with: .opacity))
         } else if let fallback = nav.activeJunctionFallback,
@@ -744,6 +782,7 @@ private struct JunctionRealViewCard: View {
                 mode: theme.junctionFallbackMode,
                 theme: theme,
                 isLandscape: isLandscape,
+                isShortViewport: isShortViewport,
                 userCoordinate: nav.currentCoordinate,
                 userHeadingDegrees: nav.currentHeading,
                 onDismiss: {
@@ -820,32 +859,35 @@ private struct EdgeActionIconRailView: View {
 
     var body: some View {
         if compactForLandscape {
-            VStack(alignment: .trailing, spacing: 6) {
-                HStack(alignment: .center, spacing: 6) {
-                    settingsOrb
-                    voiceMuteOrb
-                    cctvOrb
-                    searchOrb
-                    vehicleOrbButton
-                    compassOrb
-                }
-
+            HStack(alignment: .center, spacing: 6) {
+                settingsOrb
+                voiceMuteOrb
+                cctvOrb
+                searchOrb
+                vehicleOrbButton
+                compassOrb
+            }
+            .overlay(alignment: .topTrailing) {
                 if isVehicleDrawerExpanded {
                     vehicleDrawerOptions
+                        .offset(y: orbSize + 6)
                 }
             }
+            .zIndex(isVehicleDrawerExpanded ? 20 : 0)
         } else {
             VStack(alignment: .trailing, spacing: 10) {
                 settingsOrb
                 voiceMuteOrb
                 cctvOrb
                 searchOrb
-                VStack(alignment: .trailing, spacing: 8) {
-                    vehicleOrbButton
-                    if isVehicleDrawerExpanded {
-                        vehicleDrawerOptions
+                vehicleOrbButton
+                    .overlay(alignment: .topTrailing) {
+                        if isVehicleDrawerExpanded {
+                            vehicleDrawerOptions
+                                .offset(x: -(orbSize + 8))
+                        }
                     }
-                }
+                    .zIndex(isVehicleDrawerExpanded ? 20 : 0)
                 compassOrb
             }
         }
@@ -912,7 +954,9 @@ private struct EdgeActionIconRailView: View {
                 onLongPressSettings()
             }
         )
-        .accessibilityLabel(nav.isDeveloperDebugMode ? "設定（開發者調試中，長按退出並還原定位）" : "設定（長按進入開發者調試）")
+        .accessibilityLabel(nav.isDeveloperDebugMode
+            ? theme.tr("設定（開發者調試中，長按退出並還原定位）", "Settings (Dev Debug active, long-press to exit)", "設定（開発者デバッグ中、長押しで終了）")
+            : theme.tr("設定（長按進入開發者調試）", "Settings (long-press for Dev Debug)", "設定（長押しで開発者デバッグ）"))
     }
 
     private var cctvOrb: some View {
@@ -960,7 +1004,11 @@ private struct EdgeActionIconRailView: View {
                     onLongPressVehicle()
                 }
             )
-            .accessibilityLabel("改變模式：目前 \(nav.preferences.vehicle.displayName)（長按進入車輛管理）")
+            .accessibilityLabel(theme.tr(
+                "改變模式：目前 \(nav.preferences.vehicle.displayName)（長按進入車輛管理）",
+                "Switch mode: currently \(nav.preferences.vehicle.localizedName(.english)) (long-press for vehicle manager)",
+                "車種切替：現在 \(nav.preferences.vehicle.localizedName(.japanese))（長押しで車両管理）"
+            ))
     }
 
     private var vehicleDrawerOptions: some View {
@@ -987,7 +1035,11 @@ private struct EdgeActionIconRailView: View {
                     .shAppleMapsCapsuleGlass(theme, interactive: true)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("切換至 \(mode.displayName) 模式")
+                .accessibilityLabel(theme.tr(
+                    "切換至 \(mode.displayName) 模式",
+                    "Switch to \(mode.localizedName(.english)) mode",
+                    "\(mode.localizedName(.japanese))モードに切替"
+                ))
             }
         }
         .transition(AnyTransition.asymmetric(
@@ -1033,7 +1085,9 @@ private struct EdgeActionIconRailView: View {
             }
         )
         .animation(.spring(response: 0.32, dampingFraction: 0.82), value: isNorthUpCamera)
-        .accessibilityLabel(isNorthUpCamera ? "指北針：正北朝上（長按開啟找車雷達）" : "指北針：朝向前進方向（長按開啟找車雷達）")
+        .accessibilityLabel(isNorthUpCamera
+            ? theme.tr("指北針：正北朝上（長按開啟找車雷達）", "Compass: North-Up (long-press for Parked Vehicle Finder)", "コンパス：北上固定（長押しで駐車位置検索）")
+            : theme.tr("指北針：朝向前進方向（長按開啟找車雷達）", "Compass: Heading-Up (long-press for Parked Vehicle Finder)", "コンパス：進行方向上（長押しで駐車位置検索）"))
     }
 
     private func collapseVehicleDrawerIfNeeded() {

@@ -51,7 +51,7 @@ public struct EnforcementDetailSheetView: View {
         switch item.cameraType {
         case .sectionStart, .sectionEnd: return .purple
         case .redLight, .redLightSpeed, .aiEnforcement: return .orange
-        case .mobileSpeed: return .yellow
+        case .mobileSpeed: return Color(red: 0.85, green: 0.48, blue: 0.0)
         case .fixedSpeed: return .red
         }
     }
@@ -88,8 +88,11 @@ public struct EnforcementDetailSheetView: View {
 
                         if item.speedLimitKmh > 0 {
                             Text("\(item.speedLimitKmh)")
-                                .font(.system(size: 20, weight: .black, design: .rounded))
+                                .font(.system(size: 20, weight: .black, design: .rounded).monospacedDigit())
                                 .foregroundStyle(.black)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.76)
+                                .padding(.horizontal, 3)
                                 .frame(width: 48, height: 48)
                                 .background(Circle().fill(.white))
                                 .overlay(Circle().strokeBorder(Color.red, lineWidth: 4.5))
@@ -118,7 +121,11 @@ public struct EnforcementDetailSheetView: View {
                                 ForEach(item.enforcementItems, id: \.self) { violation in
                                     let kind = SHEnforcementViolationKind.classify(violation)
                                     HStack(spacing: 10) {
-                                        SHEnforcementViolationBadgeView(kind: kind, size: 26)
+                                        SHEnforcementViolationBadgeView(
+                                            kind: kind,
+                                            size: 26,
+                                            onDarkSurface: theme.effectiveDarkMapMode
+                                        )
                                         Text(SHAppLocalizer.techViolation(violation, lang: theme.appLanguage))
                                             .font(.subheadline.weight(.bold))
                                             .foregroundStyle(.primary)
@@ -190,7 +197,7 @@ public struct EnforcementDetailSheetView: View {
                         }
                         detailRow(
                             title: theme.tr("執法類型", "Enforcement Type", "取締り種別"),
-                            value: item.cameraType.key
+                            value: item.localizedTitle(theme.appLanguage)
                         )
                         detailRow(
                             title: theme.tr("點位座標", "Coordinates"),
@@ -222,6 +229,7 @@ public struct EnforcementDetailSheetView: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
     }
 
     private func detailRow(title: String, value: String) -> some View {
@@ -246,7 +254,7 @@ public struct EnforcementDetailSheetView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func formatElapsed(_ seconds: Double) -> String {

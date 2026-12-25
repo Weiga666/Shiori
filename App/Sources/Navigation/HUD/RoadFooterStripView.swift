@@ -14,6 +14,7 @@ struct CurrentRoadFooterStripView: View {
     var compact: Bool = false
     var onLongPressEmergencyCard: (() -> Void)? = nil
     var onTripleTapParkedFinder: (() -> Void)? = nil
+    var onWheelPickerVisibilityChanged: ((Bool) -> Void)? = nil
 
     @State private var showingWheelPicker: Bool = false
     @State private var pickerSelection: SHRoadLayerLock = .automatic
@@ -165,33 +166,7 @@ struct CurrentRoadFooterStripView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            Button {
-                if showingWheelPicker {
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
-                        showingWheelPicker = false
-                    }
-                    return
-                }
-                Task {
-                    await nav.refreshParallelRoadOptions()
-                    if nav.availableParallelRoadOptions.count >= 2 || nav.preferences.startLayer != .automatic {
-                        if let currentOpt = nav.availableParallelRoadOptions.first(where: { $0.isCurrent }) {
-                            pickerSelection = currentOpt.targetLock
-                        } else if let firstOpt = nav.availableParallelRoadOptions.first {
-                            pickerSelection = firstOpt.targetLock
-                        } else {
-                            pickerSelection = .automatic
-                        }
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-                            showNoParallelToast = false
-                            showingWheelPicker = true
-                        }
-                    } else {
-                        triggerNoParallelToast()
-                    }
-                }
-            } label: {
-                HStack(spacing: 6) {
+            HStack(spacing: 6) {
                     if !nav.currentRouteNumber.isEmpty {
                         routeShieldBadge(nav.currentRouteNumber)
                     } else {
@@ -265,7 +240,7 @@ struct CurrentRoadFooterStripView: View {
                 }
                 .padding(.horizontal, compact ? 12 : (embeddedInBottomCard ? 16 : 14))
                 .padding(.vertical, compact ? 7 : (embeddedInBottomCard ? 10 : 9))
-                .frame(maxWidth: embeddedInBottomCard ? .infinity : nil, minHeight: compact ? 38 : SHLayout.minTouchTarget)
+                .frame(maxWidth: embeddedInBottomCard ? .infinity : nil, minHeight: SHLayout.minTouchTarget)
                 .background(embeddedInBottomCard ? Color.primary.opacity(0.05) : Color.clear)
                 .overlay(alignment: .top) {
                     if embeddedInBottomCard {
@@ -276,18 +251,56 @@ struct CurrentRoadFooterStripView: View {
                 }
                 .contentShape(Rectangle())
                 .modifier(ConditionalStandaloneCapsuleGlass(isEnabled: !embeddedInBottomCard, theme: theme, interactive: true))
+                .accessibilityAddTraits(.isButton)
+                .gesture(
+                    TapGesture(count: 3)
+                        .onEnded {
+                            onTripleTapParkedFinder?()
+                        }
+                        .exclusively(before: TapGesture(count: 1).onEnded {
+                            handleSingleTapRoadStrip()
+                        })
+                )
+                .highPriorityGesture(
+                    LongPressGesture(minimumDuration: 0.65).onEnded { _ in
+                        onLongPressEmergencyCard?()
+                    }
+                )
+        }
+        .onChange(of: showingWheelPicker) { _, isShown in
+            onWheelPickerVisibilityChanged?(isShown)
+        }
+        .onDisappear {
+            if showingWheelPicker {
+                onWheelPickerVisibilityChanged?(false)
             }
-            .buttonStyle(.plain)
-            .simultaneousGesture(
-                LongPressGesture(minimumDuration: 0.65).onEnded { _ in
-                    onLongPressEmergencyCard?()
+        }
+    }
+
+    private func handleSingleTapRoadStrip() {
+        if showingWheelPicker {
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                showingWheelPicker = false
+            }
+            return
+        }
+        Task {
+            await nav.refreshParallelRoadOptions()
+            if nav.availableParallelRoadOptions.count >= 2 || nav.preferences.startLayer != .automatic {
+                if let currentOpt = nav.availableParallelRoadOptions.first(where: { $0.isCurrent }) {
+                    pickerSelection = currentOpt.targetLock
+                } else if let firstOpt = nav.availableParallelRoadOptions.first {
+                    pickerSelection = firstOpt.targetLock
+                } else {
+                    pickerSelection = .automatic
                 }
-            )
-            .simultaneousGesture(
-                TapGesture(count: 3).onEnded {
-                    onTripleTapParkedFinder?()
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                    showNoParallelToast = false
+                    showingWheelPicker = true
                 }
-            )
+            } else {
+                triggerNoParallelToast()
+            }
         }
     }
 

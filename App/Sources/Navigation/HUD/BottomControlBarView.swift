@@ -15,6 +15,7 @@ struct BottomNavigationControlBarView: View {
     let onUserInteraction: () -> Void
     var onLongPressRoadFooter: (() -> Void)? = nil
     var onTripleTapRoadFooter: (() -> Void)? = nil
+    var onWheelPickerVisibilityChanged: ((Bool) -> Void)? = nil
 
     @State private var liveDragDelta: CGFloat = 0
 
@@ -191,25 +192,34 @@ struct BottomNavigationControlBarView: View {
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 7)
                                     .background(Color.primary.opacity(0.10), in: Capsule())
+                                    .shMinimumTouchTarget(minWidth: 44, minHeight: SHLayout.minTouchTarget)
                             }
 
-                            Button(theme.tr("停止模擬", "Stop Sim")) {
+                            Button {
                                 nav.stopSimulation(restoreRealLocation: true, playEndPrompt: true)
+                            } label: {
+                                Text(theme.tr("停止模擬", "Stop Sim"))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(Color.primary.opacity(0.10), in: Capsule())
+                                    .shMinimumTouchTarget(minWidth: 44, minHeight: SHLayout.minTouchTarget)
                             }
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(Color.primary.opacity(0.10), in: Capsule())
+                            .buttonStyle(.plain)
                         } else {
-                            Button(theme.tr("模擬 1x", "Sim 1x")) {
+                            Button {
                                 nav.startSimulation(multiplier: 1.0)
+                            } label: {
+                                Text(theme.tr("模擬 1x", "Sim 1x"))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(Color.primary.opacity(0.10), in: Capsule())
+                                    .shMinimumTouchTarget(minWidth: 44, minHeight: SHLayout.minTouchTarget)
                             }
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(Color.primary.opacity(0.10), in: Capsule())
+                            .buttonStyle(.plain)
                         }
                     } else {
                         // Req #112 (v1.0.62): Clean crystal capsule opening the live-map draggable Stop Editor!
@@ -257,7 +267,8 @@ struct BottomNavigationControlBarView: View {
                 embeddedInBottomCard: true,
                 compact: compact,
                 onLongPressEmergencyCard: onLongPressRoadFooter,
-                onTripleTapParkedFinder: onTripleTapRoadFooter
+                onTripleTapParkedFinder: onTripleTapRoadFooter,
+                onWheelPickerVisibilityChanged: onWheelPickerVisibilityChanged
             )
         }
         .clipShape(RoundedRectangle(cornerRadius: SHLayout.primaryCardRadius(compact: compact), style: .continuous))

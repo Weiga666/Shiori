@@ -30,12 +30,15 @@ struct LiveRoadContextPillsView: View {
                             "Open Shoulder \(nav.openShoulderSpeedKmh > 0 ? nav.openShoulderSpeedKmh : 60) km/h",
                             "路肩開放 制限 \(nav.openShoulderSpeedKmh > 0 ? nav.openShoulderSpeedKmh : 60) km/h"
                         ))
-                            .font(.caption.weight(.semibold))
+                            .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.80)
                         if !nav.openShoulderHours.isEmpty {
                             Text(nav.openShoulderHours)
                                 .font(.caption2.weight(.medium).monospacedDigit())
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                     }
                     .padding(.horizontal, 12)
@@ -55,6 +58,8 @@ struct LiveRoadContextPillsView: View {
                         ))
                             .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.80)
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
@@ -75,6 +80,8 @@ struct LiveRoadContextPillsView: View {
                         )
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(isHeightRisk ? .red : .primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.80)
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
