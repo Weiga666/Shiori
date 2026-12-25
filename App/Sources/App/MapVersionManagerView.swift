@@ -368,10 +368,11 @@ public struct MapVersionManagerView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(plan.modulesToDownload) { mod in
                             HStack(spacing: 6) {
-                                Text(mod.displayNameZh)
+                                Text(mod.localizedDisplayName(theme.appLanguage))
                                     .font(.caption)
                                     .lineLimit(1)
-                                Text(mod.modeBadgeZh)
+                                    .minimumScaleFactor(0.8)
+                                Text(mod.localizedModeBadge(theme.appLanguage))
                                     .font(.caption2.bold())
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1.5)

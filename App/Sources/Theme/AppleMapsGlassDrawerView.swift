@@ -150,12 +150,34 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                     performAnimatedDismiss()
                 }
 
+            let safeHeaderDragWidth = max(96, min(160, panelWidth - 180))
+
             VStack(spacing: 0) {
-                content {
-                    performAnimatedDismiss()
+                // Dedicated top grabber strip for swipe-left dismiss so inner List trailing swipeActions never conflict!
+                VStack(spacing: 0) {
+                    Capsule()
+                        .fill(isDark ? Color.white.opacity(0.32) : Color.primary.opacity(0.22))
+                        .frame(width: 36, height: 4)
+                        .padding(.top, 8)
+                        .padding(.bottom, 4)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .environment(\.shDrawerIsOpaque, isOpaqueStage)
+                .frame(maxWidth: .infinity, minHeight: 20)
+                .contentShape(Rectangle())
+                .gesture(landscapePanelDragGesture(panelWidth: panelWidth))
+
+                ZStack(alignment: .top) {
+                    content {
+                        performAnimatedDismiss()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .environment(\.shDrawerIsOpaque, isOpaqueStage)
+
+                    // Narrow centered drag strip over navigation title bar only (clear of leading/trailing buttons & List rows)
+                    Color.clear
+                        .frame(width: safeHeaderDragWidth, height: 34)
+                        .contentShape(Rectangle())
+                        .gesture(landscapePanelDragGesture(panelWidth: panelWidth))
+                }
             }
             .frame(width: panelWidth, height: max(240, geo.size.height - 16), alignment: .top)
             .background {
@@ -174,7 +196,6 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
             .padding(.leading, SHLayout.hudHorizontalMargin(isLandscape: true, viewportWidth: geo.size.width))
             .padding(.vertical, 8)
             .offset(x: rawX)
-            .simultaneousGesture(landscapePanelDragGesture(panelWidth: panelWidth))
         }
         .environment(\.colorScheme, isDark ? .dark : .light)
         .onAppear {

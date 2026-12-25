@@ -52,8 +52,7 @@ public struct SettingsAndThemeSheetView: View {
     }
 
     public var body: some View {
-        let lang = theme.appLanguage
-        return NavigationStack {
+        NavigationStack {
             List {
                 Section(theme.tr("導航與行車警示", "Navigation & Safety Alerts")) {
                     NavigationLink {
@@ -177,6 +176,8 @@ public struct SettingsAndThemeSheetView: View {
                             backup: backup,
                             theme: theme,
                             audio: audio,
+                            recorder: recorder,
+                            music: music,
                             nav: nav
                         )
                     } label: {
@@ -261,8 +262,8 @@ public struct SettingsAndThemeSheetView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.65"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "67"
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.4.0"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "46"
                             Text(versionTapCount > 0
                                  ? theme.tr(
                                      "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
@@ -282,6 +283,14 @@ public struct SettingsAndThemeSheetView: View {
             .shDrawerNavigationBackground()
             .navigationTitle(theme.tr("設定中心", "Settings"))
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(theme.tr("完成", "Done")) {
+                        closeSheet()
+                    }
+                    .font(.subheadline.weight(.semibold))
+                }
+            }
         }
         .background(Color.clear)
     }
@@ -576,18 +585,17 @@ private struct VoiceSettingsContainerView: View {
                     .font(.subheadline.bold())
                 }
 
-                HStack {
+                VStack(alignment: .leading, spacing: 8) {
                     Label(theme.tr("播報語音語言", "Voice Language"), systemImage: "waveform")
                         .font(.subheadline)
-                    Spacer()
                     Picker(theme.tr("播報語音語言", "Voice Language"), selection: $audio.voiceLanguage) {
                         ForEach(SHVoiceLanguage.allCases) { item in
                             Text(item.nativeLabel).tag(item)
                         }
                     }
                     .pickerStyle(.segmented)
-                    .frame(maxWidth: 245)
                 }
+                .padding(.vertical, 2)
             }
 
             if theme.enableVoiceGuidance {
@@ -793,20 +801,19 @@ private struct VoiceSettingsContainerView: View {
 
                 // Req #91 (v1.0.48): Japanese-only missing-slot fallback selector when an audio pack is active
                 if isJapanese && hasAudioPack {
-                    HStack {
+                    VStack(alignment: .leading, spacing: 8) {
                         Label(
                             theme.tr("缺漏語音補齊", "Missing Slot Voice", "未収録音声の補完"),
                             systemImage: "arrow.triangle.branch"
                         )
                         .font(.subheadline)
-                        Spacer()
                         Picker(theme.tr("缺漏語音補齊", "Missing Slot Voice", "未収録音声の補完"), selection: $audio.japanesePackFallbackMode) {
                             Text(theme.tr("系統 TTS", "System TTS", "標準TTS")).tag(SHJapaneseMissingSlotFallback.systemTTS)
                             Text("VOICEVOX").tag(SHJapaneseMissingSlotFallback.voicevox)
                         }
                         .pickerStyle(.segmented)
-                        .frame(maxWidth: 190)
                     }
+                    .padding(.vertical, 2)
                 }
 
                 // Req #92 (v1.0.48): VOICEVOX options shown ONLY when Japanese voice is selected
@@ -954,18 +961,17 @@ private struct VoiceSettingsContainerView: View {
                     .foregroundStyle(audio.isContinuousVolumeTestPlaying ? Color.orange : Color.primary)
                 }
 
-                HStack {
+                VStack(alignment: .leading, spacing: 8) {
                     Label(theme.tr("語音響度增強", "Loudness Boost", "音量ブースト"), systemImage: "waveform.path.ecg")
                         .font(.subheadline)
-                    Spacer()
                     Picker(theme.tr("語音響度增強", "Loudness Boost", "音量ブースト"), selection: $audio.voiceBoostLevel) {
                         Text(theme.tr("原音", "Off", "オフ")).tag(SHVoiceBoostLevel.off)
                         Text(theme.tr("標準", "Med", "標準")).tag(SHVoiceBoostLevel.standard)
                         Text(theme.tr("超強", "Max", "最大")).tag(SHVoiceBoostLevel.ultra)
                     }
                     .pickerStyle(.segmented)
-                    .frame(maxWidth: 185)
                 }
+                .padding(.vertical, 2)
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
@@ -1399,6 +1405,7 @@ private struct ThemeAppearanceSubView: View {
                         .frame(width: min(50, max(36, 40 * uScale)), height: min(50, max(36, 40 * uScale)))
                         .shAppleMapsOrbGlass(theme)
                 }
+                .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
                 .padding(.vertical, 4)
             } header: {
                 Text(theme.tr("字體與介面大小", "Text & Interface Size", "文字・UIサイズ"))
@@ -1559,18 +1566,6 @@ private struct PerformanceSettingsSubView: View {
                 Toggle(theme.tr("靜止時自動降為 30 FPS", "Drop to 30 FPS When Stationary"), isOn: $theme.enableStationaryFrameRateDrop)
                 Toggle(theme.tr("高溫自動降幀保護", "Thermal Auto-Throttle"), isOn: $theme.enableThermalFrameRateThrottle)
                 Toggle(theme.tr("顯示 3D 建築物", "Show 3D Buildings"), isOn: $theme.enable3DBuildings)
-                Toggle(isOn: $theme.enableImmersive3DNavCamera) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(theme.tr("3D 建築近景傾斜視角", "Immersive 3D Close-Tilt Camera", "3D建物クローズチルト視点"))
-                        Text(theme.tr(
-                            "拉近導航視距並加深前傾角度，強化 3D 建築立體感",
-                            "Closer navigation view with steeper tilt to showcase 3D buildings",
-                            "視点を近づけて前傾を強め、3D建物の立体感を高めます"
-                        ))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    }
-                }
             }
 
             Section(theme.tr("感測與螢幕", "Sensors & Screen")) {
@@ -1739,6 +1734,8 @@ private struct MapAndBackupSubView: View {
     let backup: BackupManager
     let theme: ThemeManager
     let audio: AudioPromptManager
+    let recorder: TripRecorder
+    let music: SHMusicControlManager?
     let nav: NavSessionController
 
     @State private var showingMapZipImporter: Bool = false
@@ -1907,15 +1904,18 @@ private struct MapAndBackupSubView: View {
                 showingBackupRestoreImporter = false
                 Task {
                     if (try? await backup.restoreBackupArchive(from: url)) != nil {
-                        // Audit #12 & Bug #137 (v1.0.65): Hot-reload restored theme, voice packs & route preferences immediately!
+                        // Audit #12 & Bug #137 (v1.0.65) + v3.4.0 sync: Hot-reload all restored theme, voice, music, trips & route preferences!
                         theme.reloadFromUserDefaults()
                         audio.reloadFromUserDefaults()
+                        music?.reloadFromUserDefaults()
                         audio.isMuted = !theme.enableVoiceGuidance
                         if !theme.enableVoiceGuidance {
                             audio.stopAllPlayback()
                         }
+                        audio.reloadInstalledPacks()
                         nav.reloadPreferencesFromUserDefaults()
                         nav.refreshIdleTimerAndPerformanceMode()
+                        await recorder.refreshTrips()
                     }
                 }
             } onCancel: {
