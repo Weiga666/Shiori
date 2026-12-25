@@ -2366,4 +2366,65 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         let dedupSections = NavSessionController.deduplicateApproachingCameras([secStart1, secStart2])
         XCTAssertEqual(dedupSections.map(\.id), [301, 302])
     }
+
+    func testV341LiveActivity1HzUpdatePolicy() {
+        XCTAssertEqual(NavLiveActivityController.routineUpdateIntervalSeconds, 1.0, accuracy: 0.001)
+        XCTAssertEqual(NavLiveActivityController.heartbeatRefreshIntervalSeconds, 20.0, accuracy: 0.001)
+
+        // 1. First dispatch always runs immediately.
+        XCTAssertTrue(
+            NavLiveActivityController.shouldDispatchUpdate(
+                hasPreviousState: false,
+                stateChanged: false,
+                importantChanged: false,
+                elapsedSeconds: 0.0
+            )
+        )
+
+        // 2. Identical state (e.g., stopped at 0 km/h at red light) skips routine 1s wakeups and only sends on 20s heartbeat.
+        XCTAssertFalse(
+            NavLiveActivityController.shouldDispatchUpdate(
+                hasPreviousState: true,
+                stateChanged: false,
+                importantChanged: false,
+                elapsedSeconds: 5.0
+            )
+        )
+        XCTAssertTrue(
+            NavLiveActivityController.shouldDispatchUpdate(
+                hasPreviousState: true,
+                stateChanged: false,
+                importantChanged: false,
+                elapsedSeconds: 20.5
+            )
+        )
+
+        // 3. Dynamic state change (speed / distance / speed limit) throttles below 1.0s and dispatches cleanly at >= 1.0s.
+        XCTAssertFalse(
+            NavLiveActivityController.shouldDispatchUpdate(
+                hasPreviousState: true,
+                stateChanged: true,
+                importantChanged: false,
+                elapsedSeconds: 0.5
+            )
+        )
+        XCTAssertTrue(
+            NavLiveActivityController.shouldDispatchUpdate(
+                hasPreviousState: true,
+                stateChanged: true,
+                importantChanged: false,
+                elapsedSeconds: 1.0
+            )
+        )
+
+        // 4. Important metadata change (road / maneuver / ETA / camera alert) bypasses the 1.0s throttle immediately.
+        XCTAssertTrue(
+            NavLiveActivityController.shouldDispatchUpdate(
+                hasPreviousState: true,
+                stateChanged: true,
+                importantChanged: true,
+                elapsedSeconds: 0.1
+            )
+        )
+    }
 }
