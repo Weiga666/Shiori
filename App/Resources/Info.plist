@@ -30,6 +30,8 @@
     <true/>
     <key>NSSupportsLiveActivities</key>
     <true/>
+    <key>NSSupportsLiveActivitiesFrequentUpdates</key>
+    <true/>
 
     <!-- Enable iOS Files App access for user VoicePacks & Backups (map data is stored privately in Library/Application Support) -->
     <key>UIFileSharingEnabled</key>

@@ -2122,9 +2122,10 @@ public final class NavSessionController {
             }
         }
 
-        // Update Dynamic Island & Lock Screen Live Activity in Cruise Radar mode only when moving or alerting!
+        // Update Dynamic Island & Lock Screen Live Activity in Cruise Radar mode when moving, alerting,
+        // or while an activity is already active (so braking to 0 km/h at a red light updates cleanly within 1s).
         if driveMode == .cruiseRadar &&
-           (!approachingCameras.isEmpty || activeSectionSpeedZone != nil || currentSpeedKmh >= 8.0) {
+           (!approachingCameras.isEmpty || activeSectionSpeedZone != nil || currentSpeedKmh >= 8.0 || NavLiveActivityController.shared.hasActiveActivity) {
             let camText: String? = approachingCameras.first.map { cam in
                 "\(cam.typeLabel) \(Int(cam.distanceMeters))m"
             }
