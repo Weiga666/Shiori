@@ -517,6 +517,183 @@ int main(int argc, char** argv) {
         }
     }
 
+    // 11. v3.4.1 Regression Suite: Fast/Slow Lane Camera Dedup + Display Merge + Forward Start Heading & Origin Continuity
+    {
+        shiori::SnetRoadGraph rg;
+        ASSERT_TRUE(rg.open(paths.routing_snet), "SnetRoadGraph open for v3.4.1 tests failed");
+        shiori::SqliteAlertEngine ae;
+        ASSERT_TRUE(ae.open(paths.alerts_sqlite, &rg), "SqliteAlertEngine open for v3.4.1 tests failed");
+
+        // 11a. Zhonghe Zhongzheng Rd #301 (24.993733, 121.493244, heading ~93 deg eastbound):
+        //      cams 1819 & 1823 (mobile_speed 50 eastbound) must dedup to 1 approaching alert and 1 display marker;
+        //      cams 1813 & 1814 (mobile_speed 50 westbound) must merge to 1 separate westbound display marker!
+        {
+            const shiori::Wgs84Coord zhongzheng_pos{121.493244, 24.993733};
+            const auto approaching = ae.findApproaching(zhongzheng_pos, 93.0, 55.0, 400.0);
+            int approach_mob50_eb = 0;
+            for (const auto& al : approaching) {
+                if (al.camera.camera_type == shiori::CameraType::MobileSpeed && al.camera.speed_limit_kmh == 50u) {
+                    ++approach_mob50_eb;
+                }
+            }
+            ASSERT_TRUE(approach_mob50_eb == 1,
+                        "Test 11a findApproaching at Zhongzheng Rd 301 must deduplicate cams 1819 & 1823 into 1 mobile_speed 50 alert");
+
+            const auto zz_twd = shiori::GeoProjection::wgs84ToTwd97(zhongzheng_pos.lon, zhongzheng_pos.lat);
+            const auto snap_eb = rg.snapToRoad(zz_twd.x, zz_twd.y, shiori::VehicleType::Car,
+                                               shiori::RoadLayerFilter::SurfaceOnly, 80.0, 93.0, false);
+            ASSERT_TRUE(snap_eb.has_value(), "Test 11a snap at Zhongzheng Rd 301 failed");
+            std::printf("[INFO] Test 11a snap_eb: link=%u ('%s') elev=%d fwd=%d frac=%.3f\n",
+                        snap_eb->global_link_id, rg.roadName(rg.link(snap_eb->global_link_id).name_str_off).c_str(),
+                        snap_eb->is_elevated ? 1 : 0, snap_eb->snapped_forward_se ? 1 : 0, snap_eb->fraction_along_link);
+            const auto corr_alerts = ae.findCamerasAlongRoadCorridor(
+                rg, snap_eb->global_link_id, snap_eb->snapped_forward_se, snap_eb->fraction_along_link, 55.0, 500.0);
+            int corr_mob50_eb = 0;
+            for (const auto& al : corr_alerts) {
+                std::printf("[INFO]   corridor alert: cam=%d type=%u spd=%u dist=%.1fm link=%u\n",
+                            al.camera.camera_id, static_cast<unsigned>(al.camera.camera_type),
+                            al.camera.speed_limit_kmh, al.distance_m, al.camera.global_link_id);
+                if (al.camera.camera_type == shiori::CameraType::MobileSpeed && al.camera.speed_limit_kmh == 50u) {
+                    ++corr_mob50_eb;
+                }
+            }
+            ASSERT_TRUE(corr_mob50_eb == 1,
+                        "Test 11a findCamerasAlongRoadCorridor at Zhongzheng Rd 301 must deduplicate cams 1819 & 1823 into 1 alert");
+
+            const shiori::Twd97Box box{zz_twd.x - 350.0, zz_twd.y - 350.0, zz_twd.x + 350.0, zz_twd.y + 350.0};
+            const auto disp_cams = ae.collectDisplayCamerasInTwd97Box(box);
+            int disp_mob50_eb = 0, disp_mob50_wb = 0;
+            for (const auto& c : disp_cams) {
+                if (c.camera_type == shiori::CameraType::MobileSpeed && c.speed_limit_kmh == 50u) {
+                    if (c.heading_deg >= 45.0 && c.heading_deg <= 135.0) ++disp_mob50_eb;
+                    else if (c.heading_deg >= 225.0 && c.heading_deg <= 315.0) ++disp_mob50_wb;
+                }
+            }
+            ASSERT_TRUE(disp_mob50_eb == 1 && disp_mob50_wb == 1,
+                        "Test 11a collectDisplayCamerasInTwd97Box must yield 1 eastbound and 1 westbound red-50 marker");
+
+            const auto d1819 = ae.findDisplayCameraById(1819);
+            const auto d1823 = ae.findDisplayCameraById(1823);
+            const auto d1813 = ae.findDisplayCameraById(1813);
+            const auto d1814 = ae.findDisplayCameraById(1814);
+            ASSERT_TRUE(d1819.has_value() && d1823.has_value() && d1819->camera_id == d1823->camera_id,
+                        "Test 11a cams 1819 & 1823 must map to the same merged display marker");
+            ASSERT_TRUE(d1813.has_value() && d1814.has_value() && d1813->camera_id == d1814->camera_id &&
+                        d1813->camera_id != d1819->camera_id,
+                        "Test 11a westbound cams 1813 & 1814 must merge together and stay separate from eastbound 1819/1823");
+            std::printf("[PASS] Test 11a Zhongzheng Rd 301 Dedup: approach_eb=%d, corridor_eb=%d, display_eb=%d, display_wb=%d (total raw=%zu -> display=%zu)\n",
+                        approach_mob50_eb, corr_mob50_eb, disp_mob50_eb, disp_mob50_wb,
+                        ae.cameraCount(), ae.displayCameraCount());
+        }
+
+        // 11b. Non-merge guard: SectionStart/SectionEnd and different-type/different-speed cameras must NEVER be merged
+        {
+            const auto d1815 = ae.findDisplayCameraById(1815);
+            const auto d1816 = ae.findDisplayCameraById(1816);
+            const auto d1817 = ae.findDisplayCameraById(1817);
+            ASSERT_TRUE(d1815.has_value() && d1815->camera_id == 1815 &&
+                        d1816.has_value() && d1816->camera_id == 1816 &&
+                        d1817.has_value() && d1817->camera_id == 1817,
+                        "Test 11b section gates 1815/1817 and fixed_speed 1816 must never merge");
+            size_t section_checked = 0;
+            for (const auto& c : ae.allCameras()) {
+                if (c.isSection()) {
+                    const auto dc = ae.findDisplayCameraById(c.camera_id);
+                    ASSERT_TRUE(dc.has_value() && dc->camera_id == c.camera_id,
+                                "Test 11b every SectionStart/SectionEnd camera must stay 1:1 unmerged");
+                    ++section_checked;
+                }
+            }
+            std::printf("[PASS] Test 11b Non-Merge Guard: verified %zu section gates 1:1 unmerged & distinct types/limits preserved\n",
+                        section_checked);
+        }
+
+        // 11c. Forward-heading start preference (is_reroute=false) & stop-line origin geometry continuity
+        {
+            // Find a genuine two-way urban grid arterial link near Heping E Rd Sec 2 (25.0265, 121.5435)
+            const auto grid_twd = shiori::GeoProjection::wgs84ToTwd97(121.5435, 25.0265);
+            const auto grid_snap = rg.snapToRoad(grid_twd.x, grid_twd.y, shiori::VehicleType::Car,
+                                                 shiori::RoadLayerFilter::Auto, 120.0, std::nullopt, false);
+            ASSERT_TRUE(grid_snap.has_value(), "Test 11c snap on urban grid failed");
+            uint32_t bidir_gl = grid_snap->global_link_id;
+            if (!(rg.link(bidir_gl).allowSE() && rg.link(bidir_gl).allowES() && rg.link(bidir_gl).length_m >= 40u)) {
+                std::vector<uint32_t> nearby;
+                rg.collectLinksInTwd97Box({grid_twd.x - 250.0, grid_twd.y - 250.0, grid_twd.x + 250.0, grid_twd.y + 250.0}, nearby);
+                for (uint32_t gl : nearby) {
+                    const auto& l = rg.link(gl);
+                    if (l.allowSE() && l.allowES() && l.length_m >= 40u && l.frc >= 3u && l.frc <= 6u) {
+                        bidir_gl = gl;
+                        break;
+                    }
+                }
+            }
+            const auto& blnk = rg.link(bidir_gl);
+            ASSERT_TRUE(blnk.allowSE() && blnk.allowES(), "Test 11c expected two-way arterial link");
+            const auto bpoly = rg.linkPolyline(bidir_gl);
+            ASSERT_TRUE(bpoly.size() >= 2, "Test 11c expected polyline >= 2 pts");
+            const shiori::Twd97Coord mid_pt{0.5 * (bpoly.front().x + bpoly.back().x), 0.5 * (bpoly.front().y + bpoly.back().y)};
+            const double brg_se = shiori::GeoProjection::planarBearingDeg(bpoly.front().x, bpoly.front().y, bpoly.back().x, bpoly.back().y);
+            const double rad_se = brg_se * 3.14159265358979323846 / 180.0;
+            // Place destination ~260m directly BEHIND the SE-facing car so without strong heading bias it would U-turn immediately
+            const shiori::Wgs84Coord orig_mid = shiori::GeoProjection::twd97ToWgs84(mid_pt.x, mid_pt.y);
+            const shiori::Wgs84Coord dest_behind = shiori::GeoProjection::twd97ToWgs84(
+                mid_pt.x - std::sin(rad_se) * 260.0, mid_pt.y - std::cos(rad_se) * 260.0);
+
+            shiori::RouteOptions fwd_opts{};
+            fwd_opts.vehicle = shiori::VehicleType::Car;
+            fwd_opts.is_reroute = false;
+            fwd_opts.has_origin_heading = true;
+            fwd_opts.origin_heading_deg = brg_se;
+            fwd_opts.has_pinned_origin_link = true;
+            fwd_opts.pinned_origin_link_id = bidir_gl;
+            fwd_opts.use_offline_traffic = false;
+
+            const auto fwd_route = ctx.calculateRoute(orig_mid, dest_behind, fwd_opts);
+            ASSERT_TRUE(fwd_route.success && fwd_route.geometry.size() >= 2, "Test 11c forward-heading start route failed");
+            const auto g0 = shiori::GeoProjection::wgs84ToTwd97(fwd_route.geometry[0].lon, fwd_route.geometry[0].lat);
+            const auto g1 = shiori::GeoProjection::wgs84ToTwd97(fwd_route.geometry[1].lon, fwd_route.geometry[1].lat);
+            const double depart_brg = shiori::GeoProjection::planarBearingDeg(g0.x, g0.y, g1.x, g1.y);
+            const double depart_err = std::abs(std::fmod(depart_brg - brg_se + 540.0, 360.0) - 180.0);
+            std::printf("[INFO] Test 11c bidir_gl=%u ('%s', len=%um, frc=%u) brg_se=%.1f depart_brg=%.1f err=%.1f dist=%.0fm dur=%.1fs links=%zu\n",
+                        bidir_gl, rg.roadName(blnk.name_str_off).c_str(), blnk.length_m, blnk.frc,
+                        brg_se, depart_brg, depart_err, fwd_route.total_distance_m, fwd_route.total_duration_sec, fwd_route.link_ids.size());
+            ASSERT_TRUE(depart_err <= 45.0,
+                        "Test 11c start navigation (is_reroute=false) with origin_heading_deg must depart forward, not reverse immediately");
+
+            // Stop-line continuity check: start ~1.5m before the exit vertex of `bidir_gl` (start_f ~= 0.98)
+            const double total_b = shiori::GeoProjection::planarDistance(bpoly.front().x, bpoly.front().y, bpoly.back().x, bpoly.back().y);
+            const double near_end_f = std::clamp(1.0 - 1.5 / std::max(total_b, 5.0), 0.90, 0.99);
+            const shiori::Twd97Coord stop_twd{
+                bpoly.front().x + near_end_f * (bpoly.back().x - bpoly.front().x),
+                bpoly.front().y + near_end_f * (bpoly.back().y - bpoly.front().y)
+            };
+            const shiori::Wgs84Coord stop_wgs = shiori::GeoProjection::twd97ToWgs84(stop_twd.x, stop_twd.y);
+            const shiori::Wgs84Coord dest_ahead = shiori::GeoProjection::twd97ToWgs84(
+                bpoly.back().x + std::sin(rad_se) * 350.0, bpoly.back().y + std::cos(rad_se) * 350.0);
+
+            const auto stop_route = ctx.calculateRoute(stop_wgs, dest_ahead, fwd_opts);
+            ASSERT_TRUE(stop_route.success && stop_route.geometry.size() >= 2, "Test 11c stop-line route failed");
+            const auto sg0 = shiori::GeoProjection::wgs84ToTwd97(stop_route.geometry[0].lon, stop_route.geometry[0].lat);
+            const auto sg1 = shiori::GeoProjection::wgs84ToTwd97(stop_route.geometry[1].lon, stop_route.geometry[1].lat);
+            // Project stop_twd onto bpoly to get exact expected projected point
+            double exp_d = 1e9;
+            shiori::Twd97Coord exp_proj = bpoly.back();
+            for (size_t k = 0; k + 1 < bpoly.size(); ++k) {
+                const double vx = bpoly[k + 1].x - bpoly[k].x, vy = bpoly[k + 1].y - bpoly[k].y, l2 = vx * vx + vy * vy;
+                const double t = (l2 > 1e-6) ? std::clamp(((stop_twd.x - bpoly[k].x) * vx + (stop_twd.y - bpoly[k].y) * vy) / l2, 0.0, 1.0) : 0.0;
+                const double px = bpoly[k].x + t * vx, py = bpoly[k].y + t * vy;
+                const double d = std::hypot(stop_twd.x - px, stop_twd.y - py);
+                if (d < exp_d) { exp_d = d; exp_proj = {px, py}; }
+            }
+            const double front_err_m = shiori::GeoProjection::planarDistance(sg0.x, sg0.y, exp_proj.x, exp_proj.y);
+            const double first_seg_m = shiori::GeoProjection::planarDistance(sg0.x, sg0.y, sg1.x, sg1.y);
+            ASSERT_TRUE(front_err_m < 0.5, "Test 11c res.geometry.front() must align accurately with s_snap->projected_pt");
+            ASSERT_TRUE(first_seg_m >= 0.05, "Test 11c opening geometry segment must not emit zero-length duplicate vertex");
+            std::printf("[PASS] Test 11c Forward Start & Stop-Line Continuity: link=%u depart_err=%.1fdeg, front_err=%.3fm, first_seg=%.2fm\n",
+                        bidir_gl, depart_err, front_err_m, first_seg_m);
+        }
+    }
+
     ctx.close();
     std::printf("=== ALL SHIORIMAPCORE V2 TESTS PASSED ===\n");
     return 0;

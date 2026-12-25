@@ -1015,15 +1015,18 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
     using PQItem = std::pair<float, uint32_t>;
     std::priority_queue<PQItem, std::vector<PQItem>, std::greater<PQItem>> pq_f, pq_b;
 
-    // Seed forward directed edges on s_link with exact fractional distance + heading alignment
+    // Seed forward directed edges on s_link with exact local tangent heading alignment at `s_snap`
     const auto s_poly = net_.linkPolyline(s_gl);
     const double s_brg_se = (s_poly.size() >= 2)
-        ? GeoProjection::planarBearingDeg(s_poly.front().x, s_poly.front().y, s_poly.back().x, s_poly.back().y)
+        ? (s_snap->snapped_forward_se
+               ? s_snap->road_heading_deg
+               : std::fmod(s_snap->road_heading_deg + 180.0, 360.0))
         : 0.0;
 
-    // Market-mainstream heading continuity bias (Valhalla / OSRM): prefer continuing forward at start/reroute
-    // without forcing absurd multi-kilometer detours when a simple turn-around is clearly best.
-    const float reverse_start_pen = opts.is_reroute ? 75.0f : 35.0f;
+    // Strong forward heading continuity bias on BOTH initial start & reroute when caller provides
+    // a reliable `origin_heading_deg` (prevents immediate mid-road 180 deg U-turn starts across
+    // normal urban blocks while keeping dead-ends / unique one-way exits 100% routable via finite soft cost).
+    const float reverse_start_pen = opts.is_reroute ? 150.0f : 135.0f;
     if (s_link.allowSE()) {
         const uint32_t st_se = (s_gl << 1) | 0u;
         const float rem_se_m = static_cast<float>((1.0 - s_snap->fraction_along_link) * static_cast<double>(s_link.length_m));
@@ -1610,10 +1613,39 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
 
         // Trim origin fractional start and destination fractional end for exact pin-to-pin polyline!
         double seg_frac = 1.0;
-        if (i == 0 && gl_id == s_gl) {
-            const double start_f = forward_se ? s_snap->fraction_along_link : (1.0 - s_snap->fraction_along_link);
-            poly = slicePolylineSubrange(poly, start_f, 1.0);
-            seg_frac = 1.0 - start_f;
+        std::vector<Twd97Coord> full_dir_poly;
+        if (i == 0) {
+            full_dir_poly = poly;
+            if (gl_id == s_gl) {
+                const double start_f = forward_se ? s_snap->fraction_along_link : (1.0 - s_snap->fraction_along_link);
+                poly = slicePolylineSubrange(poly, start_f, 1.0);
+                if (!poly.empty()) {
+                    poly.front() = s_snap->projected_pt;
+                }
+                seg_frac = 1.0 - start_f;
+            } else if (poly.size() >= 2) {
+                // Multi-candidate fallback started on a nearby link != s_gl: project orig_twd cleanly onto poly
+                double total_l = 0.0, best_d2 = 1e18, best_arc = 0.0, acc = 0.0;
+                Twd97Coord proj_pt = poly.front();
+                for (size_t k = 0; k + 1 < poly.size(); ++k) {
+                    const double vx = poly[k + 1].x - poly[k].x, vy = poly[k + 1].y - poly[k].y;
+                    const double l2 = vx * vx + vy * vy, sl = std::sqrt(l2);
+                    const double t = (l2 > 1e-6) ? std::clamp(((orig_twd.x - poly[k].x) * vx + (orig_twd.y - poly[k].y) * vy) / l2, 0.0, 1.0) : 0.0;
+                    const double px = poly[k].x + t * vx, py = poly[k].y + t * vy;
+                    const double d2 = (orig_twd.x - px) * (orig_twd.x - px) + (orig_twd.y - py) * (orig_twd.y - py);
+                    if (d2 < best_d2) { best_d2 = d2; best_arc = acc + t * sl; proj_pt = {px, py}; }
+                    acc += sl;
+                    total_l += sl;
+                }
+                if (total_l > 1e-3) {
+                    const double start_f = std::clamp(best_arc / total_l, 0.0, 1.0);
+                    poly = slicePolylineSubrange(poly, start_f, 1.0);
+                    if (!poly.empty()) {
+                        poly.front() = proj_pt;
+                    }
+                    seg_frac = 1.0 - start_f;
+                }
+            }
         }
         if (i + 1 == n_links && gl_id == e_gl) {
             const double end_f = forward_se ? e_snap->fraction_along_link : (1.0 - e_snap->fraction_along_link);
@@ -1625,6 +1657,11 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
 
         const uint32_t start_vtx = static_cast<uint32_t>(res.geometry.empty() ? 0 : (res.geometry.size() - 1));
         for (size_t pi = (res.geometry.empty() ? 0 : 1); pi < poly.size(); ++pi) {
+            // Avoid emitting an exact duplicate vertex when start_f ~= 1.0 (car stopped at junction line)
+            if (!route_twd97.empty() &&
+                GeoProjection::planarDistance(route_twd97.back().x, route_twd97.back().y, poly[pi].x, poly[pi].y) < 0.01) {
+                continue;
+            }
             route_twd97.push_back(poly[pi]);
             res.geometry.push_back(GeoProjection::twd97ToWgs84(poly[pi].x, poly[pi].y));
         }
@@ -1664,7 +1701,13 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             }
         }
 
-        link_polys[i] = std::move(poly);
+        // Preserve full unsliced approach bearing for link_polys[0] when remaining sliced stub < 5m
+        // (car stopped right at stop line) so Pass 2's turn-angle classifier at junction 1 never sees a 0m stub!
+        if (i == 0 && !full_dir_poly.empty() && static_cast<double>(cl.length_m) * seg_frac < 5.0) {
+            link_polys[i] = std::move(full_dir_poly);
+        } else {
+            link_polys[i] = std::move(poly);
+        }
         link_start_vtx[i] = start_vtx;
         link_end_vtx[i] = end_vtx;
         link_seg_dist[i] = seg_dist;
