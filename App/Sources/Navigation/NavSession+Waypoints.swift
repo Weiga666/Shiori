@@ -162,7 +162,16 @@ extension NavSessionController {
         waypoints wps: [SHRouteWaypoint],
         to destination: CLLocationCoordinate2D
     ) async -> [SHCalculatedRoute] {
-        let hdgHint: Double? = (currentSpeedKmh >= 4.0 || isDeveloperDebugMode) ? currentHeading : nil
+        // v3.4.1 Task 2: Use unified start-route heading resolution (honors live orientation-corrected compass
+        // even at 0 km/h) AND pin local `pinnedOriginLinkID` so preview routes strictly forward along current road!
+        let hdgHint = Self.resolveStartRouteHeading(
+            speedKmh: currentSpeedKmh,
+            isDeveloperDebugMode: isDeveloperDebugMode,
+            currentHeading: currentHeading,
+            lastReliableTravelHeadingDeg: lastReliableTravelHeadingDeg,
+            hasValidCompassHeading: sensorFusion.hasValidCompassHeading,
+            snappedRoadHeadingDeg: lastCommittedSnap?.roadHeadingDegrees
+        )
         var startPrefs = preferences
         if startPrefs.startLayer == .automatic, let snap = lastCommittedSnap {
             if snap.isElevated {
@@ -170,6 +179,9 @@ extension NavSessionController {
             } else if snap.laneLabel == "快車道" {
                 startPrefs.startLayer = .fastLaneOnly
             }
+        }
+        if let snap = lastCommittedSnap, snap.distanceMeters <= 16.0 {
+            startPrefs.pinnedOriginLinkID = snap.globalLinkID
         }
 
         var variants: [(String, SHRoutePreferences)] = [
@@ -186,7 +198,7 @@ extension NavSessionController {
 
         var computed: [SHCalculatedRoute] = []
         for (label, pref) in variants {
-            if let r = await computeMultiLegRoute(
+            var resolvedRoute = await computeMultiLegRoute(
                 from: currentCoordinate,
                 waypoints: wps,
                 to: destination,
@@ -195,7 +207,22 @@ extension NavSessionController {
                 strategyLabel: label,
                 isReroute: false,
                 rerouteBufferMeters: 0.0
-            ) {
+            )
+            if resolvedRoute == nil && pref.pinnedOriginLinkID != nil {
+                var unpinned = pref
+                unpinned.pinnedOriginLinkID = nil
+                resolvedRoute = await computeMultiLegRoute(
+                    from: currentCoordinate,
+                    waypoints: wps,
+                    to: destination,
+                    originHeadingDegrees: hdgHint,
+                    preferences: unpinned,
+                    strategyLabel: label,
+                    isReroute: false,
+                    rerouteBufferMeters: 0.0
+                )
+            }
+            if let r = resolvedRoute {
                 let isDup = computed.contains { existing in
                     Swift.abs(existing.totalDistanceMeters - r.totalDistanceMeters) < 40.0 &&
                     existing.trafficLightCount == r.trafficLightCount

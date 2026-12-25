@@ -4,6 +4,9 @@ import Synchronization
 #if canImport(CoreMotion)
 import CoreMotion
 #endif
+#if canImport(UIKit)
+import UIKit
+#endif
 import ShioriMapCoreSwift
 
 public struct SHFusedTelemetrySample: Sendable {
@@ -62,9 +65,11 @@ public protocol SHTelemetryProviding: AnyObject {
     /// High-frequency (~12–15 Hz) lightweight compass heading callback while stationary/low-speed (< 4.5 km/h)
     /// so puck & camera orientation track phone rotation immediately without waiting for 1 Hz GPS or C++ map-matching.
     var onCompassHeadingUpdate: ((Double) -> Void)? { get set }
+    var hasValidCompassHeading: Bool { get }
     var currentRoadIsTunnel: Bool { get set }
     var tunnelReferenceHeadingDeg: Double? { get set }
 
+    func syncHeadingOrientation()
     func startBrowseLocation()
     func start()
     func stop()
@@ -84,11 +89,13 @@ public protocol SHTelemetryProviding: AnyObject {
 public final class SHPreviewTelemetryService: SHTelemetryProviding {
     public var onTelemetryUpdate: ((SHFusedTelemetrySample) -> Void)?
     public var onCompassHeadingUpdate: ((Double) -> Void)?
+    public var hasValidCompassHeading: Bool { false }
     public var currentRoadIsTunnel: Bool = false
     public var tunnelReferenceHeadingDeg: Double?
     private var layerOverride: SHRoadLayerLock = .automatic
 
     public init() {}
+    public func syncHeadingOrientation() {}
     public func startBrowseLocation() {}
     public func start() {}
     public func stop() {}
@@ -152,9 +159,17 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
     private let motionState = LockedMotionState()
     private var latestCompassHeadingDeg: Double?
     private var hasInitializedHeading: Bool = false
+    private var snapNextCompassSample: Bool = false
     private var lastCompassEmitTimestamp: TimeInterval = 0
+    private var lastOrientationSyncTimestamp: TimeInterval = 0
     private var lastEmittedCompassHeadingDeg: Double = .nan
     private var isCompassActive: Bool = false
+    private var isObservingOrientationChanges: Bool = false
+    private var orientationSyncTask: Task<Void, Never>?
+
+    public var hasValidCompassHeading: Bool {
+        latestCompassHeadingDeg != nil
+    }
 
     // HMM 3-state vertical layer state (`-1` underpass/tunnel, `0` surface, `+1` elevated) + auto-releasing manual override
     public var manualLayerOverride: SHRoadLayerLock = .automatic
@@ -195,14 +210,123 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         // Defer touching CLLocationManager hardware & background flags until the user actually starts Cruise / Navigation!
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    #if canImport(UIKit)
+    /// v3.4.1 Task 1: Maps UIKit interface orientation (with `UIDeviceOrientation` fallback) to CoreLocation's
+    /// `CLDeviceOrientation`. Note Apple's opposite landscape polarity:
+    /// - `UIInterfaceOrientation.landscapeRight` (earpiece/Dynamic Island on LEFT, home bar on RIGHT)
+    ///   corresponds to `UIDeviceOrientation.landscapeLeft` -> `CLDeviceOrientation.landscapeLeft`.
+    /// - `UIInterfaceOrientation.landscapeLeft` (earpiece/Dynamic Island on RIGHT)
+    ///   corresponds to `UIDeviceOrientation.landscapeRight` -> `CLDeviceOrientation.landscapeRight`.
+    nonisolated public static func clDeviceOrientation(
+        for interfaceOrientation: UIInterfaceOrientation,
+        fallbackDeviceOrientation: UIDeviceOrientation
+    ) -> CLDeviceOrientation {
+        switch interfaceOrientation {
+        case .portrait:
+            return .portrait
+        case .portraitUpsideDown:
+            return .portraitUpsideDown
+        case .landscapeRight:
+            return .landscapeLeft
+        case .landscapeLeft:
+            return .landscapeRight
+        case .unknown:
+            switch fallbackDeviceOrientation {
+            case .landscapeLeft:
+                return .landscapeLeft
+            case .landscapeRight:
+                return .landscapeRight
+            case .portraitUpsideDown:
+                return .portraitUpsideDown
+            default:
+                return .portrait
+            }
+        @unknown default:
+            return .portrait
+        }
+    }
+    #endif
+
+    /// v3.4.1 Task 1: Synchronizes `locationManager.headingOrientation` with the active foreground `UIWindowScene`
+    /// orientation so rotating the phone to landscape NEVER introduces a 90° compass/puck heading offset!
+    public func syncHeadingOrientation() {
+        lastOrientationSyncTimestamp = Date().timeIntervalSince1970
+        #if canImport(UIKit)
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let interfaceOrientation: UIInterfaceOrientation = {
+            if let active = scenes.first(where: { $0.activationState == .foregroundActive }) {
+                return active.interfaceOrientation
+            }
+            if let inactive = scenes.first(where: { $0.activationState == .foregroundInactive }) {
+                return inactive.interfaceOrientation
+            }
+            return scenes.first?.interfaceOrientation ?? .unknown
+        }()
+        let desired = Self.clDeviceOrientation(
+            for: interfaceOrientation,
+            fallbackDeviceOrientation: UIDevice.current.orientation
+        )
+        if locationManager.headingOrientation != desired {
+            locationManager.headingOrientation = desired
+            snapNextCompassSample = true
+        }
+        #else
+        if locationManager.headingOrientation != .portrait {
+            locationManager.headingOrientation = .portrait
+            snapNextCompassSample = true
+        }
+        #endif
+    }
+
+    private func installOrientationObserversIfNeeded() {
+        guard !isObservingOrientationChanges else { return }
+        isObservingOrientationChanges = true
+        #if canImport(UIKit)
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        let nc = NotificationCenter.default
+        nc.addObserver(
+            self,
+            selector: #selector(handleOrientationOrSceneNotification(_:)),
+            name: UIDevice.orientationDidChangeNotification,
+            object: nil
+        )
+        nc.addObserver(
+            self,
+            selector: #selector(handleOrientationOrSceneNotification(_:)),
+            name: UIScene.didActivateNotification,
+            object: nil
+        )
+        #endif
+    }
+
+    @objc nonisolated private func handleOrientationOrSceneNotification(_ notification: Notification) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.syncHeadingOrientation()
+            // iOS often fires `UIDevice.orientationDidChangeNotification` 50–150ms before
+            // `UIWindowScene.interfaceOrientation` commits; re-sync once after 250ms!
+            self.orientationSyncTask?.cancel()
+            self.orientationSyncTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                self?.syncHeadingOrientation()
+            }
+        }
+    }
+
     /// Foreground-only GPS & compass tracking for Browse mode so the map immediately centers on the user's real position
     /// with responsive 1Hz speed updates (Bug #12 fix: kCLDistanceFilterNone so stopping drops speed to 0 immediately!).
     public func startBrowseLocation() {
+        installOrientationObserversIfNeeded()
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         locationManager.distanceFilter = kCLDistanceFilterNone
         locationManager.headingFilter = 3.0
-        locationManager.headingOrientation = .portrait
+        syncHeadingOrientation()
         locationManager.activityType = .automotiveNavigation
         if locationManager.authorizationStatus == .notDetermined {
             locationManager.requestWhenInUseAuthorization()
@@ -216,8 +340,9 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         guard shouldRun != isCompassActive else { return }
         isCompassActive = shouldRun
         if shouldRun {
+            installOrientationObserversIfNeeded()
             locationManager.headingFilter = 3.0
-            locationManager.headingOrientation = .portrait
+            syncHeadingOrientation()
             locationManager.startUpdatingHeading()
         } else {
             locationManager.stopUpdatingHeading()
@@ -225,15 +350,18 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
     }
 
     private func configureLocationManagerIfNeeded() {
+        installOrientationObserversIfNeeded()
         if !isLocationConfigured {
             isLocationConfigured = true
             locationManager.delegate = self
             locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
             locationManager.distanceFilter = kCLDistanceFilterNone
             locationManager.headingFilter = 2.0
-            locationManager.headingOrientation = .portrait
+            syncHeadingOrientation()
             locationManager.activityType = .automotiveNavigation
             locationManager.pausesLocationUpdatesAutomatically = false
+        } else {
+            syncHeadingOrientation()
         }
 
         // Bug #14 Fix: Only enable background location updates when authorized AND Info.plist includes "location".
@@ -396,6 +524,8 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         #endif
         deadReckoningTask?.cancel()
         deadReckoningTask = nil
+        orientationSyncTask?.cancel()
+        orientationSyncTask = nil
     }
 
     public func setPerformanceSettings(_ settings: SHPerformanceSettings) {
@@ -557,10 +687,17 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         guard !currentRoadIsTunnel, ekfSpeedMps < 1.5 else { return }
 
         let now = Date().timeIntervalSince1970
-        if !hasInitializedHeading {
+        if (now - lastOrientationSyncTimestamp) >= 1.0 {
+            syncHeadingOrientation()
+        }
+        let snappedNow: Bool
+        if !hasInitializedHeading || snapNextCompassSample {
             hasInitializedHeading = true
+            snapNextCompassSample = false
             ekfHeadingDeg = resolvedHeading
+            snappedNow = true
         } else {
+            snappedNow = false
             // Velocity-adaptive shortest-angle low-pass filter:
             // absorbs handheld tremor on small angle jitter (< 8°) while still tracking deliberate turns smoothly.
             var diff = fmod(resolvedHeading - ekfHeadingDeg + 540.0, 360.0) - 180.0
@@ -579,7 +716,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
             if d < -180.0 { d += 360.0 }
             return Swift.abs(d)
         }()
-        if (now - lastCompassEmitTimestamp) >= 0.085 && deltaSinceEmit >= 1.8 {
+        if snappedNow || ((now - lastCompassEmitTimestamp) >= 0.085 && deltaSinceEmit >= 1.8) {
             lastCompassEmitTimestamp = now
             lastEmittedCompassHeadingDeg = ekfHeadingDeg
             onCompassHeadingUpdate?(ekfHeadingDeg)

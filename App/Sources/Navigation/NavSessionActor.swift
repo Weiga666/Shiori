@@ -645,17 +645,31 @@ public final class NavSessionController {
         destinationName = title
         destinationCoordinate = destination
 
-        // Req #85 (v1.0.42): Always supply driver's current forward road heading at navigation start so the router
-        // strongly prefers continuing forward along the current road instead of immediately asking to U-turn!
-        let effectiveStartHeading: Double? = (currentSpeedKmh >= 3.5)
-            ? currentHeading
-            : (lastReliableTravelHeadingDeg ?? lastCommittedSnap?.roadHeadingDegrees)
+        // Req #85 (v1.0.42) + v3.4.1 Task 2: Unified start-route heading resolution (movement -> recent reliable
+        // travel heading -> live orientation-corrected compass -> snapped road heading) plus local `pinnedOriginLinkID`
+        // so starting navigation ALWAYS routes forward along the facing road without a missing start gap!
+        let effectiveStartHeading = Self.resolveStartRouteHeading(
+            speedKmh: currentSpeedKmh,
+            isDeveloperDebugMode: isDeveloperDebugMode,
+            currentHeading: currentHeading,
+            lastReliableTravelHeadingDeg: lastReliableTravelHeadingDeg,
+            hasValidCompassHeading: sensorFusion.hasValidCompassHeading,
+            snappedRoadHeadingDeg: lastCommittedSnap?.roadHeadingDegrees
+        )
+        let usablePrecomputedRoute: SHCalculatedRoute? = {
+            guard let pre = precomputedRoute, let firstPt = pre.coordinates.first else { return nil }
+            // v3.4.1 Task 2: If the vehicle moved > 30m since preview or preview started off-origin, recalculate live!
+            if Self.planarApproxDistanceMeters(currentCoordinate, firstPt) > 30.0 {
+                return nil
+            }
+            return pre
+        }()
         let route: SHCalculatedRoute?
-        if let pre = precomputedRoute {
+        if let pre = usablePrecomputedRoute {
             route = pre
         } else {
-            // Bug #68 Fix: Respect current snapped fast lane / elevated / expressway layer when starting navigation
-            // so driving on a fast lane NEVER routes down onto the parallel slow lane!
+            // Bug #68 + v3.4.1 Fix: Respect current snapped fast lane / elevated / expressway layer AND pin origin link
+            // on a local `startPrefs` copy (never mutating `self.preferences`), with automatic unpinned retry fallback!
             var startPrefs = preferences
             if startPrefs.startLayer == .automatic, let snap = lastCommittedSnap {
                 if snap.isElevated {
@@ -664,21 +678,58 @@ public final class NavSessionController {
                     startPrefs.startLayer = .fastLaneOnly
                 }
             }
-            if let lockedRoute = await routingClient.calculateRoute(
+            if let snap = lastCommittedSnap, snap.distanceMeters <= 16.0 {
+                startPrefs.pinnedOriginLinkID = snap.globalLinkID
+            }
+            if let lockedRoute = await computeMultiLegRoute(
                 from: currentCoordinate,
+                waypoints: waypoints,
                 to: destination,
                 originHeadingDegrees: effectiveStartHeading,
                 preferences: startPrefs,
-                strategyLabel: "推薦路線"
+                strategyLabel: "推薦路線",
+                isReroute: false,
+                rerouteBufferMeters: 0.0
             ) {
                 route = lockedRoute
-            } else if startPrefs.startLayer != preferences.startLayer {
-                route = await routingClient.calculateRoute(
+            } else if startPrefs.pinnedOriginLinkID != nil {
+                var unpinnedPrefs = startPrefs
+                unpinnedPrefs.pinnedOriginLinkID = nil
+                if let unpinnedRoute = await computeMultiLegRoute(
                     from: currentCoordinate,
+                    waypoints: waypoints,
+                    to: destination,
+                    originHeadingDegrees: effectiveStartHeading,
+                    preferences: unpinnedPrefs,
+                    strategyLabel: "推薦路線",
+                    isReroute: false,
+                    rerouteBufferMeters: 0.0
+                ) {
+                    route = unpinnedRoute
+                } else if unpinnedPrefs.startLayer != preferences.startLayer {
+                    route = await computeMultiLegRoute(
+                        from: currentCoordinate,
+                        waypoints: waypoints,
+                        to: destination,
+                        originHeadingDegrees: effectiveStartHeading,
+                        preferences: preferences,
+                        strategyLabel: "推薦路線",
+                        isReroute: false,
+                        rerouteBufferMeters: 0.0
+                    )
+                } else {
+                    route = nil
+                }
+            } else if startPrefs.startLayer != preferences.startLayer {
+                route = await computeMultiLegRoute(
+                    from: currentCoordinate,
+                    waypoints: waypoints,
                     to: destination,
                     originHeadingDegrees: effectiveStartHeading,
                     preferences: preferences,
-                    strategyLabel: "推薦路線"
+                    strategyLabel: "推薦路線",
+                    isReroute: false,
+                    rerouteBufferMeters: 0.0
                 )
             } else {
                 route = nil
@@ -1744,7 +1795,7 @@ public final class NavSessionController {
             rawCams = []
         }
 
-        let cams = rawCams.filter { cam in
+        let filteredCams = rawCams.filter { cam in
             // Bug #43/#44: section_end gates is tracked internally by updateSectionSpeedZoneMonitor
             let camDistCap = ((cam.cameraType == .sectionStart) ? sectionStartCamDist : dynamicCamDist) + earlyCameraLeadInBoost
             guard cam.cameraType != .sectionEnd, cam.distanceMeters <= camDistCap else { return false }
@@ -1757,6 +1808,9 @@ public final class NavSessionController {
                 return themeManager.enableFixedCameraAlerts
             }
         }
+        // v3.4.1 Task 3: Dual-layer HUD & voice camera deduplication (merges adjacent fast/slow-lane sibling cameras
+        // while strictly preserving sectionStart / sectionEnd gates and preferring richer AI enforcement tags).
+        let cams = Self.deduplicateApproachingCameras(filteredCams)
         approachingCameras = cams
 
         // Track all announced cameras independently so passing Camera #1 NEVER delays announcing Camera #2!
@@ -1841,6 +1895,11 @@ public final class NavSessionController {
 
                 if !blockedByPostTurnSpeech && !blockedByImminentP2 {
                     announcedCameraCoords[nearestCam.id] = nearestCam.coordinate
+                    // v3.4.1 Task 3: Also mark every sibling camera in the same co-located group as announced so
+                    // passing one camera NEVER triggers a duplicate voice alert for its adjacent fast/slow-lane twin!
+                    for sibling in rawCams where sibling.id != nearestCam.id && Self.areDuplicateSpeedCameras(nearestCam, sibling) {
+                        announcedCameraCoords[sibling.id] = sibling.coordinate
+                    }
                     activeAnnouncedCameras[nearestCam.id] = nearestCam
                     activeAnnouncedCamera = nearestCam
                     if themeManager.canSpeakCamera(nearestCam.cameraType) {
@@ -2085,11 +2144,16 @@ public final class NavSessionController {
         // 3. Exact Point-to-Segment Projection, Live ETA Countdown & Debounced Reroute (DEF-04 & DEF-06)
         guard driveMode == .activeNavigation, let route = activeRoute, route.coordinates.count >= 2 else { return }
 
+        // v3.4.1 Task 2: When stationary/low-speed without reliable movement heading, omit heading penalty during
+        // polyline projection so static compass angle NEVER skips segment 0 and chops off the initial blue route line!
+        let projectionHeading: Double? = (!isSimulating && sample.speedKmh < 4.5 && !sample.hasReliableMovementHeading)
+            ? nil
+            : (effectiveHeadingHint ?? currentHeading)
         let proj = Self.projectAlongPolyline(
             point: currentCoordinate,
             polyline: route.coordinates,
             hintIndex: activePolylineSegmentIndex,
-            headingDegrees: effectiveHeadingHint ?? currentHeading
+            headingDegrees: projectionHeading
         )
         // Only commit monotonic polyline index progress on real GPS ticks (never let 4 Hz predicted sub-ticks
         // overshoot ahead while braking, which previously stranded the next real GPS tick behind `winStart`!).
@@ -2104,7 +2168,7 @@ public final class NavSessionController {
             point: rawGPSCoordinate,
             polyline: route.coordinates,
             hintIndex: activePolylineSegmentIndex,
-            headingDegrees: effectiveHeadingHint ?? currentHeading
+            headingDegrees: projectionHeading
         )
         let effectiveOffRouteDist = min(proj.perpendicularDistanceMeters, rawGPSProj.perpendicularDistanceMeters)
 
@@ -3025,7 +3089,7 @@ public final class NavSessionController {
 
     // MARK: - Exact Polyline Projection & Cumulative Distance Helpers (DEF-04 & DEF-06)
 
-    private struct PolylineProjection {
+    struct PolylineProjection: Sendable {
         let segmentIndex: Int
         let segmentFraction: Double
         let segmentLengthMeters: Double
@@ -3041,7 +3105,7 @@ public final class NavSessionController {
         return rem
     }
 
-    private static func projectAlongPolyline(
+    nonisolated static func projectAlongPolyline(
         point: CLLocationCoordinate2D,
         polyline: [CLLocationCoordinate2D],
         hintIndex: Int,
@@ -3072,7 +3136,7 @@ public final class NavSessionController {
         )
     }
 
-    private static func scanSegments(
+    nonisolated private static func scanSegments(
         point: CLLocationCoordinate2D,
         polyline: [CLLocationCoordinate2D],
         range: ClosedRange<Int>,
@@ -3132,7 +3196,7 @@ public final class NavSessionController {
         )
     }
 
-    static func planarApproxDistanceMeters(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
+    nonisolated static func planarApproxDistanceMeters(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
         let mPerLat = 111_132.0
         let mPerLon = 111_320.0 * cos(a.latitude * .pi / 180.0)
         let dx = (b.longitude - a.longitude) * mPerLon
@@ -3140,7 +3204,7 @@ public final class NavSessionController {
         return hypot(dx, dy)
     }
 
-    static func bearingDegrees(from a: CLLocationCoordinate2D, to b: CLLocationCoordinate2D) -> Double {
+    nonisolated static func bearingDegrees(from a: CLLocationCoordinate2D, to b: CLLocationCoordinate2D) -> Double {
         let lat1 = a.latitude * .pi / 180, lat2 = b.latitude * .pi / 180
         let dLon = (b.longitude - a.longitude) * .pi / 180
         let y = sin(dLon) * cos(lat2)
@@ -3173,9 +3237,89 @@ public final class NavSessionController {
         return bearingDegrees(from: start, to: end)
     }
 
-    private static func angleDifferenceDegrees(_ a: Double, _ b: Double) -> Double {
+    nonisolated private static func angleDifferenceDegrees(_ a: Double, _ b: Double) -> Double {
         let d = fmod(a - b + 540.0, 360.0) - 180.0
         return Swift.abs(d)
+    }
+
+    // MARK: - v3.4.1: Unified Start-Route Heading & Co-Located Speed Camera Deduplication (Pure, Unit-Testable)
+
+    /// v3.4.1 Task 2: Resolves authoritative forward origin heading for both Route Preview and Start Navigation.
+    /// Priority: moving GPS/Dev heading -> recent reliable travel heading -> valid orientation-corrected compass -> snapped road heading.
+    nonisolated public static func resolveStartRouteHeading(
+        speedKmh: Double,
+        isDeveloperDebugMode: Bool = false,
+        currentHeading: Double,
+        lastReliableTravelHeadingDeg: Double?,
+        hasValidCompassHeading: Bool,
+        snappedRoadHeadingDeg: Double?
+    ) -> Double? {
+        if speedKmh >= 3.5 || isDeveloperDebugMode {
+            return currentHeading
+        }
+        if let reliable = lastReliableTravelHeadingDeg {
+            return reliable
+        }
+        if hasValidCompassHeading {
+            return currentHeading
+        }
+        return snappedRoadHeadingDeg
+    }
+
+    /// v3.4.1 Task 3: Returns true if two enforcement alerts represent the same physical camera/installation
+    /// (e.g. duplicate fast/slow lane markers within 35m distance diff and 45m spatial proximity).
+    /// NEVER merges `.sectionStart` or `.sectionEnd` gates!
+    nonisolated public static func areDuplicateSpeedCameras(
+        _ a: SHSpeedCameraAlert,
+        _ b: SHSpeedCameraAlert
+    ) -> Bool {
+        guard a.cameraType != .sectionStart,
+              a.cameraType != .sectionEnd,
+              b.cameraType != .sectionStart,
+              b.cameraType != .sectionEnd else {
+            return false
+        }
+        guard a.cameraType == b.cameraType,
+              a.speedLimitKmh == b.speedLimitKmh else {
+            return false
+        }
+        guard Swift.abs(a.distanceMeters - b.distanceMeters) <= 35.0 else {
+            return false
+        }
+        return planarApproxDistanceMeters(a.coordinate, b.coordinate) <= 45.0
+    }
+
+    /// v3.4.1 Task 3: Deduplicates co-located enforcement alerts while preserving distance order.
+    /// Prefers the nearer alert; when within 5m of each other, prefers richer `enforcementTagCount` or non-empty `enforcementLabel`.
+    nonisolated public static func deduplicateApproachingCameras(
+        _ cams: [SHSpeedCameraAlert]
+    ) -> [SHSpeedCameraAlert] {
+        var result: [SHSpeedCameraAlert] = []
+        result.reserveCapacity(cams.count)
+        for cam in cams {
+            if let existingIdx = result.firstIndex(where: { areDuplicateSpeedCameras($0, cam) }) {
+                let existing = result[existingIdx]
+                let distDiff = Swift.abs(existing.distanceMeters - cam.distanceMeters)
+                let preferCandidate: Bool
+                if distDiff <= 5.0 {
+                    if cam.enforcementTagCount != existing.enforcementTagCount {
+                        preferCandidate = cam.enforcementTagCount > existing.enforcementTagCount
+                    } else if cam.enforcementLabel.isEmpty != existing.enforcementLabel.isEmpty {
+                        preferCandidate = !cam.enforcementLabel.isEmpty
+                    } else {
+                        preferCandidate = cam.distanceMeters < existing.distanceMeters
+                    }
+                } else {
+                    preferCandidate = cam.distanceMeters < existing.distanceMeters
+                }
+                if preferCandidate {
+                    result[existingIdx] = cam
+                }
+            } else {
+                result.append(cam)
+            }
+        }
+        return result
     }
 
     // MARK: - v3.3.1: Parallel Corridor & Stationary Red-Light Off-Route Policies (Pure, Unit-Testable)

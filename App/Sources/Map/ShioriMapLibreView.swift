@@ -2047,11 +2047,13 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                         }
 
                         var nearCoords: [CLLocationCoordinate2D] = []
-                        nearCoords.reserveCapacity((activeJoinIdx - tailStart) + 3)
+                        nearCoords.reserveCapacity((activeJoinIdx - segIdx) + 3)
                         if let anchor = anchorCoord {
                             nearCoords.append(anchor)
+                            nearCoords.append(contentsOf: fullCoords[tailStart...activeJoinIdx])
+                        } else {
+                            nearCoords.append(contentsOf: fullCoords[segIdx...activeJoinIdx])
                         }
-                        nearCoords.append(contentsOf: fullCoords[tailStart...activeJoinIdx])
                         nearShape = (nearCoords.count >= 2)
                             ? MLNPolylineFeature(coordinates: &nearCoords, count: UInt(nearCoords.count))
                             : nil
@@ -2063,12 +2065,12 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                             remaining.append(anchor)
                             remaining.append(contentsOf: fullCoords[tailStart...])
                         } else {
-                            remaining = Array(fullCoords[max(0, fullCoords.count - 2)...])
+                            remaining = Array(fullCoords[segIdx...])
                         }
                         nearShape = (remaining.count >= 2)
                             ? MLNPolylineFeature(coordinates: &remaining, count: UInt(remaining.count))
                             : nil
-                        if force || renderedFarTailStartIndex != -1 {
+                        if force || routeChanged || renderedFarTailStartIndex != -1 {
                             renderedFarTailStartIndex = -1
                             shouldUpdateFarSource = true
                             farShapeToUpload = nil
