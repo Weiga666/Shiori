@@ -14,7 +14,10 @@ public struct CctvPlayerSheet: View {
     public let centerCoordinate: CLLocationCoordinate2D
     public let theme: ThemeManager
     public var onRequestDismiss: (() -> Void)?
+
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var stations: [SHLiveCctvStation] = []
     @State private var activeStation: SHLiveCctvStation?
@@ -39,188 +42,119 @@ public struct CctvPlayerSheet: View {
         return stations.filter {
             $0.roadName.localizedCaseInsensitiveContains(q) ||
             $0.locationMile.localizedCaseInsensitiveContains(q) ||
-            $0.descriptionText.localizedCaseInsensitiveContains(q)
+            $0.descriptionText.localizedCaseInsensitiveContains(q) ||
+            $0.id.localizedCaseInsensitiveContains(q)
+        }
+    }
+
+    private func closeSheet() {
+        streamController.stop()
+        if let onRequestDismiss {
+            onRequestDismiss()
+        } else {
+            dismiss()
         }
     }
 
     public var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
-                if let st = activeStation {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(st.displayTitle)
-                                    .font(.headline)
-                                    .lineLimit(2)
-                                Text(String(
-                                    format: theme.tr("距目前位置 %.1f km • %@", "%.1f km away • %@", "現在地から %.1f km • %@"),
-                                    st.distanceMeters / 1000.0,
-                                    st.id
-                                ))
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+            GeometryReader { geo in
+                let isLandscape = SHLayout.isLandscape(
+                    viewport: geo.size,
+                    verticalSizeClass: verticalSizeClass,
+                    horizontalSizeClass: horizontalSizeClass
+                )
+                let compactPortrait = geo.size.height < 560
+
+                Group {
+                    if isLoadingCatalog {
+                        VStack {
+                            Spacer()
+                            ProgressView(theme.tr(
+                                "正在載入周邊高公局即時 CCTV 監視器...",
+                                "Loading nearby live highway CCTV cameras...",
+                                "周辺の高速道路ライブカメラを読み込み中..."
+                            ))
+                            .font(.subheadline)
+                            Spacer()
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if let err = catalogErrorMessage, stations.isEmpty {
+                        VStack {
+                            Spacer()
+                            ContentUnavailableView {
+                                Label(
+                                    theme.tr("無法載入 CCTV 清單", "Unable to Load CCTV List", "CCTV一覧を読み込めません"),
+                                    systemImage: "wifi.exclamationmark"
+                                )
+                            } description: {
+                                Text(err)
+                            } actions: {
+                                Button(theme.tr("重新載入", "Reload", "再読み込み")) {
+                                    Task { await loadNearbyStations(forceRefresh: true) }
+                                }
+                                .buttonStyle(.borderedProminent)
                             }
                             Spacer()
-                            Button {
-                                streamController.start(url: st.streamURL)
-                            } label: {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.subheadline.bold())
-                                    .padding(8)
-                                    .background(Color.secondary.opacity(0.15), in: Circle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(theme.tr("重新連線影像", "Reconnect Stream"))
                         }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if isLandscape && geo.size.width >= 540, let st = activeStation {
+                        // Wide landscape side-by-side layout: player on left, scrollable camera list on right
+                        HStack(alignment: .top, spacing: 12) {
+                            playerCard(
+                                station: st,
+                                videoHeight: min(215, max(128, geo.size.height - 92))
+                            )
+                            .frame(width: min(370, max(240, geo.size.width * 0.48)))
 
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(Color.black)
-
-                            #if canImport(UIKit)
-                            if let frame = streamController.currentFrame {
-                                Image(uiImage: frame)
-                                    .resizable()
-                                    .scaledToFit()
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            VStack(spacing: 8) {
+                                stationSearchField
+                                stationListContent
                             }
-                            #endif
-
-                            if streamController.isConnecting && streamController.currentFrame == nil {
-                                VStack(spacing: 8) {
-                                    ProgressView()
-                                        .tint(.white)
-                                    Text(theme.tr("連線高公局即時影像串流中...", "Connecting to live CCTV stream..."))
-                                        .font(.caption)
-                                        .foregroundStyle(.white.opacity(0.85))
-                                }
-                            } else if let err = streamController.errorMessage, streamController.currentFrame == nil {
-                                VStack(spacing: 8) {
-                                    Image(systemName: "video.slash.fill")
-                                        .font(.title2)
-                                        .foregroundStyle(.orange)
-                                    Text(err)
-                                        .font(.caption)
-                                        .foregroundStyle(.white.opacity(0.85))
-                                        .multilineTextAlignment(.center)
-                                        .padding(.horizontal)
-                                    Button(theme.tr("重試連線", "Retry")) {
-                                        streamController.start(url: st.streamURL)
-                                    }
-                                    .font(.caption.bold())
-                                    .buttonStyle(.borderedProminent)
-                                }
-                            }
-
-                            // Top-left LIVE indicator pill
-                            VStack {
-                                HStack {
-                                    HStack(spacing: 5) {
-                                        Circle()
-                                            .fill(streamController.currentFrame != nil ? Color.red : Color.orange)
-                                            .frame(width: 7, height: 7)
-                                        Text(streamController.currentFrame != nil ? "LIVE • #\(streamController.frameCount)" : theme.tr("連線中", "Connecting"))
-                                            .font(.caption2.weight(.black).monospacedDigit())
-                                            .foregroundStyle(.white)
-                                    }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(Color.black.opacity(0.65), in: Capsule())
-                                    Spacer()
-                                }
-                                Spacer()
-                            }
-                            .padding(10)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
-                        .frame(height: 225)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .padding(.horizontal, 12)
+                        .padding(.top, 4)
+                    } else {
+                        // Portrait or compact-width side drawer: cap video height so list always stays usable
+                        let videoH: CGFloat = isLandscape
+                            ? min(165, max(116, geo.size.height * 0.40))
+                            : (compactPortrait ? min(175, max(124, geo.size.height * 0.36)) : min(220, max(150, geo.size.height * 0.34)))
+
+                        VStack(spacing: 10) {
+                            if let st = activeStation {
+                                playerCard(station: st, videoHeight: videoH)
+                                    .padding(.horizontal)
+                            }
+
+                            stationSearchField
+                                .padding(.horizontal)
+
+                            stationListContent
+                        }
+                        .padding(.top, 4)
                     }
-                    .padding(.horizontal)
                 }
-
-                if isLoadingCatalog {
-                    Spacer()
-                    ProgressView(theme.tr("正在載入周邊高公局即時 CCTV 監視器...", "Loading nearby live highway CCTV cameras..."))
-                        .font(.subheadline)
-                    Spacer()
-                } else if let err = catalogErrorMessage, stations.isEmpty {
-                    Spacer()
-                    ContentUnavailableView {
-                        Label(theme.tr("無法載入 CCTV 清單", "Unable to Load CCTV List"), systemImage: "wifi.exclamationmark")
-                    } description: {
-                        Text(err)
-                    } actions: {
-                        Button(theme.tr("重新載入", "Reload")) {
-                            Task { await loadNearbyStations(forceRefresh: true) }
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                    Spacer()
-                } else {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
-                            .foregroundStyle(.secondary)
-                        TextField(theme.tr("篩選國道、快速道路或交流道名稱", "Filter highway, expressway, or interchange"), text: $searchFilter)
-                            .autocorrectionDisabled()
-                            .writingToolsBehavior(.disabled)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                    .padding(.horizontal)
-
-                    List(filteredStations) { st in
-                        Button {
-                            activeStation = st
-                            streamController.start(url: st.streamURL)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: activeStation?.id == st.id ? "video.circle.fill" : "video.fill")
-                                    .font(.title3)
-                                    .foregroundStyle(activeStation?.id == st.id ? Color.orange : Color.cyan)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(st.displayTitle)
-                                        .font(.subheadline.bold())
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    Text(String(
-                                        format: theme.tr("距 %.1f km • %@", "%.1f km • %@", "約 %.1f km • %@"),
-                                        st.distanceMeters / 1000.0,
-                                        st.id
-                                    ))
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if activeStation?.id == st.id {
-                                    Text(theme.tr("播放中", "Live"))
-                                        .font(.caption2.bold())
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(Color.orange.opacity(0.22), in: Capsule())
-                                        .foregroundStyle(.orange)
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .listRowBackground(Color.clear)
-                    }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                }
+                .frame(width: geo.size.width, height: geo.size.height)
             }
             .shDrawerNavigationBackground()
-            .navigationTitle(theme.tr("周邊國道／快速即時 CCTV", "Nearby Live Highway CCTV"))
+            .navigationTitle(theme.tr("周邊國道／快速即時 CCTV", "Nearby Highway CCTV", "周辺高速ライブカメラ"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button {
                         Task { await loadNearbyStations(forceRefresh: true) }
                     } label: {
                         Image(systemName: "arrow.triangle.2.circlepath")
                     }
-                    .accessibilityLabel(theme.tr("重新整理監視器清單", "Refresh Camera List"))
+                    .disabled(isLoadingCatalog)
+                    .accessibilityLabel(theme.tr("重新整理監視器清單", "Refresh Camera List", "カメラ一覧を更新"))
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(theme.tr("關閉", "Done", "閉じる")) {
+                        closeSheet()
+                    }
+                    .bold()
                 }
             }
             .task {
@@ -231,6 +165,248 @@ public struct CctvPlayerSheet: View {
             }
         }
         .background(Color.clear)
+    }
+
+    // MARK: - Subviews
+
+    private func playerCard(station st: SHLiveCctvStation, videoHeight: CGFloat) -> some View {
+        let streamErrText = streamController.streamError?.localizedMessage(theme.appLanguage)
+        let isLiveActive = (streamController.currentFrame != nil && streamErrText == nil && !streamController.isConnecting)
+        let isMidStreamLost = (streamController.currentFrame != nil && streamErrText != nil)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(st.displayTitle)
+                        .font(.headline)
+                        .lineLimit(2)
+                    Text(String(
+                        format: theme.tr("距目前位置 %.1f km • %@", "%.1f km away • %@", "現在地から %.1f km • %@"),
+                        st.distanceMeters / 1000.0,
+                        st.id
+                    ))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Button {
+                    streamController.start(url: st.streamURL)
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.primary)
+                        .frame(width: 34, height: 34)
+                        .background(Color.secondary.opacity(0.15), in: Circle())
+                        .shMinimumTouchTarget()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(theme.tr("重新連線影像", "Reconnect Stream", "ストリーム再接続"))
+            }
+
+            ZStack {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.black)
+
+                #if canImport(UIKit)
+                if let frame = streamController.currentFrame {
+                    Image(uiImage: frame)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .opacity(isMidStreamLost ? 0.55 : 1.0)
+                }
+                #endif
+
+                if streamController.isConnecting && streamController.currentFrame == nil {
+                    VStack(spacing: 8) {
+                        ProgressView()
+                            .tint(.white)
+                        Text(theme.tr("連線高公局即時影像串流中...", "Connecting to live CCTV stream...", "ライブ映像に接続中..."))
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                } else if let err = streamErrText, streamController.currentFrame == nil {
+                    VStack(spacing: 8) {
+                        Image(systemName: "video.slash.fill")
+                            .font(.title2)
+                            .foregroundStyle(.orange)
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.88))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal)
+                        Button(theme.tr("重試連線", "Retry", "再試行")) {
+                            streamController.start(url: st.streamURL)
+                        }
+                        .font(.caption.bold())
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+
+                // Top-left live/disconnected status pill + bottom reconnect banner if stream dropped mid-playback
+                VStack {
+                    HStack {
+                        if isMidStreamLost {
+                            Button {
+                                streamController.start(url: st.streamURL)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(Color.orange)
+                                        .frame(width: 7, height: 7)
+                                    Text(theme.tr("串流中斷（點此重連）", "Stream Lost · Tap to Retry", "切断・タップで再接続"))
+                                        .font(.caption2.weight(.black))
+                                        .foregroundStyle(.white)
+                                }
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(Color.black.opacity(0.78), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(isLiveActive ? Color.red : (streamController.isConnecting ? Color.orange : Color.gray))
+                                    .frame(width: 7, height: 7)
+                                Text(isLiveActive
+                                     ? "LIVE • #\(streamController.frameCount)"
+                                     : (streamController.isConnecting
+                                        ? theme.tr("連線中", "Connecting", "接続中")
+                                        : theme.tr("已中斷", "Offline", "切断")))
+                                    .font(.caption2.weight(.black).monospacedDigit())
+                                    .foregroundStyle(.white)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.black.opacity(0.65), in: Capsule())
+                        }
+                        Spacer()
+                    }
+                    Spacer()
+
+                    if isMidStreamLost, let err = streamErrText {
+                        Button {
+                            streamController.start(url: st.streamURL)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.clockwise.circle.fill")
+                                    .foregroundStyle(.orange)
+                                Text(err)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                Spacer(minLength: 4)
+                                Text(theme.tr("重連", "Retry", "再接続"))
+                                    .font(.caption2.bold())
+                                    .foregroundStyle(.orange)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(Color.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(10)
+            }
+            .frame(height: videoHeight)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    private var stationSearchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField(
+                theme.tr("篩選國道、快速道路或交流道名稱", "Filter highway, expressway, or interchange", "路線名・IC名で絞り込み"),
+                text: $searchFilter
+            )
+            .autocorrectionDisabled()
+            .writingToolsBehavior(.disabled)
+            .submitLabel(.search)
+
+            if !searchFilter.isEmpty {
+                Button {
+                    searchFilter = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .shMinimumTouchTarget()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(theme.tr("清除篩選", "Clear Filter", "絞り込みをクリア"))
+            }
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, searchFilter.isEmpty ? 10 : 2)
+        .frame(minHeight: SHLayout.minTouchTarget)
+        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var stationListContent: some View {
+        if filteredStations.isEmpty {
+            ContentUnavailableView {
+                Label(
+                    theme.tr("找不到相符監視器", "No Matching Cameras", "一致するカメラがありません"),
+                    systemImage: "video.slash"
+                )
+            } description: {
+                Text(theme.tr("試著清除篩選關鍵字或改用交流道名稱。", "Try clearing the filter or searching by interchange name.", "検索語をクリアして再試行してください。"))
+            } actions: {
+                if !searchFilter.isEmpty {
+                    Button(theme.tr("清除篩選", "Clear Filter", "クリア")) {
+                        searchFilter = ""
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            List(filteredStations) { st in
+                Button {
+                    activeStation = st
+                    streamController.start(url: st.streamURL)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: activeStation?.id == st.id ? "video.circle.fill" : "video.fill")
+                            .font(.title3)
+                            .foregroundStyle(activeStation?.id == st.id ? Color.orange : Color.cyan)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(st.displayTitle)
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(String(
+                                format: theme.tr("距 %.1f km • %@", "%.1f km • %@", "約 %.1f km • %@"),
+                                st.distanceMeters / 1000.0,
+                                st.id
+                            ))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if activeStation?.id == st.id {
+                            Text(theme.tr("播放中", "Live", "再生中"))
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.orange.opacity(0.22), in: Capsule())
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    .frame(minHeight: SHLayout.minTouchTarget - 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(Color.clear)
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+        }
     }
 
     private func loadNearbyStations(forceRefresh: Bool) async {
@@ -248,7 +424,8 @@ public struct CctvPlayerSheet: View {
             } else {
                 catalogErrorMessage = theme.tr(
                     "周邊 25 公里內找不到高公局 CCTV 監視器。",
-                    "No highway CCTV cameras found within 25 km."
+                    "No highway CCTV cameras found within 25 km.",
+                    "周辺 25 km 以内に高速道路CCTVが見つかりません。"
                 )
             }
         } catch {
@@ -262,7 +439,36 @@ public struct CctvPlayerSheet: View {
     }
 }
 
-// MARK: - Native Real-Time MJPEG Stream Player (SOI 0xFF 0xD8 .. EOI 0xFF 0xD9)
+// MARK: - Localized Stream Error & Native Real-Time MJPEG Stream Player (SOI 0xFF 0xD8 .. EOI 0xFF 0xD9)
+
+enum CctvStreamError: Sendable, Equatable {
+    case httpStatus(Int)
+    case networkInterrupted(String)
+    case noLiveFeed
+
+    func localizedMessage(_ lang: SHAppLanguage) -> String {
+        switch (self, lang) {
+        case (.httpStatus(let code), .traditionalChinese):
+            return "攝影機暫時無法連線（HTTP \(code)），可能維護中。"
+        case (.httpStatus(let code), .english):
+            return "Camera temporarily unavailable (HTTP \(code))."
+        case (.httpStatus(let code), .japanese):
+            return "カメラに接続できません（HTTP \(code)）。メンテナンス中の可能性があります。"
+        case (.networkInterrupted(let detail), .traditionalChinese):
+            return "影像串流中斷：\(detail)"
+        case (.networkInterrupted(let detail), .english):
+            return "Stream interrupted: \(detail)"
+        case (.networkInterrupted(let detail), .japanese):
+            return "ストリームが中断されました：\(detail)"
+        case (.noLiveFeed, .traditionalChinese):
+            return "此攝影機目前未提供即時畫面，請切換鄰近鏡頭。"
+        case (.noLiveFeed, .english):
+            return "This camera currently has no live feed. Try a nearby camera."
+        case (.noLiveFeed, .japanese):
+            return "このカメラは現在映像を配信していません。近くのカメラをお試しください。"
+        }
+    }
+}
 
 @MainActor
 @Observable
@@ -272,7 +478,7 @@ final class LiveMjpegStreamController {
     #endif
     var frameCount: Int = 0
     var isConnecting: Bool = false
-    var errorMessage: String?
+    var streamError: CctvStreamError?
 
     @ObservationIgnored private var session: URLSession?
     @ObservationIgnored private var task: URLSessionDataTask?
@@ -284,7 +490,7 @@ final class LiveMjpegStreamController {
         activeToken &+= 1
         let token = activeToken
         isConnecting = true
-        errorMessage = nil
+        streamError = nil
         frameCount = 0
         #if canImport(UIKit)
         currentFrame = nil
@@ -299,17 +505,15 @@ final class LiveMjpegStreamController {
                     self.currentFrame = image
                     self.frameCount += 1
                     self.isConnecting = false
-                    self.errorMessage = nil
+                    self.streamError = nil
                 }
                 #endif
             },
-            onError: { [weak self] msg in
+            onError: { [weak self] err in
                 Task { @MainActor [weak self] in
                     guard let self, self.activeToken == token else { return }
                     self.isConnecting = false
-                    if self.frameCount == 0 {
-                        self.errorMessage = msg
-                    }
+                    self.streamError = err
                 }
             }
         )
@@ -342,14 +546,14 @@ final class LiveMjpegStreamController {
 
     private final class MjpegDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         private let onFrameData: @Sendable (Data) -> Void
-        private let onError: @Sendable (String) -> Void
+        private let onError: @Sendable (CctvStreamError) -> Void
         private var buffer = Data()
         private let soi = Data([0xFF, 0xD8])
         private let eoi = Data([0xFF, 0xD9])
 
         init(
             onFrameData: @escaping @Sendable (Data) -> Void,
-            onError: @escaping @Sendable (String) -> Void
+            onError: @escaping @Sendable (CctvStreamError) -> Void
         ) {
             self.onFrameData = onFrameData
             self.onError = onError
@@ -362,7 +566,7 @@ final class LiveMjpegStreamController {
             completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
         ) {
             if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-                onError("攝影機暫時無法連線（HTTP \(http.statusCode)），可能維護中。")
+                onError(.httpStatus(http.statusCode))
                 completionHandler(.cancel)
                 return
             }
@@ -402,9 +606,9 @@ final class LiveMjpegStreamController {
                 return
             }
             if let error {
-                onError("影像串流中斷：\(error.localizedDescription)")
+                onError(.networkInterrupted(error.localizedDescription))
             } else {
-                onError("此攝影機目前未提供即時畫面，請切換鄰近鏡頭。")
+                onError(.noLiveFeed)
             }
         }
     }

@@ -17,6 +17,11 @@ public struct ParkingSearchDrawerView: View {
         let keyword: String
     }
 
+    private enum PendingSheetAction {
+        case navigate(SHParkingLotItem)
+        case addWaypoint(SHParkingLotItem)
+    }
+
     @Environment(\.dismiss) private var dismiss
 
     public let userCoordinate: CLLocationCoordinate2D
@@ -41,6 +46,16 @@ public struct ParkingSearchDrawerView: View {
     @State private var isLoadingOffline: Bool = false
     @State private var isLoadingLive: Bool = false
     @State private var selectedLotForDetail: SHParkingLotItem?
+    @State private var pendingSheetAction: PendingSheetAction?
+
+    private var hasActiveFilters: Bool {
+        filter.onlyWithLiveAvailability
+            || filter.onlyFree
+            || filter.onlyEVCharging
+            || filter.onlyHeavyMotoFriendlyOrDedicated
+            || filter.excludeMechanical
+            || (filter.minHeightMeters ?? 0) > 0.1
+    }
 
     private var activeAnchorCoordinate: CLLocationCoordinate2D {
         if searchAnchor == .nearDestination, let dest = destinationCoordinate {
@@ -136,7 +151,9 @@ public struct ParkingSearchDrawerView: View {
                 }
             }
         }
-        .sheet(item: $selectedLotForDetail) { lot in
+        .sheet(item: $selectedLotForDetail, onDismiss: {
+            executePendingSheetActionIfNeeded()
+        }) { lot in
             ParkingDetailSheetView(
                 lot: lot,
                 vehicleMode: filter.vehicleMode,
@@ -147,14 +164,14 @@ public struct ParkingSearchDrawerView: View {
                 nav: nav,
                 mapVault: mapVault,
                 reportService: reportService,
-                onNavigateToLot: { chosen in
-                    onNavigateToLot?(chosen)
-                    closeDrawer()
-                },
-                onAddAsWaypoint: onAddAsWaypoint.map { cb in
+                onNavigateToLot: onNavigateToLot.map { _ in
                     { chosen in
-                        cb(chosen)
-                        closeDrawer()
+                        pendingSheetAction = .navigate(chosen)
+                    }
+                },
+                onAddAsWaypoint: onAddAsWaypoint.map { _ in
+                    { chosen in
+                        pendingSheetAction = .addWaypoint(chosen)
                     }
                 }
             )
@@ -202,7 +219,7 @@ public struct ParkingSearchDrawerView: View {
                             .lineLimit(1)
                     }
                     .foregroundStyle(isSelected ? .white : .primary)
-                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
                     .background(
                         isSelected ? vehicleAccent(mode) : Color.primary.opacity(0.08),
                         in: Capsule(style: .continuous)
@@ -225,18 +242,23 @@ public struct ParkingSearchDrawerView: View {
                 )
                 .textFieldStyle(.plain)
                 .autocorrectionDisabled()
+                .writingToolsBehavior(.disabled)
+                .submitLabel(.search)
                 if !keyword.isEmpty {
                     Button {
                         keyword = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
+                            .shMinimumTouchTarget()
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(theme.tr("清除關鍵字", "Clear Search", "クリア"))
                 }
             }
-            .padding(.horizontal, 12)
-            .frame(height: 40)
+            .padding(.leading, 12)
+            .padding(.trailing, keyword.isEmpty ? 12 : 2)
+            .frame(minHeight: SHLayout.minTouchTarget)
             .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
             Menu {
@@ -259,8 +281,8 @@ public struct ParkingSearchDrawerView: View {
                      ? String(format: "%.1fkm", filter.radiusMeters / 1000.0)
                      : "\(Int(filter.radiusMeters))m")
                     .font(.caption.bold().monospacedDigit())
-                    .padding(.horizontal, 10)
-                    .frame(height: 40)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: SHLayout.minTouchTarget)
                     .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
         }
@@ -332,9 +354,14 @@ public struct ParkingSearchDrawerView: View {
                 Label(theme.tr("重新整理即時空位", "Refresh Live Spaces", "空き状況を更新"), systemImage: "arrow.clockwise")
             }
         } label: {
-            Label(filter.sortOrder.localizedTitle(theme.appLanguage), systemImage: "arrow.up.arrow.down")
-                .font(.caption.bold())
+            Image(systemName: "arrow.up.arrow.down.circle")
+                .font(.body.weight(.semibold))
         }
+        .accessibilityLabel(theme.tr(
+            "排序：\(filter.sortOrder.localizedTitle(theme.appLanguage))",
+            "Sort: \(filter.sortOrder.localizedTitle(theme.appLanguage))",
+            "並び替え：\(filter.sortOrder.localizedTitle(theme.appLanguage))"
+        ))
     }
 
     // MARK: - Results List
@@ -362,13 +389,14 @@ public struct ParkingSearchDrawerView: View {
                     "条件を緩めるか検索範囲を広げてみてください。"
                 ))
             } actions: {
-                if filter.onlyWithLiveAvailability || filter.onlyFree || filter.onlyEVCharging || filter.onlyHeavyMotoFriendlyOrDedicated {
+                if hasActiveFilters {
                     Button(theme.tr("重設篩選條件", "Reset Filters", "条件をリセット")) {
                         filter.onlyWithLiveAvailability = false
                         filter.onlyFree = false
                         filter.onlyEVCharging = false
                         filter.onlyHeavyMotoFriendlyOrDedicated = false
                         filter.excludeMechanical = false
+                        filter.minHeightMeters = nil
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -406,6 +434,7 @@ public struct ParkingSearchDrawerView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
             }
+            .scrollDismissesKeyboard(.interactively)
             .refreshable {
                 await performQuery(forceLiveRefresh: true)
             }
@@ -452,12 +481,13 @@ public struct ParkingSearchDrawerView: View {
             Label(title, systemImage: systemImage)
                 .font(.caption.bold())
                 .foregroundStyle(isOn.wrappedValue ? .white : .primary)
-                .padding(.horizontal, 11)
-                .frame(height: 32)
+                .padding(.horizontal, 12)
+                .frame(height: 36)
                 .background(
                     isOn.wrappedValue ? tint : Color.primary.opacity(0.08),
                     in: Capsule(style: .continuous)
                 )
+                .shMinimumTouchTarget(minWidth: 44, minHeight: SHLayout.minTouchTarget)
         }
         .buttonStyle(.plain)
     }
@@ -484,6 +514,19 @@ public struct ParkingSearchDrawerView: View {
         }
     }
 
+    private func executePendingSheetActionIfNeeded() {
+        guard let action = pendingSheetAction else { return }
+        pendingSheetAction = nil
+        switch action {
+        case .navigate(let lot):
+            onNavigateToLot?(lot)
+            closeDrawer()
+        case .addWaypoint(let lot):
+            onAddAsWaypoint?(lot)
+            closeDrawer()
+        }
+    }
+
     private func closeDrawer() {
         if let onRequestDismiss {
             onRequestDismiss()
@@ -493,10 +536,19 @@ public struct ParkingSearchDrawerView: View {
     }
 
     private func performQuery(forceLiveRefresh: Bool) async {
+        let trimmedKeyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedKeyword.isEmpty && !forceLiveRefresh {
+            do {
+                try await Task.sleep(for: .milliseconds(180))
+            } catch {
+                return
+            }
+        }
+        guard !Task.isCancelled else { return }
         isLoadingOffline = true
         let anchor = activeAnchorCoordinate
         let results: [SHParkingLotItem]
-        if keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if trimmedKeyword.isEmpty {
             results = await repository.nearbyParkingLots(
                 center: anchor,
                 radiusMeters: filter.radiusMeters,
@@ -505,7 +557,7 @@ public struct ParkingSearchDrawerView: View {
             )
         } else {
             results = await repository.searchParkingLots(
-                keyword: keyword,
+                keyword: trimmedKeyword,
                 center: anchor,
                 radiusMeters: max(filter.radiusMeters, 15_000),
                 vehicleMode: filter.vehicleMode,
@@ -540,14 +592,15 @@ private struct ParkingLotRowCard: View {
     let onQuickNavigate: (() -> Void)?
     let onQuickWaypoint: (() -> Void)?
 
-    private var liveBadge: (text: String, color: Color)? {
+    private var liveBadge: (text: String, background: Color, foreground: Color)? {
         guard let snap = availability else { return nil }
         let level = snap.effectiveCongestion(for: vehicleMode, totalCapacity: lot.totalSpaces(for: vehicleMode))
+        let fg: Color = (level == .moderate) ? .black : .white
         if let n = snap.availableSpaces(for: vehicleMode) {
-            return (theme.tr("餘 \(n)", "\(n) open", "空 \(n)"), level.color)
+            return (theme.tr("餘 \(n)", "\(n) open", "空 \(n)"), level.color, fg)
         }
         if level != .unknown {
-            return (level.localizedLabel(theme.appLanguage), level.color)
+            return (level.localizedLabel(theme.appLanguage), level.color, fg)
         }
         return nil
     }
@@ -579,46 +632,54 @@ private struct ParkingLotRowCard: View {
                     if let badge = liveBadge {
                         Text(badge.text)
                             .font(.caption2.weight(.black).monospacedDigit())
-                            .foregroundStyle(.white)
+                            .foregroundStyle(badge.foreground)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(badge.color, in: Capsule())
+                            .background(badge.background, in: Capsule())
                     }
                 }
             }
 
-            // Metadata & 3-vehicle badges
-            HStack(spacing: 6) {
-                Text(lot.structureType.localizedLabel(theme.appLanguage))
-                    .font(.caption2.bold())
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(Color.primary.opacity(0.08), in: Capsule())
+            // Metadata & 3-vehicle badges (horizontally scrollable to prevent 375pt wrapping/overflow)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    Text(lot.structureType.localizedLabel(theme.appLanguage))
+                        .font(.caption2.bold())
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
 
-                if lot.carSpaces > 0 {
-                    Label("\(lot.carSpaces)", systemImage: "car.fill")
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.blue)
-                }
-                if lot.scooterSpaces > 0 {
-                    Label("\(lot.scooterSpaces)", systemImage: "moped.fill")
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.purple)
-                }
-                if vehicleMode == .bigBike || lot.heavyMotoTier == .dedicated || lot.isMechanical {
-                    Label(lot.heavyMotoTier.shortBadge(theme.appLanguage), systemImage: lot.heavyMotoTier.sfSymbolName)
-                        .font(.caption2.bold())
-                        .foregroundStyle(lot.heavyMotoTier.tintColor)
-                }
-                if lot.evSpaces > 0 {
-                    Image(systemName: "bolt.car.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.green)
-                }
-                if lot.exceedsHeightLimit(vehicleHeightMeters: vehicleHeightMeters) {
-                    Label(String(format: "%.1fm", lot.maxHeightMeters), systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption2.bold())
-                        .foregroundStyle(.red)
+                    if lot.carSpaces > 0 {
+                        Label("\(lot.carSpaces)", systemImage: "car.fill")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.blue)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    if lot.scooterSpaces > 0 {
+                        Label("\(lot.scooterSpaces)", systemImage: "moped.fill")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.purple)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    if vehicleMode == .bigBike || lot.heavyMotoTier == .dedicated || lot.isMechanical {
+                        Label(lot.heavyMotoTier.shortBadge(theme.appLanguage), systemImage: lot.heavyMotoTier.sfSymbolName)
+                            .font(.caption2.bold())
+                            .foregroundStyle(lot.heavyMotoTier.tintColor)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    if lot.evSpaces > 0 {
+                        Image(systemName: "bolt.car.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.green)
+                    }
+                    if lot.exceedsHeightLimit(vehicleHeightMeters: vehicleHeightMeters) {
+                        Label(String(format: "%.1fm", lot.maxHeightMeters), systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption2.bold())
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                 }
             }
 
@@ -642,8 +703,9 @@ private struct ParkingLotRowCard: View {
                             .font(.caption.bold())
                             .foregroundStyle(.white)
                             .padding(.horizontal, 12)
-                            .frame(minHeight: 34)
+                            .frame(minHeight: 38)
                             .background(Color.blue.gradient, in: Capsule())
+                            .shMinimumTouchTarget(minHeight: SHLayout.minTouchTarget)
                         }
                         .buttonStyle(.plain)
                     }
@@ -653,8 +715,9 @@ private struct ParkingLotRowCard: View {
                             Label(theme.tr("中途點", "Add Stop", "経由地"), systemImage: "plus.circle")
                                 .font(.caption.bold())
                                 .padding(.horizontal, 11)
-                                .frame(minHeight: 34)
+                                .frame(minHeight: 38)
                                 .background(Color.primary.opacity(0.08), in: Capsule())
+                                .shMinimumTouchTarget(minHeight: SHLayout.minTouchTarget)
                         }
                         .buttonStyle(.plain)
                     }
