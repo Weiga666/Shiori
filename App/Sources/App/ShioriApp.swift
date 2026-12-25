@@ -163,11 +163,17 @@ private struct ShioriMapCanvasContainerView: View {
         let baseOcclusion = ShioriMapLibreView.portraitBottomHudClearance(
             isActiveNavigation: isActiveNav,
             isBottomControlsExpanded: isBottomControlsExpanded,
-            isMusicExpanded: music.isExpanded,
+            isMusicExpanded: false,
             isPlaceActionCardVisible: isPlaceActionCardVisible,
             uiScale: theme.effectiveUiScale
         )
-        let bottomOcclusion = baseOcclusion + (isFooterWheelPickerExpanded ? 165.0 : 0.0)
+        let musicScale = min(1.22, max(0.92, theme.effectiveUiScale))
+        // v3.4.2: Slimmed music bar (~52pt external single-row capsule, ~88-96pt Apple Music 2-row card)
+        // no longer needs the old 164pt puck lift; landscape music lives in the left sidebar so central map needs 0 lift.
+        let musicLift: CGFloat = (music.isExpanded && !isPlaceActionCardVisible)
+            ? (music.isControllingAppleMusic ? 104.0 : 62.0) * musicScale
+            : 0.0
+        let bottomOcclusion = baseOcclusion + musicLift + (isFooterWheelPickerExpanded ? 165.0 : 0.0)
         ShioriMapLibreView(
             userCoordinate: nav.currentCoordinate,
             userHeading: nav.currentHeading,
@@ -198,7 +204,7 @@ private struct ShioriMapCanvasContainerView: View {
             performanceSettings: theme.performanceSettings,
             visibleParkingLots: visibleParkingLots,
             bottomHudOcclusionHeight: bottomOcclusion,
-            isMusicExpanded: music.isExpanded,
+            isMusicExpanded: false,
             onLongPressCoordinate: onLongPressCoordinate,
             onSelectEnforcement: onSelectEnforcement,
             onSelectParkingLot: onSelectParkingLot,
@@ -1505,6 +1511,9 @@ public struct RootNavigationShellView: View {
                 bottomSafeInset: geo.safeAreaInsets.bottom
             )
             let wheelExtra: CGFloat = (!isLandscape && isFooterWheelPickerExpanded) ? 165.0 : 0.0
+            let portraitMusicExtra: CGFloat = (!isLandscape && music.isExpanded)
+                ? (music.isControllingAppleMusic ? 104.0 : 62.0)
+                : 0.0
             VStack {
                 Spacer(minLength: 0)
                 HStack {
@@ -1517,7 +1526,7 @@ public struct RootNavigationShellView: View {
                     Spacer(minLength: isLandscape ? 12 : 0)
                 }
                 .padding(.horizontal, isLandscape ? 0 : hMargin)
-                .padding(.bottom, (isLandscape ? (music.shouldShowOnHUD ? 70 : 18) : (bottomClearance + wheelExtra)) + extraBottomOffset)
+                .padding(.bottom, (isLandscape ? (!isFollowingMapCamera ? 64 : 18) : (bottomClearance + wheelExtra + portraitMusicExtra)) + extraBottomOffset)
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }

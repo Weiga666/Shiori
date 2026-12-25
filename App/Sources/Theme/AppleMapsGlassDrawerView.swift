@@ -153,15 +153,15 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
             let safeHeaderDragWidth = max(96, min(160, panelWidth - 180))
 
             VStack(spacing: 0) {
-                // Dedicated top grabber strip for swipe-left dismiss so inner List trailing swipeActions never conflict!
+                // Dedicated compact top grabber strip for swipe-left dismiss so inner List trailing swipeActions never conflict!
                 VStack(spacing: 0) {
                     Capsule()
                         .fill(isDark ? Color.white.opacity(0.32) : Color.primary.opacity(0.22))
                         .frame(width: 36, height: 4)
-                        .padding(.top, 8)
-                        .padding(.bottom, 4)
+                        .padding(.top, 5)
+                        .padding(.bottom, 3)
                 }
-                .frame(maxWidth: .infinity, minHeight: 20)
+                .frame(maxWidth: .infinity, minHeight: 16)
                 .contentShape(Rectangle())
                 .gesture(landscapePanelDragGesture(panelWidth: panelWidth))
 
@@ -179,7 +179,7 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                         .gesture(landscapePanelDragGesture(panelWidth: panelWidth))
                 }
             }
-            .frame(width: panelWidth, height: max(240, geo.size.height - 16), alignment: .top)
+            .frame(width: panelWidth, height: max(240, geo.size.height - 8), alignment: .top)
             .background {
                 twoStageSidePanelBackdrop(isDark: isDark, isOpaqueStage: isOpaqueStage)
             }
@@ -194,7 +194,7 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
             )
             .shadow(color: .black.opacity(isDark ? 0.42 : 0.18), radius: 22, x: 6, y: 0)
             .padding(.leading, SHLayout.hudHorizontalMargin(isLandscape: true, viewportWidth: geo.size.width))
-            .padding(.vertical, 8)
+            .padding(.vertical, 4)
             .offset(x: rawX)
         }
         .environment(\.colorScheme, isDark ? .dark : .light)
