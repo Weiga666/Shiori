@@ -289,6 +289,10 @@ public struct SHMediaLibraryPickerSheet: UIViewControllerRepresentable {
     public func updateUIViewController(_ uiViewController: MPMediaPickerController, context: Context) {}
 
     public final class Coordinator: NSObject, MPMediaPickerControllerDelegate {
+        private struct UncheckedCollectionBox: @unchecked Sendable {
+            let value: MPMediaItemCollection
+        }
+
         let onSelectCollection: @MainActor (MPMediaItemCollection) -> Void
         let onCancel: @MainActor () -> Void
 
@@ -302,8 +306,9 @@ public struct SHMediaLibraryPickerSheet: UIViewControllerRepresentable {
 
         public func mediaPicker(_ mediaPicker: MPMediaPickerController, didPickMediaItems mediaItemCollection: MPMediaItemCollection) {
             let select = onSelectCollection
+            let box = UncheckedCollectionBox(value: mediaItemCollection)
             MainActor.assumeIsolated {
-                select(mediaItemCollection)
+                select(box.value)
             }
         }
 
