@@ -589,6 +589,11 @@ class R2S3Client:
                 break
         return items
 
+    def put_bytes(self, key: str, data: bytes, content_type: str = "application/octet-stream"):
+        status, _, resp = self._request("PUT", key, body=data, content_type=content_type, timeout=180)
+        if status not in (200, 201):
+            raise RuntimeError(f"R2 PUT {key} failed: HTTP {status} {resp[:300]!r}")
+
     def put_file(self, key: str, local_path: str, content_type: str = "application/octet-stream"):
         file_size = os.path.getsize(local_path)
         t0 = time.time()
@@ -670,7 +675,51 @@ class R2S3Client:
             raise
 
 
-def publish_to_r2(release_dir: str, stage_dir: str, manifest: dict, extra_artifacts: list[tuple[str, str]], env_file: str, prefix: str = ""):
+def apply_manifest_metadata(
+    manifest: dict,
+    latest_app: dict | None = None,
+    reports: dict | None = None,
+    remote_manifest: dict | None = None,
+    preserve_remote_meta: bool = True,
+) -> dict:
+    """Merges optional latest_app (Contract A) and reports (Contract B) metadata into manifest."""
+    if preserve_remote_meta and isinstance(remote_manifest, dict):
+        if latest_app is None and isinstance(remote_manifest.get("latest_app"), dict):
+            manifest["latest_app"] = dict(remote_manifest["latest_app"])
+        if reports is None and isinstance(remote_manifest.get("reports"), dict):
+            manifest["reports"] = dict(remote_manifest["reports"])
+
+    if latest_app is not None:
+        merged_app = dict(manifest.get("latest_app") or {})
+        for k, v in latest_app.items():
+            if v is not None and v != "":
+                merged_app[k] = v
+        if merged_app:
+            manifest["latest_app"] = merged_app
+
+    if reports is not None:
+        merged_reports = dict(manifest.get("reports") or {})
+        for k, v in reports.items():
+            if v is not None:
+                merged_reports[k] = v
+        if merged_reports:
+            manifest["reports"] = merged_reports
+
+    return manifest
+
+
+def publish_to_r2(
+    release_dir: str,
+    stage_dir: str,
+    manifest: dict,
+    extra_artifacts: list[tuple[str, str]],
+    env_file: str,
+    prefix: str = "",
+    latest_app: dict | None = None,
+    reports: dict | None = None,
+    preserve_remote_meta: bool = True,
+    dry_run: bool = False,
+) -> dict:
     file_env = load_dotenv_file(env_file)
     def cfg(key: str, default: str = "") -> str:
         return (os.environ.get(key) or file_env.get(key) or default).strip()
@@ -702,6 +751,25 @@ def publish_to_r2(release_dir: str, stage_dir: str, manifest: dict, extra_artifa
     else:
         print(f"[R2] Connected to private bucket '{bucket}' prefix='{clean_prefix or '/'}' (initial publish)")
 
+    # Auto-populate default Worker report endpoint if SHIORI_WORKER_URL exists and no remote/explicit reports config
+    effective_reports = dict(reports) if reports is not None else None
+    if effective_reports is None and not (preserve_remote_meta and isinstance((remote_manifest or {}).get("reports"), dict)):
+        worker_url = cfg("SHIORI_WORKER_URL").rstrip("/")
+        if worker_url:
+            report_path = f"/{clean_prefix}/reports" if clean_prefix else "/reports"
+            effective_reports = {"endpoint_url": f"{worker_url}{report_path}", "fallback_editor_url": ""}
+
+    apply_manifest_metadata(
+        manifest,
+        latest_app=latest_app,
+        reports=effective_reports,
+        remote_manifest=remote_manifest,
+        preserve_remote_meta=preserve_remote_meta,
+    )
+    out_manifest_path = os.path.join(stage_dir, "manifest.json")
+    with open(out_manifest_path, "w", encoding="utf-8") as f:
+        json.dump(manifest, f, ensure_ascii=False, indent=2)
+
     # Free-tier hard storage guard (Cloudflare R2 Free Tier = 10 GB-month; enforce 8.5 GB strict ceiling across entire bucket!)
     max_storage_bytes = int(float(cfg("R2_MAX_STORAGE_GB", "8.5")) * 1_073_741_824)
     current_objects = dict(r2.list_objects())
@@ -716,15 +784,20 @@ def publish_to_r2(release_dir: str, stage_dir: str, manifest: dict, extra_artifa
             if d.get("file"):
                 referenced_keys.add(r2_key(d["file"]))
 
-    # Auto-prune ONLY unreferenced old deltas/* under THIS channel prefix so sibling channels stay untouched
+    # Auto-prune ONLY unreferenced old deltas/* under THIS channel prefix so sibling channels and reports/* stay untouched
     delta_prefix = r2_key("deltas/")
+    pruned_keys: list[dict] = []
     pruned_bytes = 0
     for old_key, old_sz in list(current_objects.items()):
         if old_key.startswith(delta_prefix) and old_key not in referenced_keys:
-            r2.delete_object(old_key)
-            del current_objects[old_key]
+            pruned_keys.append({"key": old_key, "size": old_sz})
             pruned_bytes += old_sz
-            print(f"  [R2 Prune] Removed obsolete delta {old_key} ({old_sz / 1_048_576:.2f} MB)")
+            if dry_run:
+                print(f"  [Dry-Run Prune] Would remove obsolete delta {old_key} ({old_sz / 1_048_576:.2f} MB)")
+            else:
+                r2.delete_object(old_key)
+                print(f"  [R2 Prune] Removed obsolete delta {old_key} ({old_sz / 1_048_576:.2f} MB)")
+            del current_objects[old_key]
 
     # Project post-upload bucket size BEFORE uploading a single byte
     projected = dict(current_objects)
@@ -732,9 +805,10 @@ def publish_to_r2(release_dir: str, stage_dir: str, manifest: dict, extra_artifa
         projected[r2_key(rel)] = os.path.getsize(local_fp)
     for fname, entry in (manifest.get("files") or {}).items():
         projected[r2_key(fname)] = int(entry["size"])
-    projected[manifest_r2_key] = os.path.getsize(os.path.join(stage_dir, "manifest.json"))
+    projected[manifest_r2_key] = os.path.getsize(out_manifest_path)
     projected_total = sum(projected.values())
-    if projected_total > max_storage_bytes:
+    exceeds_cap = projected_total > max_storage_bytes
+    if exceeds_cap and not dry_run:
         raise SystemExit(
             f"[R2 Free-Tier Guard BLOCKED] Projected bucket size "
             f"{projected_total / 1_073_741_824:.2f} GB exceeds hard cap "
@@ -744,34 +818,95 @@ def publish_to_r2(release_dir: str, stage_dir: str, manifest: dict, extra_artifa
     print(
         f"[R2 Free-Tier Guard] Projected total bucket storage: "
         f"{projected_total / 1_073_741_824:.2f} GB / {max_storage_bytes / 1_073_741_824:.2f} GB cap "
-        f"(10.00 GB free tier, pruned {pruned_bytes / 1_048_576:.1f} MB) OK"
+        f"(10.00 GB free tier, pruned {pruned_bytes / 1_048_576:.1f} MB) {'BLOCKED' if exceeds_cap else 'OK'}"
     )
 
-    # 1. Upload micro-deltas & gzip variants first
-    for rel, local_fp in extra_artifacts:
-        ctype = "application/gzip" if rel.endswith(".gz") else "application/octet-stream"
-        r2.put_file(r2_key(rel), local_fp, content_type=ctype)
-
-    # 2. Upload core modules ONLY if missing or SHA-256 changed vs remote R2 manifest!
+    # Plan upload / skip list
     remote_files = (remote_manifest or {}).get("files") or {}
+    planned_uploads: list[dict] = []
+    planned_skips: list[dict] = []
+
+    for rel, local_fp in extra_artifacts:
+        planned_uploads.append({
+            "key": r2_key(rel),
+            "size": os.path.getsize(local_fp),
+            "kind": "extra",
+            "local_path": local_fp,
+            "content_type": "application/gzip" if rel.endswith(".gz") else "application/octet-stream",
+        })
+
     for fname, entry in (manifest.get("files") or {}).items():
         fp = os.path.join(release_dir, fname)
         if not os.path.exists(fp):
             continue
         rem = remote_files.get(fname)
         rk = r2_key(fname)
+        remote_sz = current_objects.get(rk)
+        if remote_sz is None:
+            remote_sz = r2.head_object_size(rk)
         if (
             rem
             and str(rem.get("sha256", "")).lower() == str(entry.get("sha256", "")).lower()
-            and r2.head_object_size(rk) == int(entry["size"])
+            and remote_sz == int(entry["size"])
         ):
-            print(f"  [R2 Skip] {rk} unchanged ({entry['size'] / 1_048_576:.1f} MB skipped)")
+            planned_skips.append({"key": rk, "size": int(entry["size"]), "reason": "sha256_unchanged"})
             continue
-        r2.put_file(rk, fp, content_type="application/octet-stream")
+        planned_uploads.append({
+            "key": rk,
+            "size": int(entry["size"]),
+            "kind": "core",
+            "local_path": fp,
+            "content_type": "application/octet-stream",
+        })
 
-    # 3. Upload manifest.json LAST for atomic cutover
-    r2.put_file(manifest_r2_key, os.path.join(stage_dir, "manifest.json"), content_type="application/json; charset=utf-8")
+    planned_uploads.append({
+        "key": manifest_r2_key,
+        "size": os.path.getsize(out_manifest_path),
+        "kind": "manifest",
+        "local_path": out_manifest_path,
+        "content_type": "application/json; charset=utf-8",
+    })
+
+    summary = {
+        "dry_run": dry_run,
+        "bucket": bucket,
+        "prefix": clean_prefix,
+        "live_version": (remote_manifest or {}).get("pack_version"),
+        "target_version": manifest.get("pack_version"),
+        "projected_bytes": projected_total,
+        "projected_gb": round(projected_total / 1_073_741_824, 3),
+        "cap_bytes": max_storage_bytes,
+        "cap_gb": round(max_storage_bytes / 1_073_741_824, 3),
+        "exceeds_cap": exceeds_cap,
+        "pruned_bytes": pruned_bytes,
+        "pruned": pruned_keys,
+        "uploads": [{"key": u["key"], "size": u["size"], "kind": u["kind"]} for u in planned_uploads],
+        "skips": planned_skips,
+        "upload_total_bytes": sum(u["size"] for u in planned_uploads),
+        "latest_app": manifest.get("latest_app"),
+        "reports": manifest.get("reports"),
+    }
+
+    if dry_run:
+        for u in planned_uploads:
+            print(f"  [Dry-Run Upload] {u['key']} ({u['size'] / 1_048_576:.2f} MB, {u['kind']})")
+        for s in planned_skips:
+            print(f"  [Dry-Run Skip]   {s['key']} ({s['size'] / 1_048_576:.2f} MB unchanged)")
+        print(f"[Dry-Run] Total upload: {summary['upload_total_bytes'] / 1_048_576:.2f} MB. No changes were written to R2.")
+        return summary
+
+    # 1. Upload micro-deltas, gzip variants & changed core modules
+    for s in planned_skips:
+        print(f"  [R2 Skip] {s['key']} unchanged ({s['size'] / 1_048_576:.1f} MB skipped)")
+    for u in planned_uploads:
+        if u["kind"] == "manifest":
+            continue
+        r2.put_file(u["key"], u["local_path"], content_type=u["content_type"])
+
+    # 2. Upload manifest.json LAST for atomic cutover
+    r2.put_file(manifest_r2_key, out_manifest_path, content_type="application/json; charset=utf-8")
     print(f"[R2] Published version '{manifest.get('pack_version')}' to private bucket '{bucket}' ({manifest_r2_key})!")
+    return summary
 
 
 def main():
@@ -784,12 +919,47 @@ def main():
     ap.add_argument("--notes", default="", help="Optional release notes")
     ap.add_argument("--export-feed-dir", default="", help="Export complete private static feed (for R2 / NAS / Worker)")
     ap.add_argument("--publish-r2", action="store_true", help="Publish directly to private Cloudflare R2 bucket")
+    ap.add_argument("--dry-run", action="store_true", help="Preview R2 publish plan without uploading or deleting any object")
+    ap.add_argument("--dry-run-json", default="", help="Optional path to write structured dry-run JSON summary")
     ap.add_argument("--prefix", default="", help="Optional R2 channel prefix (e.g. 'osm' -> osm/manifest.json)")
     ap.add_argument("--env-file", default=default_env_file, help="Path to .env.r2 credentials file")
+    # Contract A: latest_app metadata in manifest.json
+    ap.add_argument("--app-version", default="", help="Optional latest iOS app semantic version (e.g. 3.2.0)")
+    ap.add_argument("--app-build", type=int, default=0, help="Optional latest iOS app build number (e.g. 43)")
+    ap.add_argument("--app-released-at", default="", help="Optional latest_app ISO-8601 UTC timestamp")
+    ap.add_argument("--app-notes", default="", help="Optional latest_app release notes summary")
+    ap.add_argument("--app-download-url", default="", help="Optional latest_app private download URL (never commit to git)")
+    # Contract B: reports endpoint metadata in manifest.json
+    ap.add_argument("--report-endpoint-url", default="", help="Optional Worker/public report POST endpoint URL")
+    ap.add_argument("--fallback-editor-url", default="", help="Optional fallback public MapEditor report endpoint URL")
+    ap.add_argument("--no-preserve-remote-meta", action="store_true", help="Do not inherit existing latest_app/reports from remote manifest")
     ap.add_argument("--publish-github", action="store_true", help="Publish to a PRIVATE GitHub repository release")
     ap.add_argument("--repo", default=DEFAULT_PRIVATE_REPO, help="Target PRIVATE GitHub repo (default: Weiga666/Shiori-MapData)")
     ap.add_argument("--tag", default=RELEASE_TAG)
     args = ap.parse_args()
+
+    latest_app = None
+    if any([args.app_version, args.app_build > 0, args.app_notes, args.app_download_url, args.app_released_at]):
+        latest_app = {}
+        if args.app_version:
+            latest_app["version"] = args.app_version.strip()
+        if args.app_build > 0:
+            latest_app["build"] = int(args.app_build)
+        latest_app["released_at"] = (
+            args.app_released_at.strip()
+            or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        )
+        if args.app_notes:
+            latest_app["notes"] = args.app_notes.strip()
+        if args.app_download_url:
+            latest_app["download_url"] = args.app_download_url.strip()
+
+    reports_meta = None
+    if args.report_endpoint_url or args.fallback_editor_url:
+        reports_meta = {
+            "endpoint_url": args.report_endpoint_url.strip(),
+            "fallback_editor_url": args.fallback_editor_url.strip(),
+        }
 
     stage_dir = args.export_feed_dir or os.path.join(args.release_dir, "_delta_stage")
     os.makedirs(stage_dir, exist_ok=True)
@@ -799,6 +969,10 @@ def main():
         stage_dir,
         args.notes,
     )
+    if latest_app is not None or reports_meta is not None:
+        apply_manifest_metadata(manifest, latest_app=latest_app, reports=reports_meta, preserve_remote_meta=False)
+        with open(os.path.join(stage_dir, "manifest.json"), "w", encoding="utf-8") as f:
+            json.dump(manifest, f, ensure_ascii=False, indent=2)
 
     if args.export_feed_dir:
         for fname in (manifest.get("files") or {}).keys():
@@ -809,7 +983,21 @@ def main():
         print(f"[Feed] Exported private static feed -> {args.export_feed_dir}")
 
     if args.publish_r2:
-        publish_to_r2(args.release_dir, stage_dir, manifest, extra_artifacts, args.env_file, prefix=args.prefix)
+        summary = publish_to_r2(
+            args.release_dir,
+            stage_dir,
+            manifest,
+            extra_artifacts,
+            args.env_file,
+            prefix=args.prefix,
+            latest_app=latest_app,
+            reports=reports_meta,
+            preserve_remote_meta=not args.no_preserve_remote_meta,
+            dry_run=args.dry_run,
+        )
+        if args.dry_run_json:
+            with open(args.dry_run_json, "w", encoding="utf-8") as f:
+                json.dump(summary, f, ensure_ascii=False, indent=2)
 
     if args.publish_github:
         if args.repo.lower() == PUBLIC_APP_REPO.lower():
