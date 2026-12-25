@@ -69,3 +69,21 @@ python C:\Users\server\.gemini\antigravity\scratch\Shiori\Tools\ShioriMapTools\p
   --notes "更新說明"
 ```
 手機下次打開 Shiori 時，約 **1–5 秒** 就會在背景自動完成熱切換更新！
+
+---
+
+## 測試者回報端點（v3.2+）
+
+Worker 除了分發圖資外，亦支援測試者單機驗證回報與管理員收件匣：
+
+- `POST /osm/reports`：沿用 `SHIORI1` 單機 P-256 簽章（Canonical：`SHIORI1\nPOST\n/osm/reports\n<keyId>\n<ts>`），將 JSON 寫入私有 R2 `osm/reports/pending/<YYYYMMDD>-<report_id>.json` 並回傳 `201 {"ok": true, "report_id": "..."}`。
+- `GET /_admin/reports?status=pending|resolved|all`（`X-Admin-Token` 驗證）：列出回報收件匣。
+- `POST /_admin/reports/resolve`（`X-Admin-Token` 驗證）：將回報標記為 `resolved`、`reopen` 或 `delete`。
+
+### 更新並部署 Worker（需先登入 Cloudflare）
+```powershell
+cd Tools\CloudflareMapHost
+npx wrangler login
+npx wrangler deploy --dry-run
+npx wrangler deploy
+```
