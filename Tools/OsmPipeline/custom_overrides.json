@@ -1296,5 +1296,19 @@
   ],
   "geometry_overrides": [],
   "deleted_links": [],
-  "turn_restriction_removals": []
+  "turn_restriction_removals": [],
+  "camera_overrides": [
+    {
+      "id": "cam_del_7226_tainan_zhonghua_e_sec1_sb",
+      "enabled": true,
+      "action": "delete",
+      "note": "台南市東區中華東路一段南向（近瑞祥街／平實路口）闖紅燈兼測速 60 已實體拔除（使用者實測回報）",
+      "camera_id_hint": 7226,
+      "camera_type": "red_light_speed",
+      "heading_deg": 187.3,
+      "radius_m": 25,
+      "lat": 22.993,
+      "lon": 120.234089
+    }
+  ]
 }
