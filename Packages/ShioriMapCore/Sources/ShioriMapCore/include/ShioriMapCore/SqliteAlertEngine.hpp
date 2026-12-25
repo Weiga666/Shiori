@@ -166,6 +166,8 @@ private:
         uint16_t dist_along_link_m = 0;
     };
 
+    void deduplicateApproachingAlerts(std::vector<ApproachingCameraAlert>& out) const;
+
     std::vector<SpeedCameraRecord> cameras_;
     std::unordered_map<int32_t, size_t> id_to_idx_;
     std::unordered_map<uint32_t, std::vector<StateCameraBinding>> cameras_by_state_;

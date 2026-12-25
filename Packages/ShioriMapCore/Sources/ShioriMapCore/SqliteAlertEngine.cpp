@@ -354,8 +354,12 @@ bool SqliteAlertEngine::open(const std::filesystem::path& alerts_sqlite_path, co
 
     sqlite3_close(db);
 
-    // Build intersection-merged map-display camera index:
-    // - Non-AI cameras keep exact 1:1 records.
+    // Build merged map-display camera index:
+    // - Section speed gates (`SectionStart`/`SectionEnd`) ALWAYS keep exact 1:1 records.
+    // - Same-type, same-speed point cameras (`FixedSpeed`, `MobileSpeed`, `RedLight`, `RedLightSpeed`)
+    //   on parallel fast/slow lanes in the same direction (same link+dir within 35m OR <= 22m & heading diff <= 25 deg)
+    //   are merged into a SINGLE centroid map marker while keeping opposite directions, different types, and
+    //   different speed limits strictly separate.
     // - Multi-direction AI enforcement cameras at the same intersection are merged into a SINGLE
     //   centroid marker for map display & tap inspection, while directional `cameras_` stays 100% intact
     //   for exact approach detection and voice announcements!
@@ -363,18 +367,178 @@ bool SqliteAlertEngine::open(const std::filesystem::path& alerts_sqlite_path, co
         display_cameras_.reserve(cameras_.size());
         std::vector<uint32_t> ai_cam_indices;
         ai_cam_indices.reserve(3072);
+        std::vector<uint32_t> point_cam_indices;
+        point_cam_indices.reserve(cameras_.size());
 
         for (uint32_t idx = 0; idx < static_cast<uint32_t>(cameras_.size()); ++idx) {
             const auto& c = cameras_[idx];
             if (c.camera_type == CameraType::AiEnforcement) {
                 ai_cam_indices.push_back(idx);
-            } else {
+            } else if (c.isSection()) {
                 const uint32_t didx = static_cast<uint32_t>(display_cameras_.size());
                 display_cameras_.push_back(c);
                 camera_id_to_display_idx_[c.camera_id] = didx;
                 const int32_t gx = static_cast<int32_t>(std::floor(c.x / 1000.0));
                 const int32_t gy = static_cast<int32_t>(std::floor(c.y / 1000.0));
                 display_camera_grid_[gridKey(gx, gy)].push_back(didx);
+            } else {
+                point_cam_indices.push_back(idx);
+            }
+        }
+
+        // Merge same-type, same-speed-limit, same-direction parallel fast/slow lane point cameras
+        const size_t n_pt = point_cam_indices.size();
+        if (n_pt > 0) {
+            std::vector<size_t> p_uf(n_pt);
+            std::iota(p_uf.begin(), p_uf.end(), 0);
+            std::vector<std::vector<size_t>> p_members(n_pt);
+            for (size_t i = 0; i < n_pt; ++i) p_members[i].push_back(i);
+
+            auto findPtRoot = [&](size_t x) {
+                while (p_uf[x] != x) { p_uf[x] = p_uf[p_uf[x]]; x = p_uf[x]; }
+                return x;
+            };
+            auto tryUnitePt = [&](size_t a, size_t b) {
+                a = findPtRoot(a);
+                b = findPtRoot(b);
+                if (a == b) return;
+                // Diameter-bounded (<= 45m) & heading-consistent (<= 30 deg) union to prevent chain drift
+                constexpr double kMaxDiam2 = 45.0 * 45.0;
+                for (size_t ia : p_members[a]) {
+                    const auto& ca = cameras_[point_cam_indices[ia]];
+                    for (size_t ib : p_members[b]) {
+                        const auto& cb = cameras_[point_cam_indices[ib]];
+                        if (ca.camera_type != cb.camera_type || ca.speed_limit_kmh != cb.speed_limit_kmh) return;
+                        const double dx = ca.x - cb.x, dy = ca.y - cb.y;
+                        if (dx * dx + dy * dy > kMaxDiam2) return;
+                        const bool same_link_dir = (ca.global_link_id != 0u && ca.global_link_id == cb.global_link_id &&
+                                                    ca.forward_se == cb.forward_se);
+                        if (!same_link_dir && angleDiffDeg(ca.heading_deg, cb.heading_deg) > 30.0) return;
+                    }
+                }
+                if (p_members[a].size() < p_members[b].size()) std::swap(a, b);
+                p_uf[b] = a;
+                p_members[a].insert(p_members[a].end(), p_members[b].begin(), p_members[b].end());
+                p_members[b].clear();
+            };
+
+            // Pass A: Same global_link_id + same forward_se within <= 35m offset or planar distance
+            std::unordered_map<uint32_t, std::vector<size_t>> by_dstate;
+            by_dstate.reserve(n_pt);
+            for (size_t i = 0; i < n_pt; ++i) {
+                const auto& c = cameras_[point_cam_indices[i]];
+                if (c.global_link_id != 0u) {
+                    const uint32_t dstate = (c.global_link_id << 1) | (c.forward_se ? 0u : 1u);
+                    by_dstate[dstate].push_back(i);
+                }
+            }
+            for (const auto& [ds, vec] : by_dstate) {
+                for (size_t ii = 0; ii < vec.size(); ++ii) {
+                    const auto& ci = cameras_[point_cam_indices[vec[ii]]];
+                    for (size_t jj = ii + 1; jj < vec.size(); ++jj) {
+                        const auto& cj = cameras_[point_cam_indices[vec[jj]]];
+                        if (ci.camera_type != cj.camera_type || ci.speed_limit_kmh != cj.speed_limit_kmh) continue;
+                        const int off_diff = std::abs(static_cast<int>(ci.dist_along_link_m) - static_cast<int>(cj.dist_along_link_m));
+                        const double d2 = (ci.x - cj.x) * (ci.x - cj.x) + (ci.y - cj.y) * (ci.y - cj.y);
+                        if (off_diff <= 35 || d2 <= 35.0 * 35.0) {
+                            tryUnitePt(vec[ii], vec[jj]);
+                        }
+                    }
+                }
+            }
+
+            // Pass B: Local 50m spatial hash for parallel lanes (<= 22m & heading diff <= 25 deg)
+            std::unordered_map<int64_t, std::vector<size_t>> pt_small_grid;
+            pt_small_grid.reserve(n_pt);
+            for (size_t i = 0; i < n_pt; ++i) {
+                const auto& c = cameras_[point_cam_indices[i]];
+                const int32_t cx = static_cast<int32_t>(std::floor(c.x / 50.0));
+                const int32_t cy = static_cast<int32_t>(std::floor(c.y / 50.0));
+                pt_small_grid[gridKey(cx, cy)].push_back(i);
+            }
+            for (size_t i = 0; i < n_pt; ++i) {
+                const auto& ci = cameras_[point_cam_indices[i]];
+                const int32_t cx = static_cast<int32_t>(std::floor(ci.x / 50.0));
+                const int32_t cy = static_cast<int32_t>(std::floor(ci.y / 50.0));
+                for (int32_t ox = -1; ox <= 1; ++ox) {
+                    for (int32_t oy = -1; oy <= 1; ++oy) {
+                        auto it = pt_small_grid.find(gridKey(cx + ox, cy + oy));
+                        if (it == pt_small_grid.end()) continue;
+                        for (size_t j : it->second) {
+                            if (j <= i) continue;
+                            const auto& cj = cameras_[point_cam_indices[j]];
+                            if (ci.camera_type != cj.camera_type || ci.speed_limit_kmh != cj.speed_limit_kmh) continue;
+                            const double dx = ci.x - cj.x, dy = ci.y - cj.y;
+                            if (dx * dx + dy * dy <= 22.0 * 22.0 && angleDiffDeg(ci.heading_deg, cj.heading_deg) <= 25.0) {
+                                tryUnitePt(i, j);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Materialize 1 merged display marker per point-camera cluster
+            for (size_t r = 0; r < n_pt; ++r) {
+                if (findPtRoot(r) != r || p_members[r].empty()) continue;
+                const auto& grp = p_members[r];
+                if (grp.size() == 1) {
+                    const auto& c = cameras_[point_cam_indices[grp[0]]];
+                    const uint32_t didx = static_cast<uint32_t>(display_cameras_.size());
+                    display_cameras_.push_back(c);
+                    camera_id_to_display_idx_[c.camera_id] = didx;
+                    const int32_t gx = static_cast<int32_t>(std::floor(c.x / 1000.0));
+                    const int32_t gy = static_cast<int32_t>(std::floor(c.y / 1000.0));
+                    display_camera_grid_[gridKey(gx, gy)].push_back(didx);
+                    continue;
+                }
+
+                double sum_x = 0.0, sum_y = 0.0;
+                uint32_t union_tags = 0;
+                int32_t rep_id = INT32_MAX;
+                size_t rep_cam_idx = point_cam_indices[grp[0]];
+                std::string best_label;
+                std::string best_road;
+
+                for (size_t li : grp) {
+                    const auto& c = cameras_[point_cam_indices[li]];
+                    sum_x += c.x;
+                    sum_y += c.y;
+                    union_tags |= c.enforcement_tags;
+                    if (c.camera_id < rep_id) {
+                        rep_id = c.camera_id;
+                        rep_cam_idx = point_cam_indices[li];
+                    }
+                    if (c.enforcement_label.size() > best_label.size()) best_label = c.enforcement_label;
+                    if (best_road.empty() && !c.road_name.empty()) best_road = c.road_name;
+                }
+
+                SpeedCameraRecord merged = cameras_[rep_cam_idx];
+                merged.x = sum_x / static_cast<double>(grp.size());
+                merged.y = sum_y / static_cast<double>(grp.size());
+                merged.wgs84 = GeoProjection::twd97ToWgs84(merged.x, merged.y);
+                merged.display_wgs84 = merged.wgs84;
+                merged.enforcement_tags = union_tags;
+                merged.enforcement_tag_count = static_cast<uint8_t>(std::popcount(union_tags));
+                std::string rebuilt_lbl = buildEnforcementTagsLabel(union_tags);
+                if (rebuilt_lbl.size() >= best_label.size() && !rebuilt_lbl.empty()) {
+                    merged.enforcement_label = std::move(rebuilt_lbl);
+                } else if (!best_label.empty()) {
+                    merged.enforcement_label = std::move(best_label);
+                }
+                if (merged.road_name.empty() && !best_road.empty()) {
+                    merged.road_name = std::move(best_road);
+                }
+
+                const uint32_t didx = static_cast<uint32_t>(display_cameras_.size());
+                for (size_t li : grp) {
+                    auto& orig_cam = cameras_[point_cam_indices[li]];
+                    orig_cam.display_wgs84 = merged.wgs84;
+                    camera_id_to_display_idx_[orig_cam.camera_id] = didx;
+                }
+                const int32_t gx = static_cast<int32_t>(std::floor(merged.x / 1000.0));
+                const int32_t gy = static_cast<int32_t>(std::floor(merged.y / 1000.0));
+                display_camera_grid_[gridKey(gx, gy)].push_back(didx);
+                display_cameras_.push_back(std::move(merged));
             }
         }
 
@@ -619,6 +783,53 @@ std::vector<SpeedCameraRecord> SqliteAlertEngine::collectCamerasInTwd97Box(const
     return out;
 }
 
+void SqliteAlertEngine::deduplicateApproachingAlerts(std::vector<ApproachingCameraAlert>& out) const {
+    if (out.size() < 2) return;
+    std::vector<ApproachingCameraAlert> kept;
+    kept.reserve(out.size());
+    constexpr double kMaxPhysDist2 = 45.0 * 45.0;
+
+    for (auto& cand : out) {
+        if (cand.camera.isSection()) {
+            kept.push_back(std::move(cand));
+            continue;
+        }
+        bool merged = false;
+        for (auto& k : kept) {
+            if (k.camera.isSection()) continue;
+            if (k.camera.camera_type != cand.camera.camera_type) continue;
+            if (k.camera.speed_limit_kmh != cand.camera.speed_limit_kmh) continue;
+            if (std::abs(k.distance_m - cand.distance_m) > 35.0) continue;
+            const double dx = k.camera.x - cand.camera.x;
+            const double dy = k.camera.y - cand.camera.y;
+            if (dx * dx + dy * dy > kMaxPhysDist2) continue;
+            const bool same_link = (k.camera.global_link_id != 0u && k.camera.global_link_id == cand.camera.global_link_id);
+            if (!same_link && angleDiffDeg(k.camera.heading_deg, cand.camera.heading_deg) > 30.0) continue;
+
+            // Merge enforcement tags & keep richer label on the closer alert `k`
+            const uint32_t union_tags = k.camera.enforcement_tags | cand.camera.enforcement_tags;
+            if (union_tags != k.camera.enforcement_tags) {
+                k.camera.enforcement_tags = union_tags;
+                k.camera.enforcement_tag_count = static_cast<uint8_t>(std::popcount(union_tags));
+                std::string rebuilt = buildEnforcementTagsLabel(union_tags);
+                if (!rebuilt.empty()) k.camera.enforcement_label = std::move(rebuilt);
+            }
+            if (cand.camera.enforcement_label.size() > k.camera.enforcement_label.size()) {
+                k.camera.enforcement_label = cand.camera.enforcement_label;
+            }
+            if (k.camera.road_name.empty() && !cand.camera.road_name.empty()) {
+                k.camera.road_name = cand.camera.road_name;
+            }
+            merged = true;
+            break;
+        }
+        if (!merged) {
+            kept.push_back(std::move(cand));
+        }
+    }
+    out = std::move(kept);
+}
+
 std::vector<ApproachingCameraAlert> SqliteAlertEngine::findApproaching(
     Wgs84Coord pos, double heading_deg, double current_speed_kmh, double lookahead_m) const {
     std::vector<ApproachingCameraAlert> out;
@@ -637,6 +848,7 @@ std::vector<ApproachingCameraAlert> SqliteAlertEngine::findApproaching(
         out.push_back(std::move(al));
     }
     std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.distance_m < b.distance_m; });
+    deduplicateApproachingAlerts(out);
     return out;
 }
 
@@ -691,6 +903,7 @@ std::vector<ApproachingCameraAlert> SqliteAlertEngine::findCamerasAlongRoute(
     }
 
     std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.distance_m < b.distance_m; });
+    deduplicateApproachingAlerts(out);
     return out;
 }
 
@@ -812,6 +1025,7 @@ std::vector<ApproachingCameraAlert> SqliteAlertEngine::findCamerasAlongRoadCorri
     }
 
     std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.distance_m < b.distance_m; });
+    deduplicateApproachingAlerts(out);
     return out;
 }
 
