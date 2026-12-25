@@ -433,6 +433,12 @@ public enum SHAppLocalizer {
         "模擬車速 (km/h)": "模擬速度 (km/h)",
         "檢索類別": "検索種別",
         "歡迎使用 Shiori": "Shiori へようこそ",
+        "歡迎使用 Shiori OSM": "Shiori OSM へようこそ",
+        "OpenStreetMap 台灣強化路網 × Overture 3D 建築 × 零偏移三車種離線導航": "OpenStreetMap 台湾強化道路網 × Overture 3D建物 × 高精度3車種オフラインナビ",
+        "全台離線 3D 地圖與完整地址地標": "台湾全域オフライン3D地図＆住所・スポット検索",
+        "請在地圖上長按任意位置以設定虛擬起點": "地図を長押しして仮想出発地を設定してください",
+        "已退出開發者調試，回到真實定位點": "開発者デバッグを終了し、実GPSに戻りました",
+        "無法解析座標或連結，請輸入如 25.0339, 121.5644": "座標またはリンクを解析できません（例：25.0339, 121.5644）",
         "正北": "北上",
         "正午強光高對比模式 (加粗邊框與字體)": "直射日光ハイコントラストモード",
         "正在以零拷貝 mmap 掛載圖資...": "オフライン地図を高速マウント中...",
@@ -867,6 +873,54 @@ public extension SHEnforcementDetailItem {
                 return speedLimitKmh > 0
                     ? "制限速度 \(speedLimitKmh) km/h の固定式速度取締機（オービス）です。"
                     : "交通違反の自動監視ポイントです。"
+            }
+        }
+    }
+}
+
+public extension SHMapModuleDelta {
+    func localizedDisplayName(_ lang: SHAppLanguage) -> String {
+        switch lang {
+        case .traditionalChinese:
+            return displayNameZh
+        case .english:
+            switch fileName {
+            case "basemap.pmtiles": return "Vector Basemap (basemap.pmtiles)"
+            case "routing.snet": return "Routing Network (routing.snet)"
+            case "search.sqlite": return "Addresses & POIs (search.sqlite)"
+            case "alerts.sqlite": return "Cameras & Traffic (alerts.sqlite)"
+            case "junctions.spack": return "Junction Views (junctions.spack)"
+            default: return fileName
+            }
+        case .japanese:
+            switch fileName {
+            case "basemap.pmtiles": return "ベクター地図 (basemap.pmtiles)"
+            case "routing.snet": return "ルート道路網 (routing.snet)"
+            case "search.sqlite": return "住所・スポットDB (search.sqlite)"
+            case "alerts.sqlite": return "取締り・渋滞DB (alerts.sqlite)"
+            case "junctions.spack": return "交差点イラスト (junctions.spack)"
+            default: return fileName
+            }
+        }
+    }
+
+    func localizedModeBadge(_ lang: SHAppLanguage) -> String {
+        switch lang {
+        case .traditionalChinese:
+            return modeBadgeZh
+        case .english:
+            switch transferMode {
+            case .pmtilesOverlay: return "Tile Delta"
+            case .blockPatch: return "Block Patch"
+            case .gzip: return "Gzip"
+            case .full: return "Full"
+            }
+        case .japanese:
+            switch transferMode {
+            case .pmtilesOverlay: return "タイル差分"
+            case .blockPatch: return "ブロック差分"
+            case .gzip: return "圧縮転送"
+            case .full: return "完全版"
             }
         }
     }

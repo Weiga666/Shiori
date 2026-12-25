@@ -148,6 +148,7 @@ private struct ShioriMapCanvasContainerView: View {
     let isSceneActive: Bool
     let isLiveRouteOverviewActive: Bool
     let isBottomControlsExpanded: Bool
+    let isFooterWheelPickerExpanded: Bool
     let isPlaceActionCardVisible: Bool
     @Binding var isFollowingMapCamera: Bool
     @Binding var isNorthUpCamera: Bool
@@ -159,13 +160,14 @@ private struct ShioriMapCanvasContainerView: View {
 
     var body: some View {
         let isActiveNav = (nav.driveMode == .activeNavigation)
-        let bottomOcclusion = ShioriMapLibreView.portraitBottomHudClearance(
+        let baseOcclusion = ShioriMapLibreView.portraitBottomHudClearance(
             isActiveNavigation: isActiveNav,
             isBottomControlsExpanded: isBottomControlsExpanded,
             isMusicExpanded: music.isExpanded,
             isPlaceActionCardVisible: isPlaceActionCardVisible,
             uiScale: theme.effectiveUiScale
         )
+        let bottomOcclusion = baseOcclusion + (isFooterWheelPickerExpanded ? 165.0 : 0.0)
         ShioriMapLibreView(
             userCoordinate: nav.currentCoordinate,
             userHeading: nav.currentHeading,
@@ -202,6 +204,28 @@ private struct ShioriMapCanvasContainerView: View {
             onSelectParkingLot: onSelectParkingLot,
             onMapTappedBackground: onMapTappedBackground
         )
+    }
+}
+
+/// v3.4.0 Thermal Isolation Leaf: Observes 1–10Hz `nav.currentCoordinate.latitude` ONLY inside a zero-UI leaf view
+/// so `RootNavigationShellView.body` & `NavigationHUDView` NEVER re-evaluate on GPS ticks!
+private struct ParkingProximityObserverView: View {
+    let nav: NavSessionController
+    let showParkingMapLayer: Bool
+    let lastParkingQueryCoord: CLLocationCoordinate2D
+    let onThresholdReached: () -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .onChange(of: nav.currentCoordinate.latitude) { _, _ in
+                guard showParkingMapLayer else { return }
+                if !CLLocationCoordinate2DIsValid(lastParkingQueryCoord) ||
+                   SHParkingLotItem.haversineMeters(lastParkingQueryCoord, nav.currentCoordinate) >= 450.0 {
+                    onThresholdReached()
+                }
+            }
     }
 }
 
@@ -285,6 +309,7 @@ public struct RootNavigationShellView: View {
     @State private var isNorthUpCamera: Bool = false
     @State private var isHudControlsVisible: Bool = true
     @State private var isBottomControlsExpanded: Bool = false
+    @State private var isFooterWheelPickerExpanded: Bool = false
     @State private var hudAutoHideTask: Task<Void, Never>?
     @State private var showWindshieldHud: Bool = false
     @State private var parkedVehicleStore = SHParkedVehicleStore()
@@ -353,25 +378,33 @@ public struct RootNavigationShellView: View {
                     .transition(.opacity)
             } else {
                 mainMapAndHUD
+                ParkingProximityObserverView(
+                    nav: nav,
+                    showParkingMapLayer: showParkingMapLayer,
+                    lastParkingQueryCoord: lastParkingQueryCoord,
+                    onThresholdReached: {
+                        Task { await refreshVisibleParkingLots(force: false) }
+                    }
+                )
             }
 
             if let sharedDest = clipboardResolvedLink, hasCompletedWelcomeIntro {
-                ClipboardDestinationBanner(
-                    destination: sharedDest,
-                    vehicleDisplayName: nav.preferences.vehicle.localizedName(theme.appLanguage),
-                    theme: theme,
-                    dockAtBottom: nav.driveMode == .activeNavigation,
-                    onStartNavigation: {
-                        let target = sharedDest
-                        clipboardResolvedLink = nil
-                        Task { await nav.startNavigation(to: target.coordinate, title: target.title) }
-                    },
-                    onDismiss: {
-                        clipboardResolvedLink = nil
-                    }
-                )
-                .zIndex(38)
-                .transition(.move(edge: nav.driveMode == .activeNavigation ? .bottom : .top).combined(with: .opacity))
+                dockedNonOverlappingStatusContainer(zIndex: 38, extraBottomOffset: hasActiveBottomStatusStack ? 56 : 0) {
+                    ClipboardDestinationBanner(
+                        destination: sharedDest,
+                        vehicleDisplayName: nav.preferences.vehicle.localizedName(theme.appLanguage),
+                        theme: theme,
+                        onStartNavigation: {
+                            let target = sharedDest
+                            clipboardResolvedLink = nil
+                            Task { await nav.startNavigation(to: target.coordinate, title: target.title) }
+                        },
+                        onDismiss: {
+                            clipboardResolvedLink = nil
+                        }
+                    )
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             // Req #117 (v1.0.63): Apple Maps iOS 26 Interactive Progressive Liquid Glass Drawers for Search, CCTV & Settings!
@@ -471,6 +504,9 @@ public struct RootNavigationShellView: View {
                 }
             }
             .onChange(of: nav.driveMode) { _, newMode in
+                if newMode == .routePreview {
+                    isFooterWheelPickerExpanded = false
+                }
                 if newMode != .activeNavigation && newMode != .routePreview && pendingLongPressPin != nil {
                     withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
                         pendingLongPressPin = nil
@@ -489,13 +525,6 @@ public struct RootNavigationShellView: View {
             }
             .onChange(of: nav.destinationCoordinate?.latitude) { _, _ in
                 Task { await refreshVisibleParkingLots(force: true) }
-            }
-            .onChange(of: nav.currentCoordinate.latitude) { _, _ in
-                guard showParkingMapLayer else { return }
-                if !CLLocationCoordinate2DIsValid(lastParkingQueryCoord) ||
-                   SHParkingLotItem.haversineMeters(lastParkingQueryCoord, nav.currentCoordinate) >= 450.0 {
-                    Task { await refreshVisibleParkingLots(force: false) }
-                }
             }
             .onChange(of: scenePhase) { _, newPhase in
                 nav.setSceneActive(newPhase == .active)
@@ -742,13 +771,19 @@ public struct RootNavigationShellView: View {
                 onPickOriginOnMap: {
                     activeSheet = nil
                     nav.isPickingDebugOriginOnMap = true
-                    showTransientToast("請在地圖上長按任意位置以設定虛擬起點")
+                    showTransientToast(theme.tr(
+                        "請在地圖上長按任意位置以設定虛擬起點",
+                        "Long-press anywhere on the map to set virtual origin"
+                    ))
                 },
                 onExitAndRestoreRealGPS: {
                     activeSheet = nil
                     nav.exitDeveloperDebugMode()
                     isFollowingMapCamera = true
-                    showTransientToast("已退出開發者調試，回到真實定位點")
+                    showTransientToast(theme.tr(
+                        "已退出開發者調試，回到真實定位點",
+                        "Exited Developer Debug and restored real GPS"
+                    ))
                 }
             )
         case .vehicleManager:
@@ -844,6 +879,7 @@ public struct RootNavigationShellView: View {
                 isSceneActive: scenePhase == .active,
                 isLiveRouteOverviewActive: isEditingRouteStops,
                 isBottomControlsExpanded: isBottomControlsExpanded,
+                isFooterWheelPickerExpanded: isFooterWheelPickerExpanded,
                 isPlaceActionCardVisible: pendingLongPressPin != nil,
                 isFollowingMapCamera: $isFollowingMapCamera,
                 isNorthUpCamera: $isNorthUpCamera,
@@ -852,10 +888,19 @@ public struct RootNavigationShellView: View {
                     Task {
                         if nav.isDeveloperDebugMode && nav.isPickingDebugOriginOnMap {
                             isFollowingMapCamera = true
-                            let label = String(format: "自訂起點 (%.4f, %.4f)", coord.latitude, coord.longitude)
+                            let label = theme.tr(
+                                String(format: "自訂起點 (%.4f, %.4f)", coord.latitude, coord.longitude),
+                                String(format: "Custom Origin (%.4f, %.4f)", coord.latitude, coord.longitude),
+                                String(format: "カスタム出発地 (%.4f, %.4f)", coord.latitude, coord.longitude)
+                            )
                             await nav.setDeveloperVirtualOrigin(coord, label: label)
                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            showTransientToast("已設定虛擬起點：\(nav.currentRoadName.isEmpty ? label : nav.currentRoadName)")
+                            let shown = nav.currentRoadName.isEmpty ? label : nav.currentRoadName
+                            showTransientToast(theme.tr(
+                                "已設定虛擬起點：\(shown)",
+                                "Virtual origin set: \(shown)",
+                                "仮想出発地を設定：\(shown)"
+                            ))
                         } else if nav.driveMode == .activeNavigation || nav.driveMode == .routePreview {
                             // Bug #108 / Req #84 (v1.0.40): NEVER exit active navigation on map long-press!
                             // Resolve nearest road name and show Google Maps-style Add Stop / Extend Route / Replace options.
@@ -866,7 +911,11 @@ public struct RootNavigationShellView: View {
                                 vehicle: nav.preferences.vehicle,
                                 layerLock: .automatic
                             )
-                            let fallbackCoord = String(format: "自選座標 (%.4f, %.4f)", coord.latitude, coord.longitude)
+                            let fallbackCoord = theme.tr(
+                                String(format: "自選座標 (%.4f, %.4f)", coord.latitude, coord.longitude),
+                                String(format: "Pinned Location (%.4f, %.4f)", coord.latitude, coord.longitude),
+                                String(format: "指定地点 (%.4f, %.4f)", coord.latitude, coord.longitude)
+                            )
                             let resolvedTitle = (snap?.roadName.isEmpty == false) ? snap!.roadName : fallbackCoord
                             let resolvedAddr: String = {
                                 let parts = [snap?.adminDistrict ?? "", snap?.nearbyDoorplate ?? ""].filter { !$0.isEmpty }
@@ -887,7 +936,11 @@ public struct RootNavigationShellView: View {
                                 vehicle: nav.preferences.vehicle,
                                 layerLock: .automatic
                             )
-                            let fallbackCoord = String(format: "自選座標 (%.4f, %.4f)", coord.latitude, coord.longitude)
+                            let fallbackCoord = theme.tr(
+                                String(format: "自選座標 (%.4f, %.4f)", coord.latitude, coord.longitude),
+                                String(format: "Pinned Location (%.4f, %.4f)", coord.latitude, coord.longitude),
+                                String(format: "指定地点 (%.4f, %.4f)", coord.latitude, coord.longitude)
+                            )
                             let resolvedTitle = (snap?.roadName.isEmpty == false) ? snap!.roadName : fallbackCoord
                             let resolvedAddr: String = {
                                 let parts = [snap?.adminDistrict ?? "", snap?.nearbyDoorplate ?? ""].filter { !$0.isEmpty }
@@ -971,7 +1024,10 @@ public struct RootNavigationShellView: View {
                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                             nav.exitDeveloperDebugMode()
                             isFollowingMapCamera = true
-                            showTransientToast("已退出開發者調試，回到真實定位點")
+                            showTransientToast(theme.tr(
+                                "已退出開發者調試，回到真實定位點",
+                                "Exited Developer Debug and restored real GPS"
+                            ))
                         } else {
                             UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
                             nav.enterDeveloperDebugMode()
@@ -1031,6 +1087,9 @@ public struct RootNavigationShellView: View {
                         showTransientToast(enabled
                             ? theme.tr("已開啟語音播報", "Voice Guidance On", "音声案内オン")
                             : theme.tr("已關閉語音播報", "Voice Muted", "音声をミュートしました"))
+                    },
+                    onFooterWheelPickerVisibilityChanged: { expanded in
+                        isFooterWheelPickerExpanded = expanded
                     }
                 )
                 .onAppear {
@@ -1038,53 +1097,8 @@ public struct RootNavigationShellView: View {
                 }
             }
 
-            // Req #4 Fix: Dock transient toast cleanly above bottom HUD in Portrait (never covering Top Banner / Dev Pill!)
-            // and inside the open right map viewport in Landscape (never colliding with left sidebar or top-right orbs!).
-            if let toast = transientToastMessage {
-                GeometryReader { geo in
-                    let isLandscape = SHLayout.isLandscape(
-                        viewport: geo.size,
-                        verticalSizeClass: verticalSizeClass,
-                        horizontalSizeClass: horizontalSizeClass
-                    )
-                    let hMargin = SHLayout.hudHorizontalMargin(isLandscape: isLandscape, viewportWidth: geo.size.width)
-                    let usableW = max(320, geo.size.width - hMargin * 2)
-                    let leftSidebarW = SHLayout.landscapeHudSidebarWidth(usableWidth: usableW, uiScale: theme.effectiveUiScale)
-                    let bottomClearance = SHLayout.hudOverlayBottomClearance(
-                        isLandscape: isLandscape,
-                        isActiveNavigation: nav.driveMode == .activeNavigation,
-                        isBottomExpanded: isBottomControlsExpanded,
-                        bottomSafeInset: geo.safeAreaInsets.bottom
-                    )
-                    VStack {
-                        Spacer(minLength: 0)
-                        HStack {
-                            if isLandscape {
-                                Spacer(minLength: leftSidebarW + hMargin + 12)
-                            }
-                            Text(toast)
-                                .font(.caption.bold())
-                                .multilineTextAlignment(.center)
-                                .lineLimit(2)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
-                                .shAppleMapsCapsuleGlass(theme)
-                                .padding(.horizontal, 12)
-                            if !isLandscape {
-                                EmptyView()
-                            }
-                        }
-                        .padding(.bottom, isLandscape ? (music.shouldShowOnHUD ? 68 : 18) : bottomClearance)
-                    }
-                    .frame(width: geo.size.width, height: geo.size.height)
-                }
-                .zIndex(45)
-                .allowsHitTesting(false)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-
-            // Subtle non-blocking pill when map is still mounting / extracting / not yet configured
-            mapStatusFloatingPill
+            // Unified bottom floating overlay stack (Toast + Map Status Pill never overlap each other or HUD!)
+            bottomFloatingStatusStack
         }
     }
 
@@ -1167,6 +1181,7 @@ public struct RootNavigationShellView: View {
                         Text(theme.tr("中途點", "Add Stop", "経由地"))
                             .font(.caption.weight(.bold))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                     .frame(maxWidth: .infinity, minHeight: 52)
                     .padding(.vertical, 8)
@@ -1197,6 +1212,7 @@ public struct RootNavigationShellView: View {
                         Text(theme.tr("延長終點", "Extend", "終点延長"))
                             .font(.caption.weight(.bold))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                     .frame(maxWidth: .infinity, minHeight: 52)
                     .padding(.vertical, 8)
@@ -1227,6 +1243,7 @@ public struct RootNavigationShellView: View {
                         Text(theme.tr("取代目的地", "Replace", "目的地変更"))
                             .font(.caption.weight(.bold))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                     .frame(maxWidth: .infinity, minHeight: 52)
                     .padding(.vertical, 8)
@@ -1252,6 +1269,7 @@ public struct RootNavigationShellView: View {
         hudAutoHideTask?.cancel()
         isFollowingMapCamera = false
         isBottomControlsExpanded = false
+        isFooterWheelPickerExpanded = false
         withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
             isEditingRouteStops = true
         }
@@ -1354,79 +1372,123 @@ public struct RootNavigationShellView: View {
         }
     }
 
-    @ViewBuilder
-    private var mapStatusFloatingPill: some View {
+    private var isMapStatusPillVisible: Bool {
         switch mapManager.state {
         case .ready:
-            EmptyView()
-        case .mounting:
-            dockedNonOverlappingStatusContainer {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .tint(theme.routeGlowColor)
-                    Text(theme.tr("正在載入離線地圖...", "Loading offline map..."))
-                        .font(.caption.bold())
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .shAppleMapsCapsuleGlass(theme)
-            }
-        case .extracting(let progress, _):
-            dockedNonOverlappingStatusContainer {
-                HStack(spacing: 8) {
-                    ProgressView(value: progress)
-                        .frame(width: 72)
-                        .tint(theme.routeGlowColor)
-                    Text(theme.tr(
-                        "圖資匯入 \(Int(progress * 100))%",
-                        "Importing Map \(Int(progress * 100))%",
-                        "地図読込中 \(Int(progress * 100))%"
-                    ))
-                        .font(.caption.bold().monospacedDigit())
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .shAppleMapsCapsuleGlass(theme)
-            }
+            return false
+        case .mounting, .extracting:
+            return true
         case .notInstalled, .failed:
-            if !dismissedMapNoticeBanner {
-                dockedNonOverlappingStatusContainer {
-                    HStack(spacing: 10) {
-                        Image(systemName: "map.fill")
-                            .foregroundStyle(theme.routeGlowColor)
-                        Text(theme.tr("尚未載入離線圖資", "Offline map not installed"))
-                            .font(.caption.bold())
-                        Button(theme.tr("前往設定", "Settings")) {
-                            activeGlassDrawer = .settings
-                        }
-                        .font(.caption.bold())
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 34)
-                        .background(theme.routeGlowColor, in: Capsule())
-                        .foregroundStyle(.black)
+            return !dismissedMapNoticeBanner
+        }
+    }
 
-                        Button {
-                            dismissedMapNoticeBanner = true
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.caption.bold())
-                                .foregroundStyle(.secondary)
-                                .shMinimumTouchTarget(minWidth: 36, minHeight: 36)
-                        }
-                        .buttonStyle(.plain)
+    private var hasActiveBottomStatusStack: Bool {
+        transientToastMessage != nil || isMapStatusPillVisible
+    }
+
+    @ViewBuilder
+    private var bottomFloatingStatusStack: some View {
+        if hasActiveBottomStatusStack {
+            dockedNonOverlappingStatusContainer(zIndex: 45, extraBottomOffset: 0) {
+                VStack(spacing: 8) {
+                    if let toast = transientToastMessage {
+                        Text(toast)
+                            .font(.caption.bold())
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .shAppleMapsCapsuleGlass(theme)
+                            .allowsHitTesting(false)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
-                    .padding(.leading, 14)
-                    .padding(.trailing, 8)
-                    .padding(.vertical, 6)
-                    .shAppleMapsCapsuleGlass(theme)
+                    mapStatusFloatingPillBody
                 }
             }
         }
     }
 
-    /// Req #4 Fix: Positions `mapStatusFloatingPill` safely above the bottom HUD bar in Portrait and
-    /// inside the open right canvas in Landscape so it NEVER covers `TopUnifiedNavAndSpeedBannerCard` or Dev Pill!
-    private func dockedNonOverlappingStatusContainer<Content: View>(@ViewBuilder content: @escaping () -> Content) -> some View {
+    @ViewBuilder
+    private var mapStatusFloatingPillBody: some View {
+        switch mapManager.state {
+        case .ready:
+            EmptyView()
+        case .mounting:
+            HStack(spacing: 8) {
+                ProgressView()
+                    .tint(theme.routeGlowColor)
+                Text(theme.tr("正在載入離線地圖...", "Loading offline map..."))
+                    .font(.caption.bold())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .shAppleMapsCapsuleGlass(theme)
+            .allowsHitTesting(false)
+        case .extracting(let progress, _):
+            HStack(spacing: 8) {
+                ProgressView(value: progress)
+                    .frame(width: 72)
+                    .tint(theme.routeGlowColor)
+                Text(theme.tr(
+                    "圖資匯入 \(Int(progress * 100))%",
+                    "Importing Map \(Int(progress * 100))%",
+                    "地図読込中 \(Int(progress * 100))%"
+                ))
+                    .font(.caption.bold().monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .shAppleMapsCapsuleGlass(theme)
+            .allowsHitTesting(false)
+        case .notInstalled, .failed:
+            if !dismissedMapNoticeBanner {
+                HStack(spacing: 8) {
+                    Image(systemName: "map.fill")
+                        .foregroundStyle(theme.routeGlowColor)
+                    Text(theme.tr("尚未載入離線圖資", "Offline map not installed"))
+                        .font(.caption.bold())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Button(theme.tr("前往設定", "Settings")) {
+                        activeGlassDrawer = .settings
+                    }
+                    .font(.caption.bold())
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: SHLayout.minTouchTarget)
+                    .background(theme.routeGlowColor, in: Capsule())
+                    .foregroundStyle(theme.routeGlowForegroundColor)
+
+                    Button {
+                        dismissedMapNoticeBanner = true
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                            .shMinimumTouchTarget()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(theme.tr("關閉", "Dismiss", "閉じる"))
+                }
+                .padding(.leading, 14)
+                .padding(.trailing, 4)
+                .padding(.vertical, 4)
+                .shAppleMapsCapsuleGlass(theme)
+            }
+        }
+    }
+
+    /// Req #4 + v3.4.0 Fix: Positions bottom floating status pills, toasts & clipboard banner safely above
+    /// the bottom HUD bar in Portrait and inside the open right canvas in Landscape without overlapping!
+    private func dockedNonOverlappingStatusContainer<Content: View>(
+        zIndex: Double = 32,
+        extraBottomOffset: CGFloat = 0,
+        @ViewBuilder content: @escaping () -> Content
+    ) -> some View {
         GeometryReader { geo in
             let isLandscape = SHLayout.isLandscape(
                 viewport: geo.size,
@@ -1442,6 +1504,7 @@ public struct RootNavigationShellView: View {
                 isBottomExpanded: isBottomControlsExpanded,
                 bottomSafeInset: geo.safeAreaInsets.bottom
             )
+            let wheelExtra: CGFloat = (!isLandscape && isFooterWheelPickerExpanded) ? 165.0 : 0.0
             VStack {
                 Spacer(minLength: 0)
                 HStack {
@@ -1453,11 +1516,12 @@ public struct RootNavigationShellView: View {
                     content()
                     Spacer(minLength: isLandscape ? 12 : 0)
                 }
-                .padding(.bottom, isLandscape ? (music.shouldShowOnHUD ? 70 : 18) : bottomClearance + 4)
+                .padding(.horizontal, isLandscape ? 0 : hMargin)
+                .padding(.bottom, (isLandscape ? (music.shouldShowOnHUD ? 70 : 18) : (bottomClearance + wheelExtra)) + extraBottomOffset)
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
-        .zIndex(32)
+        .zIndex(zIndex)
     }
 
     /// New Req #1: Clean mainstream iOS App Welcome / Feature Introduction Screen (NO import wall!).
@@ -1505,7 +1569,7 @@ public struct RootNavigationShellView: View {
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 14)
                                     .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                                    .foregroundStyle(.black)
+                                    .foregroundStyle(theme.routeGlowForegroundColor)
                             }
                             .buttonStyle(.plain)
                             .padding(.top, 8)
@@ -1560,7 +1624,7 @@ public struct RootNavigationShellView: View {
                                 .frame(maxWidth: SHLayout.portraitMaxFloatingWidth)
                                 .frame(minHeight: 52)
                                 .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                                .foregroundStyle(.black)
+                                .foregroundStyle(theme.routeGlowForegroundColor)
                         }
                         .buttonStyle(.plain)
                         .padding(.horizontal, 20)
@@ -1589,7 +1653,7 @@ public struct RootNavigationShellView: View {
             introFeatureRow(
                 icon: "map.fill",
                 tint: .mint,
-                title: theme.tr("全台離線 3D 地圖與 668 萬門牌", "Full Offline 3D Taiwan Map & 6.68M Addresses"),
+                title: theme.tr("全台離線 3D 地圖與完整地址地標", "Full Offline 3D Taiwan Map & Addresses"),
                 description: theme.tr("零網路也能秒速搜尋台灣門牌地址、交叉路口與常用收藏資料夾。", "Instant offline search for addresses, intersections & organized favorites.")
             )
             introFeatureRow(
@@ -1809,61 +1873,55 @@ private struct ClipboardDestinationBanner: View {
     let destination: SHResolvedSharedDestination
     let vehicleDisplayName: String
     let theme: ThemeManager
-    var dockAtBottom: Bool = false
     let onStartNavigation: () -> Void
     let onDismiss: () -> Void
 
     var body: some View {
-        VStack {
-            if dockAtBottom { Spacer(minLength: 0) }
-            HStack(spacing: 10) {
-                Image(systemName: "mappin.and.ellipse")
-                    .font(.title2)
-                    .foregroundStyle(theme.routeGlowColor)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(theme.tr(
-                        "偵測到複製的地圖地點：\(destination.title)",
-                        "Detected Copied Map Place: \(destination.title)",
-                        "コピーした地図地点を検出：\(destination.title)"
-                    ))
-                        .font(.subheadline.bold())
-                        .lineLimit(1)
-                    Text(theme.tr(
-                        "依 \(vehicleDisplayName) 路權直接導航？",
-                        "Navigate using \(vehicleDisplayName) routing?",
-                        "\(vehicleDisplayName)ルートで今すぐ案内しますか？"
-                    ))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                Button(theme.tr("導航", "Go"), action: onStartNavigation)
+        HStack(spacing: 10) {
+            Image(systemName: "mappin.and.ellipse")
+                .font(.title2)
+                .foregroundStyle(theme.routeGlowColor)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(theme.tr(
+                    "偵測到複製的地圖地點：\(destination.title)",
+                    "Detected Copied Map Place: \(destination.title)",
+                    "コピーした地図地点を検出：\(destination.title)"
+                ))
                     .font(.subheadline.bold())
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: SHLayout.minTouchTarget)
-                    .background(theme.routeGlowColor, in: Capsule())
-                    .foregroundStyle(.black)
-
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
-                        .shMinimumTouchTarget()
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(theme.tr("關閉", "Dismiss", "閉じる"))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Text(theme.tr(
+                    "依 \(vehicleDisplayName) 路權直接導航？",
+                    "Navigate using \(vehicleDisplayName) routing?",
+                    "\(vehicleDisplayName)ルートで今すぐ案内しますか？"
+                ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
-            .padding(.leading, 14)
-            .padding(.trailing, 6)
-            .padding(.vertical, 10)
-            .shAppleMapsSheetGlass(theme, cornerRadius: SHLayout.secondaryCardRadius(compact: false))
-            .frame(maxWidth: SHLayout.portraitMaxFloatingWidth)
-            .padding(.horizontal, 12)
-            .padding(.top, dockAtBottom ? 0 : 12)
-            .padding(.bottom, dockAtBottom ? 116 : 0)
-            if !dockAtBottom { Spacer(minLength: 0) }
+            Spacer(minLength: 4)
+            Button(theme.tr("導航", "Go"), action: onStartNavigation)
+                .font(.subheadline.bold())
+                .padding(.horizontal, 14)
+                .frame(minHeight: SHLayout.minTouchTarget)
+                .background(theme.routeGlowColor, in: Capsule())
+                .foregroundStyle(theme.routeGlowForegroundColor)
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .shMinimumTouchTarget()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(theme.tr("關閉", "Dismiss", "閉じる"))
         }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .padding(.vertical, 10)
+        .shAppleMapsSheetGlass(theme, cornerRadius: SHLayout.secondaryCardRadius(compact: false))
+        .frame(maxWidth: SHLayout.portraitMaxFloatingWidth)
     }
 }
 
@@ -1874,81 +1932,42 @@ private struct AppUpdatePromptSheetView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 18) {
-                Image(systemName: "arrow.down.app.fill")
-                    .font(.system(size: 54))
-                    .foregroundStyle(theme.routeGlowColor.gradient)
-                    .padding(.top, 12)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 16) {
+                    Image(systemName: "arrow.down.app.fill")
+                        .font(.system(size: 50))
+                        .foregroundStyle(theme.routeGlowColor.gradient)
+                        .padding(.top, 8)
 
-                if let release = appUpdate.availableUpdate {
-                    VStack(spacing: 6) {
-                        Text(theme.tr("發現新版 Shiori OSM", "New Shiori OSM Available", "新しいバージョンがあります"))
-                            .font(.title3.bold())
-                        Text("\(release.versionBadge)\(release.releasedAt.map { " • \($0.prefix(10))" } ?? "")")
-                            .font(.subheadline.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(theme.routeGlowColor)
-                    }
+                    if let release = appUpdate.availableUpdate {
+                        VStack(spacing: 6) {
+                            Text(theme.tr("發現新版 Shiori OSM", "New Shiori OSM Available", "新しいバージョンがあります"))
+                                .font(.title3.bold())
+                                .multilineTextAlignment(.center)
+                            Text("\(release.versionBadge)\(release.releasedAt.map { " • \($0.prefix(10))" } ?? "")")
+                                .font(.subheadline.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(theme.routeGlowColor)
+                        }
 
-                    ScrollView {
                         Text(release.notes)
                             .font(.callout)
                             .foregroundStyle(.primary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(14)
+                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    } else {
+                        Text(appUpdate.lastStatusMessage ?? theme.tr("目前已是最新版本", "You are up to date", "最新バージョンです"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
                     }
-                    .frame(maxHeight: 200)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-                    VStack(spacing: 10) {
-                        Button {
-                            _ = appUpdate.openDownloadFolder()
-                            onClose()
-                        } label: {
-                            Label(
-                                theme.tr("前往 Google Drive 下載新版 .ipa", "Open Google Drive to Download .ipa", "Google Drive で .ipa をダウンロード"),
-                                systemImage: "arrow.up.right.square.fill"
-                            )
-                            .font(.headline.bold())
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(theme.routeGlowColor)
-
-                        HStack(spacing: 10) {
-                            Button {
-                                appUpdate.skipCurrentAvailableUpdate()
-                                onClose()
-                            } label: {
-                                Text(theme.tr("略過此版", "Skip This Version", "このバージョンをスキップ"))
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 10)
-                            }
-                            .buttonStyle(.bordered)
-
-                            Button {
-                                onClose()
-                            } label: {
-                                Text(theme.tr("稍後提醒", "Remind Later", "あとで"))
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 10)
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
-                } else {
-                    Text(appUpdate.lastStatusMessage ?? theme.tr("目前已是最新版本", "You are up to date", "最新バージョンです"))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    Button(theme.tr("關閉", "Close", "閉じる"), action: onClose)
-                        .buttonStyle(.borderedProminent)
                 }
-
-                Spacer(minLength: 0)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 16)
             }
-            .padding(20)
+            .safeAreaInset(edge: .bottom) {
+                updateActionBar
+            }
             .navigationTitle(theme.tr("App 版本更新", "App Update", "アプリ更新"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1957,7 +1976,71 @@ private struct AppUpdatePromptSheetView: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    @ViewBuilder
+    private var updateActionBar: some View {
+        VStack(spacing: 10) {
+            if appUpdate.availableUpdate != nil {
+                Button {
+                    _ = appUpdate.openDownloadFolder()
+                    onClose()
+                } label: {
+                    Label(
+                        theme.tr("前往 Google Drive 下載新版 .ipa", "Open Google Drive to Download .ipa", "Google Drive で .ipa をダウンロード"),
+                        systemImage: "arrow.up.right.square.fill"
+                    )
+                    .font(.headline.bold())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .padding(.horizontal, 12)
+                    .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .foregroundStyle(theme.routeGlowForegroundColor)
+                }
+                .buttonStyle(.plain)
+
+                HStack(spacing: 10) {
+                    Button {
+                        appUpdate.skipCurrentAvailableUpdate()
+                        onClose()
+                    } label: {
+                        Text(theme.tr("略過此版", "Skip This Version", "このバージョンをスキップ"))
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button {
+                        onClose()
+                    } label: {
+                        Text(theme.tr("稍後提醒", "Remind Later", "あとで"))
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            } else {
+                Button(action: onClose) {
+                    Text(theme.tr("關閉", "Close", "閉じる"))
+                        .font(.headline.bold())
+                        .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
+                        .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .foregroundStyle(theme.routeGlowForegroundColor)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 10)
+        .padding(.bottom, 12)
+        .background(.ultraThinMaterial)
     }
 }
 

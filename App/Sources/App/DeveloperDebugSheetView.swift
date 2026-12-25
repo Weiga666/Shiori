@@ -14,46 +14,60 @@ public struct DeveloperDebugSheetView: View {
 
     private struct FieldTestPreset: Identifiable {
         let id = UUID()
-        let title: String
-        let subtitle: String
+        let titleZh: String
+        let titleEn: String
+        let subtitleZh: String
+        let subtitleEn: String
         let coordinate: CLLocationCoordinate2D
         let headingDeg: Double
     }
 
     private static let taiwanPresets: [FieldTestPreset] = [
         FieldTestPreset(
-            title: "秀朗橋往新店快速道路入口",
-            subtitle: "驗證匝道進入（靠右上匝道）與快慢分流",
+            titleZh: "秀朗橋往新店快速道路入口",
+            titleEn: "Xiulang Bridge → Xindian Expressway",
+            subtitleZh: "驗證匝道進入（靠右上匝道）與快慢分流",
+            subtitleEn: "Verify ramp entry & fast/slow lane split",
             coordinate: CLLocationCoordinate2D(latitude: 24.9892, longitude: 121.5280),
             headingDeg: 120.0
         ),
         FieldTestPreset(
-            title: "辛亥隧道區間測速起點前",
-            subtitle: "驗證區間測速起終點語音與區間均速計時",
+            titleZh: "辛亥隧道區間測速起點前",
+            titleEn: "Xinhai Tunnel Avg-Speed Zone",
+            subtitleZh: "驗證區間測速起終點語音與區間均速計時",
+            subtitleEn: "Verify section speed start/end voice & average timer",
             coordinate: CLLocationCoordinate2D(latitude: 25.0124, longitude: 121.5562),
             headingDeg: 175.0
         ),
         FieldTestPreset(
-            title: "建國高架 × 仁愛路重疊段",
-            subtitle: "驗證高架／平面圖層切換與測速隔離",
+            titleZh: "建國高架 × 仁愛路重疊段",
+            titleEn: "Jianguo Viaduct × Ren'ai Rd. Overlap",
+            subtitleZh: "驗證高架／平面圖層切換與測速隔離",
+            subtitleEn: "Verify viaduct/surface switching & camera isolation",
             coordinate: CLLocationCoordinate2D(latitude: 25.0377, longitude: 121.5376),
             headingDeg: 180.0
         ),
         FieldTestPreset(
-            title: "忠孝東路四段多號誌路段",
-            subtitle: "驗證雙號誌／號誌後轉向與車道語音",
+            titleZh: "忠孝東路四段多號誌路段",
+            titleEn: "Zhongxiao E. Rd. Sec. 4 Multi-Signal",
+            subtitleZh: "驗證雙號誌／號誌後轉向與車道語音",
+            subtitleEn: "Verify multi-signal turns & lane voice guidance",
             coordinate: CLLocationCoordinate2D(latitude: 25.0416, longitude: 121.5435),
             headingDeg: 90.0
         ),
         FieldTestPreset(
-            title: "台北橋往三重入口",
-            subtitle: "驗證白牌機車專用道 vs 汽車／重機主橋",
+            titleZh: "台北橋往三重入口",
+            titleEn: "Taipei Bridge → Sanchong Entry",
+            subtitleZh: "驗證白牌機車專用道 vs 汽車／重機主橋",
+            subtitleEn: "Verify scooter bridge lane vs car/big-bike main deck",
             coordinate: CLLocationCoordinate2D(latitude: 25.0630, longitude: 121.5112),
             headingDeg: 270.0
         ),
         FieldTestPreset(
-            title: "仁愛圓環",
-            subtitle: "驗證圓環導航與敦化南路快慢車道",
+            titleZh: "仁愛圓環",
+            titleEn: "Ren'ai Traffic Circle",
+            subtitleZh: "驗證圓環導航與敦化南路快慢車道",
+            subtitleEn: "Verify roundabout exits & Dunhua S. Rd. lanes",
             coordinate: CLLocationCoordinate2D(latitude: 25.0377, longitude: 121.5491),
             headingDeg: 90.0
         )
@@ -160,7 +174,11 @@ public struct DeveloperDebugSheetView: View {
                         Button {
                             Task {
                                 await nav.setDeveloperVirtualOrigin(item.coordinate, label: item.fullAddress)
-                                statusBanner = "起點已設為：\(item.fullAddress)"
+                                statusBanner = theme.tr(
+                                    "起點已設為：\(item.fullAddress)",
+                                    "Origin set to: \(item.fullAddress)",
+                                    "出発地を設定：\(item.fullAddress)"
+                                )
                                 searchQuery = ""
                                 addressResults = []
                                 poiResults = []
@@ -181,7 +199,11 @@ public struct DeveloperDebugSheetView: View {
                         Button {
                             Task {
                                 await nav.setDeveloperVirtualOrigin(poi.coordinate, label: poi.name)
-                                statusBanner = "起點已設為：\(poi.name)"
+                                statusBanner = theme.tr(
+                                    "起點已設為：\(poi.name)",
+                                    "Origin set to: \(poi.name)",
+                                    "出発地を設定：\(poi.name)"
+                                )
                                 searchQuery = ""
                                 addressResults = []
                                 poiResults = []
@@ -204,21 +226,27 @@ public struct DeveloperDebugSheetView: View {
                 // 3. Taiwan Field-Test Quick Presets
                 Section(theme.tr("台灣實測熱點一鍵傳送", "Taiwan Field-Test Presets")) {
                     ForEach(Self.taiwanPresets) { preset in
+                        let presetTitle = theme.tr(preset.titleZh, preset.titleEn)
+                        let presetSub = theme.tr(preset.subtitleZh, preset.subtitleEn)
                         Button {
                             Task {
                                 await nav.setDeveloperVirtualOrigin(
                                     preset.coordinate,
-                                    label: preset.title,
+                                    label: presetTitle,
                                     headingDegrees: preset.headingDeg
                                 )
-                                statusBanner = "已傳送至：\(preset.title)"
+                                statusBanner = theme.tr(
+                                    "已傳送至：\(presetTitle)",
+                                    "Jumped to: \(presetTitle)",
+                                    "移動完了：\(presetTitle)"
+                                )
                             }
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(preset.title)
+                                Text(presetTitle)
                                     .font(.subheadline.bold())
                                     .foregroundStyle(.primary)
-                                Text(preset.subtitle)
+                                Text(presetSub)
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
@@ -467,8 +495,17 @@ public struct DeveloperDebugSheetView: View {
            let lon = Double(parts[1]),
            lat >= -90, lat <= 90, lon >= -180, lon <= 180 {
             let coord = CLLocationCoordinate2D(latitude: lat, longitude: lon)
-            await nav.setDeveloperVirtualOrigin(coord, label: String(format: "座標 (%.4f, %.4f)", lat, lon))
-            statusBanner = "已傳送至座標 (\(lat), \(lon))"
+            let coordLabel = theme.tr(
+                String(format: "座標 (%.4f, %.4f)", lat, lon),
+                String(format: "Coords (%.4f, %.4f)", lat, lon),
+                String(format: "座標 (%.4f, %.4f)", lat, lon)
+            )
+            await nav.setDeveloperVirtualOrigin(coord, label: coordLabel)
+            statusBanner = theme.tr(
+                "已傳送至座標 (\(lat), \(lon))",
+                "Jumped to (\(lat), \(lon))",
+                "座標へ移動 (\(lat), \(lon))"
+            )
             coordOrLinkInput = ""
             return
         }
@@ -476,11 +513,18 @@ public struct DeveloperDebugSheetView: View {
         // 2. Google Maps shared link fallback
         if let resolved = await GoogleMapsLinkParser.resolveSharedInput(raw) {
             await nav.setDeveloperVirtualOrigin(resolved.coordinate, label: resolved.title)
-            statusBanner = "已解析連結並設為起點：\(resolved.title)"
+            statusBanner = theme.tr(
+                "已解析連結並設為起點：\(resolved.title)",
+                "Link resolved as origin: \(resolved.title)",
+                "リンクを出発地に設定：\(resolved.title)"
+            )
             coordOrLinkInput = ""
             return
         }
 
-        statusBanner = "無法解析座標或連結，請輸入如 25.0339, 121.5644"
+        statusBanner = theme.tr(
+            "無法解析座標或連結，請輸入如 25.0339, 121.5644",
+            "Unable to parse coordinates or link (e.g. 25.0339, 121.5644)"
+        )
     }
 }

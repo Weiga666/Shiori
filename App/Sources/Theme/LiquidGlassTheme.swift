@@ -894,6 +894,24 @@ public final class ThemeManager {
         routeGlowColor.toHexString()
     }
 
+    /// Contract D1 (v3.4.0): Dynamic WCAG-legible foreground color for controls tinted with `routeGlowColor`.
+    public var routeGlowForegroundColor: Color {
+        #if canImport(UIKit)
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        if UIColor(routeGlowColor).getRed(&r, green: &g, blue: &b, alpha: &a) {
+            let cr = min(1.0, max(0.0, r))
+            let cg = min(1.0, max(0.0, g))
+            let cb = min(1.0, max(0.0, b))
+            let luminance = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb
+            return luminance > 0.52 ? .black : .white
+        }
+        #endif
+        return .black
+    }
+
     private func applyPresetIfNeeded() {
         guard !isReloadingFromDefaults, selectedPreset != .custom else { return }
         glassTintColor = Color(hex: selectedPreset.defaultTintHex)
@@ -1052,12 +1070,13 @@ public struct SHAppleMapsOrbGlassModifier: ViewModifier {
 
     public func body(content: Content) -> some View {
         let t = normalizedGlassOpacityProgress(theme.glassOpacity)
+        let isDark = theme.effectiveDarkMapMode
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            let isDark = theme.effectiveDarkMapMode
             let baseTint: Color = highlightedTint ?? (isDark ? Color(white: 0.12) : Color.white)
             let tintAlpha = highlightedTint != nil ? (0.20 + t * 0.24) : (0.08 + t * 0.58)
             content
+                .environment(\.colorScheme, isDark ? .dark : .light)
                 .glassEffect(.regular.tint(baseTint.opacity(tintAlpha)).interactive(), in: Circle())
                 .overlay {
                     if theme.isSunlightHighContrast || highlightedTint != nil {
@@ -1069,19 +1088,19 @@ public struct SHAppleMapsOrbGlassModifier: ViewModifier {
                     }
                 }
         } else {
-            fallbackOrb(content: content, t: t)
+            fallbackOrb(content: content, isDark: isDark, t: t)
         }
         #else
-        fallbackOrb(content: content, t: t)
+        fallbackOrb(content: content, isDark: isDark, t: t)
         #endif
     }
 
     @ViewBuilder
-    private func fallbackOrb(content: Content, t: Double) -> some View {
-        let isDark = theme.effectiveDarkMapMode
+    private func fallbackOrb(content: Content, isDark: Bool, t: Double) -> some View {
         let materialAlpha = theme.isSunlightHighContrast ? 1.0 : (0.30 + t * 0.70)
         let fillAlpha = theme.isSunlightHighContrast ? 0.90 : (isDark ? (0.16 + t * 0.74) : (0.22 + t * 0.72))
         content
+            .environment(\.colorScheme, isDark ? .dark : .light)
             .background {
                 ZStack {
                     Circle().fill(isDark ? Material.ultraThinMaterial : Material.regularMaterial)
@@ -1112,12 +1131,13 @@ public struct SHAppleMapsSheetGlassModifier: ViewModifier {
     public func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let t = normalizedGlassOpacityProgress(theme.glassOpacity)
+        let isDark = theme.effectiveDarkMapMode
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            let isDark = theme.effectiveDarkMapMode
             let tintBase = isDark ? Color(white: 0.10) : Color.white
             let tintAlpha = theme.isSunlightHighContrast ? 0.88 : (0.14 + t * 0.66)
             content
+                .environment(\.colorScheme, isDark ? .dark : .light)
                 .glassEffect(.regular.tint(tintBase.opacity(tintAlpha)), in: shape)
                 .overlay {
                     if theme.isSunlightHighContrast {
@@ -1125,19 +1145,19 @@ public struct SHAppleMapsSheetGlassModifier: ViewModifier {
                     }
                 }
         } else {
-            fallbackSheet(content: content, shape: shape, t: t)
+            fallbackSheet(content: content, shape: shape, isDark: isDark, t: t)
         }
         #else
-        fallbackSheet(content: content, shape: shape, t: t)
+        fallbackSheet(content: content, shape: shape, isDark: isDark, t: t)
         #endif
     }
 
     @ViewBuilder
-    private func fallbackSheet(content: Content, shape: RoundedRectangle, t: Double) -> some View {
-        let isDark = theme.effectiveDarkMapMode
+    private func fallbackSheet(content: Content, shape: RoundedRectangle, isDark: Bool, t: Double) -> some View {
         let materialAlpha = theme.isSunlightHighContrast ? 1.0 : (0.34 + t * 0.66)
         let fillAlpha = theme.isSunlightHighContrast ? 0.90 : (isDark ? (0.20 + t * 0.72) : (0.26 + t * 0.68))
         content
+            .environment(\.colorScheme, isDark ? .dark : .light)
             .background {
                 ZStack {
                     shape.fill(isDark ? Material.ultraThinMaterial : Material.regularMaterial)
@@ -1170,16 +1190,20 @@ public struct SHAppleMapsCapsuleGlassModifier: ViewModifier {
     public func body(content: Content) -> some View {
         let shape = Capsule(style: .continuous)
         let t = normalizedGlassOpacityProgress(theme.glassOpacity)
+        let isDark = theme.effectiveDarkMapMode
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            let isDark = theme.effectiveDarkMapMode
             let tintBase = isDark ? Color(white: 0.10) : Color.white
             let tintAlpha = theme.isSunlightHighContrast ? 0.88 : (0.14 + t * 0.66)
             Group {
                 if interactive {
-                    content.glassEffect(.regular.tint(tintBase.opacity(tintAlpha)).interactive(), in: shape)
+                    content
+                        .environment(\.colorScheme, isDark ? .dark : .light)
+                        .glassEffect(.regular.tint(tintBase.opacity(tintAlpha)).interactive(), in: shape)
                 } else {
-                    content.glassEffect(.regular.tint(tintBase.opacity(tintAlpha)), in: shape)
+                    content
+                        .environment(\.colorScheme, isDark ? .dark : .light)
+                        .glassEffect(.regular.tint(tintBase.opacity(tintAlpha)), in: shape)
                 }
             }
             .overlay {
@@ -1188,19 +1212,19 @@ public struct SHAppleMapsCapsuleGlassModifier: ViewModifier {
                 }
             }
         } else {
-            fallbackCapsule(content: content, shape: shape, t: t)
+            fallbackCapsule(content: content, shape: shape, isDark: isDark, t: t)
         }
         #else
-        fallbackCapsule(content: content, shape: shape, t: t)
+        fallbackCapsule(content: content, shape: shape, isDark: isDark, t: t)
         #endif
     }
 
     @ViewBuilder
-    private func fallbackCapsule(content: Content, shape: Capsule, t: Double) -> some View {
-        let isDark = theme.effectiveDarkMapMode
+    private func fallbackCapsule(content: Content, shape: Capsule, isDark: Bool, t: Double) -> some View {
         let materialAlpha = theme.isSunlightHighContrast ? 1.0 : (0.34 + t * 0.66)
         let fillAlpha = theme.isSunlightHighContrast ? 0.90 : (isDark ? (0.20 + t * 0.72) : (0.26 + t * 0.68))
         content
+            .environment(\.colorScheme, isDark ? .dark : .light)
             .background {
                 ZStack {
                     shape.fill(isDark ? Material.ultraThinMaterial : Material.regularMaterial)
@@ -1238,13 +1262,14 @@ public struct SHLiquidGlassModifier: ViewModifier {
         let effectiveTintAlpha: Double = useNeutralCrystal
             ? (0.12 + t * (prominent ? 0.64 : 0.50))
             : (0.18 + t * (prominent ? 0.66 : 0.52))
+        let isDark = theme.effectiveDarkMapMode
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            let isDark = theme.effectiveDarkMapMode
             let baseTint: Color = useNeutralCrystal
                 ? (isDark ? Color(white: 0.12) : Color.white)
                 : theme.effectiveGlassTint
             content
+                .environment(\.colorScheme, isDark ? .dark : .light)
                 .glassEffect(
                     .regular.tint(baseTint.opacity(effectiveTintAlpha)),
                     in: shape
@@ -1255,21 +1280,21 @@ public struct SHLiquidGlassModifier: ViewModifier {
                     }
                 }
         } else {
-            fallbackGlass(content: content, shape: shape, useNeutralCrystal: useNeutralCrystal, tintAlpha: effectiveTintAlpha, t: t)
+            fallbackGlass(content: content, shape: shape, isDark: isDark, useNeutralCrystal: useNeutralCrystal, tintAlpha: effectiveTintAlpha, t: t)
         }
         #else
-        fallbackGlass(content: content, shape: shape, useNeutralCrystal: useNeutralCrystal, tintAlpha: effectiveTintAlpha, t: t)
+        fallbackGlass(content: content, shape: shape, isDark: isDark, useNeutralCrystal: useNeutralCrystal, tintAlpha: effectiveTintAlpha, t: t)
         #endif
     }
 
     @ViewBuilder
-    private func fallbackGlass(content: Content, shape: RoundedRectangle, useNeutralCrystal: Bool, tintAlpha: Double, t: Double) -> some View {
-        let isDark = theme.effectiveDarkMapMode
+    private func fallbackGlass(content: Content, shape: RoundedRectangle, isDark: Bool, useNeutralCrystal: Bool, tintAlpha: Double, t: Double) -> some View {
         let materialAlpha = theme.isSunlightHighContrast ? 1.0 : (0.28 + t * 0.72)
         let neutralFillAlpha = theme.isSunlightHighContrast
             ? 0.90
             : (isDark ? ((prominent ? 0.20 : 0.14) + t * 0.72) : (0.22 + t * 0.72))
         content
+            .environment(\.colorScheme, isDark ? .dark : .light)
             .background {
                 ZStack {
                     shape.fill(isDark ? Material.ultraThinMaterial : Material.regularMaterial)

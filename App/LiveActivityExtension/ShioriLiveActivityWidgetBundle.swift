@@ -29,12 +29,16 @@ struct ShioriLiveActivityWidget: Widget {
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Image(systemName: hasCamera ? "camera.metering.spot" : state.maneuverSymbol)
+                        Image(systemName: isStale ? "location.slash" : (hasCamera ? "camera.metering.spot" : state.maneuverSymbol))
                             .font(.system(size: 26, weight: .bold))
-                            .foregroundStyle(hasCamera ? .red : .cyan)
-                        Text(Self.formatDistance(state.distanceMeters))
-                            .font(.headline.monospacedDigit().bold())
-                            .foregroundStyle(.white)
+                            .foregroundStyle(isStale ? Color.gray : (hasCamera ? Color.red : Color.cyan))
+                        if !isStale {
+                            Text(Self.formatDistance(state.distanceMeters))
+                                .font(.headline.monospacedDigit().bold())
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
                     }
                     .padding(.leading, 4)
                 }
@@ -45,13 +49,17 @@ struct ShioriLiveActivityWidget: Widget {
                             Text("\(state.speedKmh)")
                                 .font(.title2.bold().monospacedDigit())
                                 .foregroundStyle(isOverspeed ? .orange : .white)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                             Text("km/h")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
-                        if state.speedLimitKmh > 0 {
+                        if !isStale && state.speedLimitKmh > 0 {
                             Text("限速 \(state.speedLimitKmh)")
                                 .font(.caption2.bold().monospacedDigit())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background((hasCamera && isOverspeed) ? Color.orange : Color.white.opacity(0.18), in: Capsule())
@@ -63,16 +71,29 @@ struct ShioriLiveActivityWidget: Widget {
 
                 DynamicIslandExpandedRegion(.center) {
                     VStack(spacing: 2) {
-                        if let camText = state.cameraAlertText {
-                            Text(camText)
-                                .font(.caption.bold())
-                                .foregroundStyle(.red)
+                        if isStale {
+                            Text("Shiori 導航已結束")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.white.opacity(0.75))
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        } else {
+                            if let camText = state.cameraAlertText {
+                                Text(camText)
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 1.5)
+                                    .background(Color.red, in: Capsule())
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                            }
+                            Text(state.nextRoad)
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                         }
-                        Text(state.nextRoad)
-                            .font(.subheadline.bold())
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
                     }
                 }
 
@@ -82,15 +103,26 @@ struct ShioriLiveActivityWidget: Widget {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                         Spacer()
-                        if state.etaMinutes > 0 {
+                        if isStale {
+                            Text("可左滑清除")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        } else if state.etaMinutes > 0 {
                             Text("剩餘約 \(state.etaMinutes) 分")
                                 .font(.caption.bold().monospacedDigit())
                                 .foregroundStyle(.cyan)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                         } else {
                             Text(state.modeLabel)
                                 .font(.caption2.bold())
                                 .foregroundStyle(.green)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                         }
                     }
                     .padding(.horizontal, 6)
@@ -104,14 +136,25 @@ struct ShioriLiveActivityWidget: Widget {
                     Text("已結束")
                         .font(.caption2.bold())
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 } else if state.etaMinutes > 0 && state.distanceMeters > 0 {
                     Text(Self.formatDistance(state.distanceMeters))
                         .font(.caption2.bold().monospacedDigit())
                         .foregroundStyle(isOverspeed ? .orange : .white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 } else {
-                    Text("\(state.speedKmh) km/h")
-                        .font(.caption2.bold().monospacedDigit())
-                        .foregroundStyle(isOverspeed ? .orange : .cyan)
+                    HStack(alignment: .firstTextBaseline, spacing: 1) {
+                        Text("\(state.speedKmh)")
+                            .font(.caption.bold().monospacedDigit())
+                            .foregroundStyle(isOverspeed ? .orange : .cyan)
+                        Text("km/h")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                 }
             } minimal: {
                 Image(systemName: isStale ? "location.slash" : (hasCamera ? "camera.metering.spot" : state.maneuverSymbol))
@@ -153,30 +196,50 @@ private struct ShioriLockScreenLiveBanner: View {
                     Text("Shiori 導航已結束")
                         .font(.subheadline.bold())
                         .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                     Text("可左滑清除此即時動態")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.55))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 } else {
+                    if let camText = state.cameraAlertText {
+                        Text(camText)
+                            .font(.caption.bold())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(Color.red, in: Capsule())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
                     HStack(spacing: 6) {
                         if state.distanceMeters > 0 {
                             Text(ShioriLiveActivityWidget.formatDistance(state.distanceMeters))
                                 .font(.headline.bold().monospacedDigit())
                                 .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                         }
-                        Text(state.cameraAlertText ?? state.nextRoad)
+                        Text(state.nextRoad)
                             .font(.subheadline.bold())
-                            .foregroundStyle(hasCamera ? .red : .white)
+                            .foregroundStyle(.white)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
                     HStack(spacing: 8) {
                         Text(destination)
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.72))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                         if state.etaMinutes > 0 {
                             Text("• 約 \(state.etaMinutes) 分鐘")
                                 .font(.caption.bold().monospacedDigit())
                                 .foregroundStyle(.cyan)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                         }
                     }
                 }
@@ -188,9 +251,13 @@ private struct ShioriLockScreenLiveBanner: View {
                 Text("\(state.speedKmh)")
                     .font(.system(size: 24, weight: .heavy, design: .rounded).monospacedDigit())
                     .foregroundStyle(isOverspeed ? .orange : .white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                 if state.speedLimitKmh > 0 {
                     Text("限 \(state.speedLimitKmh)")
                         .font(.caption2.bold().monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background((hasCamera && isOverspeed) ? Color.orange : Color.white.opacity(0.18), in: Capsule())
