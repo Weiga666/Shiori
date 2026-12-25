@@ -641,8 +641,9 @@ public final class VoicevoxEngineManager {
     public func downloadOfficialPack(_ entry: SHVoicevoxOfficialCatalogEntry) async {
         guard isDownloadingPack == nil else { return }
         downloadTask?.cancel()
-        let task = Task { @MainActor [weak self] in
-            await self?.performDownloadOfficialPack(entry)
+        let task: Task<Void, Never> = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performDownloadOfficialPack(entry)
         }
         downloadTask = task
         await task.value

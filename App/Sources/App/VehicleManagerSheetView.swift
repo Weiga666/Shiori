@@ -767,13 +767,12 @@ public struct VehicleManagerSheetView: View {
             let mode = current.vehicleMode
             showcaseScene = nil
             showcaseLoadTask = Task {
-                let loadedBox: SHUncheckedSceneBox? = await Task.detached(priority: .userInitiated) {
-                    guard let sc = try? SHVehicleGLBLoader.loadScene(fromURL: url) else { return nil }
-                    return SHUncheckedSceneBox(scene: sc)
+                let data: Data? = await Task.detached(priority: .userInitiated) {
+                    try? Data(contentsOf: url)
                 }.value
                 guard !Task.isCancelled, showcaseCacheKey == key else { return }
-                if let box = loadedBox {
-                    showcaseScene = box.scene
+                if let data, let scene = try? SHVehicleGLBLoader.loadScene(from: data) {
+                    showcaseScene = scene
                 } else {
                     showcaseScene = SHVehicleGLBLoader.makeDefaultBlackTemplateScene(for: mode)
                 }
@@ -1306,12 +1305,12 @@ private struct VehicleProfileEditorSheet: View {
         let existingPuckName = puckImageFileName
         modelLoadTask?.cancel()
         modelLoadTask = Task {
-            let loadedBox: SHUncheckedSceneBox? = await Task.detached(priority: .userInitiated) {
-                guard let sc = try? SHVehicleGLBLoader.loadScene(fromURL: url) else { return nil }
-                return SHUncheckedSceneBox(scene: sc)
+            let data: Data? = await Task.detached(priority: .userInitiated) {
+                try? Data(contentsOf: url)
             }.value
-            guard !Task.isCancelled, modelFileName == modelName, let box = loadedBox else { return }
-            loadedScene = box.scene
+            guard !Task.isCancelled, modelFileName == modelName,
+                  let data, let scene = try? SHVehicleGLBLoader.loadScene(from: data) else { return }
+            loadedScene = scene
             if let existingPuck = SHVehicleModelStore.loadPuckImage(fileName: existingPuckName) {
                 topDownPreviewImage = existingPuck
             } else if let regen = SHVehicleModelStore.regenerateTopDownPuck(
