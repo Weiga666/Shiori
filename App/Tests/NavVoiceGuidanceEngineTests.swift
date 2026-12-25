@@ -2183,4 +2183,187 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             curLegRoadName: "艋舺大道"
         ))
     }
+
+    // MARK: - v3.4.1: Landscape Compass Orientation Mapping, Forward Start Heading / Stationary Projection & Camera Deduplication
+
+    #if canImport(UIKit)
+    func testV341LandscapeHeadingOrientationMapping() {
+        // Apple's opposite landscape polarity: UIInterfaceOrientation.landscapeRight (top on LEFT) == CLDeviceOrientation.landscapeLeft
+        XCTAssertEqual(
+            SensorFusionService.clDeviceOrientation(for: .portrait, fallbackDeviceOrientation: .unknown),
+            .portrait
+        )
+        XCTAssertEqual(
+            SensorFusionService.clDeviceOrientation(for: .portraitUpsideDown, fallbackDeviceOrientation: .unknown),
+            .portraitUpsideDown
+        )
+        XCTAssertEqual(
+            SensorFusionService.clDeviceOrientation(for: .landscapeRight, fallbackDeviceOrientation: .portrait),
+            .landscapeLeft
+        )
+        XCTAssertEqual(
+            SensorFusionService.clDeviceOrientation(for: .landscapeLeft, fallbackDeviceOrientation: .portrait),
+            .landscapeRight
+        )
+        // Unknown interface orientation falls back to UIDeviceOrientation
+        XCTAssertEqual(
+            SensorFusionService.clDeviceOrientation(for: .unknown, fallbackDeviceOrientation: .landscapeLeft),
+            .landscapeLeft
+        )
+        XCTAssertEqual(
+            SensorFusionService.clDeviceOrientation(for: .unknown, fallbackDeviceOrientation: .landscapeRight),
+            .landscapeRight
+        )
+        XCTAssertEqual(
+            SensorFusionService.clDeviceOrientation(for: .unknown, fallbackDeviceOrientation: .portraitUpsideDown),
+            .portraitUpsideDown
+        )
+        XCTAssertEqual(
+            SensorFusionService.clDeviceOrientation(for: .unknown, fallbackDeviceOrientation: .faceUp),
+            .portrait
+        )
+    }
+    #endif
+
+    func testV341StartRouteHeadingAndStationaryProjectionStaysOnSegment0() {
+        // 1. Priority order of `resolveStartRouteHeading`
+        XCTAssertEqual(
+            NavSessionController.resolveStartRouteHeading(
+                speedKmh: 20.0,
+                currentHeading: 120.0,
+                lastReliableTravelHeadingDeg: 90.0,
+                hasValidCompassHeading: true,
+                snappedRoadHeadingDeg: 45.0
+            ),
+            120.0
+        )
+        XCTAssertEqual(
+            NavSessionController.resolveStartRouteHeading(
+                speedKmh: 0.0,
+                currentHeading: 210.0,
+                lastReliableTravelHeadingDeg: 95.0,
+                hasValidCompassHeading: true,
+                snappedRoadHeadingDeg: 45.0
+            ),
+            95.0
+        )
+        XCTAssertEqual(
+            NavSessionController.resolveStartRouteHeading(
+                speedKmh: 0.0,
+                currentHeading: 210.0,
+                lastReliableTravelHeadingDeg: nil,
+                hasValidCompassHeading: true,
+                snappedRoadHeadingDeg: 45.0
+            ),
+            210.0
+        )
+        XCTAssertEqual(
+            NavSessionController.resolveStartRouteHeading(
+                speedKmh: 0.0,
+                currentHeading: 210.0,
+                lastReliableTravelHeadingDeg: nil,
+                hasValidCompassHeading: false,
+                snappedRoadHeadingDeg: 45.0
+            ),
+            45.0
+        )
+
+        // 2. Stationary projection (`headingDegrees: nil`) stays on Segment 0 instead of jumping to Segment 1!
+        // Simulated L-shaped corner (景新街 seg 0 going North 20m -> turn East onto 景新街230巷 seg 1 going East 40m)
+        let p0 = CLLocationCoordinate2D(latitude: 24.98800, longitude: 121.51200)
+        let p1 = CLLocationCoordinate2D(latitude: 24.98818, longitude: 121.51200) // ~20m North
+        let p2 = CLLocationCoordinate2D(latitude: 24.98818, longitude: 121.51240) // ~40m East
+        let vehicleNearStart = CLLocationCoordinate2D(latitude: 24.98803, longitude: 121.51201) // ~3m along seg 0
+
+        // With a mismatched static compass heading (90° East, perpendicular to seg 0), old code penalized seg 0 (+18..+45m) and jumped to seg 1!
+        let badWithCompass = NavSessionController.projectAlongPolyline(
+            point: vehicleNearStart,
+            polyline: [p0, p1, p2],
+            hintIndex: 0,
+            headingDegrees: 90.0
+        )
+        XCTAssertEqual(badWithCompass.segmentIndex, 1)
+
+        // With v3.4.1 stationary `headingDegrees: nil`, vehicle stays cleanly on Segment 0 (zero initial blue-line gap!)
+        let goodStationary = NavSessionController.projectAlongPolyline(
+            point: vehicleNearStart,
+            polyline: [p0, p1, p2],
+            hintIndex: 0,
+            headingDegrees: nil
+        )
+        XCTAssertEqual(goodStationary.segmentIndex, 0)
+        XCTAssertLessThan(goodStationary.perpendicularDistanceMeters, 2.0)
+    }
+
+    func testV341SpeedCameraDeduplication() {
+        let baseCoord = CLLocationCoordinate2D(latitude: 25.03396, longitude: 121.56446)
+        let twinCoord = CLLocationCoordinate2D(latitude: 25.03406, longitude: 121.56452) // ~13m away
+        let farCoord = CLLocationCoordinate2D(latitude: 25.03650, longitude: 121.56446) // ~280m away
+
+        // 1. Co-located sibling AI cameras within 5m distance diff: prefers richer enforcementTagCount / label!
+        let sparseAI = SHSpeedCameraAlert(
+            id: 101,
+            coordinate: baseCoord,
+            distanceMeters: 200.0,
+            speedLimitKmh: 50,
+            cameraType: .aiEnforcement,
+            enforcementTagCount: 1,
+            enforcementLabel: ""
+        )
+        let richAI = SHSpeedCameraAlert(
+            id: 102,
+            coordinate: twinCoord,
+            distanceMeters: 203.0,
+            speedLimitKmh: 50,
+            cameraType: .aiEnforcement,
+            enforcementTagCount: 3,
+            enforcementLabel: "闖紅燈、未禮讓行人、跨越雙白線"
+        )
+        let dedupAI = NavSessionController.deduplicateApproachingCameras([sparseAI, richAI])
+        XCTAssertEqual(dedupAI.count, 1)
+        XCTAssertEqual(dedupAI.first?.id, 102)
+
+        // 2. Adjacent fixed speed cameras 20m apart (same limit): merges to nearer camera!
+        let nearFixed = SHSpeedCameraAlert(
+            id: 201,
+            coordinate: baseCoord,
+            distanceMeters: 180.0,
+            speedLimitKmh: 60,
+            cameraType: .fixedSpeed
+        )
+        let twinFixed = SHSpeedCameraAlert(
+            id: 202,
+            coordinate: twinCoord,
+            distanceMeters: 200.0,
+            speedLimitKmh: 60,
+            cameraType: .fixedSpeed
+        )
+        let farFixed = SHSpeedCameraAlert(
+            id: 203,
+            coordinate: farCoord,
+            distanceMeters: 460.0,
+            speedLimitKmh: 60,
+            cameraType: .fixedSpeed
+        )
+        let dedupFixed = NavSessionController.deduplicateApproachingCameras([nearFixed, twinFixed, farFixed])
+        XCTAssertEqual(dedupFixed.map(\.id), [201, 203])
+
+        // 3. Section start & section end gates MUST NEVER be merged even if spatially close!
+        let secStart1 = SHSpeedCameraAlert(
+            id: 301,
+            coordinate: baseCoord,
+            distanceMeters: 150.0,
+            speedLimitKmh: 70,
+            cameraType: .sectionStart
+        )
+        let secStart2 = SHSpeedCameraAlert(
+            id: 302,
+            coordinate: twinCoord,
+            distanceMeters: 155.0,
+            speedLimitKmh: 70,
+            cameraType: .sectionStart
+        )
+        let dedupSections = NavSessionController.deduplicateApproachingCameras([secStart1, secStart2])
+        XCTAssertEqual(dedupSections.map(\.id), [301, 302])
+    }
 }
