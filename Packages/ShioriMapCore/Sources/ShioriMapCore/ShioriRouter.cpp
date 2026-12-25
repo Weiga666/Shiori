@@ -422,7 +422,7 @@ double realisticEdgeTravelSeconds(const SnetRoadGraph& net, uint32_t global_link
     }
 
     double base_kmh = static_cast<double>(posted) * factor;
-    if (cl.isRamp()) base_kmh = std::min(base_kmh, 42.0);
+    if (cl.isRamp()) base_kmh = std::min(base_kmh, 36.0);
     if (cl.isRoundabout()) base_kmh = std::min(base_kmh, 28.0);
     if (opts.vehicle == VehicleType::Scooter) {
         base_kmh = std::min(base_kmh, (cl.frc <= 2) ? 58.0 : 42.0);
@@ -522,9 +522,21 @@ inline float turnTransitionPenaltySec(const SnetRoadGraph& net,
     if (in_cl.frc <= 4 && out_cl.frc >= 7) {
         routing_extra += 14.0f;
     }
-    // Deter gratuitous freeway exit-and-reenter shortcuts through service areas/ramps
-    if (in_cl.frc == 0 && !in_cl.isRamp() && out_cl.isRamp()) {
-        routing_extra += 10.0f;
+    // Expressway / Freeway Exit & Re-entry Friction (routing_extra only — never inflates displayed ETA):
+    // Prevents "exit freeway/expressway onto parallel surface/ramp and re-enter" ping-pong loops
+    // under peak offline traffic or slight geometry shortcuts (e.g. 環河快 -> 西園路二段 -> 環河南路).
+    // Note: Straight same-deck elevated bridge continuations (e.g. 中山高架 -> 中山橋 -> 中山高架)
+    // are not exits/merges.
+    const bool same_deck_viaduct_bridge =
+        (in_cl.isElevated() && out_cl.isElevated() && !in_cl.isRamp() && !out_cl.isRamp() && abs_d < 30.0);
+    if (!same_deck_viaduct_bridge && in_cl.frc <= 1 && !in_cl.isRamp() && (out_cl.isRamp() || out_cl.frc >= 2)) {
+        routing_extra += (in_cl.frc == 0) ? 26.0f : 22.0f;
+        if (abs_d >= 45.0 && !out_cl.isRamp()) {
+            routing_extra += 20.0f;
+        }
+    }
+    if (!same_deck_viaduct_bridge && in_cl.frc >= 2 && !in_cl.isRamp() && (out_cl.isRamp() || out_cl.frc <= 1)) {
+        routing_extra += 20.0f;
     }
     // Gentle straight-corridor tie-breaker when turning onto a different street name
     if (in_cl.name_str_off != 0 && in_cl.name_str_off != out_cl.name_str_off && abs_d >= 25.0) {
@@ -784,8 +796,74 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
     const std::optional<double> hdg_opt = opts.has_origin_heading
                                               ? std::optional<double>(opts.origin_heading_deg)
                                               : std::nullopt;
-    const auto s_snap = net_.snapToRoad(
-        orig_twd.x, orig_twd.y, opts.vehicle, opts.start_layer, 500.0, hdg_opt, opts.unlock_bigbike_freeway);
+    std::optional<RoadSnapResult> s_snap;
+    if (opts.has_pinned_origin_link && opts.pinned_origin_link_id < net_.linkCount()) {
+        const uint32_t pin_gl = opts.pinned_origin_link_id;
+        const auto& pin_cl = net_.link(pin_gl);
+        if ((pin_cl.allowSE() || pin_cl.allowES()) &&
+            SnetRoadGraph::isVehicleAllowed(pin_cl, opts.vehicle, opts.unlock_bigbike_freeway)) {
+            const auto poly = net_.linkPolyline(pin_gl);
+            if (poly.size() >= 2) {
+                double total_len = 0.0;
+                for (size_t k = 0; k + 1 < poly.size(); ++k) {
+                    total_len += GeoProjection::planarDistance(poly[k].x, poly[k].y, poly[k + 1].x, poly[k + 1].y);
+                }
+                double min_d2 = 1e18, best_arc = 0.0, best_brg_se = 0.0, accum = 0.0;
+                Twd97Coord best_pt{};
+                for (size_t k = 0; k + 1 < poly.size(); ++k) {
+                    const double ax = poly[k].x, ay = poly[k].y, bx = poly[k + 1].x, by = poly[k + 1].y;
+                    const double vx = bx - ax, vy = by - ay;
+                    const double len2 = vx * vx + vy * vy;
+                    const double slen = std::sqrt(len2);
+                    const double t = (len2 > 1e-6) ? std::clamp(((orig_twd.x - ax) * vx + (orig_twd.y - ay) * vy) / len2, 0.0, 1.0) : 0.0;
+                    const double px = ax + t * vx, py = ay + t * vy;
+                    const double d2 = (orig_twd.x - px) * (orig_twd.x - px) + (orig_twd.y - py) * (orig_twd.y - py);
+                    if (d2 < min_d2) {
+                        min_d2 = d2;
+                        best_pt = {px, py};
+                        best_arc = accum + t * slen;
+                        best_brg_se = (slen > 1e-3) ? GeoProjection::planarBearingDeg(ax, ay, bx, by) : 0.0;
+                    }
+                    accum += slen;
+                }
+                const double dist = std::sqrt(min_d2);
+                if (dist <= 55.0) {
+                    const double brg_es = std::fmod(best_brg_se + 180.0, 360.0);
+                    bool chosen_se = pin_cl.allowSE();
+                    double chosen_hdg = chosen_se ? best_brg_se : brg_es;
+                    if (hdg_opt.has_value()) {
+                        const double e_se = pin_cl.allowSE() ? angleDiffDeg(*hdg_opt, best_brg_se) : 999.0;
+                        const double e_es = pin_cl.allowES() ? angleDiffDeg(*hdg_opt, brg_es) : 999.0;
+                        if (e_es < e_se) {
+                            chosen_se = false;
+                            chosen_hdg = brg_es;
+                        } else {
+                            chosen_se = true;
+                            chosen_hdg = best_brg_se;
+                        }
+                    }
+                    RoadSnapResult pinned{};
+                    pinned.global_link_id = pin_gl;
+                    pinned.link_length_m = pin_cl.length_m;
+                    pinned.projected_pt = best_pt;
+                    pinned.distance_m = dist;
+                    pinned.match_score = dist;
+                    pinned.fraction_along_link = (total_len > 1e-3) ? std::clamp(best_arc / total_len, 0.0, 1.0) : 0.0;
+                    pinned.snapped_forward_se = chosen_se;
+                    pinned.road_heading_deg = chosen_hdg;
+                    pinned.road_frc = pin_cl.frc;
+                    pinned.is_elevated = pin_cl.isElevated();
+                    pinned.is_ramp = pin_cl.isRamp();
+                    pinned.is_tunnel = pin_cl.isTunnel();
+                    s_snap = pinned;
+                }
+            }
+        }
+    }
+    if (!s_snap.has_value()) {
+        s_snap = net_.snapToRoad(
+            orig_twd.x, orig_twd.y, opts.vehicle, opts.start_layer, 500.0, hdg_opt, opts.unlock_bigbike_freeway);
+    }
     // For destination snapping, never force the driver's current travel heading onto surface/alley
     // destinations (so small alleys allow arriving from either direction without detouring around the block!).
     // Only propagate start_layer on short hops when already on an elevated/highway deck.
