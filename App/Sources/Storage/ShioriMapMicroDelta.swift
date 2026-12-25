@@ -129,6 +129,7 @@ public struct SHDecryptedFeedCredential: Codable, Sendable, Equatable {
 public enum SHMapFeedCrypto {
     private static let binaryMagic: [UInt8] = Array("SHKEY001".utf8)
     private static let armoredPrefixes = ["SHKEY003.", "SHKEY002."]
+    public static let armoredStringPrefix = "SHURL001."
 
     private static func deriveKey() -> SymmetricKey {
         // Split app-internal key seed (keeps raw endpoint/token exclusively inside encrypted .skey)
@@ -141,6 +142,47 @@ public enum SHMapFeedCrypto {
         seed.append(contentsOf: p3)
         let digest = SHA256.hash(data: seed)
         return SymmetricKey(data: Data(digest))
+    }
+
+    /// Encrypts a UTF-8 string (such as a private update folder URL) into `SHURL001.<base64(nonce12||ct||tag16)>`
+    /// using AES-256-GCM so zero private URLs ever appear in plaintext inside the public repository.
+    public static func encryptArmoredString(_ plaintext: String) throws -> String {
+        let data = Data(plaintext.utf8)
+        let sealed = try AES.GCM.seal(data, using: deriveKey())
+        guard let combined = sealed.combined else {
+            throw NSError(domain: "SHMapFeedCrypto", code: -10, userInfo: [
+                NSLocalizedDescriptionKey: "無法封裝 AES-GCM 密文。"
+            ])
+        }
+        return armoredStringPrefix + combined.base64EncodedString()
+    }
+
+    /// Decrypts an ASCII-armored `SHURL001.<base64>` AES-256-GCM string back to UTF-8 text.
+    public static func decryptArmoredString(_ armored: String) throws -> String {
+        let trimmed = armored.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix(armoredStringPrefix) else {
+            throw NSError(domain: "SHMapFeedCrypto", code: -11, userInfo: [
+                NSLocalizedDescriptionKey: "無效的加密字串前綴。"
+            ])
+        }
+        let b64 = String(trimmed.dropFirst(armoredStringPrefix.count))
+            .components(separatedBy: .whitespacesAndNewlines)
+            .joined()
+        guard let combined = Data(base64Encoded: b64), combined.count >= 12 + 16 + 1 else {
+            throw NSError(domain: "SHMapFeedCrypto", code: -12, userInfo: [
+                NSLocalizedDescriptionKey: "加密字串內容不完整。"
+            ])
+        }
+        let box = try AES.GCM.SealedBox(combined: combined)
+        let plain = try AES.GCM.open(box, using: deriveKey())
+        guard let decoded = String(data: plain, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !decoded.isEmpty else {
+            throw NSError(domain: "SHMapFeedCrypto", code: -13, userInfo: [
+                NSLocalizedDescriptionKey: "解密後的字串內容無效。"
+            ])
+        }
+        return decoded
     }
 
     /// Decrypts ASCII-armored `SHKEY003.<base64>` (single-device bound) or `SHKEY002.<base64>` / `SHKEY001` `.skey` files.

@@ -12,7 +12,11 @@ public struct SettingsAndThemeSheetView: View {
     public let audio: AudioPromptManager
     public let recorder: TripRecorder
     @Bindable public var nav: NavSessionController
+    public var appUpdate: SHAppUpdateService?
+    public var reportService: SHFeedbackReportService?
+    public var music: SHMusicControlManager?
     public var onOpenEasterEggGuide: (() -> Void)?
+    public var onOpenQuickReport: (() -> Void)?
     public var onRequestDismiss: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var versionTapCount: Int = 0
@@ -24,7 +28,11 @@ public struct SettingsAndThemeSheetView: View {
         audio: AudioPromptManager,
         recorder: TripRecorder,
         nav: NavSessionController,
+        appUpdate: SHAppUpdateService? = nil,
+        reportService: SHFeedbackReportService? = nil,
+        music: SHMusicControlManager? = nil,
         onOpenEasterEggGuide: (() -> Void)? = nil,
+        onOpenQuickReport: (() -> Void)? = nil,
         onRequestDismiss: (() -> Void)? = nil
     ) {
         self.theme = theme
@@ -33,7 +41,11 @@ public struct SettingsAndThemeSheetView: View {
         self.audio = audio
         self.recorder = recorder
         self.nav = nav
+        self.appUpdate = appUpdate
+        self.reportService = reportService
+        self.music = music
         self.onOpenEasterEggGuide = onOpenEasterEggGuide
+        self.onOpenQuickReport = onOpenQuickReport
         self.onRequestDismiss = onRequestDismiss
     }
 
@@ -114,12 +126,12 @@ public struct SettingsAndThemeSheetView: View {
                     }
 
                     NavigationLink {
-                        ThemeAppearanceSubView(theme: theme)
+                        ThemeAppearanceSubView(theme: theme, music: music)
                     } label: {
                         settingsCategoryRow(
                             icon: "paintbrush.fill",
                             tint: .purple,
-                            title: theme.tr("地圖外觀與主題", "Map & Theme"),
+                            title: theme.tr("地圖外觀、主題與音樂列", "Map, Theme & Music Bar"),
                             subtitle: theme.settingsRowThemeSubtitle
                         )
                     }
@@ -172,6 +184,65 @@ public struct SettingsAndThemeSheetView: View {
                                     .padding(.vertical, 3)
                                     .background(Color.blue.opacity(0.18), in: Capsule())
                                     .foregroundStyle(Color.blue)
+                            }
+                        }
+                    }
+                }
+
+                Section(theme.tr("回報與更新", "Feedback & Updates", "報告・アップデート")) {
+                    if let reportService {
+                        Button {
+                            if let onOpenQuickReport {
+                                closeSheet()
+                                Task { @MainActor in
+                                    try? await Task.sleep(for: .milliseconds(220))
+                                    onOpenQuickReport()
+                                }
+                            }
+                        } label: {
+                            HStack {
+                                settingsCategoryRow(
+                                    icon: "exclamationmark.bubble.fill",
+                                    tint: .orange,
+                                    title: theme.tr("快速錯誤／測速回報", "Quick Camera & Road Report", "取締り・道路エラー報告"),
+                                    subtitle: reportService.pendingQueue.isEmpty
+                                        ? theme.tr("回報遺漏測速、車道或禁轉錯誤", "Report missing cameras, lane or turn issues", "未登録オービスや車線誤りを報告")
+                                        : theme.tr("待傳佇列 \(reportService.pendingQueue.count) 筆（有網自動重送）", "\(reportService.pendingQueue.count) queued (auto-retries online)", "未送信 \(reportService.pendingQueue.count)件（自動再送）")
+                                )
+                                if !reportService.pendingQueue.isEmpty {
+                                    Text("\(reportService.pendingQueue.count)")
+                                        .font(.caption2.bold().monospacedDigit())
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(Color.orange.opacity(0.18), in: Capsule())
+                                        .foregroundStyle(Color.orange)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if let appUpdate {
+                        NavigationLink {
+                            AppUpdateSettingsSubView(appUpdate: appUpdate, mapManager: mapManager, theme: theme)
+                        } label: {
+                            HStack {
+                                settingsCategoryRow(
+                                    icon: "arrow.down.app.fill",
+                                    tint: .green,
+                                    title: theme.tr("App 版本更新檢查", "Check App Update (.ipa)", "アプリ更新チェック"),
+                                    subtitle: appUpdate.availableUpdate.map {
+                                        theme.tr("發現新版 \($0.versionBadge)", "New \($0.versionBadge)", "新版 \($0.versionBadge)")
+                                    } ?? "v\(appUpdate.currentVersion) (Build \(appUpdate.currentBuild))"
+                                )
+                                if appUpdate.shouldShowUpdateBadge {
+                                    Text(theme.tr("有新版本", "New", "更新あり"))
+                                        .font(.caption2.bold())
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Color.green.opacity(0.18), in: Capsule())
+                                        .foregroundStyle(Color.green)
+                                }
                             }
                         }
                     }
@@ -937,13 +1008,24 @@ private struct VoiceSettingsContainerView: View {
                     )
                 }
 
-                Toggle(isOn: $audio.playVoiceDuringPhoneCall) {
-                    Label(
-                        theme.tr("通話中播報導航語音", "Voice Prompts During Calls", "通話中も案内音声を再生"),
-                        systemImage: "phone.fill"
-                    )
-                    .font(.subheadline)
+                VStack(alignment: .leading, spacing: 6) {
+                    Picker(
+                        theme.tr("通話中導航播報方式", "Voice Behavior During Calls", "通話中の案内動作"),
+                        selection: $audio.phoneCallVoiceBehavior
+                    ) {
+                        ForEach(SHPhoneCallVoiceBehavior.allCases) { mode in
+                            Text(mode.localizedTitle(theme.appLanguage)).tag(mode)
+                        }
+                    }
+                    Text(theme.tr(
+                        "接通電話自動停用連續超速警示音並繞過響度增幅（-16 dB）；藍牙通話通道 (HFP) 與聽筒亦自動等響度校準至 -16 dBFS，避免爆音炸耳。",
+                        "Stops continuous overspeed beeps on call connect and bypasses loudness boost (-16 dB). HFP/earpiece channels auto-calibrate to -16 dBFS.",
+                        "通話開始で連続超過音を停止しブーストをバイパス（-16 dB）。HFP・受話口も -16 dBFS に自動校正します。"
+                    ))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
                 }
+                .padding(.vertical, 2)
 
                 Toggle(isOn: $audio.duckOtherAppsDuringSpeech) {
                     Label(
@@ -1134,6 +1216,7 @@ private struct SavedAudioDeviceProfilesSubView: View {
 
 private struct ThemeAppearanceSubView: View {
     @Bindable var theme: ThemeManager
+    var music: SHMusicControlManager? = nil
 
     private func minuteBinding(_ keyPath: ReferenceWritableKeyPath<ThemeManager, Int>) -> Binding<Date> {
         Binding<Date>(
@@ -1371,6 +1454,44 @@ private struct ThemeAppearanceSubView: View {
                 Toggle(theme.tr("拖曳地圖後自動回正", "Auto-Recenter After Pan"), isOn: $theme.autoRecenterMapAfterPan)
                 Toggle(theme.tr("自動偵測剪貼簿地圖連結", "Detect Clipboard Map Links"), isOn: $theme.autoDetectClipboardLinks)
             }
+
+            if let music {
+                Section {
+                    Toggle(
+                        theme.tr("在導航畫面顯示音樂控制列（Waze 風格）", "Show HUD Music Control Bar (Waze-style)", "HUD音楽コントロールを表示"),
+                        isOn: Binding(
+                            get: { music.isMusicControlEnabled },
+                            set: { music.isMusicControlEnabled = $0 }
+                        )
+                    )
+                    Picker(
+                        theme.tr("預設快捷音樂 App", "Preferred Music App", "優先音楽アプリ"),
+                        selection: Binding(
+                            get: { music.preferredApp },
+                            set: { music.preferredApp = $0 }
+                        )
+                    ) {
+                        ForEach(SHMusicAppShortcut.allCases) { app in
+                            Label(app.displayName, systemImage: app.sfSymbolName).tag(app)
+                        }
+                    }
+                    Toggle(
+                        theme.tr("偵測其他 App 播放時自動顯示音樂膠囊", "Auto-Show Pill When Other Audio Plays", "他アプリ再生時に自動表示"),
+                        isOn: Binding(
+                            get: { music.autoShowOnOtherAudio },
+                            set: { music.autoShowOnOtherAudio = $0 }
+                        )
+                    )
+                } header: {
+                    Text(theme.tr("HUD 音樂控制", "HUD Music Controls", "HUD音楽コントロール"))
+                } footer: {
+                    Text(theme.tr(
+                        "支援 Apple Music 直接播放／暫停／切歌與挑歌，並可一鍵快速切換 Spotify、YouTube Music、KKBOX 與 Podcasts。",
+                        "Controls Apple Music playback & library picking directly, with 1-tap switching for Spotify, YouTube Music, KKBOX, and Podcasts.",
+                        "Apple Musicの再生・選曲操作に加え、Spotify・YouTube Music・KKBOX・Podcastsへ素早く切替できます。"
+                    ))
+                }
+            }
         }
         .scrollContentBackground(.hidden)
         .shDrawerNavigationBackground()
@@ -1457,6 +1578,122 @@ private struct PerformanceSettingsSubView: View {
         .onChange(of: theme.performanceSettings) { _, _ in
             nav.refreshIdleTimerAndPerformanceMode()
         }
+    }
+}
+
+// MARK: - Sub-Page 6: App Update Check & Google Drive Launcher (Contract A)
+
+private struct AppUpdateSettingsSubView: View {
+    let appUpdate: SHAppUpdateService
+    let mapManager: ShioriMapVault
+    let theme: ThemeManager
+
+    var body: some View {
+        Form {
+            Section(theme.tr("目前安裝版本", "Installed Version", "現在のバージョン")) {
+                LabeledContent(theme.tr("版本號", "Version", "バージョン"), value: "v\(appUpdate.currentVersion)")
+                LabeledContent("Build", value: "\(appUpdate.currentBuild)")
+                if let checked = appUpdate.lastCheckedAt {
+                    LabeledContent(
+                        theme.tr("上次檢查", "Last Checked", "最終確認"),
+                        value: checked.formatted(date: .abbreviated, time: .shortened)
+                    )
+                }
+            }
+
+            Section(theme.tr("最新版本狀態", "Update Status", "アップデート状況")) {
+                if let release = appUpdate.availableUpdate {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Label(release.versionBadge, systemImage: "sparkles")
+                                .font(.headline)
+                                .foregroundStyle(.green)
+                            Spacer()
+                            if appUpdate.isCurrentUpdateSkipped {
+                                Text(theme.tr("已略過", "Skipped", "スキップ済"))
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.secondary.opacity(0.16), in: Capsule())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        if let date = release.releasedAt, !date.isEmpty {
+                            Text(theme.tr("發佈時間：\(date.prefix(10))", "Released: \(date.prefix(10))", "公開日：\(date.prefix(10))"))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(release.notes)
+                            .font(.callout)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        Button {
+                            _ = appUpdate.openDownloadFolder()
+                        } label: {
+                            Label(
+                                theme.tr("前往 Google Drive 下載新版 .ipa", "Open Google Drive Folder", "Google Drive を開く"),
+                                systemImage: "arrow.up.right.square.fill"
+                            )
+                            .font(.subheadline.bold())
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
+
+                        if appUpdate.isCurrentUpdateSkipped {
+                            Button(theme.tr("取消略過此版", "Unskip This Version", "スキップ解除")) {
+                                appUpdate.clearSkippedVersion()
+                            }
+                            .font(.caption.bold())
+                        } else {
+                            Button(theme.tr("略過此版本提醒", "Skip This Version", "このバージョンをスキップ")) {
+                                appUpdate.skipCurrentAvailableUpdate()
+                            }
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                } else {
+                    Text(appUpdate.lastStatusMessage ?? theme.tr("目前已是最新版本。", "You are running the latest version.", "最新バージョンです。"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+
+                Button {
+                    Task {
+                        await appUpdate.checkForUpdateManually(using: mapManager)
+                    }
+                } label: {
+                    HStack {
+                        if appUpdate.isChecking {
+                            ProgressView()
+                                .padding(.trailing, 4)
+                        }
+                        Label(
+                            theme.tr("立即檢查 App 更新", "Check for App Updates", "更新を確認"),
+                            systemImage: "arrow.clockwise"
+                        )
+                        .font(.subheadline.bold())
+                    }
+                }
+                .disabled(appUpdate.isChecking)
+
+                Button {
+                    _ = appUpdate.openDownloadFolder()
+                } label: {
+                    Label(
+                        theme.tr("直接開啟 Google Drive 測試版資料夾", "Open Google Drive Test Folder", "Google Drive フォルダを開く"),
+                        systemImage: "folder.badge.person.crop"
+                    )
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .shDrawerNavigationBackground()
+        .navigationTitle(theme.tr("App 版本更新", "App Updates", "アプリ更新"))
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

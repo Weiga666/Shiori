@@ -53,6 +53,18 @@
     <string>讀取氣壓計高度變化與陀螺儀姿態，用於高架／平面道路精準判別及長隧道慣性推算。</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>用於語音工坊錄製個人專屬導航提示音。</string>
+    <key>NSAppleMusicUsageDescription</key>
+    <string>用於在導航畫面顯示目前播放歌曲封面，並直接控制 Apple Music 播放、暫停、切歌與選曲。</string>
+
+    <!-- Waze-style quick music app detection & launcher schemes -->
+    <key>LSApplicationQueriesSchemes</key>
+    <array>
+        <string>music</string>
+        <string>spotify</string>
+        <string>youtubemusic</string>
+        <string>kkbox</string>
+        <string>podcasts</string>
+    </array>
 
     <!-- Custom URL Scheme: shiori-osm://route?lat=...&lon=...&name=... or shiori-osm://share?text=... -->
     <key>CFBundleURLTypes</key>

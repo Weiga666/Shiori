@@ -126,6 +126,98 @@ public enum SHVoiceBoostLevel: Int, CaseIterable, Codable, Sendable, Identifiabl
     public var id: Int { rawValue }
 }
 
+/// Req #5 (v3.2.0): Controls how navigation prompts behave during an active cellular/VoIP phone call (CallKit).
+/// Eliminates the +16~+22 dB ear-blast caused by `.ultra` voice boost hitting telephony/HFP channels!
+public enum SHPhoneCallVoiceBehavior: String, CaseIterable, Codable, Sendable, Identifiable {
+    case muted = "muted"
+    case chimeOnly = "chime_only"
+    case softDucked = "soft_ducked"
+
+    public var id: String { rawValue }
+
+    public func localizedTitle(_ lang: SHAppLanguage) -> String {
+        switch (self, lang) {
+        case (.softDucked, .traditionalChinese): return "柔和低音 (-16 dB)"
+        case (.softDucked, .english):            return "Soft Ducked (-16 dB)"
+        case (.softDucked, .japanese):           return "控えめ音量 (-16 dB)"
+        case (.chimeOnly, .traditionalChinese):  return "僅提示音"
+        case (.chimeOnly, .english):             return "Chime Only"
+        case (.chimeOnly, .japanese):            return "チャイムのみ"
+        case (.muted, .traditionalChinese):      return "完全靜音"
+        case (.muted, .english):                 return "Muted"
+        case (.muted, .japanese):                return "ミュート"
+        }
+    }
+}
+
+/// Req #5 (v3.2.0): Pure deterministic equal-loudness & call-protection gain policy.
+/// Automatically bypasses `.standard`/`.ultra` loudness boost and targets `-16 dBFS` RMS on CallKit phone calls,
+/// `.voiceChat` sessions, Bluetooth HFP headsets, and built-in earpiece receivers.
+public enum SHVoiceLoudnessPolicy {
+    /// -16.0 dB linear attenuation (`10^(-16/20) ≈ 0.1585`) for soft-ducked call prompts & call chimes.
+    public static let phoneCallSoftDuckMultiplier: Float = 0.1585
+    /// -7.5 dB linear trim (`10^(-7.5/20) ≈ 0.422`) when outputting through HFP / `.voiceChat` / receiver outside calls.
+    public static let communicationChannelTrimMultiplier: Float = 0.422
+    /// Target RMS for equal-loudness communication calibration (`-16.0 dBFS` RMS ≈ 0.1585).
+    public static let communicationTargetRMS: Double = 0.1585
+
+    public static func isCommunicationChannel(
+        sessionMode: AVAudioSession.Mode,
+        outputPorts: [AVAudioSession.Port],
+        hasActivePhoneCall: Bool,
+        promptPlayAsPhoneCallOnBluetooth: Bool
+    ) -> Bool {
+        if hasActivePhoneCall || sessionMode == .voiceChat {
+            return true
+        }
+        if outputPorts.contains(.bluetoothHFP) || outputPorts.contains(.builtInReceiver) {
+            return true
+        }
+        if promptPlayAsPhoneCallOnBluetooth && SHAudioSessionPolicy.isBluetoothAudioConnected(portTypes: outputPorts) {
+            return true
+        }
+        return false
+    }
+
+    public static func effectiveBoostLevel(
+        requested: SHVoiceBoostLevel,
+        hasActivePhoneCall: Bool,
+        isCommunicationChannel: Bool
+    ) -> SHVoiceBoostLevel {
+        if hasActivePhoneCall || isCommunicationChannel {
+            return .off
+        }
+        return requested
+    }
+
+    public static func effectivePlayerVolume(
+        baseVolume: Double,
+        hasActivePhoneCall: Bool,
+        phoneCallBehavior: SHPhoneCallVoiceBehavior,
+        isCommunicationChannel: Bool,
+        isSafetyChime: Bool = false
+    ) -> Float {
+        let clamped = min(1.0, max(0.0, baseVolume))
+        if clamped <= 0.01 { return 0.0 }
+        // True perceptual taper: 100% -> 1.0 (0 dB), 50% -> 0.22 (-13 dB), 25% -> 0.047 (-26 dB)
+        let base = Float(pow(clamped, 2.2))
+        if hasActivePhoneCall {
+            switch phoneCallBehavior {
+            case .muted:
+                return 0.0
+            case .chimeOnly:
+                return isSafetyChime ? max(0.03, base * phoneCallSoftDuckMultiplier) : 0.0
+            case .softDucked:
+                return max(0.03, base * phoneCallSoftDuckMultiplier)
+            }
+        }
+        if isCommunicationChannel {
+            return max(0.04, base * communicationChannelTrimMultiplier)
+        }
+        return base
+    }
+}
+
 /// Req #91 (v1.0.48): For Japanese voice with an active `.svoice` audio pack, chooses which engine voices slots
 /// that do NOT have a custom recorded audio clip in the pack.
 public enum SHJapaneseMissingSlotFallback: String, CaseIterable, Codable, Sendable, Identifiable {
@@ -488,6 +580,7 @@ public struct SHAudioDeviceVoiceProfile: Codable, Equatable, Sendable, Identifia
     public var duckOtherAppsDuringSpeech: Bool
     public var interruptSpokenAudioDuringSpeech: Bool
     public var playVoiceDuringPhoneCall: Bool
+    public var phoneCallVoiceBehavior: SHPhoneCallVoiceBehavior?
     public var promptPlayAsPhoneCallOnBluetooth: Bool
     public var useMediaSessionForPrompts: Bool
     public var useMediaSessionOnlyOnFreeDrive: Bool
@@ -512,6 +605,7 @@ public struct SHAudioDeviceVoiceProfile: Codable, Equatable, Sendable, Identifia
         duckOtherAppsDuringSpeech: Bool,
         interruptSpokenAudioDuringSpeech: Bool,
         playVoiceDuringPhoneCall: Bool,
+        phoneCallVoiceBehavior: SHPhoneCallVoiceBehavior? = nil,
         promptPlayAsPhoneCallOnBluetooth: Bool,
         useMediaSessionForPrompts: Bool,
         useMediaSessionOnlyOnFreeDrive: Bool,
@@ -533,6 +627,7 @@ public struct SHAudioDeviceVoiceProfile: Codable, Equatable, Sendable, Identifia
         self.duckOtherAppsDuringSpeech = duckOtherAppsDuringSpeech
         self.interruptSpokenAudioDuringSpeech = interruptSpokenAudioDuringSpeech
         self.playVoiceDuringPhoneCall = playVoiceDuringPhoneCall
+        self.phoneCallVoiceBehavior = phoneCallVoiceBehavior
         self.promptPlayAsPhoneCallOnBluetooth = promptPlayAsPhoneCallOnBluetooth
         self.useMediaSessionForPrompts = useMediaSessionForPrompts
         self.useMediaSessionOnlyOnFreeDrive = useMediaSessionOnlyOnFreeDrive
@@ -629,14 +724,34 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             }
         }
     }
-    /// Req #108 (v1.0.59) — ShioriTM `SYS_GetPlayVoiceOnThePhone == 1` (default `true`): Allow prompts during active phone calls
-    /// (automatically falling back to `AVAudioSession.Mode.default` so it never conflicts with cellular/VoIP audio).
-    public var playVoiceDuringPhoneCall: Bool {
+    /// Req #5 (v3.2.0): Controls voice behavior during active phone calls (`.softDucked` -16 dB default, `.chimeOnly`, or `.muted`).
+    public var phoneCallVoiceBehavior: SHPhoneCallVoiceBehavior {
         didSet {
-            UserDefaults.standard.set(playVoiceDuringPhoneCall, forKey: "shiori.voice.audio.playVoiceDuringCall")
+            UserDefaults.standard.set(phoneCallVoiceBehavior.rawValue, forKey: "shiori.voice.audio.phoneCallBehavior")
+            UserDefaults.standard.set(phoneCallVoiceBehavior != .muted, forKey: "shiori.voice.audio.playVoiceDuringCall")
             saveCurrentSettingsToActiveDeviceProfile()
+            applyLiveVolumeToActivePlayers()
+            if currentHasPhoneCall() {
+                if phoneCallVoiceBehavior == .muted || phoneCallVoiceBehavior == .chimeOnly {
+                    setContinuousOverspeedAlarm(active: false)
+                    interruptCurrentPlaybackOnly()
+                    deactivateAudioSessionImmediatelyIfIdle()
+                }
+            }
         }
     }
+    /// Legacy compatibility bridge for `phoneCallVoiceBehavior` (`true` = `.softDucked`/`.chimeOnly`, `false` = `.muted`).
+    public var playVoiceDuringPhoneCall: Bool {
+        get { phoneCallVoiceBehavior != .muted }
+        set {
+            let mapped: SHPhoneCallVoiceBehavior = newValue ? .softDucked : .muted
+            if phoneCallVoiceBehavior != mapped {
+                phoneCallVoiceBehavior = mapped
+            }
+        }
+    }
+    /// Req #8 coordination callback: fires `true` when navigation acquires audio focus and `false` right after `.notifyOthersOnDeactivation`.
+    @ObservationIgnored public var onAudioFocusStateChanged: ((Bool) -> Void)?
     /// Req #108 (v1.0.59) — ShioriTM `promptPlayAsPhoneCall` (default `false`): Automatically route via Bluetooth HFP call channel
     /// (`.playAndRecord` + `.voiceChat` + `.allowBluetooth`) ONLY when Bluetooth audio output (A2DP/HFP/LE) is connected.
     public var promptPlayAsPhoneCallOnBluetooth: Bool {
@@ -679,19 +794,68 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         didSet {
             UserDefaults.standard.set(voiceVolume, forKey: "shiori.voice.volume")
             saveCurrentSettingsToActiveDeviceProfile()
-            let liveVol = effectivePlayerVolume
-            activePlayer?.volume = liveVol
-            volumeTestLoopPlayer?.volume = liveVol
-            chimePlayer?.volume = liveVol
-            overspeedAlarmPlayer?.volume = Float(min(1.0, Double(liveVol) * 0.92))
+            applyLiveVolumeToActivePlayers()
         }
     }
 
+    private func isCurrentRouteCommunicationChannel(hasCall: Bool? = nil) -> Bool {
+        let session = AVAudioSession.sharedInstance()
+        let outputPorts = session.currentRoute.outputs.map(\.portType)
+        let callActive = hasCall ?? currentHasPhoneCall()
+        return SHVoiceLoudnessPolicy.isCommunicationChannel(
+            sessionMode: session.mode,
+            outputPorts: outputPorts,
+            hasActivePhoneCall: callActive,
+            promptPlayAsPhoneCallOnBluetooth: promptPlayAsPhoneCallOnBluetooth
+        )
+    }
+
+    private var effectiveBoostLevelForCurrentChannel: SHVoiceBoostLevel {
+        let hasCall = currentHasPhoneCall()
+        let isComm = isCurrentRouteCommunicationChannel(hasCall: hasCall)
+        return SHVoiceLoudnessPolicy.effectiveBoostLevel(
+            requested: voiceBoostLevel,
+            hasActivePhoneCall: hasCall,
+            isCommunicationChannel: isComm
+        )
+    }
+
+    private var shouldUseCommunicationEqualLoudness: Bool {
+        let hasCall = currentHasPhoneCall()
+        return isCurrentRouteCommunicationChannel(hasCall: hasCall)
+    }
+
     private var effectivePlayerVolume: Float {
-        let clamped = min(1.0, max(0.0, voiceVolume))
-        if clamped <= 0.01 { return 0.0 }
-        // True perceptual taper: 100% -> 1.0 (0 dB), 50% -> 0.22 (-13 dB), 25% -> 0.047 (-26 dB), 10% -> 0.006 (-44 dB)
-        return Float(pow(clamped, 2.2))
+        let hasCall = currentHasPhoneCall()
+        let isComm = isCurrentRouteCommunicationChannel(hasCall: hasCall)
+        return SHVoiceLoudnessPolicy.effectivePlayerVolume(
+            baseVolume: voiceVolume,
+            hasActivePhoneCall: hasCall,
+            phoneCallBehavior: phoneCallVoiceBehavior,
+            isCommunicationChannel: isComm,
+            isSafetyChime: false
+        )
+    }
+
+    private var effectiveChimeVolume: Float {
+        let hasCall = currentHasPhoneCall()
+        let isComm = isCurrentRouteCommunicationChannel(hasCall: hasCall)
+        return SHVoiceLoudnessPolicy.effectivePlayerVolume(
+            baseVolume: voiceVolume,
+            hasActivePhoneCall: hasCall,
+            phoneCallBehavior: phoneCallVoiceBehavior,
+            isCommunicationChannel: isComm,
+            isSafetyChime: true
+        )
+    }
+
+    private func applyLiveVolumeToActivePlayers(forceExtraCallClamp: Bool = false) {
+        let liveVol = effectivePlayerVolume
+        let clampedActive = forceExtraCallClamp ? min(liveVol, 0.05) : liveVol
+        activePlayer?.volume = clampedActive
+        volumeTestLoopPlayer?.volume = clampedActive
+        chimePlayer?.volume = forceExtraCallClamp ? min(effectiveChimeVolume, 0.05) : effectiveChimeVolume
+        overspeedAlarmPlayer?.volume = Float(min(1.0, Double(clampedActive) * 0.92))
     }
     public var voiceBoostLevel: SHVoiceBoostLevel {
         didSet {
@@ -817,7 +981,14 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         self.bluetoothLeadInSilenceMs = savedMs ?? 220
         self.duckOtherAppsDuringSpeech = UserDefaults.standard.object(forKey: "shiori.voice.audio.duckOtherApps") as? Bool ?? true
         self.interruptSpokenAudioDuringSpeech = UserDefaults.standard.object(forKey: "shiori.voice.audio.interruptSpokenAudio") as? Bool ?? true
-        self.playVoiceDuringPhoneCall = UserDefaults.standard.object(forKey: "shiori.voice.audio.playVoiceDuringCall") as? Bool ?? true
+        if let savedBehaviorRaw = UserDefaults.standard.string(forKey: "shiori.voice.audio.phoneCallBehavior"),
+           let parsedBehavior = SHPhoneCallVoiceBehavior(rawValue: savedBehaviorRaw) {
+            self.phoneCallVoiceBehavior = parsedBehavior
+        } else if let legacyPlayDuringCall = UserDefaults.standard.object(forKey: "shiori.voice.audio.playVoiceDuringCall") as? Bool {
+            self.phoneCallVoiceBehavior = legacyPlayDuringCall ? .softDucked : .muted
+        } else {
+            self.phoneCallVoiceBehavior = .softDucked
+        }
         self.promptPlayAsPhoneCallOnBluetooth = UserDefaults.standard.object(forKey: "shiori.voice.audio.btPlayAsPhoneCall") as? Bool ?? false
         self.useMediaSessionForPrompts = UserDefaults.standard.object(forKey: "shiori.voice.audio.useMediaSession") as? Bool ?? false
         self.useMediaSessionOnlyOnFreeDrive = UserDefaults.standard.object(forKey: "shiori.voice.audio.useMediaOnlyOnFreeDrive") as? Bool ?? true
@@ -871,10 +1042,18 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         #endif
     }
 
-    /// Exact ShioriTM `rousenInterfaceShouldPlayAudioIndication:withFilename:` (`0x10011e438`) phone-call guard.
+    /// Phone-call guard honoring `SHPhoneCallVoiceBehavior` (`.muted` blocks all audio; `.chimeOnly` blocks speech).
     private func canPlayNavigationAudioNow() -> Bool {
         guard !isMuted else { return false }
-        if currentHasPhoneCall() && !playVoiceDuringPhoneCall {
+        if currentHasPhoneCall() && phoneCallVoiceBehavior == .muted {
+            return false
+        }
+        return true
+    }
+
+    private func canSpeakVoiceNow() -> Bool {
+        guard !isMuted else { return false }
+        if currentHasPhoneCall() && phoneCallVoiceBehavior != .softDucked {
             return false
         }
         return true
@@ -923,6 +1102,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.syncActiveAudioOutputDeviceProfile(forceApplyIfSaved: false)
+                self.applyLiveVolumeToActivePlayers()
                 self.refreshAudioDiagnostics()
             }
         })
@@ -966,6 +1146,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             duckOtherAppsDuringSpeech: duckOtherAppsDuringSpeech,
             interruptSpokenAudioDuringSpeech: interruptSpokenAudioDuringSpeech,
             playVoiceDuringPhoneCall: playVoiceDuringPhoneCall,
+            phoneCallVoiceBehavior: phoneCallVoiceBehavior,
             promptPlayAsPhoneCallOnBluetooth: promptPlayAsPhoneCallOnBluetooth,
             useMediaSessionForPrompts: useMediaSessionForPrompts,
             useMediaSessionOnlyOnFreeDrive: useMediaSessionOnlyOnFreeDrive,
@@ -1005,7 +1186,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         self.bluetoothLeadInSilenceMs = profile.bluetoothLeadInSilenceMs
         self.duckOtherAppsDuringSpeech = profile.duckOtherAppsDuringSpeech
         self.interruptSpokenAudioDuringSpeech = profile.interruptSpokenAudioDuringSpeech
-        self.playVoiceDuringPhoneCall = profile.playVoiceDuringPhoneCall
+        self.phoneCallVoiceBehavior = profile.phoneCallVoiceBehavior ?? (profile.playVoiceDuringPhoneCall ? .softDucked : .muted)
         self.promptPlayAsPhoneCallOnBluetooth = profile.promptPlayAsPhoneCallOnBluetooth
         self.useMediaSessionForPrompts = profile.useMediaSessionForPrompts
         self.useMediaSessionOnlyOnFreeDrive = profile.useMediaSessionOnlyOnFreeDrive
@@ -1171,7 +1352,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public func startContinuousVolumeTest() {
         stopAllPlayback()
         isContinuousVolumeTestPlaying = true
-        let level = voiceBoostLevel
+        let useComm = shouldUseCommunicationEqualLoudness
+        let level = effectiveBoostLevelForCurrentChannel
         let lang = voiceLanguage
         let packID = activePackID
         let useVv = isVoicevoxSpeechActive
@@ -1187,7 +1369,10 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 if let slotID = preferredSlots.first(where: { pack.slotFiles[$0] != nil }) ?? pack.slotFiles.keys.sorted().first,
                    let rel = pack.slotFiles[slotID] {
                     let fileURL = self.folderURL(for: packID).appendingPathComponent(rel)
-                    if level != .off, let res = await self.resolveBoostedCustomClipWav(url: fileURL, level: level) {
+                    if useComm, let res = await self.resolveBoostedCustomClipWav(url: fileURL, level: .off, communicationCalibrated: true) {
+                        baseWav = res.data
+                        sourceLabel = "語音包等響度循環 (-16 dBFS)"
+                    } else if level != .off, let res = await self.resolveBoostedCustomClipWav(url: fileURL, level: level) {
                         baseWav = res.data
                         sourceLabel = "語音包循環"
                     } else if let raw = Self.decodeRawClipToStereoWav(url: fileURL) {
@@ -1198,16 +1383,26 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             }
             if baseWav == nil && useVv {
                 let phrase = self.voicevox.effectiveScript(for: "drive_safely")
-                if let vvmWav = await self.voicevox.synthesizeLoudnessBoostedWav(phrase: phrase, highBoost: self.voiceLoudnessBoost, applyTone: false) {
+                if let vvmWav = await self.voicevox.synthesizeLoudnessBoostedWav(
+                    phrase: phrase,
+                    highBoost: !useComm && level == .ultra,
+                    applyTone: false,
+                    communicationCalibrated: useComm
+                ) {
                     baseWav = vvmWav
-                    sourceLabel = "VOICEVOX 循環"
+                    sourceLabel = useComm ? "VOICEVOX 等響度循環 (-16 dBFS)" : "VOICEVOX 循環"
                 }
             }
             if baseWav == nil {
                 let phrase = SHVoiceSlotCatalog.defaultText(for: "drive_safely", language: lang)
-                if let ttsWav = await self.synthesizeBoostedSpeechWav(phrase: phrase, language: lang) {
+                if let ttsWav = await self.synthesizeBoostedSpeechWav(
+                    phrase: phrase,
+                    language: lang,
+                    boostLevelOverride: level,
+                    communicationCalibrated: useComm
+                ) {
                     baseWav = ttsWav
-                    sourceLabel = "系統語音循環"
+                    sourceLabel = useComm ? "系統語音等響度循環 (-16 dBFS)" : "系統語音循環"
                 }
             }
             guard !Task.isCancelled, self.isContinuousVolumeTestPlaying else { return }
@@ -1367,7 +1562,14 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         self.bluetoothLeadInSilenceMs = savedMs ?? 220
         self.duckOtherAppsDuringSpeech = UserDefaults.standard.object(forKey: "shiori.voice.audio.duckOtherApps") as? Bool ?? true
         self.interruptSpokenAudioDuringSpeech = UserDefaults.standard.object(forKey: "shiori.voice.audio.interruptSpokenAudio") as? Bool ?? true
-        self.playVoiceDuringPhoneCall = UserDefaults.standard.object(forKey: "shiori.voice.audio.playVoiceDuringCall") as? Bool ?? true
+        if let savedBehaviorRaw = UserDefaults.standard.string(forKey: "shiori.voice.audio.phoneCallBehavior"),
+           let parsedBehavior = SHPhoneCallVoiceBehavior(rawValue: savedBehaviorRaw) {
+            self.phoneCallVoiceBehavior = parsedBehavior
+        } else if let legacyPlayDuringCall = UserDefaults.standard.object(forKey: "shiori.voice.audio.playVoiceDuringCall") as? Bool {
+            self.phoneCallVoiceBehavior = legacyPlayDuringCall ? .softDucked : .muted
+        } else {
+            self.phoneCallVoiceBehavior = .softDucked
+        }
         self.promptPlayAsPhoneCallOnBluetooth = UserDefaults.standard.object(forKey: "shiori.voice.audio.btPlayAsPhoneCall") as? Bool ?? false
         self.useMediaSessionForPrompts = UserDefaults.standard.object(forKey: "shiori.voice.audio.useMediaSession") as? Bool ?? false
         self.useMediaSessionOnlyOnFreeDrive = UserDefaults.standard.object(forKey: "shiori.voice.audio.useMediaOnlyOnFreeDrive") as? Bool ?? true
@@ -2073,6 +2275,13 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         allowSoftYield: Bool = true
     ) {
         guard canPlayNavigationAudioNow() else { return }
+        if currentHasPhoneCall() && phoneCallVoiceBehavior == .chimeOnly {
+            if priority <= .p2PreManeuver {
+                playCameraPassedChime()
+            }
+            return
+        }
+        guard canSpeakVoiceNow() else { return }
         if tokens.contains(where: { $0.slotID == "arrived" || $0.slotID == "egg_arrived" }) {
             let now = Date().timeIntervalSince1970
             if (now - lastArrivedSpokenTimestamp) < 15.0 {
@@ -2152,6 +2361,11 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         deferBehindActiveNavigation: Bool = false
     ) {
         guard canPlayNavigationAudioNow() else { return }
+        if currentHasPhoneCall() && phoneCallVoiceBehavior == .chimeOnly {
+            playCameraPassedChime()
+            return
+        }
+        guard canSpeakVoiceNow() else { return }
         let items = resolveTokensToItems(tokens)
         guard !items.isEmpty else { return }
 
@@ -2198,10 +2412,10 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    /// Req #52 (v1.0.24): Highest-priority (`P0`) continuous radar overspeed beep on an independent audio channel.
-    /// Never blocked by TTS/navigation/camera prompts, and stops immediately once speed drops within grace tolerance!
+    /// Req #52 (v1.0.24) + Req #5 (v3.2.0): Highest-priority (`P0`) continuous radar overspeed beep on an independent audio channel.
+    /// Automatically silenced during active phone calls so continuous beeping never blasts into a caller's ear!
     public func setContinuousOverspeedAlarm(active: Bool) {
-        let shouldPlay = active && canPlayNavigationAudioNow()
+        let shouldPlay = active && canPlayNavigationAudioNow() && !currentHasPhoneCall()
         guard shouldPlay != isOverspeedAlarmActive else {
             if shouldPlay, let p = overspeedAlarmPlayer, !p.isPlaying {
                 p.play()
@@ -2334,10 +2548,11 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         guard canPlayNavigationAudioNow() else { return }
         guard !isPlayingQueue && promptQueue.isEmpty && !speechSynthesizer.isSpeaking else { return }
         let chimeData = Self.cachedCameraPassedChimeWav
-        activateAudioSession(allowDuckOthers: true)
+        let hasCall = currentHasPhoneCall()
+        activateAudioSession(allowDuckOthers: !hasCall)
         if let player = try? AVAudioPlayer(data: chimeData, fileTypeHint: AVFileType.wav.rawValue) {
             player.delegate = self
-            player.volume = effectivePlayerVolume
+            player.volume = effectiveChimeVolume
             chimePlayer = player
             if player.play() {
                 armChimeWatchdog(for: player)
@@ -2561,7 +2776,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let otherAudioWasPlaying = AVAudioSession.sharedInstance().isOtherAudioPlaying
         // ShioriTM standard: Always unconditionally re-apply setCategory + setActive(true) at prompt start (or if inactive).
         if needsBluetoothWakeLeadIn || !isAudioSessionActive {
-            activateAudioSession(allowDuckOthers: true)
+            activateAudioSession(allowDuckOthers: !currentHasPhoneCall())
         }
 
         // Wake sleeping helmet Bluetooth headset with configurable silent PCM lead-in (0~500ms).
@@ -2591,6 +2806,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
 
         let targetVol = effectivePlayerVolume
+        let useCommCalibration = shouldUseCommunicationEqualLoudness
+        let effectiveLevel = effectiveBoostLevelForCurrentChannel
         switch nextItem {
         case .speech(let phrase, let pauseAfterSec, let engineMode):
             let shouldTryVoicevox: Bool = {
@@ -2603,12 +2820,17 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
             if shouldTryVoicevox {
                 isSynthesizingAudio = true
-                let vvmWav = await voicevox.synthesizeLoudnessBoostedWav(phrase: phrase, highBoost: voiceLoudnessBoost, applyTone: false)
+                let vvmWav = await voicevox.synthesizeLoudnessBoostedWav(
+                    phrase: phrase,
+                    highBoost: !useCommCalibration && effectiveLevel == .ultra,
+                    applyTone: false,
+                    communicationCalibrated: useCommCalibration
+                )
                 isSynthesizingAudio = false
-                guard !Task.isCancelled, expectedEpoch == playbackEpoch, !isMuted else { return }
+                guard !Task.isCancelled, expectedEpoch == playbackEpoch, canSpeakVoiceNow() else { return }
                 if let vvmWav, let player = try? AVAudioPlayer(data: vvmWav, fileTypeHint: AVFileType.wav.rawValue) {
                     player.delegate = self
-                    player.volume = targetVol
+                    player.volume = effectivePlayerVolume
                     player.prepareToPlay()
                     currentSpeechPauseAfterSec = pauseAfterSec
                     currentItemStartedAt = Date().timeIntervalSince1970
@@ -2616,7 +2838,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                     activePlayer = player
                     if player.play() {
                         armActivePlayerWatchdog(for: player, expectedEpoch: expectedEpoch)
-                        refreshAudioDiagnostics(note: "VOICEVOX 雙聲道增幅播放中")
+                        refreshAudioDiagnostics(note: useCommCalibration ? "VOICEVOX 通話／HFP 等響度 (-16 dBFS)" : "VOICEVOX 雙聲道增幅播放中")
                         prefetchNextVoicevoxClauseIfNeeded(expectedEpoch: expectedEpoch)
                         return
                     } else {
@@ -2649,16 +2871,20 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 return
             }
 
-            // Bug #100 (v1.0.31): Synthesize System TTS into PCM buffers via `AVSpeechSynthesizer.write`,
-            // apply genuine +8~+12 dB RMS loudness boost with soft-clipping limiter, and play through
-            // full-headroom `AVAudioPlayer` so 100% volume is unmistakably loud over wind/helmet/music!
+            // Bug #100 (v1.0.31) + Req #5 (v3.2.0): Equal-loudness `-16 dBFS` on communication/call channels;
+            // full headroom boost on normal A2DP/Speaker channels!
             isSynthesizingAudio = true
-            let boostedWav = await synthesizeBoostedSpeechWav(phrase: systemPhrase, language: systemLang)
+            let boostedWav = await synthesizeBoostedSpeechWav(
+                phrase: systemPhrase,
+                language: systemLang,
+                boostLevelOverride: effectiveLevel,
+                communicationCalibrated: useCommCalibration
+            )
             isSynthesizingAudio = false
-            guard !Task.isCancelled, expectedEpoch == playbackEpoch, !isMuted else { return }
+            guard !Task.isCancelled, expectedEpoch == playbackEpoch, canSpeakVoiceNow() else { return }
             if let boostedWav, let player = try? AVAudioPlayer(data: boostedWav, fileTypeHint: AVFileType.wav.rawValue) {
                 player.delegate = self
-                player.volume = targetVol
+                player.volume = effectivePlayerVolume
                 player.prepareToPlay()
                 currentSpeechPauseAfterSec = pauseAfterSec
                 currentItemStartedAt = Date().timeIntervalSince1970
@@ -2666,20 +2892,20 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 activePlayer = player
                 if player.play() {
                     armActivePlayerWatchdog(for: player, expectedEpoch: expectedEpoch)
-                    refreshAudioDiagnostics(note: "系統 TTS 雙聲道增幅播放中")
+                    refreshAudioDiagnostics(note: useCommCalibration ? "系統 TTS 通話／HFP 等響度 (-16 dBFS)" : "系統 TTS 雙聲道增幅播放中")
                     prefetchNextQueueItemIfNeeded(expectedEpoch: expectedEpoch)
                     return
                 } else {
                     activePlayer = nil
                 }
             }
-            guard !Task.isCancelled, expectedEpoch == playbackEpoch, !isMuted else { return }
+            guard !Task.isCancelled, expectedEpoch == playbackEpoch, canSpeakVoiceNow() else { return }
             currentSpeechPauseAfterSec = 0.0
             speakPhraseWithRecovery(
                 phrase: systemPhrase,
                 language: systemLang,
                 pauseAfterSec: pauseAfterSec,
-                targetVol: targetVol,
+                targetVol: effectivePlayerVolume,
                 expectedEpoch: expectedEpoch,
                 allowRetry: true
             )
@@ -2687,18 +2913,22 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
         case .customClipSequence(let segments):
             currentSpeechPauseAfterSec = 0.0
-            let level = voiceBoostLevel
+            let level = effectiveLevel
             isSynthesizingAudio = true
-            let processedResult = await resolveStitchedCustomClipsWav(segments: segments, level: level)
+            let processedResult = await resolveStitchedCustomClipsWav(
+                segments: segments,
+                level: level,
+                communicationCalibrated: useCommCalibration
+            )
             isSynthesizingAudio = false
-            guard !Task.isCancelled, expectedEpoch == playbackEpoch, !isMuted else { return }
+            guard !Task.isCancelled, expectedEpoch == playbackEpoch, canSpeakVoiceNow() else { return }
             let fallbackURL = segments.first?.url
             let player: AVAudioPlayer? = processedResult.flatMap {
                 try? AVAudioPlayer(data: $0.data, fileTypeHint: AVFileType.wav.rawValue)
             } ?? fallbackURL.flatMap { try? AVAudioPlayer(contentsOf: $0) }
             if let player {
                 player.delegate = self
-                player.volume = targetVol
+                player.volume = effectivePlayerVolume
                 player.prepareToPlay()
                 currentItemStartedAt = Date().timeIntervalSince1970
                 currentItemEstimatedDuration = max(0.35, player.duration)
@@ -2712,6 +2942,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                     activePlayer = nil
                 }
             }
+            let _ = targetVol
             await playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: expectedEpoch)
         }
     }
@@ -2778,17 +3009,21 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// with adaptive silence trimming and crisp micro-pauses, eliminating inter-clip CoreAudio startup stalls!
     private func resolveStitchedCustomClipsWav(
         segments: [SHCustomClipSegment],
-        level: SHVoiceBoostLevel
+        level: SHVoiceBoostLevel,
+        communicationCalibrated: Bool = false
     ) async -> (data: Data, note: String)? {
         guard !segments.isEmpty else { return nil }
         if segments.count == 1, let only = segments.first {
+            if communicationCalibrated {
+                return await resolveBoostedCustomClipWav(url: only.url, level: .off, communicationCalibrated: true)
+            }
             if level != .off {
-                return await resolveBoostedCustomClipWav(url: only.url, level: level)
+                return await resolveBoostedCustomClipWav(url: only.url, level: level, communicationCalibrated: false)
             }
             return await resolveLosslessStereoRawClipWav(url: only.url)
         }
 
-        var keyParts = ["v5_stitch|\(level.rawValue)"]
+        var keyParts = ["v6_stitch|\(level.rawValue)|\(communicationCalibrated ? "comm" : "norm")"]
         for seg in segments {
             let attrs = try? FileManager.default.attributesOfItem(atPath: seg.url.path)
             let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
@@ -2805,7 +3040,9 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         clipWavs.reserveCapacity(segments.count)
         for seg in segments {
             let single: (data: Data, note: String)?
-            if level != .off {
+            if communicationCalibrated {
+                single = await resolveBoostedCustomClipWav(url: seg.url, level: .off, communicationCalibrated: true)
+            } else if level != .off {
                 single = await resolveBoostedCustomClipWav(url: seg.url, level: level)
             } else {
                 single = await resolveLosslessStereoRawClipWav(url: seg.url)
@@ -2961,15 +3198,20 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         return header
     }
 
-    /// Returns a cached loudness-boosted 16-bit dual-mono stereo WAV for any custom voice pack clip (WAV/MP3/M4A/AAC/CAF).
-    private func resolveBoostedCustomClipWav(url: URL, level: SHVoiceBoostLevel) async -> (data: Data, note: String)? {
-        guard level != .off else { return nil }
+    /// Returns a cached loudness-boosted (or `-16 dBFS` communication-calibrated) 16-bit dual-mono stereo WAV for any custom clip.
+    private func resolveBoostedCustomClipWav(
+        url: URL,
+        level: SHVoiceBoostLevel,
+        communicationCalibrated: Bool = false
+    ) async -> (data: Data, note: String)? {
+        guard level != .off || communicationCalibrated else { return nil }
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
         let mtime = Int64(((attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0).rounded())
-        let cacheKey = "v5|\(level.rawValue)|\(url.path)|\(size)|\(mtime)"
+        let modeTag = communicationCalibrated ? "comm16" : "\(level.rawValue)"
+        let cacheKey = "v6|\(modeTag)|\(url.path)|\(size)|\(mtime)"
         if let mem = boostedCustomClipCache[cacheKey] {
-            return (mem, "語音包雙聲道增幅（快取命中，\(level == .ultra ? "超強" : "標準")）")
+            return (mem, communicationCalibrated ? "語音包通話等響度 (-16 dBFS，快取)" : "語音包雙聲道增幅（快取命中，\(level == .ultra ? "超強" : "標準")）")
         }
         let cacheDir = Self.customClipBoostCacheDir
         let result: (data: Data, note: String)? = await Task.detached(priority: .userInitiated) {
@@ -2977,9 +3219,9 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             let hex = digest.compactMap { String(format: "%02x", $0) }.joined()
             let diskURL = cacheDir.appendingPathComponent("\(hex).wav")
             if let cached = try? Data(contentsOf: diskURL), cached.count > 64 {
-                return (cached, "語音包雙聲道增幅（磁碟快取，\(level == .ultra ? "超強" : "標準")）")
+                return (cached, communicationCalibrated ? "語音包通話等響度 (-16 dBFS，磁碟快取)" : "語音包雙聲道增幅（磁碟快取，\(level == .ultra ? "超強" : "標準")）")
             }
-            guard let boosted = Self.decodeAndBoostAudioFile(url: url, level: level) else {
+            guard let boosted = Self.decodeAndBoostAudioFile(url: url, level: level, communicationCalibrated: communicationCalibrated) else {
                 return nil
             }
             try? boosted.data.write(to: diskURL, options: .atomic)
@@ -3033,13 +3275,24 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// Decodes ANY iOS-supported audio file (WAV, MP3, M4A, AAC, CAF) via `AVAudioFile` with an `AVAssetReader`
     /// Linear-PCM fallback for unusual compressed containers, then applies broadcast speech DRC + Presence EQ +
     /// Dual-Mono Stereo loudness maximization!
-    nonisolated private static func decodeAndBoostAudioFile(url: URL, level: SHVoiceBoostLevel) -> (data: Data, note: String)? {
+    nonisolated private static func decodeAndBoostAudioFile(
+        url: URL,
+        level: SHVoiceBoostLevel,
+        communicationCalibrated: Bool = false
+    ) -> (data: Data, note: String)? {
         if let (mono, sampleRate) = decodeMonoFloatSamplesViaAVAudioFile(url: url)
             ?? decodeMonoFloatSamplesViaAssetReader(url: url) {
-            let encoded = encodeLoudnessBoostedWavWithMetrics(samples: mono, sampleRate: sampleRate, boostLevel: level)
+            let encoded = encodeLoudnessBoostedWavWithMetrics(
+                samples: mono,
+                sampleRate: sampleRate,
+                boostLevel: communicationCalibrated ? .off : level,
+                communicationCalibrated: communicationCalibrated
+            )
             let liftDb = encoded.outputDb - encoded.inputDb
             let note = String(
-                format: "語音包雙聲道增幅：%.1f → %.1f dBFS (%+.1f dB)",
+                format: communicationCalibrated
+                    ? "通話／HFP 等響度校準：%.1f → %.1f dBFS (%+.1f dB)"
+                    : "語音包雙聲道增幅：%.1f → %.1f dBFS (%+.1f dB)",
                 encoded.inputDb,
                 encoded.outputDb,
                 liftDb
@@ -3171,9 +3424,14 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// Bug #100 (v1.0.31) + Fast Completion Fix: Renders `AVSpeechUtterance` offscreen via Apple's documented
     /// `write(_:toBufferCallback:)` with a real `AVSpeechSynthesizerDelegate` + 180ms idle-buffer completion guard
     /// (eliminating the 1.5s iOS 18+ stall when EOF `frameLength == 0` is omitted) and in-memory WAV caching!
-    private func synthesizeBoostedSpeechWav(phrase: String, language: SHVoiceLanguage) async -> Data? {
-        let level = voiceBoostLevel
-        let ttsCacheKey = "\(language.rawValue)|\(level.rawValue)|\(phrase)"
+    private func synthesizeBoostedSpeechWav(
+        phrase: String,
+        language: SHVoiceLanguage,
+        boostLevelOverride: SHVoiceBoostLevel? = nil,
+        communicationCalibrated: Bool = false
+    ) async -> Data? {
+        let level = communicationCalibrated ? .off : (boostLevelOverride ?? voiceBoostLevel)
+        let ttsCacheKey = "\(language.rawValue)|\(level.rawValue)|\(communicationCalibrated ? "comm" : "norm")|\(phrase)"
         if let cached = synthesizedTtsWavCache[ttsCacheKey] {
             return cached
         }
@@ -3222,7 +3480,12 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         guard let (rawSamples, sr) = pcmResult, rawSamples.count > 128 else {
             return nil
         }
-        let encoded = Self.encodeLoudnessBoostedWav(samples: rawSamples, sampleRate: sr, boostLevel: level)
+        let encoded = Self.encodeLoudnessBoostedWav(
+            samples: rawSamples,
+            sampleRate: sr,
+            boostLevel: level,
+            communicationCalibrated: communicationCalibrated
+        )
         if synthesizedTtsWavCache.count >= 120 {
             synthesizedTtsWavCache.removeAll(keepingCapacity: true)
         }
@@ -3232,8 +3495,12 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
     /// Req #77 & Bug #123: Parses a 16-bit mono/stereo PCM RIFF WAVE buffer (such as VOICEVOX Core output)
     /// and applies the same broadcast RMS loudness lift + smooth `tanh` soft-clipping limiter.
-    nonisolated public static func boostWavLoudness(wavData: Data, highBoost: Bool) -> Data {
-        let level: SHVoiceBoostLevel = highBoost ? .ultra : .standard
+    nonisolated public static func boostWavLoudness(
+        wavData: Data,
+        highBoost: Bool,
+        communicationCalibrated: Bool = false
+    ) -> Data {
+        let level: SHVoiceBoostLevel = communicationCalibrated ? .off : (highBoost ? .ultra : .standard)
         guard wavData.count > 44,
               String(data: wavData.prefix(4), encoding: .ascii) == "RIFF" else {
             return wavData
@@ -3287,24 +3554,40 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 samples.append(Float(s16) * inv)
             }
         }
-        return encodeLoudnessBoostedWav(samples: samples, sampleRate: sampleRate, boostLevel: level)
+        return encodeLoudnessBoostedWav(
+            samples: samples,
+            sampleRate: sampleRate,
+            boostLevel: level,
+            communicationCalibrated: communicationCalibrated
+        )
     }
 
-    nonisolated private static func encodeLoudnessBoostedWav(samples rawSamples: [Float], sampleRate: Double, boostLevel: SHVoiceBoostLevel) -> Data {
-        encodeLoudnessBoostedWavWithMetrics(samples: rawSamples, sampleRate: sampleRate, boostLevel: boostLevel).data
+    nonisolated private static func encodeLoudnessBoostedWav(
+        samples rawSamples: [Float],
+        sampleRate: Double,
+        boostLevel: SHVoiceBoostLevel,
+        communicationCalibrated: Bool = false
+    ) -> Data {
+        encodeLoudnessBoostedWavWithMetrics(
+            samples: rawSamples,
+            sampleRate: sampleRate,
+            boostLevel: boostLevel,
+            communicationCalibrated: communicationCalibrated
+        ).data
     }
 
-    /// Bug #124 (v1.0.52): Broadcast Speech Loudness Maximizer + Dual-Mono Stereo WAV encoder:
-    /// 1. Leading/trailing dead-silence trim (20ms lead / 30ms tail)
+    /// Bug #124 (v1.0.52) + Req #5 (v3.2.0): Broadcast Speech Loudness Maximizer + Communication Equal-Loudness (`-16 dBFS` RMS):
+    /// 1. Leading/trailing dead-silence trim (12ms lead / 20ms tail)
     /// 2. 120 Hz High-Pass Filter (clears DC offset & sub-bass rumble)
-    /// 3. +4.5 dB Vocal Presence Peaking EQ @ 2.6 kHz (cuts through helmet wind & road noise)
-    /// 4. Fast 4:1 Speech Envelope Compressor (lifts soft breathy syllables to match loud vowels)
-    /// 5. Multi-stage RMS Maximizer (`.ultra` = `-5.7 dBFS` RMS / up to `+29 dB` lift with warm `tanh` limiter)
-    /// 6. Dual-Mono Stereo (`2 channels`, L = R) eliminating iOS CoreAudio's `-3 dB` mono pan-law drop on Bluetooth A2DP!
+    /// 3. Vocal Presence Peaking EQ (skipped when `communicationCalibrated == true`)
+    /// 4. Speech Envelope Compressor (skipped when `communicationCalibrated == true`)
+    /// 5. RMS Target (`communicationCalibrated` = `-16 dBFS` RMS / `.off` = `-12.5 dBFS` / `.standard` = `-8.8 dBFS` / `.ultra` = `-5.7 dBFS`)
+    /// 6. Dual-Mono Stereo (`2 channels`, L = R)
     nonisolated private static func encodeLoudnessBoostedWavWithMetrics(
         samples rawSamples: [Float],
         sampleRate: Double,
-        boostLevel: SHVoiceBoostLevel
+        boostLevel: SHVoiceBoostLevel,
+        communicationCalibrated: Bool = false
     ) -> (data: Data, inputDb: Double, outputDb: Double) {
         let sr = max(8_000.0, sampleRate)
         // 1. Adaptive leading/trailing dead-silence trim (`12ms` lead-in, `20ms` tail, click-free ramps)
@@ -3340,8 +3623,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             idx += 1
         }
 
-        // 3. Vocal Presence Peaking EQ (+4.5 dB @ 2.6 kHz for `.ultra`, +2.5 dB for `.standard`)
-        let eqGainDb: Double = (boostLevel == .ultra) ? 4.5 : (boostLevel == .standard ? 2.5 : 0.0)
+        // 3. Vocal Presence Peaking EQ (+4.5 dB @ 2.6 kHz for `.ultra`, +2.5 dB for `.standard`; bypassed on comm channels)
+        let eqGainDb: Double = communicationCalibrated ? 0.0 : ((boostLevel == .ultra) ? 4.5 : (boostLevel == .standard ? 2.5 : 0.0))
         if eqGainDb > 0.1 && sr >= 12_000 {
             let f0 = min(2_600.0, sr * 0.35)
             let A = pow(10.0, eqGainDb / 40.0)
@@ -3376,12 +3659,15 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             }
         }
         let preRms = preActive > 0 ? sqrt(preSumSq / Double(preActive)) : 0.06
-        let preGain = Float(min(28.0, max(1.0, 0.35 / max(0.008, preRms))))
+        let preTarget = communicationCalibrated ? SHVoiceLoudnessPolicy.communicationTargetRMS : 0.35
+        let preGain = communicationCalibrated
+            ? Float(min(2.2, max(0.25, preTarget / max(0.015, preRms))))
+            : Float(min(28.0, max(1.0, preTarget / max(0.008, preRms))))
         for i in 0..<n {
             work[i] *= preGain
         }
 
-        if boostLevel != .off {
+        if !communicationCalibrated && boostLevel != .off {
             let atk = Float(exp(-1.0 / (sr * 0.004)))
             let rel = Float(exp(-1.0 / (sr * 0.060)))
             let thresh: Float = (boostLevel == .ultra) ? 0.24 : 0.32
@@ -3412,24 +3698,33 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let maxPostGain: Double
         let limiterDrive: Float
         let limiterCeiling: Float
-        switch boostLevel {
-        case .ultra:
-            targetRMS = 0.62       // ~ -5.7 dBFS RMS after tanh (+8~10 dB louder than Spotify -14 LUFS!)
-            maxPostGain = 8.0
-            limiterDrive = 1.18
-            limiterCeiling = 0.992
-        case .standard:
-            targetRMS = 0.40       // ~ -8.8 dBFS RMS
-            maxPostGain = 5.0
-            limiterDrive = 1.06
-            limiterCeiling = 0.97
-        case .off:
-            targetRMS = 0.24       // ~ -12.5 dBFS RMS
-            maxPostGain = 2.5
+        if communicationCalibrated {
+            targetRMS = SHVoiceLoudnessPolicy.communicationTargetRMS // ~ -16.0 dBFS RMS (equal-loudness for HFP/Call/Receiver)
+            maxPostGain = 1.6
             limiterDrive = 1.0
-            limiterCeiling = 0.95
+            limiterCeiling = 0.72
+        } else {
+            switch boostLevel {
+            case .ultra:
+                targetRMS = 0.62       // ~ -5.7 dBFS RMS after tanh (+8~10 dB louder than Spotify -14 LUFS!)
+                maxPostGain = 8.0
+                limiterDrive = 1.18
+                limiterCeiling = 0.992
+            case .standard:
+                targetRMS = 0.40       // ~ -8.8 dBFS RMS
+                maxPostGain = 5.0
+                limiterDrive = 1.06
+                limiterCeiling = 0.97
+            case .off:
+                targetRMS = 0.24       // ~ -12.5 dBFS RMS
+                maxPostGain = 2.5
+                limiterDrive = 1.0
+                limiterCeiling = 0.95
+            }
         }
-        let postGain = Float(min(maxPostGain, max(1.0, targetRMS / max(0.02, postRms))))
+        let postGain = communicationCalibrated
+            ? Float(min(maxPostGain, max(0.25, targetRMS / max(0.02, postRms))))
+            : Float(min(maxPostGain, max(1.0, targetRMS / max(0.02, postRms))))
 
         // 6. Encode 2-channel Dual-Mono Stereo (L = R) 16-bit PCM WAV so CoreAudio avoids -3 dB mono pan-law drop!
         let srU32 = UInt32(max(8_000, Int(sr.rounded())))
@@ -3715,6 +4010,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         do {
             try session.setActive(true)
             isAudioSessionActive = true
+            onAudioFocusStateChanged?(true)
             return true
         } catch {
             isAudioSessionActive = false
@@ -3740,6 +4036,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         do {
             try AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
             isAudioSessionActive = false
+            onAudioFocusStateChanged?(false)
         } catch {
             // Keep state truthful if deactivation failed while another transient audio action held the session
         }
@@ -3942,10 +4239,26 @@ extension AudioPromptManager: CXCallObserverDelegate {
             guard let self else { return }
             let wasActive = self.hasActivePhoneCall
             self.hasActivePhoneCall = activeNow
-            if activeNow && !wasActive && !self.playVoiceDuringPhoneCall {
+            if activeNow && !wasActive {
+                // Req #5 (v3.2.0): ALWAYS kill continuous overspeed beep the instant a call connects!
                 self.setContinuousOverspeedAlarm(active: false)
-                self.interruptCurrentPlaybackOnly()
-                self.deactivateAudioSessionImmediatelyIfIdle()
+                switch self.phoneCallVoiceBehavior {
+                case .muted, .chimeOnly:
+                    self.interruptCurrentPlaybackOnly()
+                    self.deactivateAudioSessionImmediatelyIfIdle()
+                case .softDucked:
+                    // Immediately duck any already-playing `.ultra`/`.standard` audio down to safe call level
+                    // so mid-sentence clips never blast into the user's ear when CallKit takes over!
+                    self.applyLiveVolumeToActivePlayers(forceExtraCallClamp: true)
+                    if self.speechSynthesizer.isSpeaking {
+                        self.interruptCurrentPlaybackOnly()
+                        self.deactivateAudioSessionImmediatelyIfIdle()
+                    }
+                }
+                self.refreshAudioDiagnostics(note: "偵測到通話中（\(self.phoneCallVoiceBehavior.localizedTitle(.traditionalChinese))）")
+            } else if !activeNow && wasActive {
+                self.applyLiveVolumeToActivePlayers(forceExtraCallClamp: false)
+                self.refreshAudioDiagnostics(note: "通話已結束，恢復一般導航音量")
             }
         }
     }

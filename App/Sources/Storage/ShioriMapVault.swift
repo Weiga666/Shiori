@@ -48,6 +48,41 @@ public struct SHMapPackManifest: Codable, Sendable, Equatable {
         public let cctv: UInt64?
         public let tiles: UInt64?
     }
+    /// Contract A: Optional latest iOS `.ipa` metadata piggybacked onto `osm/manifest.json` (zero extra API calls!).
+    public struct LatestAppInfo: Codable, Sendable, Equatable {
+        public let version: String
+        public let build: Int
+        public let released_at: String?
+        public let notes: String?
+        public let download_url: String?
+        public let download_url_enc: String?
+
+        public init(
+            version: String,
+            build: Int,
+            released_at: String? = nil,
+            notes: String? = nil,
+            download_url: String? = nil,
+            download_url_enc: String? = nil
+        ) {
+            self.version = version
+            self.build = build
+            self.released_at = released_at
+            self.notes = notes
+            self.download_url = download_url
+            self.download_url_enc = download_url_enc
+        }
+    }
+    /// Contract B: Optional feedback / camera report endpoint discovery piggybacked onto `osm/manifest.json`.
+    public struct ReportsConfig: Codable, Sendable, Equatable {
+        public let endpoint_url: String?
+        public let fallback_editor_url: String?
+
+        public init(endpoint_url: String? = nil, fallback_editor_url: String? = nil) {
+            self.endpoint_url = endpoint_url
+            self.fallback_editor_url = fallback_editor_url
+        }
+    }
     public let format_version: Int
     public let pack_version: String
     public let network_epoch: String
@@ -57,6 +92,34 @@ public struct SHMapPackManifest: Codable, Sendable, Equatable {
     public let update_mode: String?
     public let stats: Stats?
     public let files: [String: FileEntry]?
+    public let latest_app: LatestAppInfo?
+    public let reports: ReportsConfig?
+
+    public init(
+        format_version: Int,
+        pack_version: String,
+        network_epoch: String,
+        built_at: String,
+        region: String? = nil,
+        release_notes: String? = nil,
+        update_mode: String? = nil,
+        stats: Stats? = nil,
+        files: [String: FileEntry]? = nil,
+        latest_app: LatestAppInfo? = nil,
+        reports: ReportsConfig? = nil
+    ) {
+        self.format_version = format_version
+        self.pack_version = pack_version
+        self.network_epoch = network_epoch
+        self.built_at = built_at
+        self.region = region
+        self.release_notes = release_notes
+        self.update_mode = update_mode
+        self.stats = stats
+        self.files = files
+        self.latest_app = latest_app
+        self.reports = reports
+    }
 }
 
 public struct SHMapModuleDelta: Identifiable, Sendable, Equatable {
@@ -187,6 +250,10 @@ public final class ShioriMapVault {
     public private(set) var tileVersionStamp: String = "0"
     public private(set) var detectedImportFiles: [URL] = []
     public var lastAutoUpdateBannerMessage: String? = nil
+    public private(set) var lastResolvedRemoteManifest: SHMapPackManifest? = nil
+    /// Fired immediately whenever `osm/manifest.json` is fetched so App Update & Feedback services
+    /// ingest `latest_app` and `reports` piggybacked on the same single request (zero extra quota).
+    @ObservationIgnored public var onRemoteManifestResolved: ((SHMapPackManifest) -> Void)? = nil
 
     public var mapUpdateFeedURLString: String {
         didSet {
@@ -463,6 +530,8 @@ public final class ShioriMapVault {
             )
 
             let remoteManifest = try JSONDecoder().decode(SHMapPackManifest.self, from: resolved.manifestData)
+            lastResolvedRemoteManifest = remoteManifest
+            onRemoteManifestResolved?(remoteManifest)
             guard remoteManifest.format_version >= Self.minimumFormatVersion else {
                 if !silent {
                     onlineUpdateState = .failed("遠端圖資格式過舊（format \(remoteManifest.format_version)），無法相容此版本 App。")

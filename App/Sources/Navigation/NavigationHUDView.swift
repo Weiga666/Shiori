@@ -12,6 +12,7 @@ import ShioriMapCoreSwift
 public struct NavigationHUDView: View {
     public let nav: NavSessionController
     public let theme: ThemeManager
+    public var music: SHMusicControlManager?
     @Binding public var isFollowingMapCamera: Bool
     @Binding public var isNorthUpCamera: Bool
     public let isHudControlsVisible: Bool
@@ -24,6 +25,8 @@ public struct NavigationHUDView: View {
     public var onLongPressSettings: () -> Void
     public var onOpenDeveloperDebug: () -> Void
     public var onOpenWaypoints: () -> Void
+    public var onOpenQuickReport: (() -> Void)?
+    public var onOpenMusicLibraryPicker: (() -> Void)?
     public var onInspectEnforcement: ((SHEnforcementDetailItem) -> Void)?
     public var onLongPressSpeedometer: () -> Void
     public var onLongPressVehicle: () -> Void
@@ -47,6 +50,7 @@ public struct NavigationHUDView: View {
     public init(
         nav: NavSessionController,
         theme: ThemeManager,
+        music: SHMusicControlManager? = nil,
         isFollowingMapCamera: Binding<Bool>,
         isNorthUpCamera: Binding<Bool> = .constant(false),
         isHudControlsVisible: Bool = true,
@@ -59,6 +63,8 @@ public struct NavigationHUDView: View {
         onLongPressSettings: @escaping () -> Void = {},
         onOpenDeveloperDebug: @escaping () -> Void = {},
         onOpenWaypoints: @escaping () -> Void = {},
+        onOpenQuickReport: (() -> Void)? = nil,
+        onOpenMusicLibraryPicker: (() -> Void)? = nil,
         onInspectEnforcement: ((SHEnforcementDetailItem) -> Void)? = nil,
         onLongPressSpeedometer: @escaping () -> Void = {},
         onLongPressVehicle: @escaping () -> Void = {},
@@ -69,6 +75,7 @@ public struct NavigationHUDView: View {
     ) {
         self.nav = nav
         self.theme = theme
+        self.music = music
         self._isFollowingMapCamera = isFollowingMapCamera
         self._isNorthUpCamera = isNorthUpCamera
         self.isHudControlsVisible = isHudControlsVisible
@@ -81,6 +88,8 @@ public struct NavigationHUDView: View {
         self.onLongPressSettings = onLongPressSettings
         self.onOpenDeveloperDebug = onOpenDeveloperDebug
         self.onOpenWaypoints = onOpenWaypoints
+        self.onOpenQuickReport = onOpenQuickReport
+        self.onOpenMusicLibraryPicker = onOpenMusicLibraryPicker
         self.onInspectEnforcement = onInspectEnforcement
         self.onLongPressSpeedometer = onLongPressSpeedometer
         self.onLongPressVehicle = onLongPressVehicle
@@ -124,7 +133,17 @@ public struct NavigationHUDView: View {
         let cardMaxW: CGFloat = SHLayout.isRegularCanvas(viewport: viewportSize, horizontalSizeClass: horizontalSizeClass)
             ? SHLayout.portraitMaxFloatingWidth
             : .infinity
+        let showDevPill = nav.isDeveloperDebugMode &&
+            !isTopStepsExpanded &&
+            (showControls || nav.isPickingDebugOriginOnMap)
+        let hasJunctionCard = nav.activeJunctionImage != nil ||
+            (nav.activeJunctionFallback != nil && theme.junctionFallbackMode != .customImagesOnly)
+        let showMusicOnHUD = (music?.shouldShowOnHUD == true) && !suppressBottomBar && !isTopStepsExpanded
+        let musicExpanded = (music?.isExpanded == true) && showMusicOnHUD
+
         return VStack(spacing: isNarrow ? 8 : 10) {
+            // Row 1 (Req #4 Fix): TopUnifiedNavAndSpeedBannerCard ALWAYS owns Row 1 exclusively in both
+            // Cruise and Active Navigation so expanding camera/lane/section alerts NEVER collides with Dev pill!
             if nav.driveMode == .activeNavigation {
                 TopUnifiedNavAndSpeedBannerCard(
                     nav: nav,
@@ -137,18 +156,7 @@ public struct NavigationHUDView: View {
                 )
                 .frame(maxWidth: cardMaxW)
             } else {
-                HStack(alignment: .top, spacing: 8) {
-                    if nav.isDeveloperDebugMode && (showControls || nav.isPickingDebugOriginOnMap) {
-                        DeveloperDebugStatusPillView(
-                            nav: nav,
-                            theme: theme,
-                            onOpenDebugSheet: {
-                                onHudInteraction()
-                                onOpenDeveloperDebug()
-                            }
-                        )
-                        .transition(.opacity)
-                    }
+                HStack(alignment: .top, spacing: 0) {
                     Spacer(minLength: 0)
                     TopUnifiedNavAndSpeedBannerCard(
                         nav: nav,
@@ -163,29 +171,33 @@ public struct NavigationHUDView: View {
                 .frame(maxWidth: cardMaxW)
             }
 
-            // Row 2: Developer Debug Pill / Context Pills / Junction Real View on Left + Auto-Hideable Right Circular Orb Rail
+            // Row 2: Dedicated non-overlapping Left Status Stack (Dev Pill -> Context Pills -> Junction View)
+            // alongside Auto-Hideable Right Circular Orb Rail
             HStack(alignment: .top, spacing: isNarrow ? 8 : 10) {
-                VStack(alignment: .leading, spacing: 8) {
-                    if nav.driveMode == .activeNavigation && nav.isDeveloperDebugMode && (showControls || nav.isPickingDebugOriginOnMap) {
+                VStack(alignment: .leading, spacing: isNarrow ? 6 : 8) {
+                    if showDevPill {
                         DeveloperDebugStatusPillView(
                             nav: nav,
                             theme: theme,
+                            compact: isNarrow,
                             onOpenDebugSheet: {
                                 onHudInteraction()
                                 onOpenDeveloperDebug()
                             }
                         )
-                        .transition(.opacity)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                     }
-                    // Audit #10 (v1.0.25): Hide secondary "Next Exit" pill while Junction Real-View photo is shown
-                    LiveRoadContextPillsView(
-                        nav: nav,
-                        theme: theme,
-                        suppressSecondaryFacilityPill: nav.activeJunctionImage != nil || (nav.activeJunctionFallback != nil && theme.junctionFallbackMode != .customImagesOnly)
-                    )
-                    if nav.activeJunctionImage != nil || (nav.activeJunctionFallback != nil && theme.junctionFallbackMode != .customImagesOnly) {
-                        JunctionRealViewCard(nav: nav, theme: theme, isLandscape: false, isShortViewport: viewportSize.height < 700)
-                            .frame(maxWidth: cardMaxW, alignment: .topLeading)
+                    if !isTopStepsExpanded {
+                        // Audit #10 (v1.0.25): Hide secondary "Next Exit" pill while Junction Real-View photo is shown
+                        LiveRoadContextPillsView(
+                            nav: nav,
+                            theme: theme,
+                            suppressSecondaryFacilityPill: hasJunctionCard
+                        )
+                        if hasJunctionCard {
+                            JunctionRealViewCard(nav: nav, theme: theme, isLandscape: false, isShortViewport: viewportSize.height < 700)
+                                .frame(maxWidth: cardMaxW, alignment: .topLeading)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -210,10 +222,51 @@ public struct NavigationHUDView: View {
                 }
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
 
-            if !isFollowingMapCamera && !suppressBottomBar {
-                RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
+            // Row 3 (Req #8 + #3): Non-overlapping Bottom Accessory Row (Waze Music Pill / Mini-Player + Quick Report + Recenter)
+            if !suppressBottomBar {
+                if musicExpanded, let music {
+                    VStack(alignment: .trailing, spacing: 8) {
+                        if !isFollowingMapCamera {
+                            RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
+                        }
+                        HUDMusicControlPillView(
+                            music: music,
+                            theme: theme,
+                            compact: isNarrow,
+                            maxExpandedWidth: SHLayout.isRegularCanvas(viewport: viewportSize, horizontalSizeClass: horizontalSizeClass)
+                                ? SHLayout.portraitMaxFloatingWidth
+                                : viewportSize.width,
+                            onUserInteraction: onHudInteraction,
+                            onOpenMediaLibraryPicker: { onOpenMusicLibraryPicker?() }
+                        )
+                        .frame(maxWidth: cardMaxW)
+                    }
+                } else {
+                    HStack(alignment: .bottom, spacing: 8) {
+                        if showMusicOnHUD, let music {
+                            HUDMusicControlPillView(
+                                music: music,
+                                theme: theme,
+                                compact: isNarrow,
+                                onUserInteraction: onHudInteraction,
+                                onOpenMediaLibraryPicker: { onOpenMusicLibraryPicker?() }
+                            )
+                        }
+                        if showControls, let onOpenQuickReport {
+                            QuickReportHudOrbButton(theme: theme, compact: isNarrow) {
+                                onHudInteraction()
+                                onOpenQuickReport()
+                            }
+                        }
+                        Spacer(minLength: 4)
+                        if !isFollowingMapCamera {
+                            RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
+                        }
+                    }
+                    .frame(maxWidth: cardMaxW)
+                }
             }
 
             // Suppress bottom HUD cards cleanly while the unified active-nav place action card is presented,
@@ -248,24 +301,35 @@ public struct NavigationHUDView: View {
         }
         .animation(.spring(response: 0.34, dampingFraction: 0.85), value: showControls)
         .animation(.spring(response: 0.30, dampingFraction: 0.86), value: suppressBottomBar)
+        .animation(.spring(response: 0.30, dampingFraction: 0.85), value: musicExpanded)
     }
 
-    /// Apple Maps / CarPlay-style Split-Column Landscape HUD:
-    /// - Active Navigation: Left adaptive telemetry column (`SHLayout.landscapeHudSidebarWidth`, synced with MapLibre insets)
-    ///   leaving the ENTIRE right ~60% of the screen open top-to-bottom for unobstructed road view.
-    /// - Cruise / Free-Drive: Compact floating Top-Left speed/camera cluster & Bottom-Left road pill cleanly bounded within left column.
-    /// - Trailing Controls: Single sleek HORIZONTAL 44pt-target orb rail in the top-right corner with Recenter button in bottom-right.
+    /// Apple Maps / CarPlay-style Split-Column Landscape HUD (Req #4 & #8 Zero-Overlap 375–430pt Safe):
+    /// - Left Telemetry Column: Strictly budgeted to Top Banner + (Junction OR Context Pills when space allows) + Bottom Card.
+    /// - Open Right Viewport (~55% width): Top-Right horizontal orb rail + Dev Debug Pill directly beneath it +
+    ///   Bottom-Right Music Control Pill / Mini-Player, Quick Report Orb & Recenter button — ZERO left-sidebar overflow!
     private func landscapeHUDLayout(viewportSize: CGSize, horizontalMargin: CGFloat) -> some View {
         let showControls = isHudControlsVisible || !theme.autoHideHudControls
         let usableWidth = max(320, viewportSize.width - horizontalMargin * 2)
         let leftColumnWidth = SHLayout.landscapeHudSidebarWidth(usableWidth: usableWidth, uiScale: theme.effectiveUiScale)
+        let rightViewportWidth = SHLayout.landscapeRightViewportWidth(
+            totalWidth: viewportSize.width,
+            horizontalMargin: horizontalMargin,
+            uiScale: theme.effectiveUiScale
+        )
         let isShort = SHLayout.isShortLandscape(viewportSize.height)
         let hasJunctionCard = nav.activeJunctionImage != nil ||
             (nav.activeJunctionFallback != nil && theme.junctionFallbackMode != .customImagesOnly)
         let showJunctionInSidebar = hasJunctionCard && !isTopStepsExpanded && !isBottomControlsExpanded && !suppressBottomBar
+        // On short 375-430pt landscape displays, suppress context pills whenever Junction Card or expanded drawer is shown
+        // so the left telemetry column NEVER overflows vertically!
+        let showContextPillsInSidebar = !isTopStepsExpanded &&
+            !(isShort && (showJunctionInSidebar || isBottomControlsExpanded))
+        let showDevPillInRightCanvas = nav.isDeveloperDebugMode && (showControls || nav.isPickingDebugOriginOnMap)
+        let showMusicInRightCanvas = (music?.shouldShowOnHUD == true) && !suppressBottomBar
 
         return HStack(alignment: .top, spacing: 10) {
-            // LEFT COLUMN: Primary Navigation / Cruise Telemetry
+            // LEFT COLUMN: Primary Navigation / Cruise Telemetry (Strict Vertical Density Budget)
             VStack(alignment: .leading, spacing: isShort ? 5 : 6) {
                 TopUnifiedNavAndSpeedBannerCard(
                     nav: nav,
@@ -278,29 +342,17 @@ public struct NavigationHUDView: View {
                 )
                 .frame(maxWidth: leftColumnWidth, alignment: .leading)
 
-                if !isTopStepsExpanded {
-                    if nav.isDeveloperDebugMode && (showControls || nav.isPickingDebugOriginOnMap) {
-                        DeveloperDebugStatusPillView(
-                            nav: nav,
-                            theme: theme,
-                            onOpenDebugSheet: {
-                                onHudInteraction()
-                                onOpenDeveloperDebug()
-                            }
-                        )
-                        .transition(.opacity)
-                    }
-
+                if showContextPillsInSidebar {
                     LiveRoadContextPillsView(
                         nav: nav,
                         theme: theme,
                         suppressSecondaryFacilityPill: true
                     )
+                }
 
-                    if showJunctionInSidebar {
-                        JunctionRealViewCard(nav: nav, theme: theme, isLandscape: true, isShortViewport: isShort)
-                            .frame(maxWidth: leftColumnWidth, alignment: .topLeading)
-                    }
+                if showJunctionInSidebar {
+                    JunctionRealViewCard(nav: nav, theme: theme, isLandscape: true, isShortViewport: isShort)
+                        .frame(maxWidth: leftColumnWidth, alignment: .topLeading)
                 }
 
                 Spacer(minLength: 2)
@@ -336,8 +388,8 @@ public struct NavigationHUDView: View {
             .frame(width: leftColumnWidth, alignment: .leading)
             .frame(maxHeight: .infinity, alignment: .topLeading)
 
-            // RIGHT OPEN MAP VIEWPORT: Horizontal Top-Right Orb Rail + Bottom-Right Recenter Button
-            VStack(alignment: .trailing, spacing: 8) {
+            // RIGHT OPEN MAP VIEWPORT: Top-Right Horizontal Orb Rail + Dev Status Pill + Bottom-Right Music / Report / Recenter
+            VStack(alignment: .trailing, spacing: isShort ? 5 : 7) {
                 if showControls {
                     EdgeActionIconRailView(
                         nav: nav,
@@ -357,11 +409,60 @@ public struct NavigationHUDView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
-                Spacer(minLength: 0)
+                // Req #4 Fix: Dev Debug Pill lives cleanly in the spacious right viewport below the orb rail,
+                // guaranteeing zero collision with the left navigation/cruise telemetry column even at 375pt height!
+                if showDevPillInRightCanvas {
+                    DeveloperDebugStatusPillView(
+                        nav: nav,
+                        theme: theme,
+                        compact: true,
+                        onOpenDebugSheet: {
+                            onHudInteraction()
+                            onOpenDeveloperDebug()
+                        }
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
 
-                if !isFollowingMapCamera && !suppressBottomBar {
-                    RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
-                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                Spacer(minLength: 4)
+
+                if !suppressBottomBar {
+                    VStack(alignment: .trailing, spacing: 6) {
+                        if !isFollowingMapCamera {
+                            RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
+                                .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                        }
+
+                        if showMusicInRightCanvas, let music, music.isExpanded {
+                            HUDMusicControlPillView(
+                                music: music,
+                                theme: theme,
+                                compact: true,
+                                maxExpandedWidth: min(310, rightViewportWidth),
+                                onUserInteraction: onHudInteraction,
+                                onOpenMediaLibraryPicker: { onOpenMusicLibraryPicker?() }
+                            )
+                        } else {
+                            HStack(spacing: 6) {
+                                if showControls, let onOpenQuickReport {
+                                    QuickReportHudOrbButton(theme: theme, compact: true) {
+                                        onHudInteraction()
+                                        onOpenQuickReport()
+                                    }
+                                }
+                                if showMusicInRightCanvas, let music {
+                                    HUDMusicControlPillView(
+                                        music: music,
+                                        theme: theme,
+                                        compact: true,
+                                        maxExpandedWidth: min(310, rightViewportWidth),
+                                        onUserInteraction: onHudInteraction,
+                                        onOpenMediaLibraryPicker: { onOpenMusicLibraryPicker?() }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
@@ -385,29 +486,32 @@ public struct NavigationHUDView: View {
 private struct DeveloperDebugStatusPillView: View {
     let nav: NavSessionController
     let theme: ThemeManager
+    var compact: Bool = false
     let onOpenDebugSheet: () -> Void
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             if nav.isPickingDebugOriginOnMap {
                 Image(systemName: "mappin.and.ellipse")
                     .font(.caption.bold())
                     .foregroundStyle(.orange)
-                Text(theme.tr("長按地圖設定虛擬起點", "Long-press map to set virtual origin"))
+                Text(theme.tr("長按地圖設虛擬起點", "Long-press map for virtual origin"))
                     .font(.caption.bold())
                     .foregroundStyle(.orange)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
                 Button {
                     nav.isPickingDebugOriginOnMap = false
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .shMinimumTouchTarget(minWidth: 36, minHeight: 36)
+                        .shMinimumTouchTarget(minWidth: 32, minHeight: 32)
                 }
                 .buttonStyle(.plain)
             } else {
                 Button(action: onOpenDebugSheet) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         Image(systemName: "wrench.and.screwdriver.fill")
                             .font(.caption.bold())
                             .foregroundStyle(.orange)
@@ -416,17 +520,37 @@ private struct DeveloperDebugStatusPillView: View {
                              : theme.tr("DEV 調試中", "DEV Debug"))
                             .font(.caption.bold())
                             .foregroundStyle(.orange)
+                            .lineLimit(1)
                     }
-                    .frame(minHeight: 28)
+                    .frame(minHeight: compact ? 24 : 28)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .frame(minHeight: 38)
+        .padding(.horizontal, compact ? 10 : 12)
+        .padding(.vertical, compact ? 4 : 6)
+        .frame(minHeight: compact ? 32 : 38)
         .shAppleMapsCapsuleGlass(theme, interactive: true)
+    }
+}
+
+private struct QuickReportHudOrbButton: View {
+    let theme: ThemeManager
+    let compact: Bool
+    let action: () -> Void
+
+    var body: some View {
+        let size: CGFloat = compact ? SHLayout.minTouchTarget : 46
+        Button(action: action) {
+            Image(systemName: "exclamationmark.bubble.fill")
+                .font(.system(size: compact ? 16 : 18, weight: .semibold))
+                .foregroundStyle(.orange)
+                .frame(width: size, height: size)
+                .shAppleMapsOrbGlass(theme)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(theme.tr("快速回報測速或道路錯誤", "Quick Report Camera or Road Issue", "取締り・道路エラーを報告"))
     }
 }
 
@@ -438,7 +562,7 @@ private struct JunctionRealViewCard: View {
 
     var body: some View {
         let radius = SHLayout.junctionCardRadius(compact: isLandscape)
-        let photoHeight: CGFloat = isLandscape ? (isShortViewport ? 98 : 114) : (isShortViewport ? 142 : 162)
+        let photoHeight: CGFloat = SHLayout.junctionPhotoHeight(isLandscape: isLandscape, isShortViewport: isShortViewport)
         if let uiImage = nav.activeJunctionImage {
             ZStack(alignment: .topTrailing) {
                 Image(uiImage: uiImage)

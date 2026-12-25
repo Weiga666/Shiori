@@ -145,6 +145,7 @@ public final class NavSessionController {
 
     // Bug #17 Fix: Anti-jitter map-matching hysteresis & unconnected parallel-road debounce state
     var lastSnappedLinkID: UInt32?
+    public var currentSnappedLinkID: UInt32? { lastSnappedLinkID }
     var lastCommittedSnap: SHRoadSnapInfo?
     var pendingSwitchLinkID: UInt32?
     var pendingSwitchCount: Int = 0
@@ -318,6 +319,66 @@ public final class NavSessionController {
         }
         refreshIdleTimerAndPerformanceMode()
         syncAudioNavigationState()
+    }
+
+    /// Preserved 100% unchanged initial speed-camera announcement lookahead distance (`420m..1200m`).
+    /// At 40km/h -> ~420m, 60km/h -> ~617m, 80km/h -> ~822m, 100km/h -> ~1028m, 110km/h -> ~1131m.
+    nonisolated public static func dynamicCameraAnnouncementDistanceMeters(speedKmh: Double) -> Double {
+        let speedMps = max(0.0, speedKmh / 3.6)
+        let speechLeadM = speedMps * 5.0
+        return min(1200.0, max(420.0, speedMps * 32.0 + speechLeadM))
+    }
+
+    /// Req #6 (v3.2.0): Unified TTA-based overspeed alert lead distance (`max(80m, min(dynamicCamDist, (speedKmh/3.6) * leadSeconds))`).
+    /// Drives fixed/mobile camera overspeed beep, `"slow_down"` voice, red banner tint, and section-end overspeed alarm
+    /// consistently at `TTA <= 10.0s` without altering the original camera initial announcement distance!
+    nonisolated public static func overspeedAlertLeadDistanceMeters(
+        speedKmh: Double,
+        leadSeconds: Double = 10.0
+    ) -> Double {
+        let dynamicCamDist = dynamicCameraAnnouncementDistanceMeters(speedKmh: speedKmh)
+        let speedMps = max(0.0, speedKmh / 3.6)
+        let ttaDist = speedMps * max(1.0, leadSeconds)
+        return max(80.0, min(dynamicCamDist, ttaDist))
+    }
+
+    nonisolated public static func shouldTriggerCameraOverspeedAlert(
+        cameraDistanceMeters: Double,
+        cameraSpeedLimitKmh: Int,
+        cameraType: SHCameraType,
+        currentSpeedKmh: Double,
+        toleranceKmh: Int,
+        isCameraAnnounced: Bool,
+        leadSeconds: Double = 10.0
+    ) -> Bool {
+        guard isCameraAnnounced,
+              cameraType != .sectionStart,
+              cameraSpeedLimitKmh > 0 else {
+            return false
+        }
+        guard currentSpeedKmh > Double(cameraSpeedLimitKmh + toleranceKmh) else {
+            return false
+        }
+        let leadDist = overspeedAlertLeadDistanceMeters(speedKmh: currentSpeedKmh, leadSeconds: leadSeconds)
+        return cameraDistanceMeters <= leadDist
+    }
+
+    nonisolated public static func shouldTriggerSectionEndOverspeedAlert(
+        remainingMeters: Double,
+        traveledMeters: Double,
+        averageSpeedKmh: Double,
+        speedLimitKmh: Int,
+        currentSpeedKmh: Double,
+        toleranceKmh: Int,
+        leadSeconds: Double = 10.0
+    ) -> Bool {
+        guard speedLimitKmh > 0,
+              traveledMeters >= 120.0,
+              averageSpeedKmh > Double(speedLimitKmh + toleranceKmh) else {
+            return false
+        }
+        let leadDist = overspeedAlertLeadDistanceMeters(speedKmh: currentSpeedKmh, leadSeconds: leadSeconds)
+        return remainingMeters <= leadDist
     }
 
     private func syncAudioNavigationState() {
@@ -1594,11 +1655,12 @@ public final class NavSessionController {
         }
 
         // 2. Speed-Formula Camera Alerts with ~5.0s Speech+Reaction Lead-Time Compensation + Predictive Turn Collision Scheduler:
-        // At 40km/h -> ~420m, 60km/h -> ~615m, 80km/h -> ~820m, 100km/h -> ~1025m, 110km/h -> ~1130m.
+        // Initial announcement distance is preserved 100% unchanged:
+        // At 40km/h -> ~420m, 60km/h -> ~617m, 80km/h -> ~822m, 100km/h -> ~1028m, 110km/h -> ~1131m.
         let camSpeedMps = max(0.0, currentSpeedKmh / 3.6)
-        let camSpeechLeadM = camSpeedMps * 5.0
-        let dynamicCamDist = min(1200.0, max(420.0, camSpeedMps * 32.0 + camSpeechLeadM))
+        let dynamicCamDist = Self.dynamicCameraAnnouncementDistanceMeters(speedKmh: currentSpeedKmh)
         let sectionStartCamDist = min(1300.0, max(540.0, dynamicCamDist + 100.0))
+        let overspeedLeadDist = Self.overspeedAlertLeadDistanceMeters(speedKmh: currentSpeedKmh, leadSeconds: 10.0)
         // Req #51 Predictive Lookahead: Estimate Time-To-Trigger for the next P2 turn so camera alerts NEVER
         // collide with or get cut off mid-sentence by an imminent P2 navigation prompt!
         let predictedSecondsToNextP2: Double? = {
@@ -1890,15 +1952,25 @@ public final class NavSessionController {
                         }
                     }
                 }
-            } else if let announcedSpeedCam = cams.first(where: {
-                announcedCameraCoords[$0.id] != nil &&
-                $0.cameraType != .sectionStart &&
-                $0.speedLimitKmh > 0
+            }
+
+            // Req #6 (v3.2.0): Decoupled from `else if` so a second downstream camera never shadows `"slow_down"`,
+            // and unified to fire strictly within `overspeedAlertLeadDistanceMeters(speedKmh:, leadSeconds: 10.0)`!
+            if let announcedSpeedCam = cams.first(where: {
+                Self.shouldTriggerCameraOverspeedAlert(
+                    cameraDistanceMeters: $0.distanceMeters,
+                    cameraSpeedLimitKmh: $0.speedLimitKmh,
+                    cameraType: $0.cameraType,
+                    currentSpeedKmh: currentSpeedKmh,
+                    toleranceKmh: themeManager.overspeedToleranceKmh,
+                    isCameraAnnounced: announcedCameraCoords[$0.id] != nil,
+                    leadSeconds: 10.0
+                )
             }) {
-                let tol = Double(themeManager.overspeedToleranceKmh)
-                let exceedsWithTol = currentSpeedKmh > (Double(announcedSpeedCam.speedLimitKmh) + tol)
-                if themeManager.canSpeakOverspeedAlert && exceedsWithTol &&
-                   !audioManager.isSpeakingNavigationPostManeuver {
+                let _ = announcedSpeedCam
+                if themeManager.canSpeakOverspeedAlert &&
+                   !audioManager.isSpeakingNavigationPostManeuver &&
+                   !audioManager.isSpeakingSafetyAlert {
                     if sample.timestamp - lastOverspeedVoiceTimestamp >= 15.0 {
                         lastOverspeedVoiceTimestamp = sample.timestamp
                         let useEasterEggScold = audioManager.canPlayEasterEggVoice(for: "egg_overspeed")
@@ -1944,36 +2016,44 @@ public final class NavSessionController {
             isPredictedSubTick: sample.isPredictedSubTick
         )
 
-        // Req #52, #53 (v1.0.24) + Bug #95 (v1.0.31): Highest-Priority `P0` Continuous Overspeed Beep
+        // Req #52, #53 (v1.0.24) + Bug #95 (v1.0.31) + Req #6 (v3.2.0): Unified TTA <= 10.0s P0 Continuous Overspeed Beep
         // Sounds continuously whenever:
         //  (A) An approaching speed-enforced camera (not a section-start gate, `speedLimitKmh > 0`) HAS ALREADY REACHED its
-        //      announcement timing (`announcedCameraCoords[cam.id] != nil` — including if that camera announcement
-        //      was subsequently interrupted by a turn prompt!) AND its intro speech is no longer actively playing,
-        //      while speed exceeds `limit + tolerance`, OR
-        //  (B) Approaching the end of an active Section Speed zone (`remainingMeters <= max(350m, v * 12s)`) while
+        //      announcement timing (`announcedCameraCoords[cam.id] != nil`), its intro speech is no longer actively playing,
+        //      speed exceeds `limit + tolerance`, AND `cam.distanceMeters <= overspeedLeadDist` (TTA <= 10.0s), OR
+        //  (B) Approaching the end of an active Section Speed zone (`remainingMeters <= overspeedLeadDist`) while
         //      average speed still exceeds `limit + tolerance`!
-        let overspeedTol = Double(themeManager.overspeedToleranceKmh)
         let fixedCamOverspeedBeep: Bool = driveMode != .idle && driveMode != .routePreview &&
             themeManager.canSpeakOverspeedAlert &&
             !audioManager.isSpeakingSafetyAlert &&
-            (approachingCameras.first.map { cam in
-                cam.speedLimitKmh > 0 && cam.cameraType != .sectionStart &&
-                announcedCameraCoords[cam.id] != nil &&
-                cam.distanceMeters <= (dynamicCamDist + earlyCameraLeadInBoost) &&
-                currentSpeedKmh > (Double(cam.speedLimitKmh) + overspeedTol)
-            } ?? false)
+            approachingCameras.contains { cam in
+                Self.shouldTriggerCameraOverspeedAlert(
+                    cameraDistanceMeters: cam.distanceMeters,
+                    cameraSpeedLimitKmh: cam.speedLimitKmh,
+                    cameraType: cam.cameraType,
+                    currentSpeedKmh: currentSpeedKmh,
+                    toleranceKmh: themeManager.overspeedToleranceKmh,
+                    isCameraAnnounced: announcedCameraCoords[cam.id] != nil,
+                    leadSeconds: 10.0
+                )
+            }
         let sectionEndOverspeedBeep: Bool = {
             guard driveMode != .idle && driveMode != .routePreview,
                   themeManager.canSpeakOverspeedAlert,
-                  let zone = activeSectionSpeedZone,
-                  zone.speedLimitKmh > 0,
-                  zone.traveledMeters >= 120.0,
-                  zone.averageSpeedKmh > (Double(zone.speedLimitKmh) + overspeedTol) else {
+                  let zone = activeSectionSpeedZone else {
                 return false
             }
-            let endWarnDist = max(350.0, camSpeedMps * 12.0)
-            return zone.remainingMeters <= endWarnDist
+            return Self.shouldTriggerSectionEndOverspeedAlert(
+                remainingMeters: zone.remainingMeters,
+                traveledMeters: zone.traveledMeters,
+                averageSpeedKmh: zone.averageSpeedKmh,
+                speedLimitKmh: zone.speedLimitKmh,
+                currentSpeedKmh: currentSpeedKmh,
+                toleranceKmh: themeManager.overspeedToleranceKmh,
+                leadSeconds: 10.0
+            )
         }()
+        let _ = overspeedLeadDist
         audioManager.setContinuousOverspeedAlarm(active: fixedCamOverspeedBeep || sectionEndOverspeedBeep)
 
         if !sample.isPredictedSubTick {
