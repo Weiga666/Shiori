@@ -34,11 +34,14 @@ public struct SHDocumentPickerSheet: UIViewControllerRepresentable {
         return picker
     }
 
-    public func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+    public func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {
+        context.coordinator.onPick = onPick
+        context.coordinator.onCancel = onCancel
+    }
 
     public final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let onPick: (URL) -> Void
-        let onCancel: () -> Void
+        var onPick: (URL) -> Void
+        var onCancel: () -> Void
 
         init(onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
             self.onPick = onPick

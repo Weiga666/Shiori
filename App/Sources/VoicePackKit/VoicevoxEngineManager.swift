@@ -164,6 +164,7 @@ public final class VoicevoxEngineManager {
     @ObservationIgnored private var activeLoadedModelIdHex: String?
     @ObservationIgnored private var loadedVvmFileName: String?
     @ObservationIgnored private var precacheTask: Task<Void, Never>?
+    @ObservationIgnored private var downloadTask: Task<Void, Never>?
     /// Req #111 (v1.0.62): Invoked when user changes VOICEVOX character/style so `AudioPromptManager`
     /// saves the updated voice source into the currently active audio output device's profile!
     @ObservationIgnored public var onSelectionChanged: (@MainActor () -> Void)?
@@ -627,20 +628,44 @@ public final class VoicevoxEngineManager {
         }
     }
 
+    public func cancelDownload() {
+        downloadTask?.cancel()
+        downloadTask = nil
+        if isDownloadingPack != nil {
+            isDownloadingPack = nil
+            downloadProgress = 0.0
+            statusMessage = nil
+        }
+    }
+
     public func downloadOfficialPack(_ entry: SHVoicevoxOfficialCatalogEntry) async {
         guard isDownloadingPack == nil else { return }
+        downloadTask?.cancel()
+        let task = Task { @MainActor [weak self] in
+            await self?.performDownloadOfficialPack(entry)
+        }
+        downloadTask = task
+        await task.value
+    }
+
+    private func performDownloadOfficialPack(_ entry: SHVoicevoxOfficialCatalogEntry) async {
         isDownloadingPack = entry.fileName
         downloadProgress = 0.0
         lastErrorMessage = nil
         statusMessage = nil
         defer {
-            isDownloadingPack = nil
-            downloadProgress = 0.0
+            if isDownloadingPack == entry.fileName {
+                isDownloadingPack = nil
+                downloadProgress = 0.0
+            }
+            downloadTask = nil
         }
 
         let dstURL = Self.modelsDirectory.appendingPathComponent(entry.fileName)
         do {
+            try Task.checkCancellation()
             let (asyncBytes, response) = try await URLSession.shared.bytes(from: entry.downloadURL)
+            try Task.checkCancellation()
             if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
                 throw NSError(
                     domain: "VoicevoxDownload",
@@ -663,9 +688,13 @@ public final class VoicevoxEngineManager {
             var lastUIUpdate = Date.timeIntervalSinceReferenceDate
 
             for try await byte in asyncBytes {
+                if Task.isCancelled {
+                    throw CancellationError()
+                }
                 buffer.append(byte)
                 downloaded += 1
                 if buffer.count >= 65_536 {
+                    try Task.checkCancellation()
                     try handle.write(contentsOf: buffer)
                     buffer.removeAll(keepingCapacity: true)
                     let now = Date.timeIntervalSinceReferenceDate
@@ -675,6 +704,7 @@ public final class VoicevoxEngineManager {
                     }
                 }
             }
+            try Task.checkCancellation()
             if !buffer.isEmpty {
                 try handle.write(contentsOf: buffer)
             }
@@ -692,6 +722,10 @@ public final class VoicevoxEngineManager {
                 autoSelectPreferredStyle(in: pack)
             }
             statusMessage = "已下載 \(entry.fileName)"
+        } catch is CancellationError {
+            // Cancelled cleanly by user; temporary file already removed by defer.
+        } catch let urlErr as URLError where urlErr.code == .cancelled {
+            // Cancelled cleanly by user; temporary file already removed by defer.
         } catch {
             lastErrorMessage = error.localizedDescription
         }

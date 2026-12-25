@@ -124,6 +124,9 @@ public struct WindshieldHudMirrorView: View {
                 horizontalSizeClass: horizontalSizeClass
             )
             let hudFontScale = min(1.16, max(0.88, theme.effectiveFontScale))
+            let landscapeSpeedFont = min(126 * hudFontScale, max(76, geo.size.width * 0.145))
+            let landscapeLimitSize = min(84 * hudFontScale, max(60, geo.size.width * 0.095))
+            let landscapeLimitFont = min(36 * hudFontScale, max(24, landscapeLimitSize * 0.43))
             ZStack {
                 Color.black.ignoresSafeArea()
 
@@ -148,7 +151,7 @@ public struct WindshieldHudMirrorView: View {
                                                     .foregroundStyle(.white)
                                                     .lineLimit(1)
                                                     .minimumScaleFactor(0.70)
-                                                Text(step.roadName.isEmpty ? theme.tr("繼續行駛", "Continue") : step.roadName)
+                                                Text(step.roadName.isEmpty ? theme.tr("繼續行駛", "Continue", "直進") : step.roadName)
                                                     .font(.system(size: 22 * hudFontScale, weight: .bold))
                                                     .foregroundStyle(Color.white.opacity(0.85))
                                                     .lineLimit(1)
@@ -182,10 +185,10 @@ public struct WindshieldHudMirrorView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }
 
-                            HStack(alignment: .center, spacing: 22) {
+                            HStack(alignment: .center, spacing: 20) {
                                 VStack(spacing: 0) {
                                     Text("\(roundedSpeed)")
-                                        .font(.system(size: 126 * hudFontScale, weight: .black, design: .rounded).monospacedDigit())
+                                        .font(.system(size: landscapeSpeedFont, weight: .black, design: .rounded).monospacedDigit())
                                         .foregroundStyle(speedColor)
                                         .minimumScaleFactor(0.60)
                                         .lineLimit(1)
@@ -196,9 +199,9 @@ public struct WindshieldHudMirrorView: View {
 
                                 if limit > 0 {
                                     Text("\(limit)")
-                                        .font(.system(size: 36 * hudFontScale, weight: .black, design: .rounded))
+                                        .font(.system(size: landscapeLimitFont, weight: .black, design: .rounded))
                                         .foregroundStyle(.white)
-                                        .frame(width: 84 * hudFontScale, height: 84 * hudFontScale)
+                                        .frame(width: landscapeLimitSize, height: landscapeLimitSize)
                                         .overlay(Circle().strokeBorder(Color.red, lineWidth: 7))
                                 }
                             }
@@ -220,7 +223,7 @@ public struct WindshieldHudMirrorView: View {
                                             .foregroundStyle(.white)
                                             .lineLimit(1)
                                             .minimumScaleFactor(0.72)
-                                        Text(step.roadName.isEmpty ? theme.tr("繼續行駛", "Continue") : step.roadName)
+                                        Text(step.roadName.isEmpty ? theme.tr("繼續行駛", "Continue", "直進") : step.roadName)
                                             .font(.system(size: 22 * hudFontScale, weight: .bold))
                                             .foregroundStyle(Color.white.opacity(0.85))
                                             .lineLimit(1)
@@ -284,10 +287,12 @@ public struct WindshieldHudMirrorView: View {
                     VStack {
                         HStack {
                             Text(isMirrored
-                                ? theme.tr("擋風玻璃鏡像投影中（平放儀表板）", "Windshield Mirror HUD (place flat on dash)")
-                                : theme.tr("純黑夜間大字模式（未鏡像）", "Pure OLED Night Mode (unmirrored)"))
+                                ? theme.tr("擋風玻璃鏡像投影中（平放儀表板）", "Windshield Mirror HUD (place flat on dash)", "フロントガラス鏡像投影中（ダッシュボード平置き）")
+                                : theme.tr("純黑夜間大字模式（未鏡像）", "Pure OLED Night Mode (unmirrored)", "純黒OLED夜間大文字モード（反転なし）"))
                                 .font(.caption.bold())
                                 .foregroundStyle(Color.white.opacity(0.72))
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.85)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
                                 .background(Color.white.opacity(0.12), in: Capsule())
@@ -298,7 +303,7 @@ public struct WindshieldHudMirrorView: View {
 
                         Spacer()
 
-                        HStack(spacing: 10) {
+                        HStack(spacing: 8) {
                             Button {
                                 withAnimation(.easeInOut(duration: 0.25)) {
                                     isMirrored.toggle()
@@ -306,11 +311,15 @@ public struct WindshieldHudMirrorView: View {
                                 scheduleHideControls()
                             } label: {
                                 Label(
-                                    isMirrored ? theme.tr("切換正向", "Unmirror") : theme.tr("切換鏡像", "Mirror"),
+                                    isMirrored
+                                        ? theme.tr("切換正向", "Unmirror", "通常表示")
+                                        : theme.tr("切換鏡像", "Mirror", "鏡像表示"),
                                     systemImage: "arrow.up.and.down.righttriangle.up.righttriangle.down.fill"
                                 )
                                     .font(.subheadline.bold())
-                                    .padding(.horizontal, 14)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                                    .padding(.horizontal, isLandscape ? 14 : 11)
                                     .padding(.vertical, 11)
                                     .background(Color.white.opacity(0.18), in: Capsule())
                                     .foregroundStyle(.white)
@@ -328,7 +337,9 @@ public struct WindshieldHudMirrorView: View {
                                     systemImage: "arrow.trianglehead.2.clockwise.rotate.90"
                                 )
                                     .font(.subheadline.bold())
-                                    .padding(.horizontal, 14)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                                    .padding(.horizontal, isLandscape ? 14 : 11)
                                     .padding(.vertical, 11)
                                     .background(isRotated180 ? Color.cyan.opacity(0.35) : Color.white.opacity(0.18), in: Capsule())
                                     .foregroundStyle(.white)
@@ -338,15 +349,18 @@ public struct WindshieldHudMirrorView: View {
                             Button {
                                 onDismiss()
                             } label: {
-                                Label(theme.tr("結束抬頭投影", "Exit HUD"), systemImage: "xmark.circle.fill")
+                                Label(theme.tr("結束抬頭投影", "Exit HUD", "HUD終了"), systemImage: "xmark.circle.fill")
                                     .font(.subheadline.bold())
-                                    .padding(.horizontal, 16)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                                    .padding(.horizontal, isLandscape ? 16 : 12)
                                     .padding(.vertical, 11)
                                     .background(Color.red.opacity(0.85), in: Capsule())
                                     .foregroundStyle(.white)
                             }
                             .buttonStyle(.plain)
                         }
+                        .padding(.horizontal, 12)
                         .padding(.bottom, isLandscape ? 14 : 28)
                     }
                     .transition(.opacity)
@@ -397,6 +411,7 @@ public struct ParkedVehicleFinderSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var noteDraft: String = ""
     @State private var copiedToast: Bool = false
+    @State private var copyResetTask: Task<Void, Never>? = nil
 
     private var quickBayPresets: [String] {
         switch theme.appLanguage {
@@ -422,16 +437,17 @@ public struct ParkedVehicleFinderSheetView: View {
         NavigationStack {
             List {
                 if let spot = store.record {
-                    Section(theme.tr("愛車尋車雷達", "Parked Vehicle Radar")) {
+                    Section(theme.tr("愛車尋車雷達", "Parked Vehicle Radar", "愛車探索レーダー")) {
                         parkedRadarCard(spot: spot)
                             .listRowInsets(EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14))
                     }
 
-                    Section(theme.tr("停車位置備註（樓層／柱號）", "Parking Note (Floor / Pillar)")) {
-                        TextField(theme.tr("例：B2 C區 18號柱", "e.g. B2 Zone C Pillar 18"), text: $noteDraft)
+                    Section(theme.tr("停車位置備註（樓層／柱號）", "Parking Note (Floor / Pillar)", "駐車メモ（階・柱番号）")) {
+                        TextField(theme.tr("例：B2 C區 18號柱", "e.g. B2 Zone C Pillar 18", "例：B2 C区画 18番柱"), text: $noteDraft)
                             .writingToolsBehavior(.disabled)
                             .onSubmit {
                                 store.updateNote(noteDraft)
+                                resetCopiedState()
                             }
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
@@ -443,6 +459,7 @@ public struct ParkedVehicleFinderSheetView: View {
                                             noteDraft += " \(tag)"
                                         }
                                         store.updateNote(noteDraft)
+                                        resetCopiedState()
                                     }
                                     .buttonStyle(.bordered)
                                     .font(.caption2.bold())
@@ -450,15 +467,16 @@ public struct ParkedVehicleFinderSheetView: View {
                             }
                         }
                         if noteDraft != spot.note {
-                            Button(theme.tr("儲存備註", "Save Note")) {
+                            Button(theme.tr("儲存備註", "Save Note", "メモを保存")) {
                                 store.updateNote(noteDraft)
+                                resetCopiedState()
                             }
                             .font(.subheadline.bold())
                             .foregroundStyle(theme.routeGlowColor)
                         }
                     }
 
-                    Section(theme.tr("快速操作", "Quick Actions")) {
+                    Section(theme.tr("快速操作", "Quick Actions", "クイック操作")) {
                         Button {
                             let label = spot.note.isEmpty
                                 ? theme.tr("停車位置（\(spot.roadName)）", "Parked (\(spot.roadName))", "駐車場所（\(spot.roadName)）")
@@ -466,7 +484,7 @@ public struct ParkedVehicleFinderSheetView: View {
                             dismiss()
                             onNavigateToParkedSpot(spot.coordinate, label)
                         } label: {
-                            Label(theme.tr("導航回愛車位置", "Navigate to Parked Spot"), systemImage: "location.fill")
+                            Label(theme.tr("導航回愛車位置", "Navigate to Parked Spot", "駐車場所へナビ開始"), systemImage: "location.fill")
                                 .font(.subheadline.bold())
                                 .foregroundStyle(.green)
                         }
@@ -474,26 +492,31 @@ public struct ParkedVehicleFinderSheetView: View {
                         Button {
                             let txt = formatSpotShareText(spot)
                             UIPasteboard.general.string = txt
-                            copiedToast = true
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            triggerCopiedToast()
                         } label: {
                             Label(
-                                copiedToast ? theme.tr("已複製停車座標與備註", "Copied Parking Spot") : theme.tr("複製停車位置給同行親友", "Copy Location to Share"),
+                                copiedToast
+                                    ? theme.tr("已複製停車座標與備註", "Copied Parking Spot", "駐車座標とメモをコピー済")
+                                    : theme.tr("複製停車位置給同行親友", "Copy Location to Share", "駐車位置をコピーして共有"),
                                 systemImage: copiedToast ? "checkmark.circle.fill" : "doc.on.doc"
                             )
                         }
 
                         Button {
                             saveCurrentLocationAsParked()
+                            resetCopiedState()
                         } label: {
-                            Label(theme.tr("以目前位置覆蓋更新停車點", "Update Spot to Here"), systemImage: "mappin.and.ellipse")
+                            Label(theme.tr("以目前位置覆蓋更新停車點", "Update Spot to Here", "現在地で駐車位置を更新"), systemImage: "mappin.and.ellipse")
                                 .foregroundStyle(theme.routeGlowColor)
                         }
 
                         Button(role: .destructive) {
                             store.clear()
                             noteDraft = ""
+                            resetCopiedState()
                         } label: {
-                            Label(theme.tr("已取車・清除停車紀錄", "Clear Parked Spot"), systemImage: "trash")
+                            Label(theme.tr("已取車・清除停車紀錄", "Clear Parked Spot", "出庫済・駐車記録を消去"), systemImage: "trash")
                         }
                     }
                 } else {
@@ -502,11 +525,12 @@ public struct ParkedVehicleFinderSheetView: View {
                             Image(systemName: "parkingsign.circle.fill")
                                 .font(.system(size: 52))
                                 .foregroundStyle(theme.routeGlowColor.gradient)
-                            Text(theme.tr("尚未記錄停車位置", "No Parked Location Saved"))
+                            Text(theme.tr("尚未記錄停車位置", "No Parked Location Saved", "駐車位置はまだ記録されていません"))
                                 .font(.headline.bold())
                             Text(theme.tr(
                                 "記錄目前愛車位置、路段門牌與地下室柱號，離開逛街後可隨時開啟指北雷達找車或一鍵導航返回。",
-                                "Save your vehicle's exact spot, address, and floor/pillar note, then use the live compass radar or one-tap navigation to return."
+                                "Save your vehicle's exact spot, address, and floor/pillar note, then use the live compass radar or one-tap navigation to return.",
+                                "現在の駐車位置・住所・地下の柱番号を記録し、あとからコンパスレーダーやワンタップナビで愛車へ戻れます。"
                             ))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -516,8 +540,8 @@ public struct ParkedVehicleFinderSheetView: View {
                         .padding(.vertical, 12)
                     }
 
-                    Section(theme.tr("停車備註（選填）", "Parking Note (Optional)")) {
-                        TextField(theme.tr("例：B2 C區 18號柱", "e.g. B2 Zone C Pillar 18"), text: $noteDraft)
+                    Section(theme.tr("停車備註（選填）", "Parking Note (Optional)", "駐車メモ（任意）")) {
+                        TextField(theme.tr("例：B2 C區 18號柱", "e.g. B2 Zone C Pillar 18", "例：B2 C区画 18番柱"), text: $noteDraft)
                             .writingToolsBehavior(.disabled)
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
@@ -536,7 +560,7 @@ public struct ParkedVehicleFinderSheetView: View {
                         Button {
                             saveCurrentLocationAsParked()
                         } label: {
-                            Label(theme.tr("立即標記目前位置為停車點", "Save Current Spot as Parked"), systemImage: "pin.fill")
+                            Label(theme.tr("立即標記目前位置為停車點", "Save Current Spot as Parked", "現在地を駐車位置として記録"), systemImage: "pin.fill")
                                 .font(.headline.bold())
                                 .frame(maxWidth: .infinity, alignment: .center)
                                 .foregroundStyle(theme.routeGlowColor)
@@ -544,15 +568,23 @@ public struct ParkedVehicleFinderSheetView: View {
                     }
                 }
             }
-            .navigationTitle(theme.tr("找車雷達與停車定位", "Parked Vehicle Finder"))
+            .shDrawerNavigationBackground()
+            .navigationTitle(theme.tr("找車雷達與停車定位", "Parked Vehicle Finder", "駐車位置・愛車レーダー"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(theme.tr("完成", "Done")) { dismiss() }
+                    Button(theme.tr("完成", "Done", "完了")) { dismiss() }
                 }
             }
             .onAppear {
                 noteDraft = store.record?.note ?? ""
+            }
+            .onChange(of: noteDraft) { _, _ in
+                if copiedToast { resetCopiedState() }
+            }
+            .onDisappear {
+                copyResetTask?.cancel()
+                copyResetTask = nil
             }
         }
     }
@@ -614,8 +646,26 @@ public struct ParkedVehicleFinderSheetView: View {
         }
     }
 
+    private func triggerCopiedToast() {
+        copiedToast = true
+        copyResetTask?.cancel()
+        copyResetTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled else { return }
+            copiedToast = false
+        }
+    }
+
+    private func resetCopiedState() {
+        copyResetTask?.cancel()
+        copyResetTask = nil
+        copiedToast = false
+    }
+
     private func saveCurrentLocationAsParked() {
-        let road = nav.currentRoadName.isEmpty ? "目前定位點" : nav.currentRoadName
+        let road = nav.currentRoadName.isEmpty
+            ? theme.tr("目前定位點", "Current Location", "現在地")
+            : nav.currentRoadName
         var parts: [String] = []
         if !nav.currentAdminDistrict.isEmpty { parts.append(nav.currentAdminDistrict) }
         if !nav.currentRoadName.isEmpty { parts.append(nav.currentRoadName) }
@@ -635,10 +685,17 @@ public struct ParkedVehicleFinderSheetView: View {
     }
 
     private func formatSpotShareText(_ spot: SHParkedVehicleRecord) -> String {
-        var lines = ["【Shiori 停車位置】"]
-        if !spot.detailAddress.isEmpty { lines.append("地點：\(spot.detailAddress)") }
-        if !spot.note.isEmpty { lines.append("備註：\(spot.note)") }
-        lines.append(String(format: "座標：%.6f, %.6f", spot.latitude, spot.longitude))
+        var lines = [theme.tr("【Shiori 停車位置】", "[Shiori Parked Spot]", "【Shiori 駐車位置】")]
+        if !spot.detailAddress.isEmpty {
+            lines.append(theme.tr("地點：\(spot.detailAddress)", "Location: \(spot.detailAddress)", "場所：\(spot.detailAddress)"))
+        }
+        if !spot.note.isEmpty {
+            lines.append(theme.tr("備註：\(spot.note)", "Note: \(spot.note)", "メモ：\(spot.note)"))
+        }
+        lines.append(String(
+            format: theme.tr("座標：%.6f, %.6f", "Coords: %.6f, %.6f", "座標：%.6f, %.6f"),
+            spot.latitude, spot.longitude
+        ))
         lines.append(String(format: "https://maps.google.com/?q=%.6f,%.6f", spot.latitude, spot.longitude))
         return lines.joined(separator: "\n")
     }
@@ -670,6 +727,7 @@ public struct EmergencyLocationCardSheetView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var copied: Bool = false
+    @State private var copyResetTask: Task<Void, Never>? = nil
 
     public init(nav: NavSessionController, audio: AudioPromptManager, theme: ThemeManager) {
         self.nav = nav
@@ -690,19 +748,29 @@ public struct EmergencyLocationCardSheetView: View {
         if !nav.currentAdminDistrict.isEmpty { parts.append(nav.currentAdminDistrict) }
         if !nav.currentRoadName.isEmpty { parts.append(nav.currentRoadName) }
         if !nav.currentNearbyDoorplate.isEmpty { parts.append(nav.currentNearbyDoorplate) }
-        return parts.isEmpty ? "定位取得中..." : parts.joined(separator: " ")
+        return parts.isEmpty ? theme.tr("定位取得中...", "Locating...", "現在地を取得中...") : parts.joined(separator: " ")
     }
 
     private var copyableSummary: String {
-        var lines = ["【Shiori 精準定位回報】", "位置：\(headlineLocation)"]
+        var lines = [
+            theme.tr("【Shiori 精準定位回報】", "[Shiori Precise Location Report]", "【Shiori 現在地レスキュー報告】"),
+            theme.tr("位置：\(headlineLocation)", "Location: \(headlineLocation)", "位置：\(headlineLocation)")
+        ]
         if !nav.currentRoadName.isEmpty && !headlineLocation.contains(nav.currentRoadName) {
-            lines.append("路段：\(nav.currentRoadName)")
+            lines.append(theme.tr("路段：\(nav.currentRoadName)", "Road: \(nav.currentRoadName)", "路線：\(nav.currentRoadName)"))
         }
         if !nav.currentLaneLabel.isEmpty {
-            lines.append("車道層級：\(nav.currentLaneLabel)")
+            let localizedLane = SHAppLocalizer.laneLabel(nav.currentLaneLabel, lang: theme.appLanguage)
+            lines.append(theme.tr("車道層級：\(localizedLane)", "Lane Level: \(localizedLane)", "車線レベル：\(localizedLane)"))
         }
-        lines.append(String(format: "WGS84 座標：%.6f, %.6f", nav.currentCoordinate.latitude, nav.currentCoordinate.longitude))
-        lines.append(String(format: "Google 地圖：https://maps.google.com/?q=%.6f,%.6f", nav.currentCoordinate.latitude, nav.currentCoordinate.longitude))
+        lines.append(String(
+            format: theme.tr("WGS84 座標：%.6f, %.6f", "WGS84 Coords: %.6f, %.6f", "WGS84 座標：%.6f, %.6f"),
+            nav.currentCoordinate.latitude, nav.currentCoordinate.longitude
+        ))
+        lines.append(String(
+            format: theme.tr("Google 地圖：https://maps.google.com/?q=%.6f,%.6f", "Google Maps: https://maps.google.com/?q=%.6f,%.6f", "Google マップ：https://maps.google.com/?q=%.6f,%.6f"),
+            nav.currentCoordinate.latitude, nav.currentCoordinate.longitude
+        ))
         return lines.joined(separator: "\n")
     }
 
@@ -712,7 +780,7 @@ public struct EmergencyLocationCardSheetView: View {
                 VStack(spacing: 16) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Label(theme.tr("精準位置大字回報卡", "Emergency Location SOS Card"), systemImage: "sos.circle.fill")
+                            Label(theme.tr("精準位置大字回報卡", "Emergency Location SOS Card", "緊急位置レスキューカード"), systemImage: "sos.circle.fill")
                                 .font(.caption.weight(.heavy))
                                 .foregroundStyle(.red)
                             Spacer()
@@ -741,7 +809,7 @@ public struct EmergencyLocationCardSheetView: View {
 
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(theme.tr("WGS84 經緯度", "WGS84 Coordinates"))
+                                Text(theme.tr("WGS84 經緯度", "WGS84 Coordinates", "WGS84 緯度経度"))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                 Text(String(format: "%.6f, %.6f", nav.currentCoordinate.latitude, nav.currentCoordinate.longitude))
@@ -749,7 +817,7 @@ public struct EmergencyLocationCardSheetView: View {
                             }
                             Spacer()
                             VStack(alignment: .trailing, spacing: 2) {
-                                Text(theme.tr("目前行進方位", "Heading"))
+                                Text(theme.tr("目前行進方位", "Heading", "進行方位"))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                 Text("\(Int(nav.currentHeading.rounded()))°")
@@ -769,16 +837,26 @@ public struct EmergencyLocationCardSheetView: View {
                             UIPasteboard.general.string = copyableSummary
                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                             copied = true
+                            copyResetTask?.cancel()
+                            copyResetTask = Task { @MainActor in
+                                try? await Task.sleep(for: .seconds(2.5))
+                                guard !Task.isCancelled else { return }
+                                copied = false
+                            }
                         } label: {
                             Label(
-                                copied ? theme.tr("已複製完整位置", "Location Copied") : theme.tr("一鍵複製位置", "Copy Location"),
+                                copied
+                                    ? theme.tr("已複製完整位置", "Location Copied", "位置情報をコピー済")
+                                    : theme.tr("一鍵複製位置", "Copy Location", "位置情報をコピー"),
                                 systemImage: copied ? "checkmark.circle.fill" : "doc.on.doc.fill"
                             )
                                 .font(.subheadline.bold())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
                                 .background(copied ? Color.green : theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(copied ? Color.white : theme.routeGlowForegroundColor)
                         }
                         .buttonStyle(.plain)
 
@@ -804,8 +882,10 @@ public struct EmergencyLocationCardSheetView: View {
                                 audio.enqueueSpokenText(locSpeech, urgent: true)
                             }
                         } label: {
-                            Label(theme.tr("重播語音", "Replay Voice"), systemImage: "speaker.wave.2.fill")
+                            Label(theme.tr("重播語音", "Replay Voice", "音声再再生"), systemImage: "speaker.wave.2.fill")
                                 .font(.subheadline.bold())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 12)
                                 .background(Color.secondary.opacity(0.16), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -815,14 +895,14 @@ public struct EmergencyLocationCardSheetView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(theme.tr("台灣常用救援專線（點擊直撥）", "Taiwan Emergency Numbers (Tap to Call)"))
+                        Text(theme.tr("台灣常用救援專線（點擊直撥）", "Taiwan Emergency Numbers (Tap to Call)", "台湾の緊急連絡先（タップで発信）"))
                             .font(.caption.bold())
                             .foregroundStyle(.secondary)
                         HStack(spacing: 8) {
-                            quickDialChip(number: "110", title: theme.tr("報案", "Police"), tint: .blue)
-                            quickDialChip(number: "119", title: theme.tr("救護", "Fire/EMS"), tint: .red)
-                            quickDialChip(number: "1968", title: theme.tr("國道救援", "Freeway"), tint: .green)
-                            quickDialChip(number: "1999", title: theme.tr("市民熱線", "City"), tint: .orange)
+                            quickDialChip(number: "110", title: theme.tr("報案", "Police", "警察"), tint: .blue)
+                            quickDialChip(number: "119", title: theme.tr("救護", "Fire/EMS", "消防・救急"), tint: .red)
+                            quickDialChip(number: "1968", title: theme.tr("國道救援", "Freeway", "高速救援"), tint: .green)
+                            quickDialChip(number: "1999", title: theme.tr("市民熱線", "City", "市民窓口"), tint: .orange)
                         }
                     }
                     .padding(14)
@@ -830,12 +910,24 @@ public struct EmergencyLocationCardSheetView: View {
                 }
                 .padding(16)
             }
-            .navigationTitle(theme.tr("精準位置救援卡", "Roadside SOS Card"))
+            .shDrawerNavigationBackground()
+            .navigationTitle(theme.tr("精準位置救援卡", "Roadside SOS Card", "緊急位置カード"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(theme.tr("關閉", "Close")) { dismiss() }
+                    Button(theme.tr("關閉", "Close", "閉じる")) { dismiss() }
                 }
+            }
+            .onChange(of: headlineLocation) { _, _ in
+                if copied {
+                    copyResetTask?.cancel()
+                    copyResetTask = nil
+                    copied = false
+                }
+            }
+            .onDisappear {
+                copyResetTask?.cancel()
+                copyResetTask = nil
             }
         }
     }
@@ -891,59 +983,89 @@ public struct EasterEggGuideSheetView: View {
                     eggRow(
                         icon: "sparkles.tv.fill",
                         tint: .cyan,
-                        title: theme.tr("夜間擋風玻璃 HUD 鏡像投影", "Night Windshield HUD Mirror"),
-                        trigger: theme.tr("長按頂部「右側時速數字」", "Long-press Speedometer in top banner"),
+                        title: theme.tr("夜間擋風玻璃 HUD 鏡像投影", "Night Windshield HUD Mirror", "夜間フロントガラス HUD 投影"),
+                        trigger: theme.tr("長按頂部導航卡「時速數字區」", "Long-press Speedometer in top banner", "上部バナーの「速度表示」を長押し"),
                         desc: theme.tr(
                             "切換純黑 OLED 鏡像超大字體時速與下個轉向，晚上平放儀表板即可將車速直接投影在擋風玻璃上。",
-                            "Pure OLED mirrored high-contrast speed & turn display. Place phone flat on your dashboard at night to reflect onto the windshield."
+                            "Pure OLED mirrored high-contrast speed & turn display. Place phone flat on your dashboard at night to reflect onto the windshield.",
+                            "純黒OLED反転表示で速度と案内をフロントガラスへ投影。夜間にダッシュボードへ置くだけでHUDになります。"
                         ),
-                        actionTitle: theme.tr("立即試用", "Launch"),
+                        actionTitle: theme.tr("立即試用", "Launch", "試す"),
                         action: {
+                            let launch = onLaunchWindshieldHud
                             dismiss()
-                            onLaunchWindshieldHud()
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(240))
+                                launch()
+                            }
                         }
                     )
 
                     eggRow(
                         icon: "parkingsign.circle.fill",
                         tint: .green,
-                        title: theme.tr("一鍵停車定位與找車雷達", "Parked Vehicle Finder Radar"),
-                        trigger: theme.tr("長按「指北針」或連點三下「底部路名列」", "Long-press Compass or triple-tap Road Strip"),
+                        title: theme.tr("一鍵停車定位與找車雷達", "Parked Vehicle Finder Radar", "ワンタップ駐車位置＆愛車レーダー"),
+                        trigger: theme.tr("長按「指北針」或連點三下「底部路名列」", "Long-press Compass or triple-tap Road Strip", "「コンパス」長押し・または下部道路名バーを3回タップ"),
                         desc: theme.tr(
                             "記住停車座標、門牌與地下室柱號（如 B2 C區 18 號），提供即時箭頭方位雷達、停車計時與導航回愛車。",
-                            "Save parking coordinates, address, and floor/pillar notes with live compass radar, parking timer, and one-tap navigation back."
+                            "Save parking coordinates, address, and floor/pillar notes with live compass radar, parking timer, and one-tap navigation back.",
+                            "駐車座標・住所・地下の柱番号を保存し、コンパス矢印レーダーや経過タイマー、愛車へのナビに対応します。"
                         ),
-                        actionTitle: theme.tr("立即開啟", "Open"),
+                        actionTitle: theme.tr("立即開啟", "Open", "開く"),
                         action: {
+                            let launch = onLaunchParkedFinder
                             dismiss()
-                            onLaunchParkedFinder()
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(240))
+                                launch()
+                            }
                         }
                     )
 
                     eggRow(
                         icon: "sos.circle.fill",
                         tint: .red,
-                        title: theme.tr("道路救援／報案精準位置大字卡", "Roadside Rescue SOS Card"),
-                        trigger: theme.tr("長按「底部路名／里程列」", "Long-press bottom Road / Mileage Strip"),
+                        title: theme.tr("道路救援／報案精準位置大字卡", "Roadside Rescue SOS Card", "緊急ロードサービス位置カード"),
+                        trigger: theme.tr("長按「底部路名／里程列」", "Long-press bottom Road / Mileage Strip", "下部の「道路名・キロポストバー」を長押し"),
                         desc: theme.tr(
                             "爆胎、拋錨或報案時一秒顯示國道里程（如國道1號 南下 24.5K）或精準門牌＋WGS84 座標，支援一鍵複製、重播語音與直撥 1968／110。",
-                            "Instantly shows highway mileage or exact street address + WGS84 coordinates with one-tap copy, voice replay, and 1968/110/119 quick dial."
+                            "Instantly shows highway mileage or exact street address + WGS84 coordinates with one-tap copy, voice replay, and 1968/110/119 quick dial.",
+                            "パンクや緊急時に高速キロポストや番地＋WGS84座標を即表示。ワンタップコピー・音声再生・1968/110発信に対応。"
                         ),
-                        actionTitle: theme.tr("立即開啟", "Open"),
+                        actionTitle: theme.tr("立即開啟", "Open", "開く"),
                         action: {
+                            let launch = onLaunchEmergencyCard
                             dismiss()
-                            onLaunchEmergencyCard()
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(240))
+                                launch()
+                            }
                         }
+                    )
+
+                    eggRow(
+                        icon: "car.2.fill",
+                        tint: .blue,
+                        title: theme.tr("3D 愛車庫與車輛進階管理", "3D Garage & Vehicle Manager", "3Dガレージ＆愛車管理"),
+                        trigger: theme.tr("長按工具列「車種切換圓鈕」（橫向位於右上方）", "Long-press Vehicle Mode orb (top-right in landscape)", "ツールバーの「車種切替ボタン」を長押し（横画面は右上）"),
+                        desc: theme.tr(
+                            "快速進入 3D 愛車展台、匯入專屬 .glb 模型作俯視導航車標，並管理多車保養提醒、油耗電耗與限高限重規則。",
+                            "Jump straight to the 3D garage showcase, custom .glb map pucks, maintenance reminders, fuel/EV logs, and per-vehicle clearance rules.",
+                            "3Dガレージやカスタム.glb自車アイコン、整備リマインダー、燃費・電費記録、車両別ルート設定へ即アクセスできます。"
+                        ),
+                        actionTitle: nil,
+                        action: nil
                     )
 
                     eggRow(
                         icon: "hand.tap.fill",
                         tint: .purple,
-                        title: theme.tr("沉浸無干擾自動隱藏介面", "Auto-Hide Immersive Controls"),
-                        trigger: theme.tr("7 秒未觸控自動收合・輕點地圖喚醒", "Auto-hides after 7s idle • Tap map to wake"),
+                        title: theme.tr("沉浸無干擾自動隱藏介面", "Auto-Hide Immersive Controls", "没入型ツールバー自動収納"),
+                        trigger: theme.tr("開啟自動隱藏後 7 秒自動收合・輕點地圖喚醒", "Auto-hides after 7s idle (when enabled in Settings) • Tap map to wake", "自動収納オン時は7秒無操作で収納・地図タップで再表示"),
                         desc: theme.tr(
-                            "行駛中自動收起右側工具列與非必要按鈕，只保留導航指向、速限測速與精簡 ETA，輕點地圖即可優雅展開。",
-                            "Automatically tucks away side tools while driving to keep the map uncluttered. Tap anywhere on the map to bring controls back."
+                            "於設定啟用自動隱藏時，行駛中會自動收起工具列與非必要按鈕，只保留導航指向、速限測速與精簡 ETA，輕點地圖即可展開。",
+                            "When Auto-Hide is enabled in Settings, side tools tuck away while driving to keep the map uncluttered. Tap anywhere on the map to wake.",
+                            "設定で自動収納を有効にすると、走行中は不要なボタンを自動で隠し、地図タップですぐ展開できます。"
                         ),
                         actionTitle: nil,
                         action: nil
@@ -952,26 +1074,32 @@ public struct EasterEggGuideSheetView: View {
                     eggRow(
                         icon: "wrench.and.screwdriver.fill",
                         tint: .orange,
-                        title: theme.tr("開發者虛擬定位與調試模式", "Developer Virtual Origin & Debug"),
-                        trigger: theme.tr("長按右側「設定齒輪」", "Long-press Settings gear button"),
+                        title: theme.tr("開發者虛擬定位與調試模式", "Developer Virtual Origin & Debug", "開発者仮想位置・デバッグモード"),
+                        trigger: theme.tr("長按工具列「設定齒輪」（橫向位於右上方）", "Long-press Settings gear orb (top-right in landscape)", "ツールバーの「設定歯車」を長押し（横画面は右上）"),
                         desc: theme.tr(
                             "可自由指定全台任意起點進行模擬導航、車速倍速調整與語音狀態機檢視，再次長按設定即還原真實 GPS。",
-                            "Teleport your virtual origin anywhere in Taiwan for route simulation, custom speeds, and live voice state-machine inspection."
+                            "Teleport your virtual origin anywhere in Taiwan for route simulation, custom speeds, and live voice state-machine inspection.",
+                            "台湾各地の仮想出発地での模擬ナビ、倍速走行、音声ステート確認が可能。再度長押しで実GPSへ戻ります。"
                         ),
                         actionTitle: nil,
                         action: nil
                     )
                 } header: {
-                    Text(theme.tr("已探索的隱藏實用彩蛋（5 項）", "Hidden Features & Shortcuts (5)"))
+                    Text(theme.tr("已探索的隱藏實用彩蛋（6 項）", "Hidden Features & Shortcuts (6)", "隠し便利ショートカット（6件）"))
                 } footer: {
-                    Text(theme.tr("提示：點擊設定中心底部的版本資訊 5 次亦可隨時叫出本彩蛋秘笈。", "Tip: Tap Version Info 5 times in Settings to open this guide anytime."))
+                    Text(theme.tr(
+                        "提示：點擊設定中心底部的版本資訊 5 次亦可隨時叫出本彩蛋秘笈。",
+                        "Tip: Tap Version Info 5 times in Settings to open this guide anytime.",
+                        "ヒント：設定画面下部のバージョン情報を5回タップしてもいつでも開けます。"
+                    ))
                 }
             }
-            .navigationTitle(theme.tr("隱藏彩蛋與實用快捷", "Hidden Shortcuts & Tips"))
+            .shDrawerNavigationBackground()
+            .navigationTitle(theme.tr("隱藏彩蛋與實用快捷", "Hidden Shortcuts & Tips", "隠し機能・ショートカット"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(theme.tr("完成", "Done")) { dismiss() }
+                    Button(theme.tr("完成", "Done", "完了")) { dismiss() }
                 }
             }
         }

@@ -13,6 +13,9 @@ public struct VoicevoxPackManagerView: View {
 
     @State private var showingVvmImporter: Bool = false
     @State private var isPreviewingVoice: Bool = false
+    @State private var pendingDeletePack: SHVoicevoxVvmPack? = nil
+    @State private var previewTask: Task<Void, Never>? = nil
+    @State private var previewRequestID: UInt64 = 0
 
     public init(audioManager: AudioPromptManager, theme: ThemeManager) {
         self.audioManager = audioManager
@@ -125,12 +128,14 @@ public struct VoicevoxPackManagerView: View {
                 // 2. Tone, Speed & Pre-Cache (when active)
                 if vv.isActive {
                     Section(theme.tr("語音調整與快取", "Speech & Cache", "音声調整・キャッシュ")) {
-                        Toggle(isOn: Binding(
-                            get: { vv.zundamonToneEnabled },
-                            set: { vv.zundamonToneEnabled = $0 }
-                        )) {
-                            Text(theme.tr("ずんだもん「〜なのだ！」口調", "Zundamon \"-nanoda!\" Tone", "ずんだもん「〜なのだ！」口調"))
-                                .font(.subheadline)
+                        if vv.activeCharacterName.contains("ずんだもん") {
+                            Toggle(isOn: Binding(
+                                get: { vv.zundamonToneEnabled },
+                                set: { vv.zundamonToneEnabled = $0 }
+                            )) {
+                                Text(theme.tr("ずんだもん「〜なのだ！」口調", "Zundamon \"-nanoda!\" Tone", "ずんだもん「〜なのだ！」口調"))
+                                    .font(.subheadline)
+                            }
                         }
 
                         HStack(spacing: 10) {
@@ -223,13 +228,16 @@ public struct VoicevoxPackManagerView: View {
                                 }
                                 Spacer()
                                 Button(role: .destructive) {
-                                    Task { await vv.deletePack(pack) }
+                                    pendingDeletePack = pack
                                 } label: {
                                     Image(systemName: "trash")
-                                        .font(.caption)
+                                        .font(.subheadline)
                                         .foregroundStyle(.red)
+                                        .frame(minWidth: 44, minHeight: 44)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel(theme.tr("刪除模型包", "Delete Pack", "パックを削除"))
                             }
 
                             if pack.characters.isEmpty {
@@ -313,9 +321,22 @@ public struct VoicevoxPackManagerView: View {
                                 Image(systemName: "checkmark.circle.fill")
                                     .foregroundStyle(.green)
                             } else if isDownloadingThis {
-                                Text("\(Int(vv.downloadProgress * 100))%")
-                                    .font(.caption2.monospacedDigit().bold())
-                                    .foregroundStyle(theme.routeGlowColor)
+                                HStack(spacing: 4) {
+                                    Text("\(Int(vv.downloadProgress * 100))%")
+                                        .font(.caption2.monospacedDigit().bold())
+                                        .foregroundStyle(theme.routeGlowColor)
+                                    Button(role: .destructive) {
+                                        vv.cancelDownload()
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(.red)
+                                            .frame(minWidth: 44, minHeight: 44)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(theme.tr("取消下載", "Cancel Download", "ダウンロードを中止"))
+                                }
                             } else {
                                 Button {
                                     Task { await vv.downloadOfficialPack(entry) }
@@ -343,8 +364,31 @@ public struct VoicevoxPackManagerView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(theme.tr("完成", "Done")) { dismiss() }
+                    Button(theme.tr("完成", "Done", "完了")) { dismiss() }
                 }
+            }
+            .alert(
+                theme.tr("確定要刪除此 .vvm 模型包？", "Delete this .vvm pack?", "この .vvm パックを削除しますか？"),
+                isPresented: Binding(
+                    get: { pendingDeletePack != nil },
+                    set: { if !$0 { pendingDeletePack = nil } }
+                ),
+                presenting: pendingDeletePack
+            ) { pack in
+                Button(theme.tr("取消", "Cancel", "キャンセル"), role: .cancel) {
+                    pendingDeletePack = nil
+                }
+                Button(theme.tr("刪除", "Delete", "削除"), role: .destructive) {
+                    let target = pack
+                    pendingDeletePack = nil
+                    Task { await vv.deletePack(target) }
+                }
+            } message: { pack in
+                Text(theme.tr(
+                    "刪除「\(pack.fileName)」後如需使用需重新匯入或下載。",
+                    "Deleting \"\(pack.fileName)\" removes it from device storage until re-imported or re-downloaded.",
+                    "「\(pack.fileName)」を削除すると再利用時に再取得が必要になります。"
+                ))
             }
             .sheet(isPresented: $showingVvmImporter) {
                 #if canImport(UIKit)
@@ -359,15 +403,22 @@ public struct VoicevoxPackManagerView: View {
             .task {
                 await vv.reloadInstalledPacks()
             }
+            .onDisappear {
+                previewTask?.cancel()
+                previewTask = nil
+            }
         }
     }
 
     private func previewActiveVoice() {
-        guard !isPreviewingVoice else { return }
+        previewRequestID &+= 1
+        let reqID = previewRequestID
+        previewTask?.cancel()
         isPreviewingVoice = true
-        Task {
+        previewTask = Task {
             audioManager.voiceLanguage = .japanese
             await audioManager.previewVoicevoxSlot("egg_depart")
+            guard !Task.isCancelled, reqID == previewRequestID else { return }
             isPreviewingVoice = false
         }
     }

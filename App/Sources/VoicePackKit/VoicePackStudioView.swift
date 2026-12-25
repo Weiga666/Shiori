@@ -29,8 +29,11 @@ public struct VoicePackStudioView: View {
     @State private var newPackTitle: String = ""
     @State private var showingVoicePackImporter: Bool = false
     @State private var showingResetScriptsConfirm: Bool = false
+    @State private var showingDeletePackConfirm: Bool = false
+    @State private var isExportingPack: Bool = false
     @State private var exportedVoicePackURL: URL?
     @State private var statusBanner: String?
+    @State private var statusBannerIsError: Bool = false
 
     @MainActor
     public init(
@@ -122,6 +125,7 @@ public struct VoicePackStudioView: View {
                     Button {
                         audioManager.reloadInstalledPacks()
                         audioManager.scanLocalVoicePackArchives()
+                        statusBannerIsError = false
                         statusBanner = theme.tr(
                             "已重新掃描 App 語音包資料夾（偵測到 \(audioManager.detectedLocalPackArchives.count) 個待匯入檔）",
                             "Rescanned app folders (\(audioManager.detectedLocalPackArchives.count) archives found)",
@@ -138,14 +142,36 @@ public struct VoicePackStudioView: View {
                     if let pack = activePack {
                         Divider()
                         Button {
+                            guard !isExportingPack else { return }
+                            isExportingPack = true
+                            statusBannerIsError = false
+                            statusBanner = theme.tr("正在打包匯出 .svoice...", "Exporting .svoice archive...", ".svoice を書き出し中...")
                             Task {
-                                exportedVoicePackURL = try? await audioManager.exportVoicePack(packID: pack.id)
+                                defer { isExportingPack = false }
+                                do {
+                                    let url = try await audioManager.exportVoicePack(packID: pack.id)
+                                    exportedVoicePackURL = url
+                                    statusBannerIsError = false
+                                    statusBanner = theme.tr(
+                                        "已打包「\(pack.packName)」，點擊上方按鈕即可分享。",
+                                        "Exported \"\(pack.packName)\". Tap Share above.",
+                                        "「\(pack.packName)」を書き出しました。上のボタンから共有できます。"
+                                    )
+                                } catch {
+                                    statusBannerIsError = true
+                                    statusBanner = theme.tr(
+                                        "匯出失敗：\(error.localizedDescription)",
+                                        "Export failed: \(error.localizedDescription)",
+                                        "書き出し失敗：\(error.localizedDescription)"
+                                    )
+                                }
                             }
                         } label: {
                             Label(theme.tr("打包匯出「\(pack.packName)」.svoice", "Export \"\(pack.packName)\" .svoice", "「\(pack.packName)」を書出"), systemImage: "square.and.arrow.up")
                         }
+                        .disabled(isExportingPack)
                         Button(role: .destructive) {
-                            audioManager.deletePack(pack.id)
+                            showingDeletePackConfirm = true
                         } label: {
                             Label(theme.tr("刪除此錄音包", "Delete Active Pack", "このパックを削除"), systemImage: "trash")
                         }
@@ -191,9 +217,35 @@ public struct VoicePackStudioView: View {
         ) {
             Button(theme.tr("重設全部自訂台詞", "Reset All", "すべてリセット"), role: .destructive) {
                 audioManager.resetAllCustomScripts(for: scriptTarget)
+                statusBannerIsError = false
                 statusBanner = theme.tr("已還原預設台詞。", "Restored default scripts.", "標準台本に戻しました。")
             }
-            Button(theme.tr("取消", "Cancel"), role: .cancel) {}
+            Button(theme.tr("取消", "Cancel", "キャンセル"), role: .cancel) {}
+        }
+        .alert(
+            theme.tr("確定要刪除此錄音包？", "Delete this audio pack?", "この録音パックを削除しますか？"),
+            isPresented: $showingDeletePackConfirm
+        ) {
+            Button(theme.tr("取消", "Cancel", "キャンセル"), role: .cancel) {}
+            Button(theme.tr("刪除", "Delete", "削除"), role: .destructive) {
+                if let pack = activePack {
+                    let deletedName = pack.packName
+                    audioManager.deletePack(pack.id)
+                    exportedVoicePackURL = nil
+                    statusBannerIsError = false
+                    statusBanner = theme.tr(
+                        "已刪除錄音包「\(deletedName)」。",
+                        "Deleted audio pack \"\(deletedName)\".",
+                        "録音パック「\(deletedName)」を削除しました。"
+                    )
+                }
+            }
+        } message: {
+            Text(theme.tr(
+                "刪除「\(activePack?.packName ?? "")」將永久移除此錄音包內的所有已錄製與匯入音檔，無法復原。",
+                "Deleting \"\(activePack?.packName ?? "")\" permanently removes all recorded and imported audio clips in this pack.",
+                "「\(activePack?.packName ?? "")」を削除すると、含まれる録音・読込音声がすべて完全に削除されます。"
+            ))
         }
         .sheet(item: $editingSlot) { slot in
             VoiceSlotEditorSheet(
@@ -212,12 +264,14 @@ public struct VoicePackStudioView: View {
                     do {
                         let imported = try await audioManager.importVoicePack(from: url)
                         audioManager.scanLocalVoicePackArchives()
+                        statusBannerIsError = false
                         statusBanner = theme.tr(
                             "已成功匯入「\(imported.packName)」（\(imported.slotFiles.count) 句音檔）！",
                             "Imported \"\(imported.packName)\" (\(imported.slotFiles.count) clips)!",
                             "「\(imported.packName)」を読み込みました（\(imported.slotFiles.count)件）！"
                         )
                     } catch {
+                        statusBannerIsError = true
                         statusBanner = theme.tr(
                             "匯入失敗：\(error.localizedDescription)",
                             "Import failed: \(error.localizedDescription)",
@@ -237,106 +291,126 @@ public struct VoicePackStudioView: View {
     private var topPackAndPriorityHeader: some View {
         let isJapanese = (audioManager.voiceLanguage == .japanese)
         let vvChars = isJapanese ? audioManager.voicevox.availableCharacterKeys : []
-        return VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Menu {
-                    Section(theme.tr("系統 TTS 台詞庫（標準口調・不播彩蛋）", "System TTS Scripts (Standard, No Easter Eggs)", "標準TTS台本（標準口調・おまけ無効）")) {
-                        ForEach(SHVoiceLanguage.allCases) { lang in
-                            let target = SHVoiceScriptTarget.systemTTS(lang)
-                            let editedCnt = audioManager.customizedScriptCount(for: target)
-                            let suffix = (lang == .japanese) ? theme.tr("・標準", " Standard", "・標準") : ""
-                            Button {
-                                scriptTarget = target
-                            } label: {
-                                Label(
-                                    editedCnt > 0
-                                        ? "\(lang.nativeLabel)\(suffix) (\(editedCnt))"
-                                        : "\(lang.nativeLabel)\(suffix)",
-                                    systemImage: scriptTarget == target ? "checkmark" : "text.bubble"
-                                )
-                            }
-                        }
-                    }
-
-                    if !vvChars.isEmpty {
-                        Section(theme.tr("VOICEVOX 角色台詞包（獨立儲存）", "VOICEVOX Character Script Packs", "VOICEVOXキャラ専用台本")) {
-                            ForEach(vvChars, id: \.self) { charKey in
-                                let target = SHVoiceScriptTarget.voicevoxCharacter(charKey)
-                                let editedCnt = audioManager.customizedScriptCount(for: target)
-                                Button {
-                                    scriptTarget = target
-                                } label: {
-                                    Label(
-                                        editedCnt > 0
-                                            ? "VOICEVOX：\(charKey) (\(editedCnt))"
-                                            : "VOICEVOX：\(charKey)",
-                                        systemImage: scriptTarget == target ? "checkmark" : "sparkles"
-                                    )
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: isEditingVoicevox ? "sparkles" : "text.bubble.fill")
-                            .foregroundStyle(isEditingVoicevox ? Color.green : theme.routeGlowColor)
-                        Text(scriptTargetLabel)
-                            .font(.caption.bold())
-                            .lineLimit(1)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(
-                        (isEditingVoicevox ? Color.green : theme.routeGlowColor).opacity(0.14),
-                        in: Capsule()
-                    )
-                }
-                .buttonStyle(.plain)
-
-                Spacer(minLength: 4)
-
-                Menu {
+        let targetMenu = Menu {
+            Section(theme.tr("系統 TTS 台詞庫（標準口調・不播彩蛋）", "System TTS Scripts (Standard, No Easter Eggs)", "標準TTS台本（標準口調・おまけ無効）")) {
+                ForEach(SHVoiceLanguage.allCases) { lang in
+                    let target = SHVoiceScriptTarget.systemTTS(lang)
+                    let editedCnt = audioManager.customizedScriptCount(for: target)
+                    let suffix = (lang == .japanese) ? theme.tr("・標準", " Standard", "・標準") : ""
                     Button {
-                        audioManager.activePackID = nil
+                        scriptTarget = target
                     } label: {
                         Label(
-                            theme.tr("不使用錄音包", "No Audio Pack", "録音パック未使用"),
-                            systemImage: audioManager.activePackID == nil ? "checkmark" : "waveform.slash"
+                            editedCnt > 0
+                                ? "\(lang.nativeLabel)\(suffix) (\(editedCnt))"
+                                : "\(lang.nativeLabel)\(suffix)",
+                            systemImage: scriptTarget == target ? "checkmark" : "text.bubble"
                         )
                     }
-                    if !audioManager.installedPacks.isEmpty {
-                        Divider()
-                        ForEach(audioManager.installedPacks) { pack in
-                            Button {
-                                audioManager.activePackID = pack.id
-                            } label: {
-                                Label(
-                                    "\(pack.packName)（\(pack.slotFiles.count) 句）",
-                                    systemImage: audioManager.activePackID == pack.id ? "checkmark" : "waveform"
-                                )
-                            }
+                }
+            }
+
+            if !vvChars.isEmpty {
+                Section(theme.tr("VOICEVOX 角色台詞包（獨立儲存）", "VOICEVOX Character Script Packs", "VOICEVOXキャラ専用台本")) {
+                    ForEach(vvChars, id: \.self) { charKey in
+                        let target = SHVoiceScriptTarget.voicevoxCharacter(charKey)
+                        let editedCnt = audioManager.customizedScriptCount(for: target)
+                        Button {
+                            scriptTarget = target
+                        } label: {
+                            Label(
+                                editedCnt > 0
+                                    ? "VOICEVOX：\(charKey) (\(editedCnt))"
+                                    : "VOICEVOX：\(charKey)",
+                                systemImage: scriptTarget == target ? "checkmark" : "sparkles"
+                            )
                         }
                     }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: activePack != nil ? "waveform.badge.mic" : "folder")
-                            .foregroundStyle(activePack != nil ? Color.green : Color.secondary)
-                        Text(activePack.map { "\($0.packName) (\($0.slotFiles.count))" }
-                             ?? theme.tr("無錄音包", "No Pack", "パックなし"))
-                            .font(.caption.bold())
-                            .lineLimit(1)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.secondary.opacity(0.12), in: Capsule())
                 }
-                .buttonStyle(.plain)
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: isEditingVoicevox ? "sparkles" : "text.bubble.fill")
+                    .foregroundStyle(isEditingVoicevox ? Color.green : theme.routeGlowColor)
+                Text(scriptTargetLabel)
+                    .font(.caption.bold())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                (isEditingVoicevox ? Color.green : theme.routeGlowColor).opacity(0.14),
+                in: Capsule()
+            )
+        }
+        .buttonStyle(.plain)
+
+        let packMenu = Menu {
+            Button {
+                audioManager.activePackID = nil
+            } label: {
+                Label(
+                    theme.tr("不使用錄音包", "No Audio Pack", "録音パック未使用"),
+                    systemImage: audioManager.activePackID == nil ? "checkmark" : "waveform.slash"
+                )
+            }
+            if !audioManager.installedPacks.isEmpty {
+                Divider()
+                ForEach(audioManager.installedPacks) { pack in
+                    Button {
+                        audioManager.activePackID = pack.id
+                    } label: {
+                        Label(
+                            theme.tr(
+                                "\(pack.packName)（\(pack.slotFiles.count) 句）",
+                                "\(pack.packName) (\(pack.slotFiles.count) clips)",
+                                "\(pack.packName)（\(pack.slotFiles.count)件）"
+                            ),
+                            systemImage: audioManager.activePackID == pack.id ? "checkmark" : "waveform"
+                        )
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: activePack != nil ? "waveform.badge.mic" : "folder")
+                    .foregroundStyle(activePack != nil ? Color.green : Color.secondary)
+                Text(activePack.map { "\($0.packName) (\($0.slotFiles.count))" }
+                     ?? theme.tr("無錄音包", "No Pack", "パックなし"))
+                    .font(.caption.bold())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.secondary.opacity(0.12), in: Capsule())
+        }
+        .buttonStyle(.plain)
+
+        return VStack(spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    targetMenu.fixedSize()
+                    Spacer(minLength: 4)
+                    packMenu.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        targetMenu
+                        Spacer(minLength: 0)
+                    }
+                    HStack {
+                        packMenu
+                        Spacer(minLength: 0)
+                    }
+                }
             }
 
             if let shareURL = exportedVoicePackURL {
@@ -350,9 +424,33 @@ public struct VoicePackStudioView: View {
             }
 
             if let msg = statusBanner {
-                Text(msg)
-                    .font(.caption.bold())
-                    .foregroundStyle(.green)
+                HStack(spacing: 8) {
+                    Image(systemName: statusBannerIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(statusBannerIsError ? Color.red : Color.green)
+                    Text(msg)
+                        .font(.caption.bold())
+                        .foregroundStyle(statusBannerIsError ? Color.red : Color.green)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        statusBanner = nil
+                        statusBannerIsError = false
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .frame(minWidth: 32, minHeight: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(theme.tr("關閉提示", "Dismiss", "閉じる"))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    (statusBannerIsError ? Color.red : Color.green).opacity(0.10),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
             }
         }
         .padding(.horizontal)
@@ -405,7 +503,7 @@ public struct VoicePackStudioView: View {
                     showOnlyCustomized ? theme.routeGlowColor : Color.secondary.opacity(0.12),
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                 )
-                .foregroundStyle(showOnlyCustomized ? Color.black : Color.primary)
+                .foregroundStyle(showOnlyCustomized ? theme.routeGlowForegroundColor : Color.primary)
             }
             .buttonStyle(.plain)
         }
@@ -434,7 +532,7 @@ public struct VoicePackStudioView: View {
                             isSelected ? theme.routeGlowColor : Color.secondary.opacity(0.14),
                             in: Capsule()
                         )
-                        .foregroundStyle(isSelected ? Color.black : Color.primary)
+                        .foregroundStyle(isSelected ? theme.routeGlowForegroundColor : Color.primary)
                     }
                     .buttonStyle(.plain)
                 }
@@ -522,6 +620,8 @@ public struct VoicePackStudioView: View {
                             Image(systemName: canPreview ? "play.circle.fill" : "speaker.slash.circle")
                                 .font(.title3)
                                 .foregroundStyle(canPreview ? sourceBadgeColor(source) : Color.secondary.opacity(0.45))
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .disabled(!canPreview)
@@ -599,10 +699,15 @@ private struct VoiceSlotEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draftText: String = ""
     @State private var isRecordingMic: Bool = false
+    @State private var isRequestingMicPermission: Bool = false
+    @State private var recordingElapsedSeconds: Int = 0
+    @State private var recordingTimerTask: Task<Void, Never>? = nil
     @State private var isNormalizingAudio: Bool = false
     @State private var recorder: AVAudioRecorder?
+    @State private var activeRecordingURL: URL? = nil
     @State private var showingAudioImporter: Bool = false
     @State private var feedbackMessage: String?
+    @State private var feedbackIsError: Bool = false
 
     private var activePack: SHCustomVoicePackManifest? {
         audioManager.installedPacks.first { $0.id == audioManager.activePackID }
@@ -689,9 +794,25 @@ private struct VoiceSlotEditorSheet: View {
                     }
 
                     if let msg = feedbackMessage {
-                        Text(msg)
-                            .font(.caption.bold())
-                            .foregroundStyle(.green)
+                        HStack(spacing: 8) {
+                            Image(systemName: feedbackIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(feedbackIsError ? Color.red : Color.green)
+                            Text(msg)
+                                .font(.caption.bold())
+                                .foregroundStyle(feedbackIsError ? Color.red : Color.green)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button {
+                                feedbackMessage = nil
+                                feedbackIsError = false
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(theme.tr("關閉提示", "Dismiss", "閉じる"))
+                        }
                     }
                 } header: {
                     Text(theme.tr(
@@ -740,6 +861,7 @@ private struct VoiceSlotEditorSheet: View {
                         HStack(spacing: 8) {
                             Button {
                                 audioManager.setCustomScript(draftText, for: slot.id, target: scriptTarget)
+                                feedbackIsError = false
                                 feedbackMessage = isVoicevoxTarget
                                     ? theme.tr("已儲存角色專屬台詞！", "Saved character script!", "キャラ専用台本を保存しました！")
                                     : theme.tr("已儲存系統 TTS 自訂文字！", "Saved System TTS text!", "標準TTSカスタム文字を保存しました！")
@@ -765,6 +887,7 @@ private struct VoiceSlotEditorSheet: View {
                                 let textToCopy = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
                                 UIPasteboard.general.string = textToCopy.isEmpty ? defaultTextForTarget : textToCopy
                                 #endif
+                                feedbackIsError = false
                                 feedbackMessage = theme.tr(
                                     "已複製台詞到剪貼簿！",
                                     "Script copied to clipboard!",
@@ -782,6 +905,7 @@ private struct VoiceSlotEditorSheet: View {
                             Button(role: .destructive) {
                                 draftText = defaultTextForTarget
                                 audioManager.setCustomScript(nil, for: slot.id, target: scriptTarget)
+                                feedbackIsError = false
                                 feedbackMessage = theme.tr(
                                     "已還原為此台詞庫的預設台詞。",
                                     "Restored built-in default script.",
@@ -826,7 +950,7 @@ private struct VoiceSlotEditorSheet: View {
                 Section {
                     if hasAudioClip, let pack = activePack {
                         HStack {
-                            Label(theme.tr("已綁定自訂音檔 (-16 LUFS)", "Custom Audio Bound (-16 LUFS)", "カスタム音声設定済 (-16 LUFS)"), systemImage: "checkmark.seal.fill")
+                            Label(theme.tr("已綁定自訂音檔 (-13 LUFS)", "Custom Audio Bound (-13 LUFS)", "カスタム音声設定済 (-13 LUFS)"), systemImage: "checkmark.seal.fill")
                                 .font(.subheadline.bold())
                                 .foregroundStyle(.green)
                             Spacer()
@@ -841,6 +965,7 @@ private struct VoiceSlotEditorSheet: View {
 
                         Button(role: .destructive) {
                             audioManager.removeSlotOverride(slotID: slot.id, in: pack.id)
+                            feedbackIsError = false
                             feedbackMessage = theme.tr(
                                 "已移除匯入音檔，改回使用 TTS 文字播報。",
                                 "Removed audio clip; reverted to TTS text.",
@@ -853,40 +978,66 @@ private struct VoiceSlotEditorSheet: View {
                     }
 
                     if isNormalizingAudio {
-                        ProgressView(theme.tr("正在背景執行 -16 LUFS 響度平衡與防破音處理...", "Normalizing audio to -16 LUFS..."))
+                        ProgressView(theme.tr("正在背景執行 -13 LUFS 響度平衡與防破音處理...", "Normalizing audio to -13 LUFS...", "-13 LUFS 音量正規化とリミッター処理中..."))
                             .font(.caption)
                     } else {
-                        Button {
-                            showingAudioImporter = true
-                        } label: {
-                            Label(
-                                theme.tr("從「檔案」匯入音檔 (WAV / MP3 / M4A)", "Import Audio Clip (WAV / MP3 / M4A)", "ファイルから音声を読み込む (WAV/MP3/M4A)"),
-                                systemImage: "folder.badge.plus"
-                            )
-                            .font(.subheadline.bold())
-                            .foregroundStyle(theme.routeGlowColor)
+                        if !isRecordingMic {
+                            Button {
+                                showingAudioImporter = true
+                            } label: {
+                                Label(
+                                    theme.tr("從「檔案」匯入音檔 (WAV / MP3 / M4A)", "Import Audio Clip (WAV / MP3 / M4A)", "ファイルから音声を読み込む (WAV/MP3/M4A)"),
+                                    systemImage: "folder.badge.plus"
+                                )
+                                .font(.subheadline.bold())
+                                .foregroundStyle(theme.routeGlowColor)
+                            }
                         }
 
                         Button {
-                            toggleMicRecording()
+                            Task { await toggleMicRecording() }
                         } label: {
-                            Label(
-                                isRecordingMic
-                                    ? theme.tr("點擊結束錄音並套用", "Tap to Stop & Save Recording", "タップして録音終了・保存")
-                                    : theme.tr("使用麥克風現場錄製本句", "Record This Phrase with Mic", "マイクでこのフレーズを録音"),
-                                systemImage: isRecordingMic ? "stop.circle.fill" : "mic.circle.fill"
-                            )
-                            .font(.subheadline.bold())
-                            .foregroundStyle(isRecordingMic ? Color.red : Color.primary)
+                            HStack(spacing: 8) {
+                                Label(
+                                    isRecordingMic
+                                        ? theme.tr("結束錄音並套用", "Stop & Save Recording", "録音終了して保存")
+                                        : theme.tr("使用麥克風現場錄製本句", "Record This Phrase with Mic", "マイクでこのフレーズを録音"),
+                                    systemImage: isRecordingMic ? "stop.circle.fill" : "mic.circle.fill"
+                                )
+                                .font(.subheadline.bold())
+                                .foregroundStyle(isRecordingMic ? Color.red : Color.primary)
+                                Spacer()
+                                if isRecordingMic {
+                                    Text(String(format: "%02d:%02d", recordingElapsedSeconds / 60, recordingElapsedSeconds % 60))
+                                        .font(.caption.monospacedDigit().bold())
+                                        .foregroundStyle(.red)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Color.red.opacity(0.14), in: Capsule())
+                                }
+                            }
+                        }
+                        .disabled(isRequestingMicPermission)
+
+                        if isRecordingMic {
+                            Button(role: .destructive) {
+                                cancelMicRecording()
+                            } label: {
+                                Label(
+                                    theme.tr("取消錄音（不覆蓋原音檔）", "Cancel Recording (Discard)", "録音をキャンセル（上書きしない）"),
+                                    systemImage: "xmark.circle"
+                                )
+                                .font(.subheadline)
+                            }
                         }
                     }
                 } header: {
                     Text(theme.tr("匯入／錄製專屬音檔（最高優先權）", "Import / Record Audio Clip (Highest Priority)", "音声ファイルの読込・録音（最優先）"))
                 } footer: {
                     Text(theme.tr(
-                        "匯入或錄製後會自動進行 -16 LUFS 響度正規化，播報時優先播放此音檔。",
-                        "Imported or recorded clips are normalized to -16 LUFS and take top priority over TTS text.",
-                        "読み込み・録音した音声は自動で-16 LUFS正規化され、TTSテキストより優先して再生されます。"
+                        "匯入或錄製後會自動進行 -13 LUFS 響度正規化，播報時優先播放此音檔。",
+                        "Imported or recorded clips are normalized to -13 LUFS and take top priority over TTS text.",
+                        "読み込み・録音した音声は自動で-13 LUFS正規化され、TTSテキストより優先して再生されます。"
                     ))
                 }
             }
@@ -894,7 +1045,7 @@ private struct VoiceSlotEditorSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(theme.tr("完成", "Done")) {
+                    Button(theme.tr("完成", "Done", "完了")) {
                         // Auto-save text changes when dismissing if editable and modified
                         if !isBlockedEasterEggOnSystemTTS {
                             let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -912,9 +1063,7 @@ private struct VoiceSlotEditorSheet: View {
             }
             .onDisappear {
                 if isRecordingMic {
-                    recorder?.stop()
-                    recorder = nil
-                    isRecordingMic = false
+                    cancelMicRecording()
                 }
             }
             .sheet(isPresented: $showingAudioImporter) {
@@ -974,34 +1123,98 @@ private struct VoiceSlotEditorSheet: View {
         return audioManager.createNewPack(name: theme.tr("我的自訂語音包", "My Voice Pack"))
     }
 
-    private func toggleMicRecording() {
+    private func cancelMicRecording() {
+        recordingTimerTask?.cancel()
+        recordingTimerTask = nil
+        recorder?.stop()
+        recorder = nil
+        isRecordingMic = false
+        recordingElapsedSeconds = 0
+        if let rawURL = activeRecordingURL {
+            try? FileManager.default.removeItem(at: rawURL)
+            activeRecordingURL = nil
+        }
+        audioManager.restorePlaybackAudioSessionAfterRecording()
+    }
+
+    private func toggleMicRecording() async {
         if isRecordingMic {
+            recordingTimerTask?.cancel()
+            recordingTimerTask = nil
             recorder?.stop()
-            let rawURL = recorder?.url
+            let rawURL = activeRecordingURL ?? recorder?.url
             recorder = nil
+            activeRecordingURL = nil
             isRecordingMic = false
+            recordingElapsedSeconds = 0
             audioManager.restorePlaybackAudioSessionAfterRecording()
             if let rawURL {
-                Task { await finalizeClip(sourceURL: rawURL) }
+                await finalizeClip(sourceURL: rawURL)
+                try? FileManager.default.removeItem(at: rawURL)
             }
             return
         }
 
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
-        try? session.setActive(true)
+        isRequestingMicPermission = true
+        let granted = await AVAudioApplication.requestRecordPermission()
+        isRequestingMicPermission = false
+        guard granted else {
+            feedbackIsError = true
+            feedbackMessage = theme.tr(
+                "尚未取得麥克風權限，請至 iOS「設定 > 隱私權與安全性 > 麥克風」開啟 Shiori 權限。",
+                "Microphone access denied. Enable Shiori in iOS Settings > Privacy & Security > Microphone.",
+                "マイク権限がありません。iOSの「設定 > プライバシーとセキュリティ > マイク」でShioriを許可してください。"
+            )
+            return
+        }
 
-        let rawURL = FileManager.default.temporaryDirectory.appendingPathComponent("raw_rec_\(slot.id).wav")
-        let settings: [String: Any] = [
-            AVFormatIDKey: Int(kAudioFormatLinearPCM),
-            AVSampleRateKey: 24_000,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 16
-        ]
-        if let rec = try? AVAudioRecorder(url: rawURL, settings: settings) {
-            rec.record()
+        let rawURL = FileManager.default.temporaryDirectory.appendingPathComponent("raw_rec_\(slot.id)_\(UUID().uuidString).wav")
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
+            try session.setActive(true)
+
+            let settings: [String: Any] = [
+                AVFormatIDKey: Int(kAudioFormatLinearPCM),
+                AVSampleRateKey: 24_000,
+                AVNumberOfChannelsKey: 1,
+                AVLinearPCMBitDepthKey: 16
+            ]
+            let rec = try AVAudioRecorder(url: rawURL, settings: settings)
+            guard rec.record() else {
+                audioManager.restorePlaybackAudioSessionAfterRecording()
+                try? FileManager.default.removeItem(at: rawURL)
+                feedbackIsError = true
+                feedbackMessage = theme.tr(
+                    "無法啟動麥克風錄音，請確認麥克風未被其他 App 佔用。",
+                    "Failed to start microphone recording. Check if another app is using the mic.",
+                    "マイク録音を開始できませんでした。他のアプリが使用中でないか確認してください。"
+                )
+                return
+            }
             recorder = rec
+            activeRecordingURL = rawURL
             isRecordingMic = true
+            recordingElapsedSeconds = 0
+            feedbackMessage = nil
+            feedbackIsError = false
+            recordingTimerTask?.cancel()
+            recordingTimerTask = Task { @MainActor in
+                while !Task.isCancelled && isRecordingMic {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard !Task.isCancelled && isRecordingMic else { break }
+                    recordingElapsedSeconds += 1
+                }
+            }
+        } catch {
+            audioManager.restorePlaybackAudioSessionAfterRecording()
+            try? FileManager.default.removeItem(at: rawURL)
+            feedbackIsError = true
+            feedbackMessage = theme.tr(
+                "啟動錄音失敗：\(error.localizedDescription)",
+                "Recording setup failed: \(error.localizedDescription)",
+                "録音の開始に失敗しました：\(error.localizedDescription)"
+            )
         }
     }
 
@@ -1022,12 +1235,14 @@ private struct VoiceSlotEditorSheet: View {
             try await LoudnessNormalizer.trimAndNormalizeAsync(sourceURL: sourceURL, destinationWavURL: dstURL)
             pack.slotFiles[slot.id] = outFileName
             audioManager.saveManifest(pack)
+            feedbackIsError = false
             feedbackMessage = theme.tr(
                 "已儲存「\(slot.title)」並完成 -13 LUFS 響度平衡",
                 "Saved \"\(slot.title)\" (-13 LUFS normalized)",
                 "「\(slot.title)」を保存しました (-13 LUFS 調整済)"
             )
         } catch {
+            feedbackIsError = true
             feedbackMessage = theme.tr(
                 "音訊處理失敗：\(error.localizedDescription)",
                 "Audio processing failed: \(error.localizedDescription)",
