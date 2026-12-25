@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "version": "3.3.0",
-  "build": 44,
-  "released_at": "2026-12-25T09:15:00Z",
-  "notes": "v3.3.0：回報介面瘦身（僅保留點擊測速與停車場標籤對錯回報）、停車場入口移入搜尋頁並於導航最後 500 公尺自動於左側獨立浮現、音樂播放設定支援 Apple Music／Spotify／YouTube Music（零 Client ID 最高原生整合＋藍牙／AirPlay 切換）與不擋路 44pt 精巧圓鈕重設計。",
+  "version": "3.3.1",
+  "build": 45,
+  "released_at": "2026-12-25T10:45:00Z",
+  "notes": "v3.3.1：展開下排導航膠囊／音樂卡時車標自動平滑上移絕不遮擋；根治台灣同層平行快慢道（如環快／環河南路）與停紅燈偏航不重算並鎖定起點路段；全面新增國道＋快速道路防「導下快速再導回快速」乒乓算路機制。",
   "download_url_enc": "SHURL001.b9HiNGeagRYzjXB4I2zCjfCJRWiS9hAWEr4a5iyP+r5snMlNtqx1ZuHVT5hOH2CROXaB4/91X9u07W07Di5Oo5mliO+8/+u9XczTc1Imee0teLiPlU+LHwFiVkotNOcMcR8xOg=="
 }
