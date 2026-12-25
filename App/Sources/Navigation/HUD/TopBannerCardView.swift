@@ -378,10 +378,10 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
     }
 }
 
-/// Audit #2 (v1.0.25) & Req #56 (v1.0.26): Tiny background-only observer that turns the banner red ONLY when:
+/// Audit #2 (v1.0.25) & Req #6 (v3.2.0): Tiny background-only observer that turns the banner red ONLY when
+/// within the unified `TTA <= 10.0s` overspeed lead distance (`overspeedAlertLeadDistanceMeters`):
 /// 1. Approaching an ordinary speed-enforced camera (not a section-start gate) above `limit + tolerance`, OR
-/// 2. Approaching the END gate of an active Section Speed zone (`remainingMeters <= max(350m, v * 12s)`) while
-///    average speed still exceeds `limit + tolerance`.
+/// 2. Approaching the END gate of an active Section Speed zone while average speed still exceeds `limit + tolerance`.
 private struct TopBannerOverspeedTintBackground: View {
     let nav: NavSessionController
     let theme: ThemeManager
@@ -392,22 +392,30 @@ private struct TopBannerOverspeedTintBackground: View {
     var body: some View {
         let tol = theme.overspeedToleranceKmh
         let roundedSpeed = Int(nav.currentSpeedKmh.rounded())
+        let overspeedLeadDist = NavSessionController.overspeedAlertLeadDistanceMeters(
+            speedKmh: nav.currentSpeedKmh,
+            leadSeconds: 10.0
+        )
         let ordinaryCamOverspeed: Bool = {
             guard theme.enableOverspeedWarning,
                   let cam = activeCam,
                   cam.cameraType != .sectionStart,
-                  cam.speedLimitKmh > 0 else { return false }
+                  cam.speedLimitKmh > 0,
+                  cam.distanceMeters <= overspeedLeadDist else { return false }
             return roundedSpeed > (cam.speedLimitKmh + tol)
         }()
         let sectionExitOverspeed: Bool = {
             guard theme.enableOverspeedWarning,
-                  let zone = activeSectionZone,
-                  zone.speedLimitKmh > 0,
-                  zone.traveledMeters >= 120.0,
-                  zone.averageSpeedKmh > Double(zone.speedLimitKmh + tol) else { return false }
-            let speedMps = max(0.0, nav.currentSpeedKmh / 3.6)
-            let endWarnDist = max(350.0, speedMps * 12.0)
-            return zone.remainingMeters <= endWarnDist
+                  let zone = activeSectionZone else { return false }
+            return NavSessionController.shouldTriggerSectionEndOverspeedAlert(
+                remainingMeters: zone.remainingMeters,
+                traveledMeters: zone.traveledMeters,
+                averageSpeedKmh: zone.averageSpeedKmh,
+                speedLimitKmh: zone.speedLimitKmh,
+                currentSpeedKmh: nav.currentSpeedKmh,
+                toleranceKmh: tol,
+                leadSeconds: 10.0
+            )
         }()
 
         if ordinaryCamOverspeed || sectionExitOverspeed {

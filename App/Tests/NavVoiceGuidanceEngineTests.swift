@@ -1614,4 +1614,296 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(twAdv?.outerSpeedKmh, 91)
         XCTAssertEqual(twAdv?.recommendedLane, .outer)
     }
+
+    // MARK: - Req #6 (v3.2.0): Unified 10s TTA Overspeed Alert Timing (Original Camera Preview Distance Unchanged)
+
+    func testUnifiedOverspeedAlertTimingAcrossSpeedBands() {
+        // 1. Original initial camera announcement distance MUST stay 100% unchanged!
+        XCTAssertEqual(NavSessionController.dynamicCameraAnnouncementDistanceMeters(speedKmh: 40.0), 420.0, accuracy: 0.1)
+        XCTAssertEqual(NavSessionController.dynamicCameraAnnouncementDistanceMeters(speedKmh: 60.0), (60.0 / 3.6) * 37.0, accuracy: 0.5)
+        XCTAssertEqual(NavSessionController.dynamicCameraAnnouncementDistanceMeters(speedKmh: 80.0), (80.0 / 3.6) * 37.0, accuracy: 0.5)
+        XCTAssertEqual(NavSessionController.dynamicCameraAnnouncementDistanceMeters(speedKmh: 100.0), (100.0 / 3.6) * 37.0, accuracy: 0.5)
+        XCTAssertEqual(NavSessionController.dynamicCameraAnnouncementDistanceMeters(speedKmh: 120.0), 1200.0, accuracy: 0.1)
+
+        // 2. Unified overspeed lead distance = max(80.0, min(dynamicCamDist, (speedKmh / 3.6) * 10.0))
+        XCTAssertEqual(NavSessionController.overspeedAlertLeadDistanceMeters(speedKmh: 0.0), 80.0, accuracy: 0.01)
+        XCTAssertEqual(NavSessionController.overspeedAlertLeadDistanceMeters(speedKmh: 20.0), 80.0, accuracy: 0.01)
+        XCTAssertEqual(NavSessionController.overspeedAlertLeadDistanceMeters(speedKmh: 40.0), 111.11, accuracy: 0.1)
+        XCTAssertEqual(NavSessionController.overspeedAlertLeadDistanceMeters(speedKmh: 50.0), 138.89, accuracy: 0.1)
+        XCTAssertEqual(NavSessionController.overspeedAlertLeadDistanceMeters(speedKmh: 60.0), 166.67, accuracy: 0.1)
+        XCTAssertEqual(NavSessionController.overspeedAlertLeadDistanceMeters(speedKmh: 80.0), 222.22, accuracy: 0.1)
+        XCTAssertEqual(NavSessionController.overspeedAlertLeadDistanceMeters(speedKmh: 100.0), 277.78, accuracy: 0.1)
+        XCTAssertEqual(NavSessionController.overspeedAlertLeadDistanceMeters(speedKmh: 120.0), 333.33, accuracy: 0.1)
+        XCTAssertEqual(NavSessionController.overspeedAlertLeadDistanceMeters(speedKmh: 140.0), 388.89, accuracy: 0.1)
+
+        // 3. Urban 60 km/h approaching a 50 km/h fixed camera (tol 0):
+        //    - At 400m (TTA = 24s > 10s, camera already announced) -> NO overspeed beep/voice/red banner!
+        //    - At 160m (TTA = 9.6s <= 10s) -> YES overspeed alert!
+        XCTAssertFalse(NavSessionController.shouldTriggerCameraOverspeedAlert(
+            cameraDistanceMeters: 400.0,
+            cameraSpeedLimitKmh: 50,
+            cameraType: .fixedSpeed,
+            currentSpeedKmh: 60.0,
+            toleranceKmh: 0,
+            isCameraAnnounced: true
+        ))
+        XCTAssertTrue(NavSessionController.shouldTriggerCameraOverspeedAlert(
+            cameraDistanceMeters: 160.0,
+            cameraSpeedLimitKmh: 50,
+            cameraType: .fixedSpeed,
+            currentSpeedKmh: 60.0,
+            toleranceKmh: 0,
+            isCameraAnnounced: true
+        ))
+
+        // 4. Freeway 120 km/h approaching a 100 km/h camera (tol +10 -> 110):
+        //    - At 500m (TTA = 15s) -> NO overspeed alert
+        //    - At 320m (TTA = 9.6s <= 10s) -> YES overspeed alert
+        XCTAssertFalse(NavSessionController.shouldTriggerCameraOverspeedAlert(
+            cameraDistanceMeters: 500.0,
+            cameraSpeedLimitKmh: 100,
+            cameraType: .fixedSpeed,
+            currentSpeedKmh: 120.0,
+            toleranceKmh: 10,
+            isCameraAnnounced: true
+        ))
+        XCTAssertTrue(NavSessionController.shouldTriggerCameraOverspeedAlert(
+            cameraDistanceMeters: 320.0,
+            cameraSpeedLimitKmh: 100,
+            cameraType: .fixedSpeed,
+            currentSpeedKmh: 120.0,
+            toleranceKmh: 10,
+            isCameraAnnounced: true
+        ))
+        // Section-start gate never triggers ordinary fixed-camera overspeed alarm
+        XCTAssertFalse(NavSessionController.shouldTriggerCameraOverspeedAlert(
+            cameraDistanceMeters: 100.0,
+            cameraSpeedLimitKmh: 70,
+            cameraType: .sectionStart,
+            currentSpeedKmh: 95.0,
+            toleranceKmh: 10,
+            isCameraAnnounced: true
+        ))
+
+        // 5. Section-end overspeed alarm unified at TTA <= 10s (instead of old 350m / 12s):
+        //    At 80 km/h (10s lead = 222.2m), 300m remaining -> NO; 200m remaining -> YES!
+        XCTAssertFalse(NavSessionController.shouldTriggerSectionEndOverspeedAlert(
+            remainingMeters: 300.0,
+            traveledMeters: 500.0,
+            averageSpeedKmh: 85.0,
+            speedLimitKmh: 70,
+            currentSpeedKmh: 80.0,
+            toleranceKmh: 10
+        ))
+        XCTAssertTrue(NavSessionController.shouldTriggerSectionEndOverspeedAlert(
+            remainingMeters: 200.0,
+            traveledMeters: 500.0,
+            averageSpeedKmh: 85.0,
+            speedLimitKmh: 70,
+            currentSpeedKmh: 80.0,
+            toleranceKmh: 10
+        ))
+    }
+
+    // MARK: - Req #5 (v3.2.0): Phone-Call Protection & Communication Channel Equal-Loudness Policy
+
+    func testPhoneCallAndCommunicationChannelLoudnessPolicy() {
+        // 1. Communication channel detection covers CallKit, .voiceChat, Bluetooth HFP, and built-in receiver
+        XCTAssertTrue(SHVoiceLoudnessPolicy.isCommunicationChannel(
+            sessionMode: .default,
+            outputPorts: [.builtInSpeaker],
+            hasActivePhoneCall: true,
+            promptPlayAsPhoneCallOnBluetooth: false
+        ))
+        XCTAssertTrue(SHVoiceLoudnessPolicy.isCommunicationChannel(
+            sessionMode: .voiceChat,
+            outputPorts: [.bluetoothA2DP],
+            hasActivePhoneCall: false,
+            promptPlayAsPhoneCallOnBluetooth: false
+        ))
+        XCTAssertTrue(SHVoiceLoudnessPolicy.isCommunicationChannel(
+            sessionMode: .default,
+            outputPorts: [.bluetoothHFP],
+            hasActivePhoneCall: false,
+            promptPlayAsPhoneCallOnBluetooth: false
+        ))
+        XCTAssertTrue(SHVoiceLoudnessPolicy.isCommunicationChannel(
+            sessionMode: .default,
+            outputPorts: [.builtInReceiver],
+            hasActivePhoneCall: false,
+            promptPlayAsPhoneCallOnBluetooth: false
+        ))
+        XCTAssertFalse(SHVoiceLoudnessPolicy.isCommunicationChannel(
+            sessionMode: .voicePrompt,
+            outputPorts: [.bluetoothA2DP],
+            hasActivePhoneCall: false,
+            promptPlayAsPhoneCallOnBluetooth: false
+        ))
+
+        // 2. Boost MUST be bypassed (.off) during phone calls AND communication channels
+        XCTAssertEqual(SHVoiceLoudnessPolicy.effectiveBoostLevel(
+            requested: .ultra,
+            hasActivePhoneCall: true,
+            isCommunicationChannel: true
+        ), .off)
+        XCTAssertEqual(SHVoiceLoudnessPolicy.effectiveBoostLevel(
+            requested: .ultra,
+            hasActivePhoneCall: false,
+            isCommunicationChannel: true
+        ), .off)
+        XCTAssertEqual(SHVoiceLoudnessPolicy.effectiveBoostLevel(
+            requested: .ultra,
+            hasActivePhoneCall: false,
+            isCommunicationChannel: false
+        ), .ultra)
+
+        // 3. Soft-ducked phone call attenuates by -16 dB (~0.1585); chimeOnly mutes speech but allows -16 dB chime; muted = 0
+        let softCallVol = SHVoiceLoudnessPolicy.effectivePlayerVolume(
+            baseVolume: 1.0,
+            hasActivePhoneCall: true,
+            phoneCallBehavior: .softDucked,
+            isCommunicationChannel: true,
+            isSafetyChime: false
+        )
+        XCTAssertEqual(softCallVol, 0.1585, accuracy: 0.002)
+
+        let chimeSpeechVol = SHVoiceLoudnessPolicy.effectivePlayerVolume(
+            baseVolume: 1.0,
+            hasActivePhoneCall: true,
+            phoneCallBehavior: .chimeOnly,
+            isCommunicationChannel: true,
+            isSafetyChime: false
+        )
+        XCTAssertEqual(chimeSpeechVol, 0.0, accuracy: 0.0001)
+
+        let chimeToneVol = SHVoiceLoudnessPolicy.effectivePlayerVolume(
+            baseVolume: 1.0,
+            hasActivePhoneCall: true,
+            phoneCallBehavior: .chimeOnly,
+            isCommunicationChannel: true,
+            isSafetyChime: true
+        )
+        XCTAssertEqual(chimeToneVol, 0.1585, accuracy: 0.002)
+
+        let mutedCallVol = SHVoiceLoudnessPolicy.effectivePlayerVolume(
+            baseVolume: 1.0,
+            hasActivePhoneCall: true,
+            phoneCallBehavior: .muted,
+            isCommunicationChannel: true,
+            isSafetyChime: true
+        )
+        XCTAssertEqual(mutedCallVol, 0.0, accuracy: 0.0001)
+
+        // 4. HFP / Receiver outside phone call applies equal-loudness trim (~0.422, -7.5 dB) on top of boost bypass
+        let hfpVol = SHVoiceLoudnessPolicy.effectivePlayerVolume(
+            baseVolume: 1.0,
+            hasActivePhoneCall: false,
+            phoneCallBehavior: .softDucked,
+            isCommunicationChannel: true,
+            isSafetyChime: false
+        )
+        XCTAssertEqual(hfpVol, 0.422, accuracy: 0.005)
+    }
+
+    // MARK: - Req #2 & #3 (v3.2.0): Contract A App Update & Contract B Feedback Report
+
+    func testContractAAppUpdateAndEncryptedURLRoundTrip() throws {
+        // 1. AES-256-GCM armored string round-trip via SHMapFeedCrypto
+        let sampleURL = "https://example.invalid/shiori-test-folder"
+        let armored = try SHMapFeedCrypto.encryptArmoredString(sampleURL)
+        XCTAssertTrue(armored.hasPrefix(SHMapFeedCrypto.armoredStringPrefix))
+        XCTAssertFalse(armored.contains("example.invalid"))
+        let decrypted = try SHMapFeedCrypto.decryptArmoredString(armored)
+        XCTAssertEqual(decrypted, sampleURL)
+
+        // 2. Version & build comparison rules (Contract A)
+        XCTAssertTrue(SHAppUpdateService.isRemoteNewer(remoteVersion: "3.2.0", remoteBuild: 43, currentVersion: "3.1.31", currentBuild: 42))
+        XCTAssertTrue(SHAppUpdateService.isRemoteNewer(remoteVersion: "3.1.31", remoteBuild: 43, currentVersion: "3.1.31", currentBuild: 42))
+        XCTAssertTrue(SHAppUpdateService.isRemoteNewer(remoteVersion: "3.2.0", remoteBuild: 42, currentVersion: "3.1.31", currentBuild: 42))
+        XCTAssertFalse(SHAppUpdateService.isRemoteNewer(remoteVersion: "3.1.31", remoteBuild: 42, currentVersion: "3.1.31", currentBuild: 42))
+        XCTAssertFalse(SHAppUpdateService.isRemoteNewer(remoteVersion: "3.1.30", remoteBuild: 41, currentVersion: "3.1.31", currentBuild: 42))
+
+        // 3. Manifest piggybacking decodes optional `latest_app` & `reports` cleanly
+        let manifestJSON = """
+        {
+          "format_version": 3,
+          "pack_version": "2026.12.25-osm-v31",
+          "network_epoch": "2026.12.25-osm-v31",
+          "built_at": "2026-12-25T16:00:00Z",
+          "latest_app": {
+            "version": "3.2.0",
+            "build": 43,
+            "released_at": "2026-12-25T16:00:00Z",
+            "notes": "修正通話爆音與統一超速提醒",
+            "download_url": "https://example.invalid/folder"
+          },
+          "reports": {
+            "endpoint_url": "https://example.invalid/osm/reports",
+            "fallback_editor_url": "https://editor.example.invalid/api/public/reports"
+          }
+        }
+        """
+        let decoded = try JSONDecoder().decode(SHMapPackManifest.self, from: Data(manifestJSON.utf8))
+        XCTAssertEqual(decoded.latest_app?.version, "3.2.0")
+        XCTAssertEqual(decoded.latest_app?.build, 43)
+        XCTAssertEqual(decoded.reports?.endpoint_url, "https://example.invalid/osm/reports")
+    }
+
+    func testContractBFeedbackReportPayloadAndEndpointResolution() throws {
+        let longNote = String(repeating: "測", count: 600)
+        let payload = SHFeedbackReportPayload.make(
+            category: .cameraGone,
+            cameraID: 6933,
+            cameraType: SHReportCameraType.from(.fixedSpeed),
+            reportedSpeedLimitKmh: 60,
+            coordinate: CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468),
+            headingDegrees: 180.5,
+            linkID: 123456,
+            roadName: "仁愛路四段",
+            vehicleMode: .bigBike,
+            appVersion: "3.2.0",
+            appBuild: 43,
+            mapVersion: "2026.12.25-osm-v30",
+            reporterKeyID: "key_tester_01",
+            note: longNote
+        )
+
+        XCTAssertEqual(payload.category, "camera_gone")
+        XCTAssertEqual(payload.camera_id, 6933)
+        XCTAssertEqual(payload.camera_type, "fixed")
+        XCTAssertEqual(payload.reported_speed_limit_kmh, 60)
+        XCTAssertEqual(payload.vehicle_mode, "heavy_moto")
+        XCTAssertEqual(payload.link_id, 123456)
+        XCTAssertEqual(payload.note.count, 500)
+
+        // Verify JSON keys strictly match Contract B schema
+        let jsonData = try JSONEncoder().encode(payload)
+        let jsonObj = try XCTUnwrap(JSONSerialization.jsonObject(with: jsonData) as? [String: Any])
+        XCTAssertEqual(jsonObj["category"] as? String, "camera_gone")
+        XCTAssertEqual(jsonObj["vehicle_mode"] as? String, "heavy_moto")
+        XCTAssertEqual(jsonObj["camera_type"] as? String, "fixed")
+        XCTAssertEqual(jsonObj["reporter_key_id"] as? String, "key_tester_01")
+
+        // Verify endpoint resolution priority & sibling `/osm/reports` derivation
+        let endpoints = SHFeedbackReportService.resolveEndpointCandidates(
+            customURL: "",
+            manifestEndpointURL: "https://worker.example.invalid/osm/reports",
+            fallbackEditorURL: "https://editor.example.invalid/api/public/reports",
+            mapFeedURL: "https://worker.example.invalid/osm/manifest.json"
+        )
+        XCTAssertEqual(endpoints.map(\.absoluteString), [
+            "https://worker.example.invalid/osm/reports",
+            "https://editor.example.invalid/api/public/reports"
+        ])
+
+        let derivedOnly = SHFeedbackReportService.resolveEndpointCandidates(
+            customURL: "",
+            manifestEndpointURL: "",
+            fallbackEditorURL: "",
+            mapFeedURL: "https://worker.example.invalid/osm/manifest.json"
+        )
+        XCTAssertEqual(derivedOnly.map(\.absoluteString), [
+            "https://worker.example.invalid/osm/reports"
+        ])
+    }
 }

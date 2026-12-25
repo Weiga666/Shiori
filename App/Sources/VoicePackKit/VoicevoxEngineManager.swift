@@ -849,9 +849,16 @@ public final class VoicevoxEngineManager {
         }
     }
 
-    private static func cacheFileURL(styleID: UInt32, speedScale: Double, highBoost: Bool, text: String) -> URL {
-        // v3 cache key invalidates pre-v3.1.27 longer-pause VOICEVOX WAV files automatically
-        let key = "v3|\(styleID)|\(String(format: "%.2f", speedScale))|\(highBoost ? 1 : 0)|\(text)"
+    private static func cacheFileURL(
+        styleID: UInt32,
+        speedScale: Double,
+        highBoost: Bool,
+        communicationCalibrated: Bool = false,
+        text: String
+    ) -> URL {
+        // v4 cache key separates normal boost from `-16 dBFS` communication-calibrated WAVs cleanly
+        let boostTag = communicationCalibrated ? "comm16" : (highBoost ? "1" : "0")
+        let key = "v4|\(styleID)|\(String(format: "%.2f", speedScale))|\(boostTag)|\(text)"
         let digest = SHA256.hash(data: Data(key.utf8))
         let hashHex = digest.compactMap { String(format: "%02x", $0) }.joined()
         let styleDir = wavCacheDirectory.appendingPathComponent("style_\(styleID)", isDirectory: true)
@@ -859,16 +866,27 @@ public final class VoicevoxEngineManager {
         return styleDir.appendingPathComponent("\(hashHex).wav")
     }
 
-    /// Synthesizes or retrieves cached loudness-boosted WAV data for the active VOICEVOX `.vvm` style!
+    /// Synthesizes or retrieves cached loudness-boosted (or `-16 dBFS` communication-calibrated) WAV data!
     /// - Parameter applyTone: Set `false` (default) when `phrase` has ALREADY been resolved through the character's
     ///   `SHVoicevoxCharacterScriptPack` so user manual script edits are spoken verbatim without mangling!
-    public func synthesizeLoudnessBoostedWav(phrase: String, highBoost: Bool, applyTone: Bool = false) async -> Data? {
+    public func synthesizeLoudnessBoostedWav(
+        phrase: String,
+        highBoost: Bool,
+        applyTone: Bool = false,
+        communicationCalibrated: Bool = false
+    ) async -> Data? {
         guard let styleID = activeStyleID, activeVvmFileName != nil else { return nil }
         let finalText = (applyTone ? applyZundamonToneIfNeeded(phrase) : phrase)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !finalText.isEmpty else { return nil }
         let speed = speechSpeedScale
-        let cacheURL = Self.cacheFileURL(styleID: styleID, speedScale: speed, highBoost: highBoost, text: finalText)
+        let cacheURL = Self.cacheFileURL(
+            styleID: styleID,
+            speedScale: speed,
+            highBoost: highBoost,
+            communicationCalibrated: communicationCalibrated,
+            text: finalText
+        )
 
         // 1. Instant disk cache hit (< 2 ms, zero CPU!)
         if let cached = try? Data(contentsOf: cacheURL), cached.count > 64 {
@@ -882,7 +900,11 @@ public final class VoicevoxEngineManager {
         let synthResult: Result<Data, Error> = await Task.detached(priority: .userInitiated) {
             do {
                 let rawWav = try SHVoicevoxBridge.shared().synthesize(text: finalText, styleId: styleID, speedScale: speed)
-                let boosted = AudioPromptManager.boostWavLoudness(wavData: rawWav, highBoost: highBoost)
+                let boosted = AudioPromptManager.boostWavLoudness(
+                    wavData: rawWav,
+                    highBoost: highBoost,
+                    communicationCalibrated: communicationCalibrated
+                )
                 try? boosted.write(to: cacheURL, options: .atomic)
                 return .success(boosted)
             } catch {

@@ -3,6 +3,9 @@ import SwiftData
 import UIKit
 import CoreLocation
 import UniformTypeIdentifiers
+#if canImport(MediaPlayer)
+import MediaPlayer
+#endif
 import ShioriMapCoreSwift
 
 /// Single root dependency graph wired at `init()` time (`ARCH-01` Fix: guarantees cold-start `onOpenURL` deep links
@@ -16,6 +19,9 @@ public final class SHAppDependencies {
     public let trackStore: TripTrackStoreActor
     public let tripRecorder: TripRecorder
     public let backupManager: BackupManager
+    public let appUpdateService: SHAppUpdateService
+    public let feedbackReportService: SHFeedbackReportService
+    public let musicControl: SHMusicControlManager
     public let navSession: NavSessionController
 
     public init(inMemoryPreview: Bool = false) {
@@ -35,8 +41,21 @@ public final class SHAppDependencies {
         let tracks = TripTrackStoreActor()
         let recorder = TripRecorder(modelContainer: container, trackStore: tracks)
         let backup = BackupManager(modelContainer: container, trackStore: tracks)
+        let appUpdate = SHAppUpdateService()
+        let reports = SHFeedbackReportService(mapVault: map)
+        let music = SHMusicControlManager(startMonitoring: !inMemoryPreview)
         let routing: any ShioriMapRoutingClient = inMemoryPreview ? SHPreviewMapRoutingClient() : ShioriMapEngine.shared
         let telemetry: any SHTelemetryProviding = inMemoryPreview ? SHPreviewTelemetryService() : SensorFusionService()
+
+        // Zero-extra-quota manifest piggybacking (Contract A & Contract B)
+        map.onRemoteManifestResolved = { [weak appUpdate, weak reports] manifest in
+            appUpdate?.ingestManifestUpdate(manifest.latest_app, triggerPromptIfEligible: true)
+            reports?.ingestManifestReportsConfig(manifest.reports)
+        }
+        // Req #5 + #8: Audio session ducking / focus coordination between Nav voice and Music player
+        audio.onAudioFocusStateChanged = { [weak music] isNavSpeaking in
+            music?.handleNavigationAudioFocusChanged(isNavSpeaking: isNavSpeaking)
+        }
 
         let nav = NavSessionController(
             routingClient: routing,
@@ -53,6 +72,9 @@ public final class SHAppDependencies {
         self.trackStore = tracks
         self.tripRecorder = recorder
         self.backupManager = backup
+        self.appUpdateService = appUpdate
+        self.feedbackReportService = reports
+        self.musicControl = music
         self.navSession = nav
     }
 }
@@ -94,13 +116,19 @@ public struct ShioriApp: App {
                 audio: dependencies.audioManager,
                 backup: dependencies.backupManager,
                 recorder: dependencies.tripRecorder,
-                nav: dependencies.navSession
+                nav: dependencies.navSession,
+                appUpdate: dependencies.appUpdateService,
+                reportService: dependencies.feedbackReportService,
+                music: dependencies.musicControl
             )
             .environment(dependencies.themeManager)
             .environment(dependencies.audioManager)
             .environment(dependencies.backupManager)
             .environment(dependencies.tripRecorder)
             .environment(dependencies.navSession)
+            .environment(dependencies.appUpdateService)
+            .environment(dependencies.feedbackReportService)
+            .environment(dependencies.musicControl)
         }
         .modelContainer(dependencies.modelContainer)
     }
@@ -166,6 +194,9 @@ public struct RootNavigationShellView: View {
     public let backup: BackupManager
     public let recorder: TripRecorder
     public let nav: NavSessionController
+    public let appUpdate: SHAppUpdateService
+    public let reportService: SHFeedbackReportService
+    public let music: SHMusicControlManager
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -183,6 +214,9 @@ public struct RootNavigationShellView: View {
         case parkedFinder
         case emergencyCard
         case easterEggGuide
+        case quickReport
+        case musicLibraryPicker
+        case appUpdateAvailable
         case enforcementDetail(SHEnforcementDetailItem)
 
         var id: String {
@@ -197,6 +231,9 @@ public struct RootNavigationShellView: View {
             case .parkedFinder: return "parkedFinder"
             case .emergencyCard: return "emergencyCard"
             case .easterEggGuide: return "easterEggGuide"
+            case .quickReport: return "quickReport"
+            case .musicLibraryPicker: return "musicLibraryPicker"
+            case .appUpdateAvailable: return "appUpdateAvailable"
             case .enforcementDetail(let item): return "enforcement-\(item.id)"
             }
         }
@@ -241,7 +278,10 @@ public struct RootNavigationShellView: View {
         audio: AudioPromptManager,
         backup: BackupManager,
         recorder: TripRecorder,
-        nav: NavSessionController
+        nav: NavSessionController,
+        appUpdate: SHAppUpdateService = SHAppUpdateService(),
+        reportService: SHFeedbackReportService = SHFeedbackReportService(),
+        music: SHMusicControlManager = SHMusicControlManager(startMonitoring: false)
     ) {
         self.modelContainer = modelContainer
         self.mapManager = mapManager
@@ -250,6 +290,9 @@ public struct RootNavigationShellView: View {
         self.backup = backup
         self.recorder = recorder
         self.nav = nav
+        self.appUpdate = appUpdate
+        self.reportService = reportService
+        self.music = music
     }
 
     public var body: some View {
@@ -328,8 +371,14 @@ public struct RootNavigationShellView: View {
                                 audio: audio,
                                 recorder: recorder,
                                 nav: nav,
+                                appUpdate: appUpdate,
+                                reportService: reportService,
+                                music: music,
                                 onOpenEasterEggGuide: {
                                     activeSheet = .easterEggGuide
+                                },
+                                onOpenQuickReport: {
+                                    activeSheet = .quickReport
                                 },
                                 onRequestDismiss: requestDismiss
                             )
@@ -389,6 +438,12 @@ public struct RootNavigationShellView: View {
             }
             Task {
                 await mapManager.checkForOnlineMapUpdate(silent: true, autoInstallIfSmall: true)
+                _ = await reportService.flushPendingQueueIfNeeded()
+            }
+        }
+        .onChange(of: appUpdate.isPresentingUpdateSheet) { _, show in
+            if show && hasCompletedWelcomeIntro && activeSheet == nil && activeGlassDrawer == nil {
+                activeSheet = .appUpdateAvailable
             }
         }
         .onChange(of: mapManager.lastAutoUpdateBannerMessage) { _, msg in
@@ -419,6 +474,8 @@ public struct RootNavigationShellView: View {
                     animated: true
                 )
                 checkClipboardForSharedMapLink()
+                music.refreshNowPlayingState()
+                Task { _ = await reportService.flushPendingQueueIfNeeded() }
             }
         }
         .onChange(of: theme.performanceSettings) { _, _ in
@@ -499,8 +556,14 @@ public struct RootNavigationShellView: View {
                         audio: audio,
                         recorder: recorder,
                         nav: nav,
+                        appUpdate: appUpdate,
+                        reportService: reportService,
+                        music: music,
                         onOpenEasterEggGuide: {
                             activeSheet = .easterEggGuide
+                        },
+                        onOpenQuickReport: {
+                            activeSheet = .quickReport
                         }
                     )
                 case .developerDebug:
@@ -553,11 +616,44 @@ public struct RootNavigationShellView: View {
                             activeSheet = .emergencyCard
                         }
                     )
+                case .quickReport:
+                    QuickFeedbackReportSheetView(
+                        nav: nav,
+                        mapVault: mapManager,
+                        reportService: reportService,
+                        theme: theme
+                    )
+                case .musicLibraryPicker:
+                    #if canImport(MediaPlayer) && canImport(UIKit)
+                    SHMediaLibraryPickerSheet(
+                        onSelectCollection: { collection in
+                            music.playSelectedMediaCollection(collection)
+                            activeSheet = nil
+                        },
+                        onCancel: {
+                            activeSheet = nil
+                        }
+                    )
+                    #else
+                    EmptyView()
+                    #endif
+                case .appUpdateAvailable:
+                    AppUpdatePromptSheetView(
+                        appUpdate: appUpdate,
+                        theme: theme,
+                        onClose: {
+                            appUpdate.isPresentingUpdateSheet = false
+                            activeSheet = nil
+                        }
+                    )
                 case .enforcementDetail(let item):
                     EnforcementDetailSheetView(
                         item: item,
                         activeSectionZone: nav.activeSectionSpeedZone,
-                        theme: theme
+                        theme: theme,
+                        nav: nav,
+                        mapVault: mapManager,
+                        reportService: reportService
                     )
                 }
             }
@@ -680,6 +776,7 @@ public struct RootNavigationShellView: View {
                 NavigationHUDView(
                     nav: nav,
                     theme: theme,
+                    music: music,
                     isFollowingMapCamera: $isFollowingMapCamera,
                     isNorthUpCamera: $isNorthUpCamera,
                     isHudControlsVisible: isHudControlsVisible,
@@ -708,6 +805,21 @@ public struct RootNavigationShellView: View {
                     },
                     onOpenWaypoints: {
                         openLiveRouteStopsEditor()
+                    },
+                    onOpenQuickReport: {
+                        activeSheet = .quickReport
+                    },
+                    onOpenMusicLibraryPicker: {
+                        Task { @MainActor in
+                            #if canImport(MediaPlayer)
+                            let granted = await music.requestMediaLibraryPermission()
+                            if granted {
+                                activeSheet = .musicLibraryPicker
+                            } else {
+                                showTransientToast(theme.tr("請在 iOS 設定開啟 Apple Music 媒體庫權限", "Enable Apple Music access in iOS Settings"))
+                            }
+                            #endif
+                        }
                     },
                     onInspectEnforcement: { item in
                         wakeHudControls()
@@ -744,6 +856,8 @@ public struct RootNavigationShellView: View {
                 }
             }
 
+            // Req #4 Fix: Dock transient toast cleanly above bottom HUD in Portrait (never covering Top Banner / Dev Pill!)
+            // and inside the open right map viewport in Landscape (never colliding with left sidebar or top-right orbs!).
             if let toast = transientToastMessage {
                 GeometryReader { geo in
                     let isLandscape = SHLayout.isLandscape(
@@ -751,34 +865,43 @@ public struct RootNavigationShellView: View {
                         verticalSizeClass: verticalSizeClass,
                         horizontalSizeClass: horizontalSizeClass
                     )
-                    let dockBottom = (nav.driveMode == .activeNavigation && !isLandscape)
-                    let landscapeRightSide = (isLandscape && nav.driveMode == .activeNavigation)
+                    let hMargin = SHLayout.hudHorizontalMargin(isLandscape: isLandscape, viewportWidth: geo.size.width)
+                    let usableW = max(320, geo.size.width - hMargin * 2)
+                    let leftSidebarW = SHLayout.landscapeHudSidebarWidth(usableWidth: usableW, uiScale: theme.effectiveUiScale)
+                    let bottomClearance = SHLayout.hudOverlayBottomClearance(
+                        isLandscape: isLandscape,
+                        isActiveNavigation: nav.driveMode == .activeNavigation,
+                        isBottomExpanded: isBottomControlsExpanded,
+                        bottomSafeInset: geo.safeAreaInsets.bottom
+                    )
                     VStack {
-                        if dockBottom { Spacer(minLength: 0) }
+                        Spacer(minLength: 0)
                         HStack {
-                            if landscapeRightSide {
-                                Spacer(minLength: 0)
+                            if isLandscape {
+                                Spacer(minLength: leftSidebarW + hMargin + 12)
                             }
                             Text(toast)
                                 .font(.caption.bold())
                                 .multilineTextAlignment(.center)
+                                .lineLimit(2)
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 10)
                                 .shAppleMapsCapsuleGlass(theme)
                                 .padding(.horizontal, 12)
+                            if !isLandscape {
+                                EmptyView()
+                            }
                         }
-                        .padding(.top, dockBottom ? 0 : (landscapeRightSide ? 60 : (isLandscape ? 10 : 14)))
-                        .padding(.bottom, dockBottom ? (geo.safeAreaInsets.bottom > 0 ? 118 : 128) : 0)
-                        if !dockBottom { Spacer(minLength: 0) }
+                        .padding(.bottom, isLandscape ? (music.shouldShowOnHUD ? 68 : 18) : bottomClearance)
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
                 }
                 .zIndex(45)
                 .allowsHitTesting(false)
-                .transition(.move(edge: nav.driveMode == .activeNavigation ? .bottom : .top).combined(with: .opacity))
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            // Subtle non-blocking top pill when map is still mounting / extracting / not yet configured
+            // Subtle non-blocking pill when map is still mounting / extracting / not yet configured
             mapStatusFloatingPill
         }
     }
@@ -1042,7 +1165,7 @@ public struct RootNavigationShellView: View {
         case .ready:
             EmptyView()
         case .mounting:
-            VStack {
+            dockedNonOverlappingStatusContainer {
                 HStack(spacing: 8) {
                     ProgressView()
                         .tint(theme.routeGlowColor)
@@ -1052,11 +1175,9 @@ public struct RootNavigationShellView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
                 .shAppleMapsCapsuleGlass(theme)
-                .padding(.top, 10)
-                Spacer()
             }
         case .extracting(let progress, _):
-            VStack {
+            dockedNonOverlappingStatusContainer {
                 HStack(spacing: 8) {
                     ProgressView(value: progress)
                         .frame(width: 72)
@@ -1071,12 +1192,10 @@ public struct RootNavigationShellView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
                 .shAppleMapsCapsuleGlass(theme)
-                .padding(.top, 10)
-                Spacer()
             }
         case .notInstalled, .failed:
             if !dismissedMapNoticeBanner {
-                VStack {
+                dockedNonOverlappingStatusContainer {
                     HStack(spacing: 10) {
                         Image(systemName: "map.fill")
                             .foregroundStyle(theme.routeGlowColor)
@@ -1105,11 +1224,45 @@ public struct RootNavigationShellView: View {
                     .padding(.trailing, 8)
                     .padding(.vertical, 6)
                     .shAppleMapsCapsuleGlass(theme)
-                    .padding(.top, 10)
-                    Spacer()
                 }
             }
         }
+    }
+
+    /// Req #4 Fix: Positions `mapStatusFloatingPill` safely above the bottom HUD bar in Portrait and
+    /// inside the open right canvas in Landscape so it NEVER covers `TopUnifiedNavAndSpeedBannerCard` or Dev Pill!
+    private func dockedNonOverlappingStatusContainer<Content: View>(@ViewBuilder content: @escaping () -> Content) -> some View {
+        GeometryReader { geo in
+            let isLandscape = SHLayout.isLandscape(
+                viewport: geo.size,
+                verticalSizeClass: verticalSizeClass,
+                horizontalSizeClass: horizontalSizeClass
+            )
+            let hMargin = SHLayout.hudHorizontalMargin(isLandscape: isLandscape, viewportWidth: geo.size.width)
+            let usableW = max(320, geo.size.width - hMargin * 2)
+            let leftSidebarW = SHLayout.landscapeHudSidebarWidth(usableWidth: usableW, uiScale: theme.effectiveUiScale)
+            let bottomClearance = SHLayout.hudOverlayBottomClearance(
+                isLandscape: isLandscape,
+                isActiveNavigation: nav.driveMode == .activeNavigation,
+                isBottomExpanded: isBottomControlsExpanded,
+                bottomSafeInset: geo.safeAreaInsets.bottom
+            )
+            VStack {
+                Spacer(minLength: 0)
+                HStack {
+                    if isLandscape {
+                        Spacer(minLength: leftSidebarW + hMargin + 12)
+                    } else {
+                        Spacer(minLength: 0)
+                    }
+                    content()
+                    Spacer(minLength: isLandscape ? 12 : 0)
+                }
+                .padding(.bottom, isLandscape ? (music.shouldShowOnHUD ? 70 : 18) : bottomClearance + 4)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .zIndex(32)
     }
 
     /// New Req #1: Clean mainstream iOS App Welcome / Feature Introduction Screen (NO import wall!).
@@ -1357,6 +1510,7 @@ public struct RootNavigationShellView: View {
                 try? await backup.restoreBackupArchive(from: url)
                 theme.reloadFromUserDefaults()
                 audio.reloadFromUserDefaults()
+                music.reloadFromUserDefaults()
                 audio.isMuted = !theme.enableVoiceGuidance
                 if !theme.enableVoiceGuidance {
                     audio.stopAllPlayback()
@@ -1472,6 +1626,100 @@ private struct ClipboardDestinationBanner: View {
             .padding(.bottom, dockAtBottom ? 116 : 0)
             if !dockAtBottom { Spacer(minLength: 0) }
         }
+    }
+}
+
+private struct AppUpdatePromptSheetView: View {
+    let appUpdate: SHAppUpdateService
+    let theme: ThemeManager
+    let onClose: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 18) {
+                Image(systemName: "arrow.down.app.fill")
+                    .font(.system(size: 54))
+                    .foregroundStyle(theme.routeGlowColor.gradient)
+                    .padding(.top, 12)
+
+                if let release = appUpdate.availableUpdate {
+                    VStack(spacing: 6) {
+                        Text(theme.tr("發現新版 Shiori OSM", "New Shiori OSM Available", "新しいバージョンがあります"))
+                            .font(.title3.bold())
+                        Text("\(release.versionBadge)\(release.releasedAt.map { " • \($0.prefix(10))" } ?? "")")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(theme.routeGlowColor)
+                    }
+
+                    ScrollView {
+                        Text(release.notes)
+                            .font(.callout)
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14)
+                    }
+                    .frame(maxHeight: 200)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                    VStack(spacing: 10) {
+                        Button {
+                            _ = appUpdate.openDownloadFolder()
+                            onClose()
+                        } label: {
+                            Label(
+                                theme.tr("前往 Google Drive 下載新版 .ipa", "Open Google Drive to Download .ipa", "Google Drive で .ipa をダウンロード"),
+                                systemImage: "arrow.up.right.square.fill"
+                            )
+                            .font(.headline.bold())
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(theme.routeGlowColor)
+
+                        HStack(spacing: 10) {
+                            Button {
+                                appUpdate.skipCurrentAvailableUpdate()
+                                onClose()
+                            } label: {
+                                Text(theme.tr("略過此版", "Skip This Version", "このバージョンをスキップ"))
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                            }
+                            .buttonStyle(.bordered)
+
+                            Button {
+                                onClose()
+                            } label: {
+                                Text(theme.tr("稍後提醒", "Remind Later", "あとで"))
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                } else {
+                    Text(appUpdate.lastStatusMessage ?? theme.tr("目前已是最新版本", "You are up to date", "最新バージョンです"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Button(theme.tr("關閉", "Close", "閉じる"), action: onClose)
+                        .buttonStyle(.borderedProminent)
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(20)
+            .navigationTitle(theme.tr("App 版本更新", "App Update", "アプリ更新"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(theme.tr("關閉", "Close", "閉じる"), action: onClose)
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }
 

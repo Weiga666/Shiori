@@ -1,5 +1,8 @@
 import SwiftUI
 import CoreLocation
+#if canImport(UIKit)
+import UIKit
+#endif
 import ShioriMapCoreSwift
 
 /// Req #20: Detailed Speed Camera, Section Speed & Tech Enforcement information sheet.
@@ -8,17 +11,34 @@ public struct EnforcementDetailSheetView: View {
     public let item: SHEnforcementDetailItem
     public let activeSectionZone: SHSectionSpeedZoneState?
     public let theme: ThemeManager
+    public var nav: NavSessionController? = nil
+    public var mapVault: ShioriMapVault? = nil
+    public var reportService: SHFeedbackReportService? = nil
 
     @Environment(\.dismiss) private var dismiss
+    @State private var showWrongLimitEditor: Bool = false
+    @State private var correctedSpeedLimit: Int = 50
+    @State private var reportNote: String = ""
+    @State private var submittedPayload: SHFeedbackReportPayload?
+    @State private var submissionOutcome: SHFeedbackSubmissionOutcome?
+    @State private var copiedFallback: Bool = false
+
+    private let speedLimitChoices: [Int] = [30, 40, 50, 60, 70, 80, 90, 100, 110]
 
     public init(
         item: SHEnforcementDetailItem,
         activeSectionZone: SHSectionSpeedZoneState? = nil,
-        theme: ThemeManager
+        theme: ThemeManager,
+        nav: NavSessionController? = nil,
+        mapVault: ShioriMapVault? = nil,
+        reportService: SHFeedbackReportService? = nil
     ) {
         self.item = item
         self.activeSectionZone = activeSectionZone
         self.theme = theme
+        self.nav = nav
+        self.mapVault = mapVault
+        self.reportService = reportService
     }
 
     private var iconName: String {
@@ -182,8 +202,18 @@ public struct EnforcementDetailSheetView: View {
                     }
                     .padding(16)
                     .shLiquidGlass(theme, cornerRadius: 20)
+
+                    // Req #3 (v3.2.0): 1-Tap Field Verification & Error Report Card (Contract B)
+                    if let reportService {
+                        quickCameraVerificationCard(reportService: reportService)
+                    }
                 }
                 .padding(16)
+            }
+            .onAppear {
+                if item.speedLimitKmh >= 30 && item.speedLimitKmh <= 110 {
+                    correctedSpeedLimit = item.speedLimitKmh
+                }
             }
             .navigationTitle(theme.tr("測速・科技執法詳情", "Camera & Enforcement"))
             .navigationBarTitleDisplayMode(.inline)
@@ -225,5 +255,194 @@ public struct EnforcementDetailSheetView: View {
     private func formatElapsed(_ seconds: Double) -> String {
         let total = max(0, Int(seconds.rounded()))
         return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    @ViewBuilder
+    private func quickCameraVerificationCard(reportService: SHFeedbackReportService) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(
+                theme.tr("快速回報此點位狀態", "Quick Camera Verification", "取締りポイントの状態を報告"),
+                systemImage: "checkmark.bubble.fill"
+            )
+            .font(.subheadline.bold())
+            .foregroundStyle(theme.routeGlowColor)
+
+            HStack(spacing: 8) {
+                quickActionButton(
+                    title: theme.tr("測速存在 ✓", "Exists ✓", "存在 ✓"),
+                    tint: .green,
+                    disabled: reportService.isSubmitting
+                ) {
+                    showWrongLimitEditor = false
+                    Task { await submitQuickCameraReport(category: .cameraExists, speedLimit: nil, via: reportService) }
+                }
+
+                quickActionButton(
+                    title: theme.tr("已消失拆除 ✕", "Gone ✕", "撤去済 ✕"),
+                    tint: .red,
+                    disabled: reportService.isSubmitting
+                ) {
+                    showWrongLimitEditor = false
+                    Task { await submitQuickCameraReport(category: .cameraGone, speedLimit: nil, via: reportService) }
+                }
+
+                quickActionButton(
+                    title: theme.tr("速限錯誤", "Wrong Limit", "速度誤り"),
+                    tint: .orange,
+                    disabled: reportService.isSubmitting
+                ) {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                        showWrongLimitEditor.toggle()
+                    }
+                }
+            }
+
+            if showWrongLimitEditor {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(theme.tr("正確速限：", "Correct Limit:", "正しい制限速度："))
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker(theme.tr("正確速限", "Correct Limit", "正しい制限速度"), selection: $correctedSpeedLimit) {
+                            ForEach(speedLimitChoices, id: \.self) { spd in
+                                Text("\(spd) km/h").tag(spd)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                    }
+
+                    TextField(
+                        theme.tr("選填補充（例如：限速牌已改為 60）", "Optional note", "メモ（任意）"),
+                        text: $reportNote
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption)
+
+                    Button {
+                        Task {
+                            await submitQuickCameraReport(
+                                category: .cameraWrongLimit,
+                                speedLimit: correctedSpeedLimit,
+                                via: reportService
+                            )
+                            showWrongLimitEditor = false
+                        }
+                    } label: {
+                        Label(
+                            theme.tr("送出速限更正（\(correctedSpeedLimit) km/h）", "Submit \(correctedSpeedLimit) km/h", "\(correctedSpeedLimit) km/h を送信"),
+                            systemImage: "paperplane.fill"
+                        )
+                        .font(.caption.bold())
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                    .disabled(reportService.isSubmitting)
+                }
+                .padding(10)
+                .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            if let outcome = submissionOutcome, let payload = submittedPayload {
+                VStack(alignment: .leading, spacing: 6) {
+                    switch outcome {
+                    case .sent(let rid, _):
+                        Label(
+                            theme.tr("已送出回報 ✓（#\(rid.prefix(6))）", "Report sent ✓ (#\(rid.prefix(6)))", "送信完了 ✓（#\(rid.prefix(6))）"),
+                            systemImage: "checkmark.circle.fill"
+                        )
+                        .font(.caption.bold())
+                        .foregroundStyle(.green)
+                    case .queuedEndpointUnavailable(_, _, let reason),
+                         .queuedOffline(_, let reason):
+                        Label(reason, systemImage: "tray.and.arrow.up.fill")
+                            .font(.caption.bold())
+                            .foregroundStyle(.orange)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            reportService.copyToClipboard(payload)
+                            copiedFallback = true
+                        } label: {
+                            Label(
+                                copiedFallback ? theme.tr("已複製", "Copied", "コピー済") : theme.tr("複製回報", "Copy", "コピー"),
+                                systemImage: copiedFallback ? "checkmark" : "doc.on.doc"
+                            )
+                            .font(.caption2.bold())
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        ShareLink(item: payload.shareSummaryText()) {
+                            Label(theme.tr("分享備援", "Share", "共有"), systemImage: "square.and.arrow.up")
+                                .font(.caption2.bold())
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .shLiquidGlass(theme, cornerRadius: 20, prominent: true)
+    }
+
+    private func quickActionButton(
+        title: String,
+        tint: Color,
+        disabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+                .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
+                .padding(.horizontal, 6)
+                .background(tint.opacity(0.90), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+
+    private func submitQuickCameraReport(
+        category: SHFeedbackReportCategory,
+        speedLimit: Int?,
+        via reportService: SHFeedbackReportService
+    ) async {
+        copiedFallback = false
+        let mapVer: String = {
+            if let mapVault {
+                if case .ready(let info) = mapVault.state { return info.mapVersion }
+                return mapVault.activeReleaseVersion ?? "uninstalled"
+            }
+            return "unknown"
+        }()
+        let payload = SHFeedbackReportPayload.make(
+            category: category,
+            cameraID: item.cameraID != 0 ? Int(item.cameraID) : nil,
+            cameraType: SHReportCameraType.from(item.cameraType),
+            reportedSpeedLimitKmh: speedLimit ?? (item.speedLimitKmh > 0 ? item.speedLimitKmh : nil),
+            coordinate: CLLocationCoordinate2D(latitude: item.latitude, longitude: item.longitude),
+            headingDegrees: nav?.currentHeading ?? 0.0,
+            linkID: nav?.currentSnappedLinkID,
+            roadName: item.roadName.isEmpty ? (nav?.currentRoadName ?? "") : item.roadName,
+            vehicleMode: nav?.preferences.vehicle ?? .car,
+            mapVersion: mapVer,
+            reporterKeyID: mapVault?.mapFeedKeyID ?? "",
+            note: reportNote
+        )
+        submittedPayload = payload
+        submissionOutcome = await reportService.submit(payload)
+        #if canImport(UIKit)
+        UINotificationFeedbackGenerator().notificationOccurred(submissionOutcome?.isSent == true ? .success : .warning)
+        #endif
     }
 }

@@ -28,6 +28,9 @@ targets:
         buildPhase: resources
       - path: App/Resources/PrivacyInfo.xcprivacy
         buildPhase: resources
+      - path: App/Resources/app_update.json
+        buildPhase: resources
+        optional: true
       - path: App/Resources/zh-Hant.lproj
         buildPhase: resources
       - path: App/Resources/en.lproj

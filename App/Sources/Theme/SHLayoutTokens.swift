@@ -89,9 +89,46 @@ public enum SHLayout {
         return min(372, max(280, safeUsable * 0.42))
     }
 
-    /// Unified landscape Glass Drawer panel width (Search / CCTV / Settings).
+    /// Unified landscape Glass Drawer panel width (used by Search / CCTV / Settings).
     public static func landscapeDrawerWidth(viewportWidth: CGFloat) -> CGFloat {
         min(420, max(320, viewportWidth * 0.46))
+    }
+
+    /// Remaining open map viewport width to the right of the landscape HUD telemetry sidebar.
+    public static func landscapeRightViewportWidth(
+        totalWidth: CGFloat,
+        horizontalMargin: CGFloat,
+        uiScale: CGFloat = 1.0
+    ) -> CGFloat {
+        let usable = max(320, totalWidth - horizontalMargin * 2)
+        let sidebar = landscapeHudSidebarWidth(usableWidth: usable, uiScale: uiScale)
+        return max(160, usable - sidebar - 10)
+    }
+
+    /// Req #4 (v3.2.0): Safe bottom clearance for floating toasts & map status pills so they NEVER overlap
+    /// `TopUnifiedNavAndSpeedBannerCard`, `DeveloperDebugStatusPillView`, or bottom HUD cards.
+    public static func hudOverlayBottomClearance(
+        isLandscape: Bool,
+        isActiveNavigation: Bool,
+        isBottomExpanded: Bool,
+        bottomSafeInset: CGFloat
+    ) -> CGFloat {
+        if isLandscape {
+            return 16
+        }
+        let safePad: CGFloat = bottomSafeInset > 0 ? 12 : 18
+        if isActiveNavigation {
+            return (isBottomExpanded ? 196 : 138) + safePad
+        }
+        return 74 + safePad
+    }
+
+    /// Adaptive Junction Real-View height keeping 375–430pt landscape sidebars strictly inside viewport height.
+    public static func junctionPhotoHeight(isLandscape: Bool, isShortViewport: Bool) -> CGFloat {
+        if isLandscape {
+            return isShortViewport ? 84 : 106
+        }
+        return isShortViewport ? 136 : 158
     }
 
     // MARK: - Concentric Corner Radius System
