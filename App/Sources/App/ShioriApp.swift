@@ -354,84 +354,8 @@ public struct RootNavigationShellView: View {
                         }
                     }
                 ) { requestDismiss in
-                    Group {
-                        switch drawer {
-                        case .search:
-                            DualSearchSheetView(
-                                nav: nav,
-                                theme: theme,
-                                backup: backup,
-                                onOpenLiveStopEditor: {
-                                    openLiveRouteStopsEditor()
-                                },
-                                onSelectPlaceDuringActiveNav: { title, address, coord in
-                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                                        pendingLongPressPin = PendingLongPressPin(
-                                            coordinate: coord,
-                                            title: title,
-                                            address: address
-                                        )
-                                    }
-                                },
-                                onRequestDismiss: requestDismiss
-                            )
-                        case .parking:
-                            ParkingSearchDrawerView(
-                                userCoordinate: nav.currentCoordinate,
-                                destinationCoordinate: nav.destinationCoordinate,
-                                destinationTitle: nav.destinationName,
-                                initialVehicleMode: nav.preferences.vehicle,
-                                vehicleHeightMeters: nav.activeVehicleHeightMeters,
-                                theme: theme,
-                                repository: parkingStore,
-                                onNavigateToLot: { lot in
-                                    isFollowingMapCamera = false
-                                    nav.enterRoutePreview(
-                                        destination: lot.navigationCoordinate,
-                                        title: lot.name,
-                                        address: lot.displayAddress
-                                    )
-                                },
-                                onAddAsWaypoint: (nav.driveMode == .activeNavigation || nav.driveMode == .routePreview) ? { lot in
-                                    Task {
-                                        await nav.addWaypoint(
-                                            title: lot.name,
-                                            address: lot.displayAddress,
-                                            coordinate: lot.navigationCoordinate
-                                        )
-                                        showTransientToast(theme.tr("已將「\(lot.name)」設為中途點", "Added \(lot.name) as stop"))
-                                    }
-                                } : nil,
-                                onRequestDismiss: requestDismiss
-                            )
-                        case .cctvNearMe:
-                            CctvPlayerSheet(
-                                centerCoordinate: nav.currentCoordinate,
-                                theme: theme,
-                                onRequestDismiss: requestDismiss
-                            )
-                        case .settings:
-                            SettingsAndThemeSheetView(
-                                theme: theme,
-                                mapManager: mapManager,
-                                backup: backup,
-                                audio: audio,
-                                recorder: recorder,
-                                nav: nav,
-                                appUpdate: appUpdate,
-                                reportService: reportService,
-                                music: music,
-                                onOpenEasterEggGuide: {
-                                    activeSheet = .easterEggGuide
-                                },
-                                onOpenQuickReport: {
-                                    activeSheet = .quickReport
-                                },
-                                onRequestDismiss: requestDismiss
-                            )
-                        }
-                    }
-                    .modelContainer(modelContainer)
+                    activeGlassDrawerContent(for: drawer, requestDismiss: requestDismiss)
+                        .modelContainer(modelContainer)
                 }
                 .id(drawer.id)
                 .zIndex(40)
@@ -592,169 +516,286 @@ public struct RootNavigationShellView: View {
             .dynamicTypeSize(theme.effectiveDynamicTypeSize)
         }
         .sheet(item: $activeSheet) { sheet in
-            Group {
-                switch sheet {
-                case .search:
-                    DualSearchSheetView(
-                        nav: nav,
-                        theme: theme,
-                        backup: backup,
-                        onOpenLiveStopEditor: {
-                            openLiveRouteStopsEditor()
-                        },
-                        onSelectPlaceDuringActiveNav: { title, address, coord in
-                            activeSheet = nil
-                            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                                pendingLongPressPin = PendingLongPressPin(
-                                    coordinate: coord,
-                                    title: title,
-                                    address: address
-                                )
-                            }
-                        }
-                    )
-                case .voiceStudio:
-                    VoicePackStudioView(audioManager: audio, theme: theme)
-                case .cctvNearMe:
-                    CctvPlayerSheet(centerCoordinate: nav.currentCoordinate, theme: theme)
-                case .settings:
-                    SettingsAndThemeSheetView(
-                        theme: theme,
-                        mapManager: mapManager,
-                        backup: backup,
-                        audio: audio,
-                        recorder: recorder,
-                        nav: nav,
-                        appUpdate: appUpdate,
-                        reportService: reportService,
-                        music: music,
-                        onOpenEasterEggGuide: {
-                            activeSheet = .easterEggGuide
-                        },
-                        onOpenQuickReport: {
-                            activeSheet = .quickReport
-                        }
-                    )
-                case .developerDebug:
-                    DeveloperDebugSheetView(
-                        nav: nav,
-                        theme: theme,
-                        onPickOriginOnMap: {
-                            activeSheet = nil
-                            nav.isPickingDebugOriginOnMap = true
-                            showTransientToast("請在地圖上長按任意位置以設定虛擬起點")
-                        },
-                        onExitAndRestoreRealGPS: {
-                            activeSheet = nil
-                            nav.exitDeveloperDebugMode()
-                            isFollowingMapCamera = true
-                            showTransientToast("已退出開發者調試，回到真實定位點")
-                        }
-                    )
-                case .vehicleManager:
-                    VehicleManagerSheetView(nav: nav, theme: theme)
-                        .modelContainer(modelContainer)
-                case .waypoints:
-                    WaypointManagerSheetView(nav: nav, theme: theme)
-                case .parkedFinder:
-                    ParkedVehicleFinderSheetView(
-                        nav: nav,
-                        store: parkedVehicleStore,
-                        theme: theme,
-                        onNavigateToParkedSpot: { coord, title in
-                            isFollowingMapCamera = true
-                            Task { await nav.startNavigation(to: coord, title: title) }
-                        }
-                    )
-                case .emergencyCard:
-                    EmergencyLocationCardSheetView(
-                        nav: nav,
-                        audio: audio,
-                        theme: theme
-                    )
-                case .easterEggGuide:
-                    EasterEggGuideSheetView(
-                        theme: theme,
-                        onLaunchWindshieldHud: {
-                            showWindshieldHud = true
-                        },
-                        onLaunchParkedFinder: {
-                            activeSheet = .parkedFinder
-                        },
-                        onLaunchEmergencyCard: {
-                            activeSheet = .emergencyCard
-                        }
-                    )
-                case .quickReport:
-                    QuickFeedbackReportSheetView(
-                        nav: nav,
-                        mapVault: mapManager,
-                        reportService: reportService,
-                        theme: theme
-                    )
-                case .musicLibraryPicker:
-                    #if canImport(MediaPlayer) && canImport(UIKit)
-                    SHMediaLibraryPickerSheet(
-                        onSelectCollection: { collection in
-                            music.playSelectedMediaCollection(collection)
-                            activeSheet = nil
-                        },
-                        onCancel: {
-                            activeSheet = nil
-                        }
-                    )
-                    #else
-                    EmptyView()
-                    #endif
-                case .appUpdateAvailable:
-                    AppUpdatePromptSheetView(
-                        appUpdate: appUpdate,
-                        theme: theme,
-                        onClose: {
-                            appUpdate.isPresentingUpdateSheet = false
-                            activeSheet = nil
-                        }
-                    )
-                case .enforcementDetail(let item):
-                    EnforcementDetailSheetView(
-                        item: item,
-                        activeSectionZone: nav.activeSectionSpeedZone,
-                        theme: theme,
-                        nav: nav,
-                        mapVault: mapManager,
-                        reportService: reportService
-                    )
-                case .parkingDetail(let lot):
-                    ParkingDetailSheetView(
-                        lot: lot,
-                        vehicleMode: nav.preferences.vehicle,
-                        vehicleHeightMeters: nav.activeVehicleHeightMeters,
-                        theme: theme,
-                        onNavigateToLot: { selected in
-                            activeSheet = nil
-                            isFollowingMapCamera = false
-                            nav.enterRoutePreview(
-                                destination: selected.navigationCoordinate,
-                                title: selected.name,
-                                address: selected.displayAddress
-                            )
-                        },
-                        onAddAsWaypoint: (nav.driveMode == .activeNavigation || nav.driveMode == .routePreview) ? { selected in
-                            activeSheet = nil
-                            Task {
-                                await nav.addWaypoint(
-                                    title: selected.name,
-                                    address: selected.displayAddress,
-                                    coordinate: selected.navigationCoordinate
-                                )
-                                showTransientToast(theme.tr("已將「\(selected.name)」設為中途點", "Added \(selected.name) as stop"))
-                            }
-                        } : nil
-                    )
-                }
+            activeSheetContent(for: sheet)
+                .dynamicTypeSize(theme.effectiveDynamicTypeSize)
+                .modelContainer(modelContainer)
+        }
+    }
+
+    @ViewBuilder
+    private func activeGlassDrawerContent(
+        for drawer: ActiveGlassDrawer,
+        requestDismiss: @escaping () -> Void
+    ) -> some View {
+        switch drawer {
+        case .search:
+            DualSearchSheetView(
+                nav: nav,
+                theme: theme,
+                backup: backup,
+                onOpenLiveStopEditor: {
+                    openLiveRouteStopsEditor()
+                },
+                onSelectPlaceDuringActiveNav: { title, address, coord in
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                        pendingLongPressPin = PendingLongPressPin(
+                            coordinate: coord,
+                            title: title,
+                            address: address
+                        )
+                    }
+                },
+                onRequestDismiss: requestDismiss
+            )
+        case .parking:
+            makeParkingSearchDrawer(requestDismiss: requestDismiss)
+        case .cctvNearMe:
+            CctvPlayerSheet(
+                centerCoordinate: nav.currentCoordinate,
+                theme: theme,
+                onRequestDismiss: requestDismiss
+            )
+        case .settings:
+            SettingsAndThemeSheetView(
+                theme: theme,
+                mapManager: mapManager,
+                backup: backup,
+                audio: audio,
+                recorder: recorder,
+                nav: nav,
+                appUpdate: appUpdate,
+                reportService: reportService,
+                music: music,
+                onOpenEasterEggGuide: {
+                    activeSheet = .easterEggGuide
+                },
+                onOpenQuickReport: {
+                    activeSheet = .quickReport
+                },
+                onRequestDismiss: requestDismiss
+            )
+        }
+    }
+
+    private func makeParkingSearchDrawer(requestDismiss: @escaping () -> Void) -> some View {
+        let canAddStop = (nav.driveMode == .activeNavigation || nav.driveMode == .routePreview)
+        let addWaypointClosure: ((SHParkingLotItem) -> Void)? = canAddStop ? { lot in
+            Task {
+                await nav.addWaypoint(
+                    title: lot.name,
+                    address: lot.displayAddress,
+                    coordinate: lot.navigationCoordinate
+                )
+                showTransientToast(theme.tr("已將「\(lot.name)」設為中途點", "Added \(lot.name) as stop"))
             }
-            .dynamicTypeSize(theme.effectiveDynamicTypeSize)
-            .modelContainer(modelContainer)
+        } : nil
+        return ParkingSearchDrawerView(
+            userCoordinate: nav.currentCoordinate,
+            destinationCoordinate: nav.destinationCoordinate,
+            destinationTitle: nav.destinationName,
+            initialVehicleMode: nav.preferences.vehicle,
+            vehicleHeightMeters: nav.activeVehicleHeightMeters,
+            theme: theme,
+            repository: parkingStore,
+            onNavigateToLot: { lot in
+                isFollowingMapCamera = false
+                nav.enterRoutePreview(
+                    destination: lot.navigationCoordinate,
+                    title: lot.name,
+                    address: lot.displayAddress
+                )
+            },
+            onAddAsWaypoint: addWaypointClosure,
+            onRequestDismiss: requestDismiss
+        )
+    }
+
+    private func makeParkingDetailSheet(lot: SHParkingLotItem) -> some View {
+        let canAddStop = (nav.driveMode == .activeNavigation || nav.driveMode == .routePreview)
+        let addWaypointClosure: ((SHParkingLotItem) -> Void)? = canAddStop ? { selected in
+            activeSheet = nil
+            Task {
+                await nav.addWaypoint(
+                    title: selected.name,
+                    address: selected.displayAddress,
+                    coordinate: selected.navigationCoordinate
+                )
+                showTransientToast(theme.tr("已將「\(selected.name)」設為中途點", "Added \(selected.name) as stop"))
+            }
+        } : nil
+        return ParkingDetailSheetView(
+            lot: lot,
+            vehicleMode: nav.preferences.vehicle,
+            vehicleHeightMeters: nav.activeVehicleHeightMeters,
+            theme: theme,
+            onNavigateToLot: { selected in
+                activeSheet = nil
+                isFollowingMapCamera = false
+                nav.enterRoutePreview(
+                    destination: selected.navigationCoordinate,
+                    title: selected.name,
+                    address: selected.displayAddress
+                )
+            },
+            onAddAsWaypoint: addWaypointClosure
+        )
+    }
+
+    @ViewBuilder
+    private func activeSheetContent(for sheet: ActiveSheet) -> some View {
+        switch sheet {
+        case .search, .voiceStudio, .cctvNearMe, .settings, .developerDebug, .vehicleManager, .waypoints:
+            primarySheetContent(for: sheet)
+        case .parkedFinder, .emergencyCard, .easterEggGuide, .quickReport, .musicLibraryPicker, .appUpdateAvailable, .enforcementDetail, .parkingDetail:
+            secondarySheetContent(for: sheet)
+        }
+    }
+
+    @ViewBuilder
+    private func primarySheetContent(for sheet: ActiveSheet) -> some View {
+        switch sheet {
+        case .search:
+            DualSearchSheetView(
+                nav: nav,
+                theme: theme,
+                backup: backup,
+                onOpenLiveStopEditor: {
+                    openLiveRouteStopsEditor()
+                },
+                onSelectPlaceDuringActiveNav: { title, address, coord in
+                    activeSheet = nil
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                        pendingLongPressPin = PendingLongPressPin(
+                            coordinate: coord,
+                            title: title,
+                            address: address
+                        )
+                    }
+                }
+            )
+        case .voiceStudio:
+            VoicePackStudioView(audioManager: audio, theme: theme)
+        case .cctvNearMe:
+            CctvPlayerSheet(centerCoordinate: nav.currentCoordinate, theme: theme)
+        case .settings:
+            SettingsAndThemeSheetView(
+                theme: theme,
+                mapManager: mapManager,
+                backup: backup,
+                audio: audio,
+                recorder: recorder,
+                nav: nav,
+                appUpdate: appUpdate,
+                reportService: reportService,
+                music: music,
+                onOpenEasterEggGuide: {
+                    activeSheet = .easterEggGuide
+                },
+                onOpenQuickReport: {
+                    activeSheet = .quickReport
+                }
+            )
+        case .developerDebug:
+            DeveloperDebugSheetView(
+                nav: nav,
+                theme: theme,
+                onPickOriginOnMap: {
+                    activeSheet = nil
+                    nav.isPickingDebugOriginOnMap = true
+                    showTransientToast("請在地圖上長按任意位置以設定虛擬起點")
+                },
+                onExitAndRestoreRealGPS: {
+                    activeSheet = nil
+                    nav.exitDeveloperDebugMode()
+                    isFollowingMapCamera = true
+                    showTransientToast("已退出開發者調試，回到真實定位點")
+                }
+            )
+        case .vehicleManager:
+            VehicleManagerSheetView(nav: nav, theme: theme)
+                .modelContainer(modelContainer)
+        case .waypoints:
+            WaypointManagerSheetView(nav: nav, theme: theme)
+        default:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func secondarySheetContent(for sheet: ActiveSheet) -> some View {
+        switch sheet {
+        case .parkedFinder:
+            ParkedVehicleFinderSheetView(
+                nav: nav,
+                store: parkedVehicleStore,
+                theme: theme,
+                onNavigateToParkedSpot: { coord, title in
+                    isFollowingMapCamera = true
+                    Task { await nav.startNavigation(to: coord, title: title) }
+                }
+            )
+        case .emergencyCard:
+            EmergencyLocationCardSheetView(
+                nav: nav,
+                audio: audio,
+                theme: theme
+            )
+        case .easterEggGuide:
+            EasterEggGuideSheetView(
+                theme: theme,
+                onLaunchWindshieldHud: {
+                    showWindshieldHud = true
+                },
+                onLaunchParkedFinder: {
+                    activeSheet = .parkedFinder
+                },
+                onLaunchEmergencyCard: {
+                    activeSheet = .emergencyCard
+                }
+            )
+        case .quickReport:
+            QuickFeedbackReportSheetView(
+                nav: nav,
+                mapVault: mapManager,
+                reportService: reportService,
+                theme: theme
+            )
+        case .musicLibraryPicker:
+            #if canImport(MediaPlayer) && canImport(UIKit)
+            SHMediaLibraryPickerSheet(
+                onSelectCollection: { collection in
+                    music.playSelectedMediaCollection(collection)
+                    activeSheet = nil
+                },
+                onCancel: {
+                    activeSheet = nil
+                }
+            )
+            #else
+            EmptyView()
+            #endif
+        case .appUpdateAvailable:
+            AppUpdatePromptSheetView(
+                appUpdate: appUpdate,
+                theme: theme,
+                onClose: {
+                    appUpdate.isPresentingUpdateSheet = false
+                    activeSheet = nil
+                }
+            )
+        case .enforcementDetail(let item):
+            EnforcementDetailSheetView(
+                item: item,
+                activeSectionZone: nav.activeSectionSpeedZone,
+                theme: theme,
+                nav: nav,
+                mapVault: mapManager,
+                reportService: reportService
+            )
+        case .parkingDetail(let lot):
+            makeParkingDetailSheet(lot: lot)
+        default:
+            EmptyView()
         }
     }
 
