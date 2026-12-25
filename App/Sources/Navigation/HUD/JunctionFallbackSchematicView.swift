@@ -83,6 +83,7 @@ public struct JunctionFallbackSchematicView: View {
     public let mode: SHJunctionFallbackMode
     public let theme: ThemeManager
     public let isLandscape: Bool
+    public let isShortViewport: Bool
     public let userCoordinate: CLLocationCoordinate2D?
     public let userHeadingDegrees: Double
     public let onDismiss: () -> Void
@@ -93,6 +94,7 @@ public struct JunctionFallbackSchematicView: View {
         mode: SHJunctionFallbackMode,
         theme: ThemeManager,
         isLandscape: Bool,
+        isShortViewport: Bool = false,
         userCoordinate: CLLocationCoordinate2D? = nil,
         userHeadingDegrees: Double = 0.0,
         onDismiss: @escaping () -> Void
@@ -102,12 +104,18 @@ public struct JunctionFallbackSchematicView: View {
         self.mode = mode
         self.theme = theme
         self.isLandscape = isLandscape
+        self.isShortViewport = isShortViewport
         self.userCoordinate = userCoordinate
         self.userHeadingDegrees = userHeadingDegrees
         self.onDismiss = onDismiss
     }
 
-    private var cardHeight: CGFloat { isLandscape ? 118 : 196 }
+    private var cardHeight: CGFloat {
+        if isLandscape {
+            return isShortViewport ? 94 : 114
+        }
+        return isShortViewport ? 156 : 190
+    }
 
     public var body: some View {
         let radius = SHLayout.junctionCardRadius(compact: isLandscape)
@@ -136,7 +144,7 @@ public struct JunctionFallbackSchematicView: View {
                     .shMinimumTouchTarget()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("關閉路口俯視圖")
+            .accessibilityLabel(theme.tr("關閉路口俯視圖", "Dismiss Junction View", "交差点ビューを閉じる"))
         }
         .transition(AnyTransition.move(edge: .top).combined(with: .opacity))
     }
@@ -150,11 +158,15 @@ public struct JunctionFallbackSchematicView: View {
         let routeAccent = theme.routeGlowColor
         let hasOtherLayer = geom.segments.contains { $0.isOtherVerticalLayer }
         let chosenRoadName = payload.roadName
+        let thermal = ProcessInfo.processInfo.thermalState
+        let animationInterval: TimeInterval = (thermal == .serious || thermal == .critical)
+            ? (1.0 / 10.0)
+            : (1.0 / 20.0)
 
         return ZStack {
             LinearGradient(colors: [bgTop, bgBottom], startPoint: .top, endPoint: .bottom)
 
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+            TimelineView(.animation(minimumInterval: animationInterval)) { timeline in
                 let elapsed: TimeInterval = timeline.date.timeIntervalSinceReferenceDate
                 Canvas { ctx, size in
                     Self.renderTacticalCanvas(
@@ -163,6 +175,7 @@ public struct JunctionFallbackSchematicView: View {
                         elapsed: elapsed,
                         geom: geom,
                         isDark: isDark,
+                        isLandscape: isLandscape,
                         routeAccent: routeAccent,
                         chosenRoadName: chosenRoadName,
                         userCoordinate: userCoordinate,
@@ -228,17 +241,23 @@ public struct JunctionFallbackSchematicView: View {
         elapsed: TimeInterval,
         geom: SHJunctionLocalGeometry,
         isDark: Bool,
+        isLandscape: Bool,
         routeAccent: Color,
         chosenRoadName: String,
         userCoordinate: CLLocationCoordinate2D?,
         userHeadingDegrees: Double
     ) {
         let radius: Double = max(48.0, geom.radiusMeters)
+        // v3.4.0 P0 Fix: Reserve explicit top & bottom HUD safe bands so the live directional user puck
+        // and exit arrowhead NEVER collide with the top signboard/close button or bottom distance/lane pills!
+        let topHudInset: CGFloat = isLandscape ? 30.0 : 38.0
+        let bottomHudInset: CGFloat = isLandscape ? 32.0 : 42.0
+        let safeHeight: CGFloat = max(24.0, size.height - topHudInset - bottomHudInset)
         // Tight tactical zoom (~2.5-3.6 pt/m) so parallel forks & slip ramps (5-7m apart)
         // always render with a clear dark gap between roadways instead of merging into one bar!
-        let scale: CGFloat = min(size.width, size.height) / CGFloat(radius * 0.96)
+        let scale: CGFloat = min(size.width, safeHeight + 24.0) / CGFloat(radius * 0.96)
         let centerX: CGFloat = size.width * 0.50
-        let centerY: CGFloat = size.height * 0.40
+        let centerY: CGFloat = topHudInset + safeHeight * 0.44
 
         func mapPt(_ pt: CGPoint) -> CGPoint {
             CGPoint(x: centerX + pt.x * scale, y: centerY - pt.y * scale)
@@ -250,7 +269,12 @@ public struct JunctionFallbackSchematicView: View {
         var userScreenPt: CGPoint? = nil
         var userIsClampedApproach: Bool = false
         let relHdgRad: Double = (userHeadingDegrees - geom.approachHeadingDegrees) * .pi / 180.0
-        let puckSafeBox = CGRect(x: 16, y: 18, width: size.width - 32, height: size.height - 32)
+        let puckSafeBox = CGRect(
+            x: 16,
+            y: topHudInset + 4,
+            width: max(20, size.width - 32),
+            height: max(20, size.height - topHudInset - bottomHudInset - 4)
+        )
 
         if let userCoord = userCoordinate,
            (Swift.abs(geom.centerLatitude) > 0.1 || Swift.abs(geom.centerLongitude) > 0.1) {
@@ -442,8 +466,13 @@ public struct JunctionFallbackSchematicView: View {
                 style: StrokeStyle(lineWidth: 4.0, lineCap: .round, lineJoin: .round)
             )
 
-            // Collect ALL continuous visible runs inside padded viewport (never aborts on an intermediate dip!)
-            let visibleRouteRect = CGRect(origin: .zero, size: size).insetBy(dx: 18, dy: 20)
+            // Collect ALL continuous visible runs inside padded HUD-safe viewport (never aborts on an intermediate dip!)
+            let visibleRouteRect = CGRect(
+                x: 18,
+                y: topHudInset + 2,
+                width: max(20, size.width - 36),
+                height: max(20, size.height - topHudInset - bottomHudInset - 2)
+            )
             let visibleRuns = clipPolylineVisibleRuns(activeForward, to: visibleRouteRect)
 
             // Sleek slim animated chevrons marching smoothly along EVERY visible forward run
@@ -492,7 +521,12 @@ public struct JunctionFallbackSchematicView: View {
         }
 
         // 5. LAYER 5 — Non-Overlapping Competing Branch Labels (strict clearance from active route, puck & HUD pills)
-        let labelSafeRect = CGRect(x: 16, y: 40, width: max(20, size.width - 54), height: max(20, size.height - 82))
+        let labelSafeRect = CGRect(
+            x: 16,
+            y: topHudInset + 4,
+            width: max(20, size.width - 54),
+            height: max(20, size.height - topHudInset - bottomHudInset - 6)
+        )
         var placedLabelRects: [CGRect] = []
         var placedNames: Set<String> = []
         for item in pendingLabels {
@@ -997,36 +1031,31 @@ public struct JunctionFallbackSchematicView: View {
 
     private var compactLaneStrip: some View {
         let count = Int(min(payload.laneCount, 8))
-        return HStack(spacing: 4) {
+        let isDense = count >= 6
+        let boxW: CGFloat = isDense ? 17 : 20
+        let boxH: CGFloat = isDense ? 20 : 22
+        return HStack(spacing: isDense ? 2.5 : 4) {
             ForEach(0..<count, id: \.self) { idx in
                 let isRec = ((payload.recommendedLaneMask >> idx) & 1) != 0
-                let mask: UInt16 = idx < payload.laneArrowMasks.count ? payload.laneArrowMasks[idx] : 1
-                Image(systemName: laneSymbol(for: mask))
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(isRec ? Color.white : Color.white.opacity(0.42))
-                    .frame(width: 20, height: 22)
-                    .background(
-                        isRec ? theme.routeGlowColor.opacity(0.88) : Color.black.opacity(0.54),
-                        in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    )
+                // Lane arrow mask straight bit is 0x02 (NOT 1!)
+                let mask: UInt16 = idx < payload.laneArrowMasks.count ? payload.laneArrowMasks[idx] : 0x02
+                SHLaneArrowSymbolView(
+                    mask: mask,
+                    tint: isRec ? theme.routeGlowForegroundColor : Color.white.opacity(0.42),
+                    singleSize: isDense ? 10.5 : 11.5,
+                    dualSize: isDense ? 8.5 : 9.5,
+                    tripleSize: isDense ? 7.5 : 8.5
+                )
+                .frame(width: boxW, height: boxH)
+                .background(
+                    isRec ? theme.routeGlowColor.opacity(0.92) : Color.black.opacity(0.56),
+                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                )
             }
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, isDense ? 4 : 6)
         .padding(.vertical, 3)
-        .background(Color.black.opacity(0.38), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private func laneSymbol(for mask: UInt16) -> String {
-        // Lane arrow mask bits (routing.snet): straight 0x02, right 0x08, left 0x20, U-turn 0x80
-        let straight = (mask & 0x02) != 0
-        let right = (mask & 0x08) != 0
-        let left = (mask & 0x20) != 0
-        if (mask & 0x80) != 0 && !straight && !right && !left { return "arrow.uturn.down" }
-        if left && !straight && !right { return "arrow.turn.up.left" }
-        if right && !straight && !left { return "arrow.turn.up.right" }
-        if left && straight { return "arrow.up.left" }
-        if right && straight { return "arrow.up.right" }
-        return "arrow.up"
+        .background(Color.black.opacity(0.42), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private func formatDist(_ meters: Double) -> String {

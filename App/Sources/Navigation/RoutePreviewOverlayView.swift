@@ -125,8 +125,13 @@ public struct RoutePreviewOverlayView: View {
             }
         }
         .dynamicTypeSize(theme.effectiveDynamicTypeSize)
+        .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
         .animation(.spring(response: 0.32, dampingFraction: 0.85), value: showStepsDrawer)
         .animation(.spring(response: 0.30, dampingFraction: 0.85), value: showOptionsRow)
+        .onChange(of: nav.preferences) { _, _ in
+            guard nav.driveMode == .routePreview else { return }
+            Task { await nav.recalculatePreviewRoutes() }
+        }
         .sheet(isPresented: $showSaveFavoriteSheet) {
             previewSaveFavoriteSheet
                 .presentationDetents([.height(380)])
@@ -164,7 +169,7 @@ public struct RoutePreviewOverlayView: View {
                                     "ETA \(Int(weather.temperatureCelsius.rounded()))°C • Rain \(weather.precipitationProbabilityPercent)%",
                                     "到着時 \(Int(weather.temperatureCelsius.rounded()))°C • 降水 \(weather.precipitationProbabilityPercent)%"
                                 ))
-                                .font(.caption2.weight(.medium))
+                                .font(.caption2.weight(.medium).monospacedDigit())
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 Spacer(minLength: 0)
@@ -256,8 +261,8 @@ public struct RoutePreviewOverlayView: View {
                         Label(theme.tr("開始導航", "Go", "出発"), systemImage: "location.fill")
                             .font(.subheadline.weight(.bold))
                             .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
-                            .background(selectedRoute != nil ? Color.green : Color.gray.opacity(0.35), in: Capsule())
-                            .foregroundStyle(.white)
+                            .background(selectedRoute != nil ? theme.routeGlowColor : Color.gray.opacity(0.35), in: Capsule())
+                            .foregroundStyle(selectedRoute != nil ? theme.routeGlowForegroundColor : Color.white)
                     }
                     .buttonStyle(.plain)
                     .disabled(selectedRoute == nil || nav.isRecalculatingPreview)
@@ -444,7 +449,7 @@ public struct RoutePreviewOverlayView: View {
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.75)
                             }
-                            .frame(maxWidth: .infinity, minHeight: compact ? 34 : 38)
+                            .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
                             .background(
                                 isSelected ? Color.primary.opacity(0.14) : Color.clear,
                                 in: Capsule()
@@ -489,9 +494,6 @@ public struct RoutePreviewOverlayView: View {
                         }
                     }
                 }
-                .onChange(of: nav.preferences) { _, _ in
-                    Task { await nav.recalculatePreviewRoutes() }
-                }
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
@@ -504,7 +506,7 @@ public struct RoutePreviewOverlayView: View {
             Text(title)
                 .font(.caption2.weight(.semibold))
                 .padding(.horizontal, 11)
-                .padding(.vertical, 6)
+                .padding(.vertical, 7)
                 .background(
                     isOn.wrappedValue ? Color.blue.opacity(0.18) : Color.primary.opacity(0.07),
                     in: Capsule()
@@ -513,6 +515,8 @@ public struct RoutePreviewOverlayView: View {
                     Capsule().strokeBorder(isOn.wrappedValue ? Color.blue.opacity(0.65) : Color.clear, lineWidth: 1.0)
                 )
                 .foregroundStyle(isOn.wrappedValue ? Color.blue : Color.primary)
+                .frame(minHeight: SHLayout.minTouchTarget)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -543,7 +547,7 @@ public struct RoutePreviewOverlayView: View {
                         "Destination \(Int(weather.temperatureCelsius.rounded()))°C • Rain \(weather.precipitationProbabilityPercent)%",
                         "目的地到着時 \(Int(weather.temperatureCelsius.rounded()))°C • 降水 \(weather.precipitationProbabilityPercent)%"
                     ))
-                    .font(.caption.weight(.medium))
+                    .font(.caption.weight(.medium).monospacedDigit())
                     .foregroundStyle(.secondary)
                     Spacer()
                 }
@@ -644,8 +648,8 @@ public struct RoutePreviewOverlayView: View {
                     Label(theme.tr("開始導航", "Go", "出発"), systemImage: "location.fill")
                         .font(.subheadline.weight(.bold))
                         .frame(maxWidth: .infinity, minHeight: 48)
-                        .background(selectedRoute != nil ? Color.green : Color.gray.opacity(0.35), in: Capsule())
-                        .foregroundStyle(.white)
+                        .background(selectedRoute != nil ? theme.routeGlowColor : Color.gray.opacity(0.35), in: Capsule())
+                        .foregroundStyle(selectedRoute != nil ? theme.routeGlowForegroundColor : Color.white)
                 }
                 .buttonStyle(.plain)
                 .disabled(selectedRoute == nil || nav.isRecalculatingPreview)
@@ -813,13 +817,13 @@ public struct RoutePreviewOverlayView: View {
 
                 HStack(spacing: 9) {
                     Label("\(route.trafficLightCount)", systemImage: "light.beacon.max")
-                        .font(.caption2.weight(.medium))
+                        .font(.caption2.weight(.medium).monospacedDigit())
                         .foregroundStyle(.secondary)
                     if route.usedOfflineTraffic {
                         let delayMins = Int((route.trafficDelaySeconds / 60.0).rounded())
                         if delayMins >= 1 {
                             Label(theme.tr("+\(delayMins)分", "+\(delayMins)m", "+\(delayMins)分"), systemImage: "car.2.fill")
-                                .font(.caption2.weight(.semibold))
+                                .font(.caption2.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(delayMins >= 5 ? Color.red : Color.orange)
                         } else {
                             Label(theme.tr("順暢", "Clear"), systemImage: "checkmark.circle.fill")
@@ -829,7 +833,7 @@ public struct RoutePreviewOverlayView: View {
                     }
                     if route.vehicle == .scooter && route.twoStageLeftTurnCount > 0 {
                         Label(theme.tr("待轉 \(route.twoStageLeftTurnCount)", "2-Stg \(route.twoStageLeftTurnCount)", "二段階 \(route.twoStageLeftTurnCount)"), systemImage: "2.square")
-                            .font(.caption2.weight(.semibold))
+                            .font(.caption2.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.orange)
                     }
                 }
@@ -879,9 +883,7 @@ public struct RoutePreviewOverlayView: View {
 
     private func formattedArrivalTime(secondsFromNow: Double) -> String {
         let etaDate = Date().addingTimeInterval(max(60, secondsFromNow))
-        let fmt = DateFormatter()
-        fmt.dateFormat = "HH:mm"
-        return fmt.string(from: etaDate)
+        return etaDate.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted)).minute(.twoDigits))
     }
 
     private func formatMeters(_ meters: Double) -> String {

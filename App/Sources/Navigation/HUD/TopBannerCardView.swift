@@ -17,6 +17,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
     let onInspectEnforcement: ((SHEnforcementDetailItem) -> Void)?
     var onLongPressSpeedometer: (() -> Void)? = nil
     var onUserInteraction: (() -> Void)? = nil
+    var maxExpandedStepsHeight: CGFloat? = nil
 
     @State private var liveDragDelta: CGFloat = 0
 
@@ -106,12 +107,14 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
             let maxVisibleCams = (compact || activeSectionZone != nil || (hasSignpost && showLaneGuidance)) ? 1 : 2
             let visibleCams = Array(nav.approachingCameras.prefix(maxVisibleCams))
             let activeCam = visibleCams.first
+            let overspeedAlertCam = visibleCams.first(where: { $0.speedLimitKmh > 0 && $0.cameraType != .sectionStart }) ?? activeCam
             let tunnelAdvisory = theme.enableFreewayLaneSpeedAdvisory ? nav.freewayLaneSpeedAdvisory : nil
             let showTunnelLaneRow = (!isStepsExpanded && tunnelAdvisory != nil)
             let showNextStepRow = (!isStepsExpanded && !showTunnelLaneRow && nextEntry != nil && activeCam == nil && activeSectionZone == nil && !hasSignpost)
             let cornerRadius: CGFloat = SHLayout.primaryCardRadius(compact: compact)
             let innerHorizontalPad: CGFloat = compact ? 12 : 16
             let nestedRowRadius: CGFloat = SHLayout.concentricRadius(outer: cornerRadius, padding: innerHorizontalPad, minRadius: 10)
+            let resolvedExpandedStepsHeight: CGFloat = maxExpandedStepsHeight ?? (compact ? 112 : 240)
 
             VStack(spacing: 0) {
                 // UPPER PRIMARY TIER — Crisp Pure White Turn + Speedometer on Smoked Frosted Glass
@@ -126,7 +129,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                     Rectangle()
-                        .fill(Color.white.opacity(0.14))
+                        .fill(Color.white.opacity(0.18))
                         .frame(width: 0.6, height: compact ? 44 : 54)
 
                     TopSpeedAndLimitClusterView(
@@ -134,6 +137,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                         theme: theme,
                         compact: compact,
                         btnScale: btnScale,
+                        overspeedAlertCam: overspeedAlertCam,
                         onInspectEnforcement: onInspectEnforcement,
                         onLongPressSpeedometer: onLongPressSpeedometer
                     )
@@ -237,20 +241,20 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                                 }
                                 .padding(.vertical, 2)
                             }
-                            .frame(maxHeight: compact ? 112 : 240)
+                            .frame(maxHeight: resolvedExpandedStepsHeight)
                             .transition(.opacity.combined(with: .move(edge: .top)))
                         }
                     }
 
-                    // Interactive Apple Maps centered bottom grabber handle (generous touch target: drag DOWN to expand, drag UP or tap to collapse)
+                    // Interactive Apple Maps centered bottom grabber handle (full 44pt Apple HIG hit area)
                     HStack {
                         Spacer(minLength: 0)
                         Capsule()
-                            .fill(Color.white.opacity(0.42))
+                            .fill(Color.white.opacity(0.50))
                             .frame(width: 38, height: 4)
                         Spacer(minLength: 0)
                     }
-                    .frame(minHeight: compact ? 24 : 30)
+                    .frame(minHeight: SHLayout.minTouchTarget)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
@@ -262,8 +266,8 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                     .highPriorityGesture(handleVerticalDragGesture())
                 }
                 .padding(.horizontal, innerHorizontalPad)
-                .padding(.top, compact ? 6 : 10)
-                .padding(.bottom, compact ? 2 : 4)
+                .padding(.top, compact ? 5 : 8)
+                .padding(.bottom, 0)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.white.opacity(0.08))
                 .overlay(alignment: .top) {
@@ -297,6 +301,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
             let cruiseMaxCams = (compact || activeSectionZone != nil) ? 1 : 2
             let visibleCams = Array(nav.approachingCameras.prefix(cruiseMaxCams))
             let activeCam = visibleCams.first
+            let cruiseOverspeedCam = visibleCams.first(where: { $0.speedLimitKmh > 0 && $0.cameraType != .sectionStart }) ?? activeCam
             let cruiseRadius: CGFloat = SHLayout.primaryCardRadius(compact: compact)
             let cruiseLaneArrows = nav.currentFreeDriveLaneArrows
             let cruiseTunnelAdvisory = theme.enableFreewayLaneSpeedAdvisory ? nav.freewayLaneSpeedAdvisory : nil
@@ -353,6 +358,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                     theme: theme,
                     compact: compact,
                     btnScale: btnScale,
+                    overspeedAlertCam: cruiseOverspeedCam,
                     onInspectEnforcement: onInspectEnforcement,
                     onLongPressSpeedometer: onLongPressSpeedometer
                 )
@@ -510,7 +516,7 @@ private struct TopNextManeuverPreviewRow: View {
 
             Text(theme.tr("然後", "Then", "その先"))
                 .font(.caption.weight(.medium))
-                .foregroundStyle(.white.opacity(0.58))
+                .foregroundStyle(.white.opacity(0.76))
 
             Text(nextStep.roadName.isEmpty ? fallbackActionLabel : nextStep.roadName)
                 .font(.system(size: min(compact ? 16 : 19, (compact ? 14 : 15) * fontScale), weight: .medium))
@@ -673,12 +679,12 @@ private struct TopExpandedManeuverStepRow: View {
                     if step.distanceMeters > 0 {
                         Text(NavigationHUDView.formatDistance(step.distanceMeters))
                             .font(.caption2.weight(.medium).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.58))
+                            .foregroundStyle(.white.opacity(0.76))
                     }
                     if !step.roadName.isEmpty && step.maneuver != .straight {
                         Text(fallbackActionLabel)
                             .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.52))
+                            .foregroundStyle(.white.opacity(0.74))
                             .lineLimit(1)
                     }
                     if step.hasTrafficLight {
@@ -862,7 +868,7 @@ private struct TopCruiseLaneArrowsRow: View {
 }
 
 /// Shared monochrome per-lane arrow glyph renderer (supports straight, left, right, U-turn, and multi-direction combos).
-private struct SHLaneArrowSymbolView: View {
+struct SHLaneArrowSymbolView: View {
     let mask: UInt16
     let tint: Color
     let singleSize: CGFloat
@@ -926,17 +932,53 @@ private struct TopSpeedAndLimitClusterView: View {
     let theme: ThemeManager
     let compact: Bool
     let btnScale: CGFloat
+    var overspeedAlertCam: SHSpeedCameraAlert? = nil
     let onInspectEnforcement: ((SHEnforcementDetailItem) -> Void)?
     let onLongPressSpeedometer: (() -> Void)?
+
+    private func isRedOverspeedBannerActive(roundedSpeed: Int, activeSectionZone: SHSectionSpeedZoneState?) -> Bool {
+        guard theme.enableOverspeedWarning else { return false }
+        let tol = theme.overspeedToleranceKmh
+        let leadDist = NavSessionController.overspeedAlertLeadDistanceMeters(
+            speedKmh: nav.currentSpeedKmh,
+            leadSeconds: 10.0
+        )
+        if let cam = overspeedAlertCam,
+           cam.cameraType != .sectionStart,
+           cam.speedLimitKmh > 0,
+           cam.distanceMeters <= leadDist,
+           roundedSpeed > (cam.speedLimitKmh + tol) {
+            return true
+        }
+        if let zone = activeSectionZone {
+            return NavSessionController.shouldTriggerSectionEndOverspeedAlert(
+                remainingMeters: zone.remainingMeters,
+                traveledMeters: zone.traveledMeters,
+                averageSpeedKmh: zone.averageSpeedKmh,
+                speedLimitKmh: zone.speedLimitKmh,
+                currentSpeedKmh: nav.currentSpeedKmh,
+                toleranceKmh: tol,
+                leadSeconds: 10.0
+            )
+        }
+        return false
+    }
 
     var body: some View {
         let roundedSpeed = Int(nav.currentSpeedKmh.rounded())
         let activeSectionZone = nav.activeSectionSpeedZone
         let effectiveLimit = nav.displaySpeedLimitKmh
         let tol = theme.overspeedToleranceKmh
+        let redBannerActive = isRedOverspeedBannerActive(roundedSpeed: roundedSpeed, activeSectionZone: activeSectionZone)
         let isOverGrace = theme.enableOverspeedWarning && effectiveLimit > 0 && roundedSpeed > (effectiveLimit + tol)
         let isWithinGraceOverspeed = theme.enableOverspeedWarning && effectiveLimit > 0 && roundedSpeed > effectiveLimit && !isOverGrace
-        let speedTextColor: Color = isOverGrace ? Color.orange : (isWithinGraceOverspeed ? Color.yellow : Color.white)
+        // v3.4.0 P1 Fix: NEVER draw orange/red digits on a red overspeed alert banner — switch to crisp high-contrast yellow/white!
+        let speedTextColor: Color = {
+            if redBannerActive { return .white }
+            if isOverGrace { return Color.orange }
+            if isWithinGraceOverspeed { return Color.yellow }
+            return Color.white
+        }()
         let fontScale = theme.hudFontScale(compact: compact)
         let scaledSpeedPt = min(compact ? 33 : 42, 30 * (compact ? 0.84 : 1.0) * max(fontScale, btnScale))
         let scaledLimitPt = min(compact ? 20 : 25, 18 * (compact ? 0.84 : 1.0) * max(fontScale, btnScale))
@@ -945,8 +987,11 @@ private struct TopSpeedAndLimitClusterView: View {
             HStack(spacing: compact ? 7 : 9) {
                 if effectiveLimit > 0 {
                     Text("\(effectiveLimit)")
-                        .font(.system(size: scaledLimitPt, weight: .bold, design: .rounded))
+                        .font(.system(size: scaledLimitPt, weight: .bold, design: .rounded).monospacedDigit())
                         .foregroundStyle(.black)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.76)
+                        .padding(.horizontal, 2)
                         .frame(width: (compact ? 36 : 42) * btnScale, height: (compact ? 36 : 42) * btnScale)
                         .background(Circle().fill(.white))
                         .overlay(Circle().strokeBorder(Color.red.opacity(0.92), lineWidth: 3.6))
@@ -956,9 +1001,10 @@ private struct TopSpeedAndLimitClusterView: View {
                     Text("\(roundedSpeed)")
                         .font(.system(size: scaledSpeedPt, weight: .bold, design: .rounded).monospacedDigit())
                         .foregroundStyle(speedTextColor)
+                        .shadow(color: redBannerActive ? Color.black.opacity(0.35) : .clear, radius: 2, y: 1)
                     Text("km/h")
                         .font(.system(size: SHLayout.minReadableFontPt, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.62))
+                        .foregroundStyle(.white.opacity(redBannerActive ? 0.90 : 0.76))
                 }
                 .frame(minWidth: max(SHLayout.minTouchTarget, (compact ? 44 : 52) * btnScale), minHeight: SHLayout.minTouchTarget)
                 .contentShape(Rectangle())
@@ -968,18 +1014,23 @@ private struct TopSpeedAndLimitClusterView: View {
             }
 
             if let sectionZone = activeSectionZone {
-                sectionSpeedRightLimitsRow(zone: sectionZone)
+                sectionSpeedRightLimitsRow(zone: sectionZone, redBannerActive: redBannerActive)
             }
         }
         .fixedSize(horizontal: true, vertical: false)
     }
 
     @ViewBuilder
-    private func sectionSpeedRightLimitsRow(zone: SHSectionSpeedZoneState) -> some View {
+    private func sectionSpeedRightLimitsRow(zone: SHSectionSpeedZoneState, redBannerActive: Bool) -> some View {
         let roundedAvg = Int(zone.averageSpeedKmh.rounded())
         let isOverGrace = theme.enableOverspeedWarning && zone.speedLimitKmh > 0 && roundedAvg > (zone.speedLimitKmh + theme.overspeedToleranceKmh)
         let isOverLimit = theme.enableOverspeedWarning && zone.speedLimitKmh > 0 && roundedAvg > zone.speedLimitKmh && !isOverGrace
-        let avgColor: Color = isOverGrace ? .orange : (isOverLimit ? .yellow : .green)
+        let avgColor: Color = {
+            if redBannerActive { return .yellow }
+            if isOverGrace { return .orange }
+            if isOverLimit { return .yellow }
+            return .green
+        }()
 
         Button {
             onInspectEnforcement?(SHEnforcementDetailItem(
@@ -995,21 +1046,25 @@ private struct TopSpeedAndLimitClusterView: View {
             HStack(spacing: compact ? 6 : 8) {
                 if zone.speedLimitKmh > 0 {
                     Text("\(zone.speedLimitKmh)")
-                        .font(.system(size: (compact ? 12 : 14) * btnScale, weight: .bold, design: .rounded))
+                        .font(.system(size: (compact ? 12 : 14) * btnScale, weight: .bold, design: .rounded).monospacedDigit())
                         .foregroundStyle(.black)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.76)
+                        .padding(.horizontal, 2)
                         .frame(width: (compact ? 28 : 32) * btnScale, height: (compact ? 28 : 32) * btnScale)
                         .background(Circle().fill(.white))
                         .overlay(Circle().strokeBorder(Color.purple, lineWidth: 3.0))
                 } else {
                     Image(systemName: "timer")
                         .font(.system(size: 13 * btnScale, weight: .semibold))
-                        .foregroundStyle(.purple)
+                        .foregroundStyle(redBannerActive ? .white : .purple)
                 }
 
                 VStack(alignment: .center, spacing: 0) {
                     let graceLimit = zone.speedLimitKmh + theme.overspeedToleranceKmh
                     if let recExact = zone.recommendedExactSpeedKmh ?? (zone.speedLimitKmh > 0 ? graceLimit : nil) {
                         let recColor: Color = {
+                            if redBannerActive { return .white }
                             if zone.speedLimitKmh > 0 && recExact < zone.speedLimitKmh {
                                 return isOverGrace ? .red : .orange
                             }
@@ -1020,7 +1075,7 @@ private struct TopSpeedAndLimitClusterView: View {
                         }()
                         HStack(spacing: 1) {
                             Text("\(roundedAvg)").foregroundStyle(avgColor)
-                            Text("/").foregroundStyle(.white.opacity(0.45))
+                            Text("/").foregroundStyle(.white.opacity(0.68))
                             Text("\(recExact)").foregroundStyle(recColor)
                         }
                         .font(.system(size: (compact ? 15 : 18) * btnScale, weight: .bold, design: .rounded).monospacedDigit())
@@ -1029,14 +1084,14 @@ private struct TopSpeedAndLimitClusterView: View {
 
                         Text(theme.tr("均速/建議", "Avg / Rec"))
                             .font(.system(size: SHLayout.minReadableFontPt, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.62))
+                            .foregroundStyle(.white.opacity(redBannerActive ? 0.90 : 0.76))
                     } else {
                         Text("\(roundedAvg)")
                             .font(.system(size: (compact ? 18 : 22) * btnScale, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(avgColor)
                         Text(theme.tr("均速", "Avg"))
                             .font(.system(size: SHLayout.minReadableFontPt, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.62))
+                            .foregroundStyle(.white.opacity(redBannerActive ? 0.90 : 0.76))
                     }
                 }
                 .frame(minWidth: (compact ? 50 : 62) * btnScale)
@@ -1107,8 +1162,8 @@ private struct TopCameraAlertRowView: View {
                             .foregroundStyle(isCamOverspeed ? Color.yellow : Color.white.opacity(0.92))
                         if cam.speedLimitKmh > 0 {
                             Text(theme.tr("• 限\(cam.speedLimitKmh)", "• \(cam.speedLimitKmh)", "• 制限\(cam.speedLimitKmh)"))
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.white.opacity(0.68))
+                                .font(.caption.weight(.medium).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.80))
                         }
                     }
                 }

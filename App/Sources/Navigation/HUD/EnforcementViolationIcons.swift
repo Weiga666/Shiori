@@ -63,11 +63,13 @@ public struct SHEnforcementViolationIconRow: View {
     public let items: [String]
     public let size: CGFloat
     public let maxVisible: Int
+    public let onDarkSurface: Bool
 
-    public init(items: [String], size: CGFloat = 22, maxVisible: Int = 6) {
+    public init(items: [String], size: CGFloat = 22, maxVisible: Int = 6, onDarkSurface: Bool = true) {
         self.items = items
         self.size = size
         self.maxVisible = maxVisible
+        self.onDarkSurface = onDarkSurface
     }
 
     private var orderedKinds: [SHEnforcementViolationKind] {
@@ -89,15 +91,18 @@ public struct SHEnforcementViolationIconRow: View {
             let overflow = max(0, kinds.count - visible.count)
             HStack(spacing: 5) {
                 ForEach(visible) { kind in
-                    SHEnforcementViolationBadgeView(kind: kind, size: size)
+                    SHEnforcementViolationBadgeView(kind: kind, size: size, onDarkSurface: onDarkSurface)
                 }
                 if overflow > 0 {
                     Text("+\(overflow)")
                         .font(.system(size: max(9, size * 0.44), weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.9))
+                        .foregroundStyle(.white.opacity(0.92))
                         .padding(.horizontal, 5)
                         .frame(height: size)
-                        .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: size * 0.30, style: .continuous))
+                        .background(
+                            onDarkSurface ? Color.white.opacity(0.14) : Color(red: 0.14, green: 0.16, blue: 0.21),
+                            in: RoundedRectangle(cornerRadius: size * 0.30, style: .continuous)
+                        )
                 }
             }
         }
@@ -108,19 +113,29 @@ public struct SHEnforcementViolationIconRow: View {
 public struct SHEnforcementViolationBadgeView: View {
     public let kind: SHEnforcementViolationKind
     public let size: CGFloat
+    public let onDarkSurface: Bool
 
-    public init(kind: SHEnforcementViolationKind, size: CGFloat = 22) {
+    public init(kind: SHEnforcementViolationKind, size: CGFloat = 22, onDarkSurface: Bool = true) {
         self.kind = kind
         self.size = size
+        self.onDarkSurface = onDarkSurface
     }
 
     public var body: some View {
         let radius = size * 0.30
         ZStack {
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .fill(kind.accentColor.opacity(0.18))
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(kind.accentColor.opacity(0.55), lineWidth: 0.9)
+            if onDarkSurface {
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(kind.accentColor.opacity(0.18))
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(kind.accentColor.opacity(0.55), lineWidth: 0.9)
+            } else {
+                // High-contrast dark charcoal emblem badge on light surfaces so white + accent vector glyphs stay WCAG AAA legible!
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(Color(red: 0.12, green: 0.14, blue: 0.19))
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(kind.accentColor.opacity(0.88), lineWidth: 1.1)
+            }
             glyph
                 .frame(width: size * 0.68, height: size * 0.68)
         }

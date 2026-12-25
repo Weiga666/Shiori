@@ -163,7 +163,7 @@ struct HUDMusicExpandedMiniPlayerCard: View {
                 Image(systemName: "chevron.down.circle.fill")
                     .font(.title3)
                     .foregroundStyle(.secondary)
-                    .shMinimumTouchTarget(minWidth: 38, minHeight: 38)
+                    .shMinimumTouchTarget()
             }
             .buttonStyle(.plain)
             .accessibilityLabel(theme.tr("收合音樂控制", "Collapse Music Controls", "音楽コントロールを閉じる"))
@@ -309,12 +309,14 @@ struct HUDMusicExpandedMiniPlayerCard: View {
                             .foregroundStyle(isSelected ? .white : .primary)
                             .lineLimit(1)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 32)
+                    .frame(maxWidth: .infinity, minHeight: 34)
                     .padding(.horizontal, 6)
                     .background(
                         isSelected ? app.accentColor : Color.primary.opacity(0.08),
                         in: Capsule()
                     )
+                    .frame(minHeight: SHLayout.minTouchTarget)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
