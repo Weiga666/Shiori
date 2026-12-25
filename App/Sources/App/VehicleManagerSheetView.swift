@@ -2,6 +2,11 @@ import SwiftUI
 import UniformTypeIdentifiers
 #if canImport(SceneKit)
 import SceneKit
+
+/// One-shot transfer container for moving a newly constructed `SCNScene` from a background loader task to `@MainActor`.
+private struct SHUncheckedSceneBox: @unchecked Sendable {
+    let scene: SCNScene
+}
 #endif
 import ShioriMapCoreSwift
 
@@ -143,12 +148,14 @@ public struct VehicleManagerSheetView: View {
     }
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var profiles: [SHManagedVehicleProfile] = []
     @State private var activeProfileID: UUID? = nil
     @State private var editorDestination: VehicleEditorDestination? = nil
     #if canImport(SceneKit) && canImport(UIKit)
     @State private var showcaseScene: SCNScene? = nil
     @State private var showcaseCacheKey: String = ""
+    @State private var showcaseLoadTask: Task<Void, Never>? = nil
     @State private var isPresentingFullScreen3D: Bool = false
     #endif
 
@@ -219,16 +226,20 @@ public struct VehicleManagerSheetView: View {
                             }
 
                             VStack {
-                                HStack(alignment: .top) {
+                                HStack(alignment: .top, spacing: 8) {
                                     VStack(alignment: .leading, spacing: 3) {
                                         HStack(spacing: 6) {
                                             Text(current.name)
                                                 .font(.headline.weight(.bold))
                                                 .foregroundStyle(.white)
+                                                .lineLimit(1)
+                                                .minimumScaleFactor(0.85)
                                             if !current.licensePlate.isEmpty {
                                                 Text(current.licensePlate)
                                                     .font(.caption2.weight(.bold).monospaced())
                                                     .foregroundStyle(.white.opacity(0.92))
+                                                    .lineLimit(1)
+                                                    .fixedSize()
                                                     .padding(.horizontal, 6)
                                                     .padding(.vertical, 2)
                                                     .background(.white.opacity(0.18), in: Capsule())
@@ -240,18 +251,21 @@ public struct VehicleManagerSheetView: View {
                                                  : theme.tr("預設黑色模板", "Default Black Template", "標準ブラックモデル"))
                                                 .font(.caption2.weight(.semibold))
                                                 .foregroundStyle(.white.opacity(0.85))
+                                                .lineLimit(1)
                                             if current.odometerKm > 0 {
                                                 Text("• \(Int(current.odometerKm).formatted()) km")
                                                     .font(.caption2.weight(.semibold).monospacedDigit())
                                                     .foregroundStyle(.white.opacity(0.85))
+                                                    .lineLimit(1)
                                             }
                                         }
                                     }
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
                                     .background(.black.opacity(0.48), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .layoutPriority(0)
 
-                                    Spacer()
+                                    Spacer(minLength: 4)
 
                                     Button {
                                         editorDestination = .edit(current)
@@ -259,29 +273,37 @@ public struct VehicleManagerSheetView: View {
                                         Label(theme.tr("編輯", "Edit", "編集"), systemImage: "pencil")
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(.white)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 6)
+                                            .lineLimit(1)
+                                            .fixedSize()
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 8)
                                             .background(.black.opacity(0.56), in: Capsule())
+                                            .frame(minHeight: 44, alignment: .top)
+                                            .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
+                                    .layoutPriority(1)
                                 }
 
                                 Spacer()
 
-                                HStack(spacing: 8) {
+                                HStack(spacing: 6) {
                                     if profiles.count >= 2, let curIdx = selectedProfileIndex {
-                                        HStack(spacing: 4) {
+                                        HStack(spacing: 0) {
                                             Button {
                                                 let prevIdx = (curIdx - 1 + profiles.count) % profiles.count
                                                 selectProfile(profiles[prevIdx])
                                             } label: {
                                                 Image(systemName: "chevron.left")
-                                                    .font(.caption2.weight(.bold))
+                                                    .font(.caption.weight(.bold))
                                                     .foregroundStyle(.white)
-                                                    .frame(width: 24, height: 24)
+                                                    .frame(width: 28, height: 28)
                                                     .background(.black.opacity(0.56), in: Circle())
+                                                    .frame(minWidth: 44, minHeight: 44)
+                                                    .contentShape(Rectangle())
                                             }
                                             .buttonStyle(.plain)
+                                            .accessibilityLabel(theme.tr("上一輛車", "Previous Vehicle", "前の車両"))
 
                                             Text("\(curIdx + 1)/\(profiles.count)")
                                                 .font(.caption2.weight(.bold).monospacedDigit())
@@ -295,12 +317,15 @@ public struct VehicleManagerSheetView: View {
                                                 selectProfile(profiles[nextIdx])
                                             } label: {
                                                 Image(systemName: "chevron.right")
-                                                    .font(.caption2.weight(.bold))
+                                                    .font(.caption.weight(.bold))
                                                     .foregroundStyle(.white)
-                                                    .frame(width: 24, height: 24)
+                                                    .frame(width: 28, height: 28)
                                                     .background(.black.opacity(0.56), in: Circle())
+                                                    .frame(minWidth: 44, minHeight: 44)
+                                                    .contentShape(Rectangle())
                                             }
                                             .buttonStyle(.plain)
+                                            .accessibilityLabel(theme.tr("下一輛車", "Next Vehicle", "次の車両"))
                                         }
                                     } else {
                                         Label(
@@ -325,16 +350,20 @@ public struct VehicleManagerSheetView: View {
                                         )
                                         .font(.caption2.weight(.bold))
                                         .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                        .fixedSize()
                                         .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
+                                        .padding(.vertical, 7)
                                         .background(.black.opacity(0.56), in: Capsule())
+                                        .frame(minHeight: 44, alignment: .bottom)
+                                        .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
                                 }
                             }
                             .padding(10)
                         }
-                        .frame(height: 244)
+                        .frame(height: verticalSizeClass == .compact ? 168 : 244)
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .listRowInsets(EdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10))
                     } header: {
@@ -348,7 +377,7 @@ public struct VehicleManagerSheetView: View {
                     HStack(spacing: 12) {
                         Image(systemName: nav.preferences.vehicle.sfSymbolName)
                             .font(.title2.weight(.semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(theme.routeGlowForegroundColor)
                             .frame(width: 44, height: 44)
                             .background(theme.routeGlowColor.gradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
@@ -426,7 +455,7 @@ public struct VehicleManagerSheetView: View {
                                     } else {
                                         Image(systemName: profile.vehicleMode.sfSymbolName)
                                             .font(.system(size: 18, weight: .semibold))
-                                            .foregroundStyle(isSelected ? .white : .primary)
+                                            .foregroundStyle(isSelected ? theme.routeGlowForegroundColor : Color.primary)
                                             .frame(width: 36, height: 36)
                                             .background(
                                                 isSelected ? theme.routeGlowColor : Color.secondary.opacity(0.16),
@@ -436,7 +465,7 @@ public struct VehicleManagerSheetView: View {
                                     #else
                                     Image(systemName: profile.vehicleMode.sfSymbolName)
                                         .font(.system(size: 18, weight: .semibold))
-                                        .foregroundStyle(isSelected ? .white : .primary)
+                                        .foregroundStyle(isSelected ? theme.routeGlowForegroundColor : Color.primary)
                                         .frame(width: 36, height: 36)
                                         .background(
                                             isSelected ? theme.routeGlowColor : Color.secondary.opacity(0.16),
@@ -449,10 +478,13 @@ public struct VehicleManagerSheetView: View {
                                             Text(profile.name)
                                                 .font(.subheadline.weight(.semibold))
                                                 .foregroundStyle(.primary)
+                                                .lineLimit(1)
                                             if profile.modelFileName != nil {
-                                                Text(profile.useTopDownModelAsMapPuck ? "3D 車標" : "3D")
+                                                Text(profile.useTopDownModelAsMapPuck
+                                                     ? theme.tr("3D 車標", "3D Puck", "3Dアイコン")
+                                                     : "3D")
                                                     .font(.caption2.weight(.bold))
-                                                    .foregroundStyle(profile.useTopDownModelAsMapPuck ? .white : theme.routeGlowColor)
+                                                    .foregroundStyle(profile.useTopDownModelAsMapPuck ? theme.routeGlowForegroundColor : theme.routeGlowColor)
                                                     .padding(.horizontal, 6)
                                                     .padding(.vertical, 2)
                                                     .background(
@@ -490,6 +522,8 @@ public struct VehicleManagerSheetView: View {
                                             .foregroundStyle(.secondary)
                                             .frame(width: 30, height: 30)
                                             .background(Color.secondary.opacity(0.14), in: Circle())
+                                            .frame(minWidth: 44, minHeight: 44)
+                                            .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityLabel(theme.tr("編輯車輛", "Edit Vehicle", "車両を編集"))
@@ -635,6 +669,12 @@ public struct VehicleManagerSheetView: View {
                 loadProfiles()
                 refreshShowcaseScene()
             }
+            .onDisappear {
+                #if canImport(SceneKit) && canImport(UIKit)
+                showcaseLoadTask?.cancel()
+                showcaseLoadTask = nil
+                #endif
+            }
             .sheet(item: $editorDestination) { destination in
                 VehicleProfileEditorSheet(
                     existing: destination.existingProfile,
@@ -711,6 +751,8 @@ public struct VehicleManagerSheetView: View {
     private func refreshShowcaseScene() {
         #if canImport(SceneKit) && canImport(UIKit)
         guard let current = selectedProfile else {
+            showcaseLoadTask?.cancel()
+            showcaseLoadTask = nil
             showcaseScene = nil
             showcaseCacheKey = ""
             return
@@ -718,11 +760,24 @@ public struct VehicleManagerSheetView: View {
         let key = "\(current.id.uuidString)_\(current.modelFileName ?? "default")_\(current.vehicleMode.rawValue)"
         guard key != showcaseCacheKey || showcaseScene == nil else { return }
         showcaseCacheKey = key
+        showcaseLoadTask?.cancel()
 
         if let modelName = current.modelFileName,
-           let url = SHVehicleModelStore.fileURL(for: modelName),
-           let loaded = try? SHVehicleGLBLoader.loadScene(fromURL: url) {
-            showcaseScene = loaded
+           let url = SHVehicleModelStore.fileURL(for: modelName) {
+            let mode = current.vehicleMode
+            showcaseScene = nil
+            showcaseLoadTask = Task {
+                let loadedBox: SHUncheckedSceneBox? = await Task.detached(priority: .userInitiated) {
+                    guard let sc = try? SHVehicleGLBLoader.loadScene(fromURL: url) else { return nil }
+                    return SHUncheckedSceneBox(scene: sc)
+                }.value
+                guard !Task.isCancelled, showcaseCacheKey == key else { return }
+                if let box = loadedBox {
+                    showcaseScene = box.scene
+                } else {
+                    showcaseScene = SHVehicleGLBLoader.makeDefaultBlackTemplateScene(for: mode)
+                }
+            }
         } else {
             showcaseScene = SHVehicleGLBLoader.makeDefaultBlackTemplateScene(for: current.vehicleMode)
         }
@@ -801,6 +856,7 @@ private struct VehicleProfileEditorSheet: View {
     @State private var modelLoadError: String? = nil
     #if canImport(SceneKit) && canImport(UIKit)
     @State private var loadedScene: SCNScene? = nil
+    @State private var modelLoadTask: Task<Void, Never>? = nil
     @State private var topDownPreviewImage: UIImage? = nil
     @State private var isPresentingFullScreen3D: Bool = false
     #endif
@@ -886,7 +942,10 @@ private struct VehicleProfileEditorSheet: View {
                                         .foregroundStyle(.orange)
                                 }
                                 if fuelTankLiters > 0 {
-                                    Label(String(format: "油箱 %.1f L", fuelTankLiters), systemImage: "fuelpump.fill")
+                                    Label(
+                                        String(format: theme.tr("油箱 %.1f L", "Tank %.1f L", "タンク %.1f L"), fuelTankLiters),
+                                        systemImage: "fuelpump.fill"
+                                    )
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(.blue)
                                 }
@@ -901,12 +960,19 @@ private struct VehicleProfileEditorSheet: View {
                             }
                             if let rules = importedRoutingRules {
                                 HStack(spacing: 12) {
-                                    Label(String(format: "車高 %.2f m", rules.vehicleHeightMeters), systemImage: "arrow.up.and.down")
+                                    Label(
+                                        String(format: theme.tr("車高 %.2f m", "Height %.2f m", "車高 %.2f m"), rules.vehicleHeightMeters),
+                                        systemImage: "arrow.up.and.down"
+                                    )
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                     let wtLabel = rules.vehicleWeightTons < 1.0
-                                        ? "車重 \(Int((rules.vehicleWeightTons * 1000).rounded())) kg"
-                                        : String(format: "車重 %.2f t", rules.vehicleWeightTons)
+                                        ? theme.tr(
+                                            "車重 \(Int((rules.vehicleWeightTons * 1000).rounded())) kg",
+                                            "Weight \(Int((rules.vehicleWeightTons * 1000).rounded())) kg",
+                                            "車重 \(Int((rules.vehicleWeightTons * 1000).rounded())) kg"
+                                        )
+                                        : String(format: theme.tr("車重 %.2f t", "Weight %.2f t", "車重 %.2f t"), rules.vehicleWeightTons)
                                     Label(wtLabel, systemImage: "scalemass")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
@@ -1036,7 +1102,7 @@ private struct VehicleProfileEditorSheet: View {
                                         .frame(width: 68, height: 68)
                                     // Road lane center dashed guide showing Forward (Up) direction
                                     Rectangle()
-                                        .fill(Color.white.opacity(0.28))
+                                        .fill(theme.effectiveDarkMapMode ? Color.white.opacity(0.28) : Color.black.opacity(0.22))
                                         .frame(width: 2, height: 54)
                                     Image(uiImage: puck)
                                         .resizable()
@@ -1180,6 +1246,10 @@ private struct VehicleProfileEditorSheet: View {
             .onAppear {
                 loadExistingModelIfPresent()
             }
+            .onDisappear {
+                modelLoadTask?.cancel()
+                modelLoadTask = nil
+            }
             .sheet(isPresented: $isPickingModelFile) {
                 SHDocumentPickerSheet(
                     contentTypes: [.item],
@@ -1231,14 +1301,23 @@ private struct VehicleProfileEditorSheet: View {
     private func loadExistingModelIfPresent() {
         guard loadedScene == nil, let modelName = modelFileName,
               let url = SHVehicleModelStore.fileURL(for: modelName) else { return }
-        if let sc = try? SHVehicleGLBLoader.loadScene(fromURL: url) {
-            loadedScene = sc
-            if let existingPuck = SHVehicleModelStore.loadPuckImage(fileName: puckImageFileName) {
+        let targetProfileID = profileID
+        let targetYaw = modelYawOffsetDeg
+        let existingPuckName = puckImageFileName
+        modelLoadTask?.cancel()
+        modelLoadTask = Task {
+            let loadedBox: SHUncheckedSceneBox? = await Task.detached(priority: .userInitiated) {
+                guard let sc = try? SHVehicleGLBLoader.loadScene(fromURL: url) else { return nil }
+                return SHUncheckedSceneBox(scene: sc)
+            }.value
+            guard !Task.isCancelled, modelFileName == modelName, let box = loadedBox else { return }
+            loadedScene = box.scene
+            if let existingPuck = SHVehicleModelStore.loadPuckImage(fileName: existingPuckName) {
                 topDownPreviewImage = existingPuck
             } else if let regen = SHVehicleModelStore.regenerateTopDownPuck(
                 modelFileName: modelName,
-                profileID: profileID,
-                yawOffsetDeg: modelYawOffsetDeg
+                profileID: targetProfileID,
+                yawOffsetDeg: targetYaw
             ) {
                 puckImageFileName = regen.puckFileName
                 topDownPreviewImage = regen.puckImage
@@ -1317,10 +1396,13 @@ private struct SHVehicleFullScreen3DInspectorView: View {
                         Text(title)
                             .font(.headline.weight(.bold))
                             .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                         if !subtitle.isEmpty {
                             Text(subtitle)
                                 .font(.caption.weight(.semibold).monospaced())
                                 .foregroundStyle(.white.opacity(0.85))
+                                .lineLimit(1)
                         }
                     }
                     .padding(.horizontal, 12)
@@ -1335,9 +1417,12 @@ private struct SHVehicleFullScreen3DInspectorView: View {
                         Label(theme.tr("重設視角", "Reset", "リセット"), systemImage: "arrow.counterclockwise")
                             .font(.caption.weight(.bold))
                             .foregroundStyle(.white)
+                            .fixedSize()
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
                             .background(.black.opacity(0.58), in: Capsule())
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
 
@@ -1347,10 +1432,13 @@ private struct SHVehicleFullScreen3DInspectorView: View {
                         Image(systemName: "xmark")
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 36, height: 36)
                             .background(.black.opacity(0.62), in: Circle())
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(theme.tr("關閉全螢幕", "Close Full Screen", "全画面を閉じる"))
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)

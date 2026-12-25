@@ -1,5 +1,8 @@
 import SwiftUI
 import SwiftData
+#if canImport(UIKit)
+import UIKit
+#endif
 import ShioriMapCoreSwift
 
 // MARK: - Vehicle Maintenance, Energy/Fuel, and Per-Vehicle Routing Data Models
@@ -96,25 +99,36 @@ public struct SHVehicleMaintenanceItem: Identifiable, Codable, Sendable, Equatab
         return .ok
     }
 
-    public static func defaultPresets(for mode: SHVehicleMode, odometerKm: Double) -> [SHVehicleMaintenanceItem] {
+    public static func defaultPresets(
+        for mode: SHVehicleMode,
+        odometerKm: Double,
+        lang: SHAppLanguage = .traditionalChinese
+    ) -> [SHVehicleMaintenanceItem] {
+        func label(_ zh: String, _ en: String, _ ja: String) -> String {
+            switch lang {
+            case .traditionalChinese: return zh
+            case .english: return en
+            case .japanese: return ja
+            }
+        }
         switch mode {
         case .car:
             return [
-                SHVehicleMaintenanceItem(title: "機油與機油芯", intervalKm: 5000, intervalDays: 180, lastServicedOdometerKm: odometerKm),
-                SHVehicleMaintenanceItem(title: "輪胎對調與胎壓檢查", intervalKm: 10000, intervalDays: 365, lastServicedOdometerKm: odometerKm),
-                SHVehicleMaintenanceItem(title: "煞車油與電瓶健檢", intervalKm: 20000, intervalDays: 365, lastServicedOdometerKm: odometerKm)
+                SHVehicleMaintenanceItem(title: label("機油與機油芯", "Engine Oil & Filter", "エンジンオイル・フィルター"), intervalKm: 5000, intervalDays: 180, lastServicedOdometerKm: odometerKm),
+                SHVehicleMaintenanceItem(title: label("輪胎對調與胎壓檢查", "Tire Rotation & Pressure", "タイヤローテーション・空気圧"), intervalKm: 10000, intervalDays: 365, lastServicedOdometerKm: odometerKm),
+                SHVehicleMaintenanceItem(title: label("煞車油與電瓶健檢", "Brake Fluid & Battery Check", "ブレーキフルード・バッテリー点検"), intervalKm: 20000, intervalDays: 365, lastServicedOdometerKm: odometerKm)
             ]
         case .bigBike:
             return [
-                SHVehicleMaintenanceItem(title: "機油與濾芯更換", intervalKm: 3000, intervalDays: 180, lastServicedOdometerKm: odometerKm),
-                SHVehicleMaintenanceItem(title: "鏈條清潔與張力調整", intervalKm: 1000, intervalDays: 90, lastServicedOdometerKm: odometerKm),
-                SHVehicleMaintenanceItem(title: "前後輪胎與煞車皮", intervalKm: 8000, intervalDays: 365, lastServicedOdometerKm: odometerKm)
+                SHVehicleMaintenanceItem(title: label("機油與濾芯更換", "Engine Oil & Filter", "オイル・フィルター交換"), intervalKm: 3000, intervalDays: 180, lastServicedOdometerKm: odometerKm),
+                SHVehicleMaintenanceItem(title: label("鏈條清潔與張力調整", "Chain Clean & Tension", "チェーン清掃・張り調整"), intervalKm: 1000, intervalDays: 90, lastServicedOdometerKm: odometerKm),
+                SHVehicleMaintenanceItem(title: label("前後輪胎與煞車皮", "Tires & Brake Pads", "前後タイヤ・ブレーキパッド"), intervalKm: 8000, intervalDays: 365, lastServicedOdometerKm: odometerKm)
             ]
         case .scooter:
             return [
-                SHVehicleMaintenanceItem(title: "機油更換", intervalKm: 1000, intervalDays: 120, lastServicedOdometerKm: odometerKm),
-                SHVehicleMaintenanceItem(title: "齒輪油更換", intervalKm: 2000, intervalDays: 180, lastServicedOdometerKm: odometerKm),
-                SHVehicleMaintenanceItem(title: "空濾／皮帶與煞車皮", intervalKm: 5000, intervalDays: 365, lastServicedOdometerKm: odometerKm)
+                SHVehicleMaintenanceItem(title: label("機油更換", "Engine Oil Change", "エンジンオイル交換"), intervalKm: 1000, intervalDays: 120, lastServicedOdometerKm: odometerKm),
+                SHVehicleMaintenanceItem(title: label("齒輪油更換", "Gear Oil Change", "ギアオイル交換"), intervalKm: 2000, intervalDays: 180, lastServicedOdometerKm: odometerKm),
+                SHVehicleMaintenanceItem(title: label("空濾／皮帶與煞車皮", "Air Filter, Belt & Pads", "エアフィルター・ベルト・ブレーキ"), intervalKm: 5000, intervalDays: 365, lastServicedOdometerKm: odometerKm)
             ]
         }
     }
@@ -256,8 +270,11 @@ struct VehicleMaintenanceView: View {
     let onCommit: () -> Void
 
     @State private var odometerText: String = ""
+    @State private var odometerSavedToast: Bool = false
+    @State private var odometerToastTask: Task<Void, Never>? = nil
     @State private var isAddingReminder: Bool = false
     @State private var completingItem: SHVehicleMaintenanceItem? = nil
+    @FocusState private var isOdometerFocused: Bool
 
     var body: some View {
         List {
@@ -267,18 +284,34 @@ struct VehicleMaintenanceView: View {
                         .foregroundStyle(theme.routeGlowColor)
                     TextField("0", text: $odometerText)
                         .keyboardType(.decimalPad)
+                        .focused($isOdometerFocused)
                         .font(.title3.weight(.bold).monospacedDigit())
                     Text("km")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                    Button(theme.tr("更新", "Save", "更新")) {
+                    Button(odometerSavedToast
+                           ? theme.tr("已更新", "Saved", "更新済")
+                           : theme.tr("更新", "Save", "更新")) {
                         if let val = Double(odometerText.trimmingCharacters(in: .whitespacesAndNewlines)), val >= 0 {
                             profile.odometerKm = val
+                            isOdometerFocused = false
                             onCommit()
+                            #if canImport(UIKit)
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            #endif
+                            odometerSavedToast = true
+                            odometerToastTask?.cancel()
+                            odometerToastTask = Task { @MainActor in
+                                try? await Task.sleep(for: .seconds(1.8))
+                                guard !Task.isCancelled else { return }
+                                odometerSavedToast = false
+                            }
                         }
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(odometerSavedToast ? .green : theme.routeGlowColor)
                     .controlSize(.small)
+                    .disabled((Double(odometerText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? -1) < 0)
                 }
 
                 HStack(spacing: 8) {
@@ -286,7 +319,11 @@ struct VehicleMaintenanceView: View {
                         Button("+\(step) km") {
                             profile.odometerKm += Double(step)
                             odometerText = formatOdo(profile.odometerKm)
+                            isOdometerFocused = false
                             onCommit()
+                            #if canImport(UIKit)
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            #endif
                         }
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .buttonStyle(.bordered)
@@ -300,7 +337,8 @@ struct VehicleMaintenanceView: View {
                     Button {
                         profile.maintenanceReminders = SHVehicleMaintenanceItem.defaultPresets(
                             for: profile.vehicleMode,
-                            odometerKm: profile.odometerKm
+                            odometerKm: profile.odometerKm,
+                            lang: theme.appLanguage
                         )
                         onCommit()
                     } label: {
@@ -355,7 +393,7 @@ struct VehicleMaintenanceView: View {
                                 }
                                 .font(.caption.weight(.semibold))
                                 .buttonStyle(.bordered)
-                                .controlSize(.mini)
+                                .controlSize(.small)
                             }
                         }
                         .padding(.vertical, 4)
@@ -377,7 +415,10 @@ struct VehicleMaintenanceView: View {
                         isAddingReminder = true
                     } label: {
                         Image(systemName: "plus.circle.fill")
+                            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityLabel(theme.tr("新增保養提醒", "Add Maintenance Reminder", "リマインダーを追加"))
                 }
             }
 
@@ -427,11 +468,15 @@ struct VehicleMaintenanceView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .containerBackground(.background, for: .navigation)
+        .shDrawerNavigationBackground()
         .navigationTitle(theme.tr("保養里程與提醒", "Maintenance", "整備・リマインダー"))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             odometerText = formatOdo(profile.odometerKm)
+        }
+        .onDisappear {
+            odometerToastTask?.cancel()
+            odometerToastTask = nil
         }
         .sheet(isPresented: $isAddingReminder) {
             AddMaintenanceReminderSheet(currentOdometerKm: profile.odometerKm, theme: theme) { newItem in
@@ -788,7 +833,7 @@ struct VehicleEnergyStatsView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .containerBackground(.background, for: .navigation)
+        .shDrawerNavigationBackground()
         .navigationTitle(theme.tr("油耗／電耗與統計", "Fuel & Stats", "燃費・統計"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -892,20 +937,22 @@ private struct AddFuelLogSheet: View {
                     Button(theme.tr("取消", "Cancel", "キャンセル")) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
+                    let parsedOdo = Double(odoText.trimmingCharacters(in: .whitespacesAndNewlines))
+                    let parsedVol = Double(volumeText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
                     Button(theme.tr("儲存", "Save", "保存")) {
-                        guard let odo = Double(odoText), let vol = Double(volumeText), vol > 0 else { return }
-                        let cost = Int(costText) ?? 0
+                        guard let odo = parsedOdo, odo >= 0, parsedVol > 0 else { return }
+                        let cost = Int(costText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
                         onAdd(SHVehicleFuelLog(
                             date: .now,
                             odometerKm: odo,
-                            volume: vol,
+                            volume: parsedVol,
                             totalCostTWD: cost,
                             isFullFill: isFullFill,
                             stationName: stationName.trimmingCharacters(in: .whitespacesAndNewlines)
                         ))
                         dismiss()
                     }
-                    .disabled((Double(volumeText) ?? 0) <= 0)
+                    .disabled(parsedOdo == nil || (parsedOdo ?? -1) < 0 || parsedVol <= 0)
                 }
             }
             .onAppear {
@@ -1020,7 +1067,7 @@ struct VehicleRoutingRulesView: View {
             }
             .disabled(!profile.routingRules.enabled)
         }
-        .containerBackground(.background, for: .navigation)
+        .shDrawerNavigationBackground()
         .navigationTitle(theme.tr("專屬導航與限高限重", "Routing & Clearance", "ルート・高さ制限"))
         .navigationBarTitleDisplayMode(.inline)
     }
