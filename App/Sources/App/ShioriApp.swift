@@ -314,6 +314,26 @@ public struct RootNavigationShellView: View {
     }
 
     public var body: some View {
+        rootShellWithHudObservers
+            .onOpenURL { url in
+                handleIncomingURL(url)
+            }
+            .fullScreenCover(isPresented: $showWindshieldHud) {
+                WindshieldHudMirrorView(
+                    nav: nav,
+                    theme: theme,
+                    onDismiss: { showWindshieldHud = false }
+                )
+                .dynamicTypeSize(theme.effectiveDynamicTypeSize)
+            }
+            .sheet(item: $activeSheet) { sheet in
+                activeSheetContent(for: sheet)
+                    .dynamicTypeSize(theme.effectiveDynamicTypeSize)
+                    .modelContainer(modelContainer)
+            }
+    }
+
+    private var rootShellBaseCanvas: some View {
         ZStack {
             // New Req #1: Show a clean normal-app Welcome Intro screen on first launch (never a file-import screen!),
             // then proceed straight into the main map & HUD on all subsequent launches!
@@ -414,112 +434,108 @@ public struct RootNavigationShellView: View {
                 _ = await reportService.flushPendingQueueIfNeeded()
             }
         }
-        .onChange(of: appUpdate.isPresentingUpdateSheet) { _, show in
-            if show && hasCompletedWelcomeIntro && activeSheet == nil && activeGlassDrawer == nil {
-                activeSheet = .appUpdateAvailable
-            }
-        }
-        .onChange(of: mapManager.lastAutoUpdateBannerMessage) { _, msg in
-            if let msg, !msg.isEmpty {
-                showTransientToast(msg)
-                mapManager.lastAutoUpdateBannerMessage = nil
-            }
-        }
-        .onChange(of: mapManager.state) { _, newState in
-            if case .ready(let info) = newState {
-                dismissedMapNoticeBanner = false
-                nav.startBrowseLocationUpdates()
-                Task {
-                    await parkingStore.configure(sqlitePath: info.rootDirectory.appendingPathComponent("search.sqlite").path)
-                    await refreshVisibleParkingLots(force: true)
+    }
+
+    private var rootShellWithMapObservers: some View {
+        rootShellBaseCanvas
+            .onChange(of: appUpdate.isPresentingUpdateSheet) { _, show in
+                if show && hasCompletedWelcomeIntro && activeSheet == nil && activeGlassDrawer == nil {
+                    activeSheet = .appUpdateAvailable
                 }
             }
-        }
-        .onChange(of: showParkingMapLayer) { _, _ in
-            Task { await refreshVisibleParkingLots(force: true) }
-        }
-        .onChange(of: nav.preferences.vehicle) { _, _ in
-            Task { await refreshVisibleParkingLots(force: true) }
-        }
-        .onChange(of: nav.destinationCoordinate?.latitude) { _, _ in
-            Task { await refreshVisibleParkingLots(force: true) }
-        }
-        .onChange(of: nav.currentCoordinate.latitude) { _, _ in
-            guard showParkingMapLayer else { return }
-            if !CLLocationCoordinate2DIsValid(lastParkingQueryCoord) ||
-               SHParkingLotItem.haversineMeters(lastParkingQueryCoord, nav.currentCoordinate) >= 450.0 {
-                Task { await refreshVisibleParkingLots(force: false) }
-            }
-        }
-        .onChange(of: nav.driveMode) { _, newMode in
-            if newMode != .activeNavigation && newMode != .routePreview && pendingLongPressPin != nil {
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                    pendingLongPressPin = nil
+            .onChange(of: mapManager.lastAutoUpdateBannerMessage) { _, msg in
+                if let msg, !msg.isEmpty {
+                    showTransientToast(msg)
+                    mapManager.lastAutoUpdateBannerMessage = nil
                 }
             }
-        }
-        .onChange(of: scenePhase) { _, newPhase in
-            nav.setSceneActive(newPhase == .active)
-            if newPhase == .active {
-                theme.evaluateScheduledThemeIfNeeded(
-                    latitude: nav.currentCoordinate.latitude,
-                    longitude: nav.currentCoordinate.longitude,
-                    animated: true
-                )
-                checkClipboardForSharedMapLink()
-                music.refreshNowPlayingState()
-                Task { _ = await reportService.flushPendingQueueIfNeeded() }
-            }
-        }
-        .onChange(of: theme.performanceSettings) { _, _ in
-            nav.refreshIdleTimerAndPerformanceMode()
-        }
-        .onChange(of: theme.enableVoiceGuidance) { _, enabled in
-            audio.isMuted = !enabled
-            if !enabled {
-                audio.stopAllPlayback()
-            }
-        }
-        .onChange(of: theme.autoHideHudControls) { _, enabled in
-            if enabled {
-                scheduleHudAutoHide()
-            } else {
-                hudAutoHideTask?.cancel()
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
-                    isHudControlsVisible = true
+            .onChange(of: mapManager.state) { _, newState in
+                if case .ready(let info) = newState {
+                    dismissedMapNoticeBanner = false
+                    nav.startBrowseLocationUpdates()
+                    Task {
+                        await parkingStore.configure(sqlitePath: info.rootDirectory.appendingPathComponent("search.sqlite").path)
+                        await refreshVisibleParkingLots(force: true)
+                    }
                 }
             }
-        }
-        .onChange(of: activeSheet?.id) { _, newSheet in
-            if newSheet != nil {
-                hudAutoHideTask?.cancel()
-            } else {
-                scheduleHudAutoHide()
+            .onChange(of: nav.driveMode) { _, newMode in
+                if newMode != .activeNavigation && newMode != .routePreview && pendingLongPressPin != nil {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                        pendingLongPressPin = nil
+                    }
+                }
             }
-        }
-        .onChange(of: activeGlassDrawer?.id) { _, newDrawer in
-            if newDrawer != nil {
-                hudAutoHideTask?.cancel()
-            } else {
-                scheduleHudAutoHide()
+    }
+
+    private var rootShellWithParkingObservers: some View {
+        rootShellWithMapObservers
+            .onChange(of: showParkingMapLayer) { _, _ in
+                Task { await refreshVisibleParkingLots(force: true) }
             }
-        }
-        .onOpenURL { url in
-            handleIncomingURL(url)
-        }
-        .fullScreenCover(isPresented: $showWindshieldHud) {
-            WindshieldHudMirrorView(
-                nav: nav,
-                theme: theme,
-                onDismiss: { showWindshieldHud = false }
-            )
-            .dynamicTypeSize(theme.effectiveDynamicTypeSize)
-        }
-        .sheet(item: $activeSheet) { sheet in
-            activeSheetContent(for: sheet)
-                .dynamicTypeSize(theme.effectiveDynamicTypeSize)
-                .modelContainer(modelContainer)
-        }
+            .onChange(of: nav.preferences.vehicle) { _, _ in
+                Task { await refreshVisibleParkingLots(force: true) }
+            }
+            .onChange(of: nav.destinationCoordinate?.latitude) { _, _ in
+                Task { await refreshVisibleParkingLots(force: true) }
+            }
+            .onChange(of: nav.currentCoordinate.latitude) { _, _ in
+                guard showParkingMapLayer else { return }
+                if !CLLocationCoordinate2DIsValid(lastParkingQueryCoord) ||
+                   SHParkingLotItem.haversineMeters(lastParkingQueryCoord, nav.currentCoordinate) >= 450.0 {
+                    Task { await refreshVisibleParkingLots(force: false) }
+                }
+            }
+            .onChange(of: scenePhase) { _, newPhase in
+                nav.setSceneActive(newPhase == .active)
+                if newPhase == .active {
+                    theme.evaluateScheduledThemeIfNeeded(
+                        latitude: nav.currentCoordinate.latitude,
+                        longitude: nav.currentCoordinate.longitude,
+                        animated: true
+                    )
+                    checkClipboardForSharedMapLink()
+                    music.refreshNowPlayingState()
+                    Task { _ = await reportService.flushPendingQueueIfNeeded() }
+                }
+            }
+    }
+
+    private var rootShellWithHudObservers: some View {
+        rootShellWithParkingObservers
+            .onChange(of: theme.performanceSettings) { _, _ in
+                nav.refreshIdleTimerAndPerformanceMode()
+            }
+            .onChange(of: theme.enableVoiceGuidance) { _, enabled in
+                audio.isMuted = !enabled
+                if !enabled {
+                    audio.stopAllPlayback()
+                }
+            }
+            .onChange(of: theme.autoHideHudControls) { _, enabled in
+                if enabled {
+                    scheduleHudAutoHide()
+                } else {
+                    hudAutoHideTask?.cancel()
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+                        isHudControlsVisible = true
+                    }
+                }
+            }
+            .onChange(of: activeSheet?.id) { _, newSheet in
+                if newSheet != nil {
+                    hudAutoHideTask?.cancel()
+                } else {
+                    scheduleHudAutoHide()
+                }
+            }
+            .onChange(of: activeGlassDrawer?.id) { _, newDrawer in
+                if newDrawer != nil {
+                    hudAutoHideTask?.cancel()
+                } else {
+                    scheduleHudAutoHide()
+                }
+            }
     }
 
     @ViewBuilder
