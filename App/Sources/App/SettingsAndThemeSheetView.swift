@@ -13,10 +13,8 @@ public struct SettingsAndThemeSheetView: View {
     public let recorder: TripRecorder
     @Bindable public var nav: NavSessionController
     public var appUpdate: SHAppUpdateService?
-    public var reportService: SHFeedbackReportService?
     public var music: SHMusicControlManager?
     public var onOpenEasterEggGuide: (() -> Void)?
-    public var onOpenQuickReport: (() -> Void)?
     public var onRequestDismiss: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var versionTapCount: Int = 0
@@ -29,10 +27,8 @@ public struct SettingsAndThemeSheetView: View {
         recorder: TripRecorder,
         nav: NavSessionController,
         appUpdate: SHAppUpdateService? = nil,
-        reportService: SHFeedbackReportService? = nil,
         music: SHMusicControlManager? = nil,
         onOpenEasterEggGuide: (() -> Void)? = nil,
-        onOpenQuickReport: (() -> Void)? = nil,
         onRequestDismiss: (() -> Void)? = nil
     ) {
         self.theme = theme
@@ -42,10 +38,8 @@ public struct SettingsAndThemeSheetView: View {
         self.recorder = recorder
         self.nav = nav
         self.appUpdate = appUpdate
-        self.reportService = reportService
         self.music = music
         self.onOpenEasterEggGuide = onOpenEasterEggGuide
-        self.onOpenQuickReport = onOpenQuickReport
         self.onRequestDismiss = onRequestDismiss
     }
 
@@ -126,14 +120,30 @@ public struct SettingsAndThemeSheetView: View {
                     }
 
                     NavigationLink {
-                        ThemeAppearanceSubView(theme: theme, music: music)
+                        ThemeAppearanceSubView(theme: theme)
                     } label: {
                         settingsCategoryRow(
                             icon: "paintbrush.fill",
                             tint: .purple,
-                            title: theme.tr("地圖外觀、主題與音樂列", "Map, Theme & Music Bar"),
+                            title: theme.tr("地圖外觀與主題", "Map Style & Theme", "地図外観とテーマ"),
                             subtitle: theme.settingsRowThemeSubtitle
                         )
+                    }
+
+                    if let music {
+                        NavigationLink {
+                            MusicPlaybackSettingsSubView(theme: theme, music: music)
+                        } label: {
+                            let statusText = music.isMusicControlEnabled
+                                ? theme.tr("HUD 圓鈕開啟", "HUD Orb On", "HUD表示オン")
+                                : theme.tr("已隱藏", "Hidden", "非表示")
+                            settingsCategoryRow(
+                                icon: "music.note",
+                                tint: music.preferredApp.accentColor,
+                                title: theme.tr("音樂播放設定", "Music Playback", "音楽再生設定"),
+                                subtitle: "\(music.preferredApp.displayName) • \(statusText)"
+                            )
+                        }
                     }
 
                     NavigationLink {
@@ -189,40 +199,8 @@ public struct SettingsAndThemeSheetView: View {
                     }
                 }
 
-                Section(theme.tr("回報與更新", "Feedback & Updates", "報告・アップデート")) {
-                    if let reportService {
-                        Button {
-                            if let onOpenQuickReport {
-                                closeSheet()
-                                Task { @MainActor in
-                                    try? await Task.sleep(for: .milliseconds(220))
-                                    onOpenQuickReport()
-                                }
-                            }
-                        } label: {
-                            HStack {
-                                settingsCategoryRow(
-                                    icon: "exclamationmark.bubble.fill",
-                                    tint: .orange,
-                                    title: theme.tr("快速錯誤／測速回報", "Quick Camera & Road Report", "取締り・道路エラー報告"),
-                                    subtitle: reportService.pendingQueue.isEmpty
-                                        ? theme.tr("回報遺漏測速、車道或禁轉錯誤", "Report missing cameras, lane or turn issues", "未登録オービスや車線誤りを報告")
-                                        : theme.tr("待傳佇列 \(reportService.pendingQueue.count) 筆（有網自動重送）", "\(reportService.pendingQueue.count) queued (auto-retries online)", "未送信 \(reportService.pendingQueue.count)件（自動再送）")
-                                )
-                                if !reportService.pendingQueue.isEmpty {
-                                    Text("\(reportService.pendingQueue.count)")
-                                        .font(.caption2.bold().monospacedDigit())
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3)
-                                        .background(Color.orange.opacity(0.18), in: Capsule())
-                                        .foregroundStyle(Color.orange)
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    if let appUpdate {
+                if let appUpdate {
+                    Section(theme.tr("版本與更新", "App Updates", "アップデート")) {
                         NavigationLink {
                             AppUpdateSettingsSubView(appUpdate: appUpdate, mapManager: mapManager, theme: theme)
                         } label: {
@@ -1216,7 +1194,6 @@ private struct SavedAudioDeviceProfilesSubView: View {
 
 private struct ThemeAppearanceSubView: View {
     @Bindable var theme: ThemeManager
-    var music: SHMusicControlManager? = nil
 
     private func minuteBinding(_ keyPath: ReferenceWritableKeyPath<ThemeManager, Int>) -> Binding<Date> {
         Binding<Date>(
@@ -1454,49 +1431,107 @@ private struct ThemeAppearanceSubView: View {
                 Toggle(theme.tr("拖曳地圖後自動回正", "Auto-Recenter After Pan"), isOn: $theme.autoRecenterMapAfterPan)
                 Toggle(theme.tr("自動偵測剪貼簿地圖連結", "Detect Clipboard Map Links"), isOn: $theme.autoDetectClipboardLinks)
             }
-
-            if let music {
-                Section {
-                    Toggle(
-                        theme.tr("在導航畫面顯示音樂控制列（Waze 風格）", "Show HUD Music Control Bar (Waze-style)", "HUD音楽コントロールを表示"),
-                        isOn: Binding(
-                            get: { music.isMusicControlEnabled },
-                            set: { music.isMusicControlEnabled = $0 }
-                        )
-                    )
-                    Picker(
-                        theme.tr("預設快捷音樂 App", "Preferred Music App", "優先音楽アプリ"),
-                        selection: Binding(
-                            get: { music.preferredApp },
-                            set: { music.preferredApp = $0 }
-                        )
-                    ) {
-                        ForEach(SHMusicAppShortcut.allCases) { app in
-                            Label(app.displayName, systemImage: app.sfSymbolName).tag(app)
-                        }
-                    }
-                    Toggle(
-                        theme.tr("偵測其他 App 播放時自動顯示音樂膠囊", "Auto-Show Pill When Other Audio Plays", "他アプリ再生時に自動表示"),
-                        isOn: Binding(
-                            get: { music.autoShowOnOtherAudio },
-                            set: { music.autoShowOnOtherAudio = $0 }
-                        )
-                    )
-                } header: {
-                    Text(theme.tr("HUD 音樂控制", "HUD Music Controls", "HUD音楽コントロール"))
-                } footer: {
-                    Text(theme.tr(
-                        "支援 Apple Music 直接播放／暫停／切歌與挑歌，並可一鍵快速切換 Spotify、YouTube Music、KKBOX 與 Podcasts。",
-                        "Controls Apple Music playback & library picking directly, with 1-tap switching for Spotify, YouTube Music, KKBOX, and Podcasts.",
-                        "Apple Musicの再生・選曲操作に加え、Spotify・YouTube Music・KKBOX・Podcastsへ素早く切替できます。"
-                    ))
-                }
-            }
         }
         .scrollContentBackground(.hidden)
         .shDrawerNavigationBackground()
         .navigationTitle(theme.tr("地圖外觀與主題", "Map Style & Theme"))
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - Sub-Page 3b: Dedicated Music Playback Settings (v3.3 Req #3)
+
+private struct MusicPlaybackSettingsSubView: View {
+    @Bindable var theme: ThemeManager
+    @Bindable var music: SHMusicControlManager
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(SHMusicAppShortcut.primarySelectableApps) { app in
+                    let isSelected = (music.preferredApp == app)
+                    Button {
+                        music.selectPreferredApp(app)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: app.sfSymbolName)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 32, height: 32)
+                                .background(app.accentColor.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(app.displayName)
+                                    .font(.body.weight(isSelected ? .semibold : .regular))
+                                    .foregroundStyle(.primary)
+                                Text(platformCapabilityHint(app))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Spacer()
+
+                            if isSelected {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(app.accentColor)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            } header: {
+                Text(theme.tr("預設音樂來源", "Preferred Music Platform", "優先音楽サービス"))
+            } footer: {
+                Text(theme.tr(
+                    "Apple Music 支援直接播放／暫停／切歌與挑歌；Spotify 與 YouTube Music 支援即時播放偵測、導航語音避讓、藍牙／AirPlay 輸出切換與一鍵開啟，且不會誤喚醒 Apple Music。",
+                    "Apple Music supports direct playback, skip & library picking. Spotify and YouTube Music support live playback detection, voice-ducking sync, AirPlay/Bluetooth output switching, and 1-tap launch without waking Apple Music.",
+                    "Apple Musicは直接再生・選曲に対応。SpotifyとYouTube Musicは再生検出、音声ダッキング連携、Bluetooth/AirPlay切替、ワンタップ起動に対応します。"
+                ))
+            }
+
+            Section(theme.tr("導航畫面音樂圓鈕", "HUD Music Orb", "HUD音楽ボタン")) {
+                Toggle(
+                    theme.tr("在導航畫面顯示音樂控制圓鈕", "Show Compact Music Orb on HUD", "HUDに音楽ボタンを表示"),
+                    isOn: $music.isMusicControlEnabled
+                )
+                Toggle(
+                    theme.tr("偵測其他 App 播放時自動顯示", "Auto-Show When Other Audio Plays", "他アプリ再生時に自動表示"),
+                    isOn: $music.autoShowOnOtherAudio
+                )
+            }
+
+            Section {
+                Button {
+                    music.openApp(music.preferredApp)
+                } label: {
+                    Label(
+                        theme.tr("立即開啟 \(music.preferredApp.displayName)", "Open \(music.preferredApp.displayName)", "\(music.preferredApp.displayName) を開く"),
+                        systemImage: "arrow.up.right.square.fill"
+                    )
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(music.preferredApp.accentColor)
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .shDrawerNavigationBackground()
+        .navigationTitle(theme.tr("音樂播放設定", "Music Playback", "音楽再生設定"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func platformCapabilityHint(_ app: SHMusicAppShortcut) -> String {
+        switch app {
+        case .appleMusic:
+            return theme.tr("完整內建播放控制、切歌、封面與曲庫挑歌", "Full built-in playback, skip, artwork & library picker", "再生・スキップ・ジャケット・選曲に対応")
+        case .spotify:
+            return theme.tr("即時播放狀態、藍牙／AirPlay 輸出切換與一鍵開啟", "Live playback status, audio output picker & 1-tap launch", "再生状態検出・音声出力切替・ワンタップ起動")
+        case .youtubeMusic:
+            return theme.tr("即時播放狀態、藍牙／AirPlay 輸出切換與一鍵開啟", "Live playback status, audio output picker & 1-tap launch", "再生状態検出・音声出力切替・ワンタップ起動")
+        case .kkbox, .podcasts:
+            return theme.tr("一鍵快速開啟", "1-tap quick launch", "ワンタップ起動")
+        }
     }
 }
 

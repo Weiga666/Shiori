@@ -15,6 +15,8 @@ public enum SHFeedbackReportCategory: String, CaseIterable, Codable, Sendable, I
     case laneError = "lane_error"
     case turnRestrictionError = "turn_restriction_error"
     case roadError = "road_error"
+    case parkingError = "parking_error"
+    case tagError = "tag_error"
     case other = "other"
 
     public var id: String { rawValue }
@@ -28,6 +30,8 @@ public enum SHFeedbackReportCategory: String, CaseIterable, Codable, Sendable, I
         case .laneError: return "road.lanes"
         case .turnRestrictionError: return "arrow.uturn.left.circle.fill"
         case .roadError: return "exclamationmark.triangle.fill"
+        case .parkingError: return "parkingsign.circle.fill"
+        case .tagError: return "tag.slash.fill"
         case .other: return "bubble.left.and.exclamationmark.bubble.right.fill"
         }
     }
@@ -55,6 +59,12 @@ public enum SHFeedbackReportCategory: String, CaseIterable, Codable, Sendable, I
         case (.roadError, .traditionalChinese): return "道路／單行道／高架錯誤"
         case (.roadError, .english): return "Road / One-Way / Layer Error"
         case (.roadError, .japanese): return "道路・一方通行・高架誤り"
+        case (.parkingError, .traditionalChinese): return "停車場資訊有誤"
+        case (.parkingError, .english): return "Parking Info Error"
+        case (.parkingError, .japanese): return "駐車場情報の誤り"
+        case (.tagError, .traditionalChinese): return "地圖標籤有誤"
+        case (.tagError, .english): return "Map Tag Error"
+        case (.tagError, .japanese): return "地図タグの誤り"
         case (.other, .traditionalChinese): return "其他導航問題"
         case (.other, .english): return "Other Issue"
         case (.other, .japanese): return "その他の不具合"

@@ -1906,4 +1906,88 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             "https://worker.example.invalid/osm/reports"
         ])
     }
+
+    // MARK: - v3.3: Minimalist Tag Report Categories, Last-500m Parking HUD Policy & Zero-Client-ID Music Guard
+
+    func testV33ParkingAndTagReportCategories() throws {
+        XCTAssertEqual(SHFeedbackReportCategory.parkingError.rawValue, "parking_error")
+        XCTAssertEqual(SHFeedbackReportCategory.tagError.rawValue, "tag_error")
+
+        let parkingPayload = SHFeedbackReportPayload.make(
+            category: .parkingError,
+            coordinate: CLLocationCoordinate2D(latitude: 25.0375, longitude: 121.5644),
+            headingDegrees: 0.0,
+            linkID: nil,
+            roadName: "信義廣場地下停車場",
+            vehicleMode: .bigBike,
+            appVersion: "3.3.0",
+            appBuild: 46,
+            mapVersion: "2026.12.25-osm-v32",
+            reporterKeyID: "",
+            note: "parking_id=TPE0024 | reason=vehicle_rule_mismatch"
+        )
+        let data = try JSONEncoder().encode(parkingPayload)
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(obj["category"] as? String, "parking_error")
+        XCTAssertEqual(obj["road_name"] as? String, "信義廣場地下停車場")
+    }
+
+    @MainActor
+    func testV33Last500mParkingDockVisibilityPolicy() {
+        XCTAssertFalse(NavigationHUDView.shouldShowLast500mParkingDock(
+            isActiveNavigation: false,
+            remainingDistanceMeters: 250.0,
+            hasParkingAction: true
+        ))
+        XCTAssertFalse(NavigationHUDView.shouldShowLast500mParkingDock(
+            isActiveNavigation: true,
+            remainingDistanceMeters: 500.1,
+            hasParkingAction: true
+        ))
+        XCTAssertFalse(NavigationHUDView.shouldShowLast500mParkingDock(
+            isActiveNavigation: true,
+            remainingDistanceMeters: 0.0,
+            hasParkingAction: true
+        ))
+        XCTAssertFalse(NavigationHUDView.shouldShowLast500mParkingDock(
+            isActiveNavigation: true,
+            remainingDistanceMeters: 300.0,
+            hasParkingAction: false
+        ))
+        XCTAssertTrue(NavigationHUDView.shouldShowLast500mParkingDock(
+            isActiveNavigation: true,
+            remainingDistanceMeters: 500.0,
+            hasParkingAction: true
+        ))
+        XCTAssertTrue(NavigationHUDView.shouldShowLast500mParkingDock(
+            isActiveNavigation: true,
+            remainingDistanceMeters: 120.0,
+            hasParkingAction: true
+        ))
+    }
+
+    @MainActor
+    func testV33MusicPlatformGuardNeverWakesAppleMusicForSpotifyOrYTMusic() {
+        XCTAssertEqual(SHMusicAppShortcut.primarySelectableApps, [.appleMusic, .spotify, .youtubeMusic])
+
+        // Apple Music selected -> always uses direct Apple Music transport
+        XCTAssertTrue(SHMusicControlManager.shouldUseAppleMusicTransport(
+            preferredApp: .appleMusic,
+            isSystemMusicPlaying: false
+        ))
+        // Spotify or YouTube Music selected while Apple Music is idle -> MUST NOT use systemMusicPlayer transport!
+        XCTAssertFalse(SHMusicControlManager.shouldUseAppleMusicTransport(
+            preferredApp: .spotify,
+            isSystemMusicPlaying: false
+        ))
+        XCTAssertFalse(SHMusicControlManager.shouldUseAppleMusicTransport(
+            preferredApp: .youtubeMusic,
+            isSystemMusicPlaying: false
+        ))
+        // If Apple Music is actually playing in the background -> allow pausing/controlling it cleanly
+        XCTAssertTrue(SHMusicControlManager.shouldUseAppleMusicTransport(
+            preferredApp: .spotify,
+            isSystemMusicPlaying: true
+        ))
+    }
 }

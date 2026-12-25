@@ -223,7 +223,6 @@ public struct RootNavigationShellView: View {
         case parkedFinder
         case emergencyCard
         case easterEggGuide
-        case quickReport
         case musicLibraryPicker
         case appUpdateAvailable
         case enforcementDetail(SHEnforcementDetailItem)
@@ -241,7 +240,6 @@ public struct RootNavigationShellView: View {
             case .parkedFinder: return "parkedFinder"
             case .emergencyCard: return "emergencyCard"
             case .easterEggGuide: return "easterEggGuide"
-            case .quickReport: return "quickReport"
             case .musicLibraryPicker: return "musicLibraryPicker"
             case .appUpdateAvailable: return "appUpdateAvailable"
             case .enforcementDetail(let item): return "enforcement-\(item.id)"
@@ -561,6 +559,13 @@ public struct RootNavigationShellView: View {
                         )
                     }
                 },
+                isParkingLayerVisible: showParkingMapLayer,
+                onOpenParking: {
+                    activeGlassDrawer = .parking
+                },
+                onToggleParkingLayer: {
+                    toggleParkingMapLayerWithToast()
+                },
                 onRequestDismiss: requestDismiss
             )
         case .parking:
@@ -580,13 +585,9 @@ public struct RootNavigationShellView: View {
                 recorder: recorder,
                 nav: nav,
                 appUpdate: appUpdate,
-                reportService: reportService,
                 music: music,
                 onOpenEasterEggGuide: {
                     activeSheet = .easterEggGuide
-                },
-                onOpenQuickReport: {
-                    activeSheet = .quickReport
                 },
                 onRequestDismiss: requestDismiss
             )
@@ -613,6 +614,9 @@ public struct RootNavigationShellView: View {
             vehicleHeightMeters: nav.activeVehicleHeightMeters,
             theme: theme,
             repository: parkingStore,
+            nav: nav,
+            mapVault: mapManager,
+            reportService: reportService,
             onNavigateToLot: { lot in
                 isFollowingMapCamera = false
                 nav.enterRoutePreview(
@@ -644,6 +648,9 @@ public struct RootNavigationShellView: View {
             vehicleMode: nav.preferences.vehicle,
             vehicleHeightMeters: nav.activeVehicleHeightMeters,
             theme: theme,
+            nav: nav,
+            mapVault: mapManager,
+            reportService: reportService,
             onNavigateToLot: { selected in
                 activeSheet = nil
                 isFollowingMapCamera = false
@@ -662,7 +669,7 @@ public struct RootNavigationShellView: View {
         switch sheet {
         case .search, .voiceStudio, .cctvNearMe, .settings, .developerDebug, .vehicleManager, .waypoints:
             primarySheetContent(for: sheet)
-        case .parkedFinder, .emergencyCard, .easterEggGuide, .quickReport, .musicLibraryPicker, .appUpdateAvailable, .enforcementDetail, .parkingDetail:
+        case .parkedFinder, .emergencyCard, .easterEggGuide, .musicLibraryPicker, .appUpdateAvailable, .enforcementDetail, .parkingDetail:
             secondarySheetContent(for: sheet)
         }
     }
@@ -687,6 +694,14 @@ public struct RootNavigationShellView: View {
                             address: address
                         )
                     }
+                },
+                isParkingLayerVisible: showParkingMapLayer,
+                onOpenParking: {
+                    activeSheet = nil
+                    activeGlassDrawer = .parking
+                },
+                onToggleParkingLayer: {
+                    toggleParkingMapLayerWithToast()
                 }
             )
         case .voiceStudio:
@@ -702,13 +717,9 @@ public struct RootNavigationShellView: View {
                 recorder: recorder,
                 nav: nav,
                 appUpdate: appUpdate,
-                reportService: reportService,
                 music: music,
                 onOpenEasterEggGuide: {
                     activeSheet = .easterEggGuide
-                },
-                onOpenQuickReport: {
-                    activeSheet = .quickReport
                 }
             )
         case .developerDebug:
@@ -768,13 +779,6 @@ public struct RootNavigationShellView: View {
                 onLaunchEmergencyCard: {
                     activeSheet = .emergencyCard
                 }
-            )
-        case .quickReport:
-            QuickFeedbackReportSheetView(
-                nav: nav,
-                mapVault: mapManager,
-                reportService: reportService,
-                theme: theme
             )
         case .musicLibraryPicker:
             #if canImport(MediaPlayer) && canImport(UIKit)
@@ -964,9 +968,6 @@ public struct RootNavigationShellView: View {
                     onOpenWaypoints: {
                         openLiveRouteStopsEditor()
                     },
-                    onOpenQuickReport: {
-                        activeSheet = .quickReport
-                    },
                     onOpenMusicLibraryPicker: {
                         Task { @MainActor in
                             #if canImport(MediaPlayer)
@@ -984,11 +985,7 @@ public struct RootNavigationShellView: View {
                         activeGlassDrawer = .parking
                     },
                     onToggleParkingLayer: {
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        showParkingMapLayer.toggle()
-                        showTransientToast(showParkingMapLayer
-                            ? theme.tr("已顯示地圖停車場 P 標記", "Parking Markers Shown", "駐車場Pマーク表示オン")
-                            : theme.tr("已隱藏地圖停車場 P 標記", "Parking Markers Hidden", "駐車場Pマーク非表示"))
+                        toggleParkingMapLayerWithToast()
                     },
                     onInspectEnforcement: { item in
                         wakeHudControls()
@@ -1257,7 +1254,20 @@ public struct RootNavigationShellView: View {
         }
     }
 
+    private func toggleParkingMapLayerWithToast() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        showParkingMapLayer.toggle()
+        showTransientToast(showParkingMapLayer
+            ? theme.tr("已顯示地圖停車場 P 標記", "Parking Markers Shown", "駐車場Pマーク表示オン")
+            : theme.tr("已隱藏地圖停車場 P 標記", "Parking Markers Hidden", "駐車場Pマーク非表示"))
+    }
+
     private func toggleOrWakeHudControlsFromMapTap() {
+        if music.isExpanded {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                music.isExpanded = false
+            }
+        }
         guard nav.driveMode != .routePreview, !isEditingRouteStops else { return }
         if nav.driveMode == .activeNavigation {
             // Req #118 (v1.0.65): Tapping the map once expands the bottom ETA capsule;

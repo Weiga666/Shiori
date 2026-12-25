@@ -19,12 +19,17 @@ public struct ParkingDetailSheetView: View {
     public let theme: ThemeManager
     public let initialAvailability: SHParkingAvailabilitySnapshot?
     public let liveService: SHParkingLiveAvailabilityService
+    public var nav: NavSessionController? = nil
+    public var mapVault: ShioriMapVault? = nil
+    public var reportService: SHFeedbackReportService? = nil
     public let onNavigateToLot: ((SHParkingLotItem) -> Void)?
     public let onAddAsWaypoint: ((SHParkingLotItem) -> Void)?
 
     @State private var availability: SHParkingAvailabilitySnapshot?
     @State private var isLoadingLive: Bool = false
     @State private var copiedAddressToast: Bool = false
+    @State private var showTagReportOptions: Bool = false
+    @State private var tagReportOutcome: SHFeedbackSubmissionOutcome?
 
     private var hasHeightWarning: Bool {
         lot.exceedsHeightLimit(vehicleHeightMeters: vehicleHeightMeters)
@@ -48,6 +53,9 @@ public struct ParkingDetailSheetView: View {
         theme: ThemeManager,
         initialAvailability: SHParkingAvailabilitySnapshot? = nil,
         liveService: SHParkingLiveAvailabilityService = .shared,
+        nav: NavSessionController? = nil,
+        mapVault: ShioriMapVault? = nil,
+        reportService: SHFeedbackReportService? = nil,
         onNavigateToLot: ((SHParkingLotItem) -> Void)? = nil,
         onAddAsWaypoint: ((SHParkingLotItem) -> Void)? = nil
     ) {
@@ -57,6 +65,9 @@ public struct ParkingDetailSheetView: View {
         self.theme = theme
         self.initialAvailability = initialAvailability
         self.liveService = liveService
+        self.nav = nav
+        self.mapVault = mapVault
+        self.reportService = reportService
         self.onNavigateToLot = onNavigateToLot
         self.onAddAsWaypoint = onAddAsWaypoint
         self._availability = State(initialValue: initialAvailability)
@@ -83,6 +94,10 @@ public struct ParkingDetailSheetView: View {
                     facilityInfoCard
 
                     actionButtonsSection
+
+                    if let reportService {
+                        parkingTagReportCard(reportService: reportService)
+                    }
                 }
                 .padding(16)
             }
@@ -647,6 +662,146 @@ public struct ParkingDetailSheetView: View {
         if let fetched = await liveService.availability(for: lot, forceRefresh: force) {
             availability = fetched
         }
+    }
+
+    // MARK: - Minimalist Label Error Report (v3.3 Req #1)
+
+    @ViewBuilder
+    private func parkingTagReportCard(reportService: SHFeedbackReportService) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                    showTagReportOptions.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "tag.slash")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                    Text(theme.tr("標籤資訊有誤", "Report Incorrect Label", "ラベル情報の誤りを報告"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if let outcome = tagReportOutcome {
+                        Text(outcome.isSent
+                             ? theme.tr("已回報 ✓", "Reported ✓", "報告済 ✓")
+                             : theme.tr("已暫存 ✓", "Saved ✓", "一時保存 ✓"))
+                            .font(.caption2.bold())
+                            .foregroundStyle(outcome.isSent ? .green : .secondary)
+                    } else {
+                        Image(systemName: showTagReportOptions ? "chevron.up" : "chevron.down")
+                            .font(.caption2.bold())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if showTagReportOptions {
+                HStack(spacing: 8) {
+                    parkingQuickReportButton(
+                        title: theme.tr("已歇業／不存在", "Closed / Gone", "閉鎖・なし"),
+                        tint: .red,
+                        disabled: reportService.isSubmitting
+                    ) {
+                        Task { await submitParkingTagReport(reasonCode: "closed_or_missing", via: reportService) }
+                    }
+
+                    parkingQuickReportButton(
+                        title: theme.tr("車種限制不符", "Vehicle Mismatch", "車種制限誤り"),
+                        tint: .orange,
+                        disabled: reportService.isSubmitting
+                    ) {
+                        Task { await submitParkingTagReport(reasonCode: "vehicle_rule_mismatch", via: reportService) }
+                    }
+
+                    parkingQuickReportButton(
+                        title: theme.tr("位置或費率有誤", "Location / Fee", "位置・料金誤り"),
+                        tint: .blue,
+                        disabled: reportService.isSubmitting
+                    ) {
+                        Task { await submitParkingTagReport(reasonCode: "location_or_fee_wrong", via: reportService) }
+                    }
+                }
+            }
+
+            if let outcome = tagReportOutcome {
+                switch outcome {
+                case .sent:
+                    Label(
+                        theme.tr("已回報 ✓", "Reported ✓", "報告しました ✓"),
+                        systemImage: "checkmark.circle.fill"
+                    )
+                    .font(.caption.bold())
+                    .foregroundStyle(.green)
+                case .queuedEndpointUnavailable, .queuedOffline:
+                    Label(
+                        theme.tr("已暫存，連線後自動送出 ✓", "Saved — will auto-send when online ✓", "一時保存・オンライン時に自動送信 ✓"),
+                        systemImage: "checkmark.circle.fill"
+                    )
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .shLiquidGlass(theme, cornerRadius: 16)
+    }
+
+    private func parkingQuickReportButton(
+        title: String,
+        tint: Color,
+        disabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.78)
+                .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
+                .padding(.horizontal, 6)
+                .background(tint.opacity(0.88), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+
+    private func submitParkingTagReport(
+        reasonCode: String,
+        via reportService: SHFeedbackReportService
+    ) async {
+        let mapVer: String = {
+            if let mapVault {
+                if case .ready(let info) = mapVault.state { return info.mapVersion }
+                return mapVault.activeReleaseVersion ?? "uninstalled"
+            }
+            return "unknown"
+        }()
+        let noteText = "parking_id=\(lot.id) | reason=\(reasonCode) | \(lot.name)"
+        let payload = SHFeedbackReportPayload.make(
+            category: .parkingError,
+            coordinate: lot.coordinate,
+            headingDegrees: nav?.currentHeading ?? 0.0,
+            linkID: nav?.currentSnappedLinkID,
+            roadName: lot.name,
+            vehicleMode: vehicleMode,
+            mapVersion: mapVer,
+            reporterKeyID: mapVault?.mapFeedKeyID ?? "",
+            note: noteText
+        )
+        let outcome = await reportService.submit(payload)
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            tagReportOutcome = outcome
+            showTagReportOptions = false
+        }
+        #if canImport(UIKit)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        #endif
     }
 }
 
