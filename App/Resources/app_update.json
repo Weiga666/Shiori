@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "version": "3.3.1",
-  "build": 45,
-  "released_at": "2026-12-25T10:45:00Z",
-  "notes": "v3.3.1：展開下排導航膠囊／音樂卡時車標自動平滑上移絕不遮擋；根治台灣同層平行快慢道（如環快／環河南路）與停紅燈偏航不重算並鎖定起點路段；全面新增國道＋快速道路防「導下快速再導回快速」乒乓算路機制。",
+  "version": "3.4.0",
+  "build": 46,
+  "released_at": "2026-12-25T11:42:00Z",
+  "notes": "v3.4.0 全 App 32 畫面 UI 全面翻修：動態 WCAG 主色對比文字與 Liquid Glass 深淺色同步、立體圖層小圖安全區與淺色測速圖示修復、HUD 橫直屏防疊爆與高頻 GPS 重繪隔離、CCTV／搜尋／停車場／中途點／愛車／行程／語音工坊與 VOICEVOX 全介面體驗大幅升級。",
   "download_url_enc": "SHURL001.b9HiNGeagRYzjXB4I2zCjfCJRWiS9hAWEr4a5iyP+r5snMlNtqx1ZuHVT5hOH2CROXaB4/91X9u07W07Di5Oo5mliO+8/+u9XczTc1Imee0teLiPlU+LHwFiVkotNOcMcR8xOg=="
 }
