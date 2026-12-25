@@ -26,6 +26,9 @@ public struct ParkingSearchDrawerView: View {
     public let theme: ThemeManager
     public let repository: any SHParkingRepository
     public let liveService: SHParkingLiveAvailabilityService
+    public var nav: NavSessionController? = nil
+    public var mapVault: ShioriMapVault? = nil
+    public var reportService: SHFeedbackReportService? = nil
     public let onNavigateToLot: ((SHParkingLotItem) -> Void)?
     public let onAddAsWaypoint: ((SHParkingLotItem) -> Void)?
     public let onRequestDismiss: (() -> Void)?
@@ -71,6 +74,9 @@ public struct ParkingSearchDrawerView: View {
         theme: ThemeManager,
         repository: any SHParkingRepository,
         liveService: SHParkingLiveAvailabilityService = .shared,
+        nav: NavSessionController? = nil,
+        mapVault: ShioriMapVault? = nil,
+        reportService: SHFeedbackReportService? = nil,
         onNavigateToLot: ((SHParkingLotItem) -> Void)? = nil,
         onAddAsWaypoint: ((SHParkingLotItem) -> Void)? = nil,
         onRequestDismiss: (() -> Void)? = nil
@@ -82,6 +88,9 @@ public struct ParkingSearchDrawerView: View {
         self.theme = theme
         self.repository = repository
         self.liveService = liveService
+        self.nav = nav
+        self.mapVault = mapVault
+        self.reportService = reportService
         self.onNavigateToLot = onNavigateToLot
         self.onAddAsWaypoint = onAddAsWaypoint
         self.onRequestDismiss = onRequestDismiss
@@ -135,6 +144,9 @@ public struct ParkingSearchDrawerView: View {
                 theme: theme,
                 initialAvailability: availabilities[lot.liveLookupKey],
                 liveService: liveService,
+                nav: nav,
+                mapVault: mapVault,
+                reportService: reportService,
                 onNavigateToLot: { chosen in
                     onNavigateToLot?(chosen)
                     closeDrawer()

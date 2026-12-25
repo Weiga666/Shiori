@@ -18,10 +18,7 @@ public struct EnforcementDetailSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showWrongLimitEditor: Bool = false
     @State private var correctedSpeedLimit: Int = 50
-    @State private var reportNote: String = ""
-    @State private var submittedPayload: SHFeedbackReportPayload?
     @State private var submissionOutcome: SHFeedbackSubmissionOutcome?
-    @State private var copiedFallback: Bool = false
 
     private let speedLimitChoices: [Int] = [30, 40, 50, 60, 70, 80, 90, 100, 110]
 
@@ -298,26 +295,19 @@ public struct EnforcementDetailSheetView: View {
             }
 
             if showWrongLimitEditor {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text(theme.tr("正確速限：", "Correct Limit:", "正しい制限速度："))
-                            .font(.caption.bold())
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Picker(theme.tr("正確速限", "Correct Limit", "正しい制限速度"), selection: $correctedSpeedLimit) {
-                            ForEach(speedLimitChoices, id: \.self) { spd in
-                                Text("\(spd) km/h").tag(spd)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                    }
+                HStack(spacing: 10) {
+                    Text(theme.tr("正確速限", "Correct Limit", "正しい制限速度"))
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
 
-                    TextField(
-                        theme.tr("選填補充（例如：限速牌已改為 60）", "Optional note", "メモ（任意）"),
-                        text: $reportNote
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    .font(.caption)
+                    Picker(theme.tr("正確速限", "Correct Limit", "正しい制限速度"), selection: $correctedSpeedLimit) {
+                        ForEach(speedLimitChoices, id: \.self) { spd in
+                            Text("\(spd) km/h").tag(spd)
+                        }
+                    }
+                    .pickerStyle(.menu)
+
+                    Spacer(minLength: 4)
 
                     Button {
                         Task {
@@ -326,65 +316,44 @@ public struct EnforcementDetailSheetView: View {
                                 speedLimit: correctedSpeedLimit,
                                 via: reportService
                             )
-                            showWrongLimitEditor = false
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                showWrongLimitEditor = false
+                            }
                         }
                     } label: {
-                        Label(
-                            theme.tr("送出速限更正（\(correctedSpeedLimit) km/h）", "Submit \(correctedSpeedLimit) km/h", "\(correctedSpeedLimit) km/h を送信"),
-                            systemImage: "paperplane.fill"
-                        )
-                        .font(.caption.bold())
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                        Text(theme.tr("送出", "Submit", "送信"))
+                            .font(.caption.bold())
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.orange)
                     .disabled(reportService.isSubmitting)
                 }
-                .padding(10)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
                 .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
 
-            if let outcome = submissionOutcome, let payload = submittedPayload {
-                VStack(alignment: .leading, spacing: 6) {
-                    switch outcome {
-                    case .sent(let rid, _):
-                        Label(
-                            theme.tr("已送出回報 ✓（#\(rid.prefix(6))）", "Report sent ✓ (#\(rid.prefix(6)))", "送信完了 ✓（#\(rid.prefix(6))）"),
-                            systemImage: "checkmark.circle.fill"
-                        )
-                        .font(.caption.bold())
-                        .foregroundStyle(.green)
-                    case .queuedEndpointUnavailable(_, _, let reason),
-                         .queuedOffline(_, let reason):
-                        Label(reason, systemImage: "tray.and.arrow.up.fill")
-                            .font(.caption.bold())
-                            .foregroundStyle(.orange)
-                    }
-
-                    HStack(spacing: 8) {
-                        Button {
-                            reportService.copyToClipboard(payload)
-                            copiedFallback = true
-                        } label: {
-                            Label(
-                                copiedFallback ? theme.tr("已複製", "Copied", "コピー済") : theme.tr("複製回報", "Copy", "コピー"),
-                                systemImage: copiedFallback ? "checkmark" : "doc.on.doc"
-                            )
-                            .font(.caption2.bold())
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        ShareLink(item: payload.shareSummaryText()) {
-                            Label(theme.tr("分享備援", "Share", "共有"), systemImage: "square.and.arrow.up")
-                                .font(.caption2.bold())
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
+            if let outcome = submissionOutcome {
+                switch outcome {
+                case .sent:
+                    Label(
+                        theme.tr("已回報 ✓", "Reported ✓", "報告しました ✓"),
+                        systemImage: "checkmark.circle.fill"
+                    )
+                    .font(.caption.bold())
+                    .foregroundStyle(.green)
+                    .padding(.top, 2)
+                case .queuedEndpointUnavailable, .queuedOffline:
+                    Label(
+                        theme.tr("已暫存，連線後自動送出 ✓", "Saved — will auto-send when online ✓", "一時保存・オンライン時に自動送信 ✓"),
+                        systemImage: "checkmark.circle.fill"
+                    )
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 2)
                 }
-                .padding(.top, 2)
             }
         }
         .padding(16)
@@ -417,7 +386,6 @@ public struct EnforcementDetailSheetView: View {
         speedLimit: Int?,
         via reportService: SHFeedbackReportService
     ) async {
-        copiedFallback = false
         let mapVer: String = {
             if let mapVault {
                 if case .ready(let info) = mapVault.state { return info.mapVersion }
@@ -437,12 +405,11 @@ public struct EnforcementDetailSheetView: View {
             vehicleMode: nav?.preferences.vehicle ?? .car,
             mapVersion: mapVer,
             reporterKeyID: mapVault?.mapFeedKeyID ?? "",
-            note: reportNote
+            note: ""
         )
-        submittedPayload = payload
         submissionOutcome = await reportService.submit(payload)
         #if canImport(UIKit)
-        UINotificationFeedbackGenerator().notificationOccurred(submissionOutcome?.isSent == true ? .success : .warning)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
         #endif
     }
 }

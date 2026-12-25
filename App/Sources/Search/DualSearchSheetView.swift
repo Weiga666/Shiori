@@ -66,6 +66,9 @@ public struct DualSearchSheetView: View {
     public let backup: BackupManager
     public var onOpenLiveStopEditor: (() -> Void)?
     public var onSelectPlaceDuringActiveNav: ((_ title: String, _ address: String, _ coordinate: CLLocationCoordinate2D) -> Void)?
+    public var isParkingLayerVisible: Bool = false
+    public var onOpenParking: (() -> Void)?
+    public var onToggleParkingLayer: (() -> Void)?
     public var onRequestDismiss: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
@@ -135,6 +138,9 @@ public struct DualSearchSheetView: View {
         backup: BackupManager,
         onOpenLiveStopEditor: (() -> Void)? = nil,
         onSelectPlaceDuringActiveNav: ((_ title: String, _ address: String, _ coordinate: CLLocationCoordinate2D) -> Void)? = nil,
+        isParkingLayerVisible: Bool = false,
+        onOpenParking: (() -> Void)? = nil,
+        onToggleParkingLayer: (() -> Void)? = nil,
         onRequestDismiss: (() -> Void)? = nil
     ) {
         self.nav = nav
@@ -142,6 +148,9 @@ public struct DualSearchSheetView: View {
         self.backup = backup
         self.onOpenLiveStopEditor = onOpenLiveStopEditor
         self.onSelectPlaceDuringActiveNav = onSelectPlaceDuringActiveNav
+        self.isParkingLayerVisible = isParkingLayerVisible
+        self.onOpenParking = onOpenParking
+        self.onToggleParkingLayer = onToggleParkingLayer
         self.onRequestDismiss = onRequestDismiss
     }
 
@@ -491,6 +500,66 @@ public struct DualSearchSheetView: View {
                 }
             }
             .padding(.horizontal)
+
+            // v3.3 Req #2: Prominent Parking Finder entry + Map P-Marker toggle integrated directly into Search
+            if onOpenParking != nil || onToggleParkingLayer != nil {
+                HStack(spacing: 8) {
+                    if let onOpenParking {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onOpenParking()
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "parkingsign.circle.fill")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 26, height: 26)
+                                    .background(Color.blue.gradient, in: Circle())
+                                Text(nav.destinationCoordinate != nil
+                                     ? theme.tr("找目的地／附近停車場", "Find Destination / Nearby Parking", "目的地・周辺の駐車場を探す")
+                                     : theme.tr("找附近停車場", "Find Nearby Parking", "周辺の駐車場を探す"))
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(maxWidth: .infinity, minHeight: 38)
+                            .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if let onToggleParkingLayer {
+                        Button {
+                            onToggleParkingLayer()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "parkingsign.circle.fill")
+                                    .font(.caption.weight(.bold))
+                                Text(theme.tr("地圖 P", "Map P", "地図 P"))
+                                    .font(.caption.weight(.bold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(isParkingLayerVisible ? .white : .secondary)
+                            .padding(.horizontal, 11)
+                            .frame(minHeight: 38)
+                            .background(
+                                isParkingLayerVisible ? Color.blue : Color.secondary.opacity(0.12),
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isParkingLayerVisible
+                            ? theme.tr("隱藏地圖停車場 P 標記", "Hide Map Parking P Markers", "駐車場Pマークを非表示")
+                            : theme.tr("顯示地圖停車場 P 標記", "Show Map Parking P Markers", "駐車場Pマークを表示"))
+                    }
+                }
+                .padding(.horizontal)
+            }
 
             switch subMode {
             case .all:

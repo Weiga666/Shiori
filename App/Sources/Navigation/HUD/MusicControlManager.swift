@@ -18,7 +18,13 @@ public enum SHMusicAppShortcut: String, CaseIterable, Codable, Sendable, Identif
     case kkbox = "kkbox"
     case podcasts = "podcasts"
 
+    public static let primarySelectableApps: [SHMusicAppShortcut] = [.appleMusic, .spotify, .youtubeMusic]
+
     public var id: String { rawValue }
+
+    public var supportsDirectSystemTransport: Bool {
+        self == .appleMusic
+    }
 
     public var displayName: String {
         switch self {
@@ -122,7 +128,15 @@ public final class SHMusicControlManager {
         }
     }
 
-    public var isExpanded: Bool = false
+    public var isExpanded: Bool = false {
+        didSet {
+            if isExpanded {
+                startExpandedPollingAndAutoCollapse()
+            } else {
+                stopExpandedPollingAndAutoCollapse()
+            }
+        }
+    }
     public private(set) var nowPlayingTitle: String = ""
     public private(set) var nowPlayingArtist: String = ""
     public private(set) var nowPlayingAlbum: String = ""
@@ -131,11 +145,31 @@ public final class SHMusicControlManager {
     public private(set) var isOtherAudioPlaying: Bool = false
     public private(set) var isNavigationDuckingAudio: Bool = false
     public private(set) var hasAppleMusicQueueItem: Bool = false
-    public private(set) var installedApps: [SHMusicAppShortcut] = SHMusicAppShortcut.allCases
+    public private(set) var currentAudioOutputName: String = ""
+    public private(set) var installedApps: [SHMusicAppShortcut] = SHMusicAppShortcut.primarySelectableApps
 
     @ObservationIgnored private var lastArtworkPersistentID: UInt64 = 0
     @ObservationIgnored private var notificationTokens: [NSObjectProtocol] = []
     @ObservationIgnored private var isGeneratingNotifications: Bool = false
+    @ObservationIgnored private var expandedRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var autoCollapseTask: Task<Void, Never>?
+
+    /// Pure policy helper: only use `MPMusicPlayerController.systemMusicPlayer` transport controls
+    /// when the user selected Apple Music OR Apple Music is already actively playing.
+    /// Prevents accidentally waking Apple Music when Spotify / YouTube Music is selected!
+    public static func shouldUseAppleMusicTransport(
+        preferredApp: SHMusicAppShortcut,
+        isSystemMusicPlaying: Bool
+    ) -> Bool {
+        preferredApp == .appleMusic || isSystemMusicPlaying
+    }
+
+    public var isControllingAppleMusic: Bool {
+        Self.shouldUseAppleMusicTransport(
+            preferredApp: preferredApp,
+            isSystemMusicPlaying: isSystemMusicPlaying
+        )
+    }
 
     public var isAnyAudioPlaying: Bool {
         isSystemMusicPlaying || isOtherAudioPlaying
@@ -175,8 +209,51 @@ public final class SHMusicControlManager {
     }
 
     public func refreshInstalledApps() {
-        let detected = SHMusicAppShortcut.allCases.filter { $0.isInstalled }
-        installedApps = detected.isEmpty ? SHMusicAppShortcut.allCases : detected
+        let detected = SHMusicAppShortcut.primarySelectableApps.filter { $0.isInstalled }
+        installedApps = detected.isEmpty ? SHMusicAppShortcut.primarySelectableApps : detected
+    }
+
+    public func registerUserInteraction() {
+        if isExpanded {
+            rescheduleAutoCollapseTimer()
+        }
+    }
+
+    public func selectPreferredApp(_ app: SHMusicAppShortcut) {
+        preferredApp = app
+        registerUserInteraction()
+        refreshNowPlayingState()
+    }
+
+    private func startExpandedPollingAndAutoCollapse() {
+        refreshNowPlayingState()
+        expandedRefreshTask?.cancel()
+        expandedRefreshTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2.0))
+                guard !Task.isCancelled, let self, self.isExpanded else { break }
+                self.refreshNowPlayingState()
+            }
+        }
+        rescheduleAutoCollapseTimer()
+    }
+
+    private func rescheduleAutoCollapseTimer() {
+        autoCollapseTask?.cancel()
+        autoCollapseTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(12.0))
+            guard !Task.isCancelled, let self, self.isExpanded else { return }
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                self.isExpanded = false
+            }
+        }
+    }
+
+    private func stopExpandedPollingAndAutoCollapse() {
+        expandedRefreshTask?.cancel()
+        expandedRefreshTask = nil
+        autoCollapseTask?.cancel()
+        autoCollapseTask = nil
     }
 
     /// Synchronized from `AudioPromptManager.onAudioFocusStateChanged` so HUD reflects ducking cleanly
@@ -194,7 +271,10 @@ public final class SHMusicControlManager {
     }
 
     public func refreshNowPlayingState() {
-        isOtherAudioPlaying = AVAudioSession.sharedInstance().isOtherAudioPlaying
+        let session = AVAudioSession.sharedInstance()
+        isOtherAudioPlaying = session.isOtherAudioPlaying
+        currentAudioOutputName = session.currentRoute.outputs.first?.portName
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         #if canImport(MediaPlayer)
         let player = MPMusicPlayerController.systemMusicPlayer
         let playbackState = player.playbackState
@@ -224,9 +304,14 @@ public final class SHMusicControlManager {
     }
 
     public func togglePlayPause() {
+        registerUserInteraction()
         #if canImport(UIKit)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         #endif
+        guard isControllingAppleMusic else {
+            openApp(preferredApp)
+            return
+        }
         #if canImport(MediaPlayer)
         let player = MPMusicPlayerController.systemMusicPlayer
         if player.nowPlayingItem != nil {
@@ -241,25 +326,28 @@ public final class SHMusicControlManager {
             }
             return
         }
-        if preferredApp == .appleMusic {
-            player.play()
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(180))
-                self?.refreshNowPlayingState()
-                if let self, !self.isSystemMusicPlaying && !self.hasAppleMusicQueueItem {
-                    self.openApp(.appleMusic)
-                }
+        player.play()
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            self?.refreshNowPlayingState()
+            if let self, !self.isSystemMusicPlaying && !self.hasAppleMusicQueueItem {
+                self.openApp(.appleMusic)
             }
-            return
         }
+        #else
+        openApp(.appleMusic)
         #endif
-        openApp(preferredApp)
     }
 
     public func skipToNextTrack() {
+        registerUserInteraction()
         #if canImport(UIKit)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         #endif
+        guard isControllingAppleMusic else {
+            openApp(preferredApp)
+            return
+        }
         #if canImport(MediaPlayer)
         let player = MPMusicPlayerController.systemMusicPlayer
         if player.nowPlayingItem != nil {
@@ -275,9 +363,14 @@ public final class SHMusicControlManager {
     }
 
     public func skipToPreviousTrack() {
+        registerUserInteraction()
         #if canImport(UIKit)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         #endif
+        guard isControllingAppleMusic else {
+            openApp(preferredApp)
+            return
+        }
         #if canImport(MediaPlayer)
         let player = MPMusicPlayerController.systemMusicPlayer
         if player.nowPlayingItem != nil {
