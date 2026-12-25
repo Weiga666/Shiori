@@ -1676,8 +1676,13 @@ def main() -> int:
     )
     parser.add_argument(
         "--output-sqlite",
-        required=True,
+        default="",
         help="Output standalone preview SQLite path (e.g. parking_preview.sqlite)",
+    )
+    parser.add_argument(
+        "--inject-master",
+        action="store_true",
+        help="Wave 2 mode: write parking_lots table (with GPKG geom, without R-Tree/FTS) directly into --master-gpkg",
     )
     parser.add_argument(
         "--refresh-opendata",
@@ -1691,9 +1696,11 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    out_path = Path(args.output_sqlite)
-    if out_path.resolve() == Path(args.master_gpkg).resolve():
-        print("[ERROR] Refusing to overwrite ShioriOsmMaster.gpkg in standalone mode!", file=sys.stderr)
+    if not args.inject_master and not args.output_sqlite:
+        parser.error("Either --output-sqlite or --inject-master is required.")
+
+    if not args.inject_master and Path(args.output_sqlite).resolve() == Path(args.master_gpkg).resolve():
+        print("[ERROR] Refusing to overwrite ShioriOsmMaster.gpkg without --inject-master!", file=sys.stderr)
         return 2
 
     records, collect_summary = collect_parking_records(
@@ -1702,6 +1709,27 @@ def main() -> int:
         opendata_dir=args.opendata_dir,
         refresh_opendata=args.refresh_opendata,
     )
+
+    if args.inject_master:
+        master_path = Path(args.master_gpkg)
+        conn = sqlite3.connect(str(master_path))
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA synchronous = NORMAL;")
+        table_counts = build_parking_tables(conn, records, include_gpkg_geom=True, include_rtree=False, include_fts=False)
+        conn.close()
+        full_report = {
+            "mode": "inject_master",
+            "master_gpkg": str(master_path),
+            "collect": collect_summary,
+            "tables": table_counts,
+        }
+        print("\n=== PARKING MASTER INJECTION SUMMARY ===")
+        print(json.dumps(full_report, ensure_ascii=False, indent=2))
+        if args.report_json:
+            Path(args.report_json).write_text(json.dumps(full_report, ensure_ascii=False, indent=2), encoding="utf-8")
+        return 0
+
+    out_path = Path(args.output_sqlite)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     if out_path.exists():

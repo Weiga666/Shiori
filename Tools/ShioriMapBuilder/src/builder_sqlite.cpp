@@ -282,6 +282,44 @@ bool buildSearchAndAlertsSqlite(
                 lon REAL NOT NULL,
                 lat REAL NOT NULL
             );
+
+            CREATE TABLE parking_lots (
+                parking_id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                name_norm TEXT NOT NULL,
+                operator TEXT NOT NULL,
+                county TEXT NOT NULL,
+                town TEXT NOT NULL,
+                address TEXT NOT NULL,
+                phone TEXT NOT NULL,
+                lon REAL NOT NULL,
+                lat REAL NOT NULL,
+                entry_lon REAL,
+                entry_lat REAL,
+                exit_lon REAL,
+                exit_lat REAL,
+                vehicle_mask INTEGER NOT NULL,
+                car_spaces INTEGER NOT NULL,
+                scooter_spaces INTEGER NOT NULL,
+                heavy_moto_spaces INTEGER NOT NULL,
+                ev_spaces INTEGER NOT NULL,
+                heavy_moto_tier INTEGER NOT NULL,
+                structure_type TEXT NOT NULL,
+                is_mechanical INTEGER NOT NULL,
+                is_free INTEGER NOT NULL,
+                fee_summary TEXT NOT NULL,
+                opening_hours TEXT NOT NULL,
+                max_height_m REAL NOT NULL,
+                live_provider TEXT NOT NULL,
+                live_station_id TEXT NOT NULL,
+                source_mask INTEGER NOT NULL
+            );
+            CREATE VIRTUAL TABLE parking_rtree USING rtree(id, min_x, max_x, min_y, max_y);
+            CREATE VIRTUAL TABLE parking_fts USING fts5(
+                name_norm, address, town, operator,
+                content='parking_lots', content_rowid='parking_id',
+                tokenize='trigram'
+            );
             BEGIN TRANSACTION;
         )SQL");
 
@@ -465,6 +503,83 @@ bool buildSearchAndAlertsSqlite(
             sqlite3_finalize(ins);
         }
 
+        // parking_lots + parking_rtree (optional in legacy master_db, populated in v31+)
+        uint64_t parking_cnt = 0;
+        {
+            bool has_parking = false;
+            sqlite3_stmt* chk = nullptr;
+            if (sqlite3_prepare_v2(master_db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='parking_lots' LIMIT 1;", -1, &chk, nullptr) == SQLITE_OK) {
+                has_parking = (sqlite3_step(chk) == SQLITE_ROW);
+                sqlite3_finalize(chk);
+            }
+            if (has_parking) {
+                auto* sel = prepOrDie(master_db,
+                    "SELECT parking_id, name, name_norm, operator, county, town, address, phone, "
+                    "lon, lat, entry_lon, entry_lat, exit_lon, exit_lat, "
+                    "vehicle_mask, car_spaces, scooter_spaces, heavy_moto_spaces, ev_spaces, "
+                    "heavy_moto_tier, structure_type, is_mechanical, is_free, "
+                    "fee_summary, opening_hours, max_height_m, live_provider, live_station_id, source_mask "
+                    "FROM parking_lots;");
+                auto* ins = prepOrDie(sdb,
+                    "INSERT INTO parking_lots VALUES ("
+                    "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);");
+                auto* ins_r = prepOrDie(sdb,
+                    "INSERT INTO parking_rtree(id, min_x, max_x, min_y, max_y) VALUES (?,?,?,?,?);");
+                while (sqlite3_step(sel) == SQLITE_ROW) {
+                    const sqlite3_int64 pid = sqlite3_column_int64(sel, 0);
+                    const double lon = sqlite3_column_double(sel, 8);
+                    const double lat = sqlite3_column_double(sel, 9);
+                    sqlite3_bind_int64(ins, 1, pid);
+                    for (int c = 1; c <= 7; ++c) {
+                        const std::string v = colText(sel, c);
+                        sqlite3_bind_text(ins, c + 1, v.c_str(), -1, SQLITE_TRANSIENT);
+                    }
+                    sqlite3_bind_double(ins, 9, lon);
+                    sqlite3_bind_double(ins, 10, lat);
+                    for (int c = 10; c <= 13; ++c) {
+                        if (sqlite3_column_type(sel, c) == SQLITE_NULL) sqlite3_bind_null(ins, c + 1);
+                        else sqlite3_bind_double(ins, c + 1, sqlite3_column_double(sel, c));
+                    }
+                    for (int c = 14; c <= 19; ++c) {
+                        sqlite3_bind_int(ins, c + 1, sqlite3_column_int(sel, c));
+                    }
+                    {
+                        const std::string stype = colText(sel, 20);
+                        sqlite3_bind_text(ins, 21, stype.c_str(), -1, SQLITE_TRANSIENT);
+                    }
+                    sqlite3_bind_int(ins, 22, sqlite3_column_int(sel, 21));
+                    sqlite3_bind_int(ins, 23, sqlite3_column_int(sel, 22));
+                    {
+                        const std::string fee = colText(sel, 23);
+                        const std::string hrs = colText(sel, 24);
+                        sqlite3_bind_text(ins, 24, fee.c_str(), -1, SQLITE_TRANSIENT);
+                        sqlite3_bind_text(ins, 25, hrs.c_str(), -1, SQLITE_TRANSIENT);
+                    }
+                    sqlite3_bind_double(ins, 26, sqlite3_column_double(sel, 25));
+                    {
+                        const std::string lp = colText(sel, 26);
+                        const std::string lsid = colText(sel, 27);
+                        sqlite3_bind_text(ins, 27, lp.c_str(), -1, SQLITE_TRANSIENT);
+                        sqlite3_bind_text(ins, 28, lsid.c_str(), -1, SQLITE_TRANSIENT);
+                    }
+                    sqlite3_bind_int(ins, 29, sqlite3_column_int(sel, 28));
+                    stepReset(sdb, ins);
+
+                    sqlite3_bind_int64(ins_r, 1, pid);
+                    sqlite3_bind_double(ins_r, 2, lon);
+                    sqlite3_bind_double(ins_r, 3, lon);
+                    sqlite3_bind_double(ins_r, 4, lat);
+                    sqlite3_bind_double(ins_r, 5, lat);
+                    stepReset(sdb, ins_r);
+                    parking_cnt++;
+                }
+                sqlite3_finalize(sel);
+                sqlite3_finalize(ins);
+                sqlite3_finalize(ins_r);
+                std::cout << "  parking_lots=" << parking_cnt << " [" << sec() << "s]\n";
+            }
+        }
+
         {
             auto* ins = prepOrDie(sdb, "INSERT INTO meta_stats(key, value) VALUES (?,?);");
             sqlite3_bind_text(ins, 1, "doorplates", -1, SQLITE_STATIC);
@@ -473,6 +588,9 @@ bool buildSearchAndAlertsSqlite(
             sqlite3_bind_text(ins, 1, "pois", -1, SQLITE_STATIC);
             sqlite3_bind_int64(ins, 2, static_cast<sqlite3_int64>(poi_cnt));
             stepReset(sdb, ins);
+            sqlite3_bind_text(ins, 1, "parking_lots", -1, SQLITE_STATIC);
+            sqlite3_bind_int64(ins, 2, static_cast<sqlite3_int64>(parking_cnt));
+            stepReset(sdb, ins);
             sqlite3_finalize(ins);
         }
 
@@ -480,12 +598,17 @@ bool buildSearchAndAlertsSqlite(
         execOrDie(sdb, R"SQL(
             INSERT INTO pois_fts(pois_fts) VALUES('rebuild');
             INSERT INTO pois_fts(pois_fts) VALUES('optimize');
+            INSERT INTO parking_fts(parking_fts) VALUES('rebuild');
+            INSERT INTO parking_fts(parking_fts) VALUES('optimize');
             CREATE INDEX idx_dp_road ON doorplates(road_name, doorplate);
             CREATE INDEX idx_dp_full ON doorplates(full_address);
             CREATE INDEX idx_rc_road ON road_catalog(road_name);
             CREATE INDEX idx_la_link ON link_addresses(link_id, offset_m);
             CREATE INDEX idx_inters_a ON intersections(road_a);
             CREATE INDEX idx_inters_b ON intersections(road_b);
+            CREATE INDEX idx_parking_live ON parking_lots(live_provider, live_station_id);
+            CREATE INDEX idx_parking_county_town ON parking_lots(county, town);
+            CREATE INDEX idx_parking_vmask ON parking_lots(vehicle_mask, heavy_moto_tier);
             COMMIT;
         )SQL");
         sqlite3_close(sdb);

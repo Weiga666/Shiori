@@ -22,6 +22,7 @@ public final class SHAppDependencies {
     public let appUpdateService: SHAppUpdateService
     public let feedbackReportService: SHFeedbackReportService
     public let musicControl: SHMusicControlManager
+    public let parkingStore: SHParkingOfflineSQLiteStore
     public let navSession: NavSessionController
 
     public init(inMemoryPreview: Bool = false) {
@@ -44,6 +45,7 @@ public final class SHAppDependencies {
         let appUpdate = SHAppUpdateService()
         let reports = SHFeedbackReportService(mapVault: map)
         let music = SHMusicControlManager(startMonitoring: !inMemoryPreview)
+        let parking = SHParkingOfflineSQLiteStore()
         let routing: any ShioriMapRoutingClient = inMemoryPreview ? SHPreviewMapRoutingClient() : ShioriMapEngine.shared
         let telemetry: any SHTelemetryProviding = inMemoryPreview ? SHPreviewTelemetryService() : SensorFusionService()
 
@@ -75,6 +77,7 @@ public final class SHAppDependencies {
         self.appUpdateService = appUpdate
         self.feedbackReportService = reports
         self.musicControl = music
+        self.parkingStore = parking
         self.navSession = nav
     }
 }
@@ -119,7 +122,8 @@ public struct ShioriApp: App {
                 nav: dependencies.navSession,
                 appUpdate: dependencies.appUpdateService,
                 reportService: dependencies.feedbackReportService,
-                music: dependencies.musicControl
+                music: dependencies.musicControl,
+                parkingStore: dependencies.parkingStore
             )
             .environment(dependencies.themeManager)
             .environment(dependencies.audioManager)
@@ -144,8 +148,10 @@ private struct ShioriMapCanvasContainerView: View {
     let isLiveRouteOverviewActive: Bool
     @Binding var isFollowingMapCamera: Bool
     @Binding var isNorthUpCamera: Bool
+    let visibleParkingLots: [SHParkingLotItem]
     let onLongPressCoordinate: (CLLocationCoordinate2D) -> Void
     let onSelectEnforcement: (SHEnforcementDetailItem) -> Void
+    let onSelectParkingLot: (SHParkingLotItem) -> Void
     let onMapTappedBackground: () -> Void
 
     var body: some View {
@@ -177,8 +183,10 @@ private struct ShioriMapCanvasContainerView: View {
             theme: theme,
             mapVersionTag: mapManager.tileVersionStamp,
             performanceSettings: theme.performanceSettings,
+            visibleParkingLots: visibleParkingLots,
             onLongPressCoordinate: onLongPressCoordinate,
             onSelectEnforcement: onSelectEnforcement,
+            onSelectParkingLot: onSelectParkingLot,
             onMapTappedBackground: onMapTappedBackground
         )
     }
@@ -197,6 +205,7 @@ public struct RootNavigationShellView: View {
     public let appUpdate: SHAppUpdateService
     public let reportService: SHFeedbackReportService
     public let music: SHMusicControlManager
+    public let parkingStore: SHParkingOfflineSQLiteStore
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -218,6 +227,7 @@ public struct RootNavigationShellView: View {
         case musicLibraryPicker
         case appUpdateAvailable
         case enforcementDetail(SHEnforcementDetailItem)
+        case parkingDetail(SHParkingLotItem)
 
         var id: String {
             switch self {
@@ -235,12 +245,14 @@ public struct RootNavigationShellView: View {
             case .musicLibraryPicker: return "musicLibraryPicker"
             case .appUpdateAvailable: return "appUpdateAvailable"
             case .enforcementDetail(let item): return "enforcement-\(item.id)"
+            case .parkingDetail(let lot): return "parking-\(lot.id)"
             }
         }
     }
 
     private enum ActiveGlassDrawer: String, Identifiable {
         case search
+        case parking
         case cctvNearMe
         case settings
 
@@ -270,6 +282,10 @@ public struct RootNavigationShellView: View {
     @State private var lastCheckedClipboardChangeCount: Int = -1
     @State private var transientToastMessage: String?
     @State private var toastDismissTask: Task<Void, Never>?
+    @AppStorage("shiori.map.showParkingLayer") private var showParkingMapLayer: Bool = true
+    @State private var visibleParkingLots: [SHParkingLotItem] = []
+    @State private var lastParkingQueryCoord = kCLLocationCoordinate2DInvalid
+    @State private var lastParkingQueryVehicle: SHVehicleMode?
 
     public init(
         modelContainer: ModelContainer,
@@ -281,7 +297,8 @@ public struct RootNavigationShellView: View {
         nav: NavSessionController,
         appUpdate: SHAppUpdateService = SHAppUpdateService(),
         reportService: SHFeedbackReportService = SHFeedbackReportService(),
-        music: SHMusicControlManager = SHMusicControlManager(startMonitoring: false)
+        music: SHMusicControlManager = SHMusicControlManager(startMonitoring: false),
+        parkingStore: SHParkingOfflineSQLiteStore = SHParkingOfflineSQLiteStore()
     ) {
         self.modelContainer = modelContainer
         self.mapManager = mapManager
@@ -293,6 +310,7 @@ public struct RootNavigationShellView: View {
         self.appUpdate = appUpdate
         self.reportService = reportService
         self.music = music
+        self.parkingStore = parkingStore
     }
 
     public var body: some View {
@@ -355,6 +373,35 @@ public struct RootNavigationShellView: View {
                                         )
                                     }
                                 },
+                                onRequestDismiss: requestDismiss
+                            )
+                        case .parking:
+                            ParkingSearchDrawerView(
+                                userCoordinate: nav.currentCoordinate,
+                                destinationCoordinate: nav.destinationCoordinate,
+                                destinationTitle: nav.destinationName,
+                                initialVehicleMode: nav.preferences.vehicle,
+                                vehicleHeightMeters: nav.activeVehicleHeightMeters,
+                                theme: theme,
+                                repository: parkingStore,
+                                onNavigateToLot: { lot in
+                                    isFollowingMapCamera = false
+                                    nav.enterRoutePreview(
+                                        destination: lot.navigationCoordinate,
+                                        title: lot.name,
+                                        address: lot.displayAddress
+                                    )
+                                },
+                                onAddAsWaypoint: (nav.driveMode == .activeNavigation || nav.driveMode == .routePreview) ? { lot in
+                                    Task {
+                                        await nav.addWaypoint(
+                                            title: lot.name,
+                                            address: lot.displayAddress,
+                                            coordinate: lot.navigationCoordinate
+                                        )
+                                        showTransientToast(theme.tr("已將「\(lot.name)」設為中途點", "Added \(lot.name) as stop"))
+                                    }
+                                } : nil,
                                 onRequestDismiss: requestDismiss
                             )
                         case .cctvNearMe:
@@ -433,8 +480,10 @@ public struct RootNavigationShellView: View {
                 animated: false
             )
             await mapManager.checkAndMountExistingMap()
-            if case .ready = mapManager.state {
+            if case .ready(let info) = mapManager.state {
                 nav.startBrowseLocationUpdates()
+                await parkingStore.configure(sqlitePath: info.rootDirectory.appendingPathComponent("search.sqlite").path)
+                await refreshVisibleParkingLots(force: true)
             }
             Task {
                 await mapManager.checkForOnlineMapUpdate(silent: true, autoInstallIfSmall: true)
@@ -453,9 +502,29 @@ public struct RootNavigationShellView: View {
             }
         }
         .onChange(of: mapManager.state) { _, newState in
-            if case .ready = newState {
+            if case .ready(let info) = newState {
                 dismissedMapNoticeBanner = false
                 nav.startBrowseLocationUpdates()
+                Task {
+                    await parkingStore.configure(sqlitePath: info.rootDirectory.appendingPathComponent("search.sqlite").path)
+                    await refreshVisibleParkingLots(force: true)
+                }
+            }
+        }
+        .onChange(of: showParkingMapLayer) { _, _ in
+            Task { await refreshVisibleParkingLots(force: true) }
+        }
+        .onChange(of: nav.preferences.vehicle) { _, _ in
+            Task { await refreshVisibleParkingLots(force: true) }
+        }
+        .onChange(of: nav.destinationCoordinate?.latitude) { _, _ in
+            Task { await refreshVisibleParkingLots(force: true) }
+        }
+        .onChange(of: nav.currentCoordinate.latitude) { _, _ in
+            guard showParkingMapLayer else { return }
+            if !CLLocationCoordinate2DIsValid(lastParkingQueryCoord) ||
+               SHParkingLotItem.haversineMeters(lastParkingQueryCoord, nav.currentCoordinate) >= 450.0 {
+                Task { await refreshVisibleParkingLots(force: false) }
             }
         }
         .onChange(of: nav.driveMode) { _, newMode in
@@ -655,6 +724,33 @@ public struct RootNavigationShellView: View {
                         mapVault: mapManager,
                         reportService: reportService
                     )
+                case .parkingDetail(let lot):
+                    ParkingDetailSheetView(
+                        lot: lot,
+                        vehicleMode: nav.preferences.vehicle,
+                        vehicleHeightMeters: nav.activeVehicleHeightMeters,
+                        theme: theme,
+                        onNavigateToLot: { selected in
+                            activeSheet = nil
+                            isFollowingMapCamera = false
+                            nav.enterRoutePreview(
+                                destination: selected.navigationCoordinate,
+                                title: selected.name,
+                                address: selected.displayAddress
+                            )
+                        },
+                        onAddAsWaypoint: (nav.driveMode == .activeNavigation || nav.driveMode == .routePreview) ? { selected in
+                            activeSheet = nil
+                            Task {
+                                await nav.addWaypoint(
+                                    title: selected.name,
+                                    address: selected.displayAddress,
+                                    coordinate: selected.navigationCoordinate
+                                )
+                                showTransientToast(theme.tr("已將「\(selected.name)」設為中途點", "Added \(selected.name) as stop"))
+                            }
+                        } : nil
+                    )
                 }
             }
             .dynamicTypeSize(theme.effectiveDynamicTypeSize)
@@ -674,6 +770,7 @@ public struct RootNavigationShellView: View {
                 isLiveRouteOverviewActive: isEditingRouteStops,
                 isFollowingMapCamera: $isFollowingMapCamera,
                 isNorthUpCamera: $isNorthUpCamera,
+                visibleParkingLots: showParkingMapLayer ? visibleParkingLots : [],
                 onLongPressCoordinate: { coord in
                     Task {
                         if nav.isDeveloperDebugMode && nav.isPickingDebugOriginOnMap {
@@ -730,6 +827,10 @@ public struct RootNavigationShellView: View {
                 onSelectEnforcement: { item in
                     wakeHudControls()
                     presentEnforcementDetail(item)
+                },
+                onSelectParkingLot: { lot in
+                    wakeHudControls()
+                    activeSheet = .parkingDetail(lot)
                 },
                 onMapTappedBackground: {
                     toggleOrWakeHudControlsFromMapTap()
@@ -820,6 +921,17 @@ public struct RootNavigationShellView: View {
                             }
                             #endif
                         }
+                    },
+                    isParkingLayerVisible: showParkingMapLayer,
+                    onOpenParking: {
+                        activeGlassDrawer = .parking
+                    },
+                    onToggleParkingLayer: {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        showParkingMapLayer.toggle()
+                        showTransientToast(showParkingMapLayer
+                            ? theme.tr("已顯示地圖停車場 P 標記", "Parking Markers Shown", "駐車場Pマーク表示オン")
+                            : theme.tr("已隱藏地圖停車場 P 標記", "Parking Markers Hidden", "駐車場Pマーク非表示"))
                     },
                     onInspectEnforcement: { item in
                         wakeHudControls()
@@ -1564,6 +1676,49 @@ public struct RootNavigationShellView: View {
                 clipboardResolvedLink = resolved
             }
         }
+    }
+
+    @MainActor
+    private func refreshVisibleParkingLots(force: Bool = false) async {
+        guard showParkingMapLayer else {
+            if !visibleParkingLots.isEmpty {
+                visibleParkingLots = []
+            }
+            return
+        }
+        guard case .ready(let info) = mapManager.state else {
+            return
+        }
+        let targetCenter: CLLocationCoordinate2D = {
+            if let dest = nav.destinationCoordinate,
+               CLLocationCoordinate2DIsValid(dest),
+               (nav.driveMode == .routePreview ||
+                SHParkingLotItem.haversineMeters(nav.currentCoordinate, dest) <= 2_000.0) {
+                return dest
+            }
+            return nav.currentCoordinate
+        }()
+        guard CLLocationCoordinate2DIsValid(targetCenter) else { return }
+
+        let activeVehicle = nav.preferences.vehicle
+        if !force,
+           lastParkingQueryVehicle == activeVehicle,
+           CLLocationCoordinate2DIsValid(lastParkingQueryCoord),
+           SHParkingLotItem.haversineMeters(lastParkingQueryCoord, targetCenter) < 450.0 {
+            return
+        }
+
+        lastParkingQueryCoord = targetCenter
+        lastParkingQueryVehicle = activeVehicle
+
+        await parkingStore.configure(sqlitePath: info.rootDirectory.appendingPathComponent("search.sqlite").path)
+        let lots = await parkingStore.nearbyParkingLots(
+            center: targetCenter,
+            radiusMeters: 1_500.0,
+            vehicleMode: activeVehicle,
+            limit: 45
+        )
+        visibleParkingLots = lots
     }
 }
 

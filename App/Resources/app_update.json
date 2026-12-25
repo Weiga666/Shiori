@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "version": "3.1.31",
-  "build": 42,
-  "released_at": "2026-12-25T00:00:00Z",
-  "notes": "透過加密圖資憑證自動檢查最新版本；點擊下方按鈕可前往測試版下載資料夾。",
+  "version": "3.2.0",
+  "build": 43,
+  "released_at": "2026-12-25T06:00:00Z",
+  "notes": "v3.2.0：三車種停車場離線＋五都即時空位、Waze 音樂控制列、通話防炸耳等響度、超速統一 TTA 10 秒預警、Dev 膠囊零重疊、App 內測速回報與全台 v38 路網／金門路由修復。",
   "download_url_enc": "SHURL001.b9HiNGeagRYzjXB4I2zCjfCJRWiS9hAWEr4a5iyP+r5snMlNtqx1ZuHVT5hOH2CROXaB4/91X9u07W07Di5Oo5mliO+8/+u9XczTc1Imee0teLiPlU+LHwFiVkotNOcMcR8xOg=="
 }

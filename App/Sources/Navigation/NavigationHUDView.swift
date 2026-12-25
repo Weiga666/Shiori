@@ -27,6 +27,9 @@ public struct NavigationHUDView: View {
     public var onOpenWaypoints: () -> Void
     public var onOpenQuickReport: (() -> Void)?
     public var onOpenMusicLibraryPicker: (() -> Void)?
+    public var isParkingLayerVisible: Bool
+    public var onOpenParking: (() -> Void)?
+    public var onToggleParkingLayer: (() -> Void)?
     public var onInspectEnforcement: ((SHEnforcementDetailItem) -> Void)?
     public var onLongPressSpeedometer: () -> Void
     public var onLongPressVehicle: () -> Void
@@ -65,6 +68,9 @@ public struct NavigationHUDView: View {
         onOpenWaypoints: @escaping () -> Void = {},
         onOpenQuickReport: (() -> Void)? = nil,
         onOpenMusicLibraryPicker: (() -> Void)? = nil,
+        isParkingLayerVisible: Bool = false,
+        onOpenParking: (() -> Void)? = nil,
+        onToggleParkingLayer: (() -> Void)? = nil,
         onInspectEnforcement: ((SHEnforcementDetailItem) -> Void)? = nil,
         onLongPressSpeedometer: @escaping () -> Void = {},
         onLongPressVehicle: @escaping () -> Void = {},
@@ -90,6 +96,9 @@ public struct NavigationHUDView: View {
         self.onOpenWaypoints = onOpenWaypoints
         self.onOpenQuickReport = onOpenQuickReport
         self.onOpenMusicLibraryPicker = onOpenMusicLibraryPicker
+        self.isParkingLayerVisible = isParkingLayerVisible
+        self.onOpenParking = onOpenParking
+        self.onToggleParkingLayer = onToggleParkingLayer
         self.onInspectEnforcement = onInspectEnforcement
         self.onLongPressSpeedometer = onLongPressSpeedometer
         self.onLongPressVehicle = onLongPressVehicle
@@ -211,6 +220,9 @@ public struct NavigationHUDView: View {
                         compactForLandscape: false,
                         onHudInteraction: onHudInteraction,
                         onOpenSearch: onOpenSearch,
+                        isParkingLayerVisible: isParkingLayerVisible,
+                        onOpenParking: onOpenParking,
+                        onToggleParkingLayer: onToggleParkingLayer,
                         onOpenCctvNearMe: onOpenCctvNearMe,
                         onOpenSettings: onOpenSettings,
                         onLongPressSettings: onLongPressSettings,
@@ -399,6 +411,9 @@ public struct NavigationHUDView: View {
                         compactForLandscape: true,
                         onHudInteraction: onHudInteraction,
                         onOpenSearch: onOpenSearch,
+                        isParkingLayerVisible: isParkingLayerVisible,
+                        onOpenParking: onOpenParking,
+                        onToggleParkingLayer: onToggleParkingLayer,
                         onOpenCctvNearMe: onOpenCctvNearMe,
                         onOpenSettings: onOpenSettings,
                         onLongPressSettings: onLongPressSettings,
@@ -641,6 +656,9 @@ private struct EdgeActionIconRailView: View {
     let compactForLandscape: Bool
     let onHudInteraction: () -> Void
     let onOpenSearch: () -> Void
+    let isParkingLayerVisible: Bool
+    let onOpenParking: (() -> Void)?
+    let onToggleParkingLayer: (() -> Void)?
     let onOpenCctvNearMe: () -> Void
     let onOpenSettings: () -> Void
     let onLongPressSettings: () -> Void
@@ -674,10 +692,13 @@ private struct EdgeActionIconRailView: View {
     var body: some View {
         if compactForLandscape {
             VStack(alignment: .trailing, spacing: 6) {
-                HStack(alignment: .center, spacing: 6) {
+                HStack(alignment: .center, spacing: onOpenParking != nil ? 5 : 6) {
                     settingsOrb
                     voiceMuteOrb
                     cctvOrb
+                    if onOpenParking != nil {
+                        parkingOrb
+                    }
                     searchOrb
                     vehicleOrbButton
                     compassOrb
@@ -692,6 +713,9 @@ private struct EdgeActionIconRailView: View {
                 settingsOrb
                 voiceMuteOrb
                 cctvOrb
+                if onOpenParking != nil {
+                    parkingOrb
+                }
                 searchOrb
                 VStack(alignment: .trailing, spacing: 8) {
                     vehicleOrbButton
@@ -778,6 +802,28 @@ private struct EdgeActionIconRailView: View {
                 onOpenCctvNearMe()
             }
         )
+    }
+
+    private var parkingOrb: some View {
+        Image(systemName: "parkingsign.circle.fill")
+            .font(.system(size: 19 * btnScale, weight: .medium))
+            .foregroundStyle(isParkingLayerVisible ? Color.blue : Color.primary)
+            .frame(width: orbSize, height: orbSize)
+            .shAppleMapsOrbGlass(theme, highlightedTint: isParkingLayerVisible ? .blue : nil)
+            .contentShape(Circle())
+            .onTapGesture {
+                onHudInteraction()
+                collapseVehicleDrawerIfNeeded()
+                onOpenParking?()
+            }
+            .highPriorityGesture(
+                LongPressGesture(minimumDuration: 0.55).onEnded { _ in
+                    onHudInteraction()
+                    collapseVehicleDrawerIfNeeded()
+                    onToggleParkingLayer?()
+                }
+            )
+            .accessibilityLabel(theme.tr("停車場（點擊搜尋，長按開關地圖 P 標記）", "Parking (tap to search, long-press to toggle P layer)", "駐車場（タップで検索、長押しでP表示切替）"))
     }
 
     private var searchOrb: some View {

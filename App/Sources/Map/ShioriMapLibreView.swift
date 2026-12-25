@@ -52,8 +52,10 @@ public struct ShioriMapLibreView: View {
     public let theme: ThemeManager
     public let mapVersionTag: String
     public let performanceSettings: SHPerformanceSettings
+    public let visibleParkingLots: [SHParkingLotItem]
     public var onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)?
     public var onSelectEnforcement: ((SHEnforcementDetailItem) -> Void)?
+    public var onSelectParkingLot: ((SHParkingLotItem) -> Void)?
     public var onMapTappedBackground: (() -> Void)?
 
     public init(
@@ -84,8 +86,10 @@ public struct ShioriMapLibreView: View {
         theme: ThemeManager,
         mapVersionTag: String = "1",
         performanceSettings: SHPerformanceSettings = SHPerformanceSettings(),
+        visibleParkingLots: [SHParkingLotItem] = [],
         onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)? = nil,
         onSelectEnforcement: ((SHEnforcementDetailItem) -> Void)? = nil,
+        onSelectParkingLot: ((SHParkingLotItem) -> Void)? = nil,
         onMapTappedBackground: (() -> Void)? = nil
     ) {
         self.userCoordinate = userCoordinate
@@ -115,8 +119,10 @@ public struct ShioriMapLibreView: View {
         self.theme = theme
         self.mapVersionTag = mapVersionTag
         self.performanceSettings = performanceSettings
+        self.visibleParkingLots = visibleParkingLots
         self.onLongPressCoordinate = onLongPressCoordinate
         self.onSelectEnforcement = onSelectEnforcement
+        self.onSelectParkingLot = onSelectParkingLot
         self.onMapTappedBackground = onMapTappedBackground
     }
 
@@ -157,8 +163,10 @@ public struct ShioriMapLibreView: View {
             uiScale: theme.effectiveUiScale,
             mapVersionTag: mapVersionTag,
             performanceSettings: performanceSettings,
+            visibleParkingLots: visibleParkingLots,
             onLongPressCoordinate: onLongPressCoordinate,
             onSelectEnforcement: onSelectEnforcement,
+            onSelectParkingLot: onSelectParkingLot,
             onMapTappedBackground: onMapTappedBackground
         )
         .ignoresSafeArea()
@@ -322,8 +330,10 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
     let uiScale: CGFloat
     let mapVersionTag: String
     let performanceSettings: SHPerformanceSettings
+    let visibleParkingLots: [SHParkingLotItem]
     var onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)?
     var onSelectEnforcement: ((SHEnforcementDetailItem) -> Void)?
+    var onSelectParkingLot: ((SHParkingLotItem) -> Void)?
     var onMapTappedBackground: (() -> Void)?
 
     func makeCoordinator() -> Coordinator {
@@ -533,6 +543,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         private var defaultBuildingOpacityExpression: NSExpression? = nil
         private var defaultElevatedBuildingOpacityExpression: NSExpression? = nil
         private var renderedAltRouteSignature: Int = -1
+        private var renderedParkingSignature: Int = -1
         private var renderedWasPreviewMode: Bool = false
         private var lastAppliedPreviewFitTrigger: Int = -1
         private var lastAppliedPreviewBoundsSize: CGSize = .zero
@@ -614,6 +625,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             renderedDestinationLat = nil
             renderedDestinationLon = nil
             renderedWaypointSignature = -1
+            renderedParkingSignature = -1
             renderedCameraIDs = []
             lastActiveSectionStartCameraID = nil
             hasSyncedActiveSectionStyle = false
@@ -1456,6 +1468,10 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             style.setImage(Self.makeCameraBadgeIcon(ringColor: .systemPurple, glyph: "gauge.with.dots.needle.67percent"), forName: "shiori-icon-camera-section")
             style.setImage(Self.makeCameraBadgeIcon(ringColor: .systemOrange, glyph: "exclamationmark.triangle.fill"), forName: "shiori-icon-camera-redlight")
             style.setImage(Self.makeDestinationPinIcon(), forName: "shiori-icon-destination")
+            style.setImage(Self.makeParkingBadgeIcon(fillColor: .systemBlue, caution: false), forName: "shiori-icon-parking-car")
+            style.setImage(Self.makeParkingBadgeIcon(fillColor: .systemGreen, caution: false), forName: "shiori-icon-parking-bigbike")
+            style.setImage(Self.makeParkingBadgeIcon(fillColor: .systemPurple, caution: false), forName: "shiori-icon-parking-scooter")
+            style.setImage(Self.makeParkingBadgeIcon(fillColor: .systemOrange, caution: true), forName: "shiori-icon-parking-caution")
             for idx in 1...9 {
                 style.setImage(Self.makeWaypointPinIcon(number: idx), forName: "shiori-icon-waypoint-\(idx)")
             }
@@ -1547,6 +1563,41 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 ridge.lineWidth = 2.0
                 ridge.lineCapStyle = .round
                 ridge.stroke()
+            }
+        }
+
+        /// Wave 2 Parking Layer: Crisp Retina rounded-square `P` badge (Blue=Car, Green=BigBike, Purple=Scooter, Orange=Mechanical Caution).
+        private static func makeParkingBadgeIcon(fillColor: UIColor, caution: Bool) -> UIImage {
+            let size = CGSize(width: 28, height: 28)
+            let renderer = UIGraphicsImageRenderer(size: size)
+            return renderer.image { _ in
+                let rect = CGRect(x: 2.5, y: 2.5, width: 23, height: 23)
+                let rounded = UIBezierPath(roundedRect: rect, cornerRadius: 7.0)
+                fillColor.setFill()
+                rounded.fill()
+                UIColor.white.setStroke()
+                rounded.lineWidth = 2.0
+                rounded.stroke()
+
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 14, weight: .black),
+                    .foregroundColor: UIColor.white
+                ]
+                let label: NSString = "P"
+                let textSize = label.size(withAttributes: attrs)
+                label.draw(
+                    at: CGPoint(x: (size.width - textSize.width) * 0.5, y: (size.height - textSize.height) * 0.5),
+                    withAttributes: attrs
+                )
+
+                if caution {
+                    let dot = UIBezierPath(ovalIn: CGRect(x: 18.5, y: 1.5, width: 8.5, height: 8.5))
+                    UIColor.systemYellow.setFill()
+                    dot.fill()
+                    UIColor.black.setStroke()
+                    dot.lineWidth = 1.0
+                    dot.stroke()
+                }
             }
         }
 
@@ -2124,7 +2175,8 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             let enforcementTopAnchor: String? = ["speed-cameras-symbol", "traffic-lights-symbol", "road-labels"]
                 .first(where: { style.layer(withIdentifier: $0) != nil })
             if let anchor = enforcementTopAnchor {
-                moveLayer("shiori-ov-cam-ripple-2", above: anchor)
+                moveLayer("shiori-ov-parking-layer", above: anchor)
+                moveLayer("shiori-ov-cam-ripple-2", above: style.layer(withIdentifier: "shiori-ov-parking-layer") != nil ? "shiori-ov-parking-layer" : anchor)
                 moveLayer("shiori-ov-cam-ripple-1", above: "shiori-ov-cam-ripple-2")
                 moveLayer("shiori-ov-cam-ripple-0", above: "shiori-ov-cam-ripple-1")
                 moveLayer("shiori-ov-cam-active-icon", above: "shiori-ov-cam-ripple-0")
@@ -2211,6 +2263,52 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                     wpLayer.iconAllowsOverlap = NSExpression(forConstantValue: true)
                     wpLayer.iconIgnoresPlacement = NSExpression(forConstantValue: true)
                     style.addLayer(wpLayer)
+                    enforceOverlayZOrder(in: style)
+                }
+            }
+
+            // 1d. Wave 2 Parking P-Badge Overlay Layer (zoom >= 13.5, vehicle-mode color-coded, zero per-frame churn)
+            let parkSig = parent.visibleParkingLots.reduce(parent.visibleParkingLots.count) { acc, lot in
+                acc &* 31 &+ Int(truncatingIfNeeded: lot.id) &+ Int(lot.heavyMotoTier.rawValue)
+            }
+            if force || parkSig != renderedParkingSignature {
+                renderedParkingSignature = parkSig
+                let parkFeatures: [MLNPointFeature] = parent.visibleParkingLots.map { lot in
+                    let f = MLNPointFeature()
+                    f.coordinate = lot.coordinate
+                    let iconImg: String = {
+                        if lot.heavyMotoTier == .cautionMechanical || lot.isMechanical {
+                            return "shiori-icon-parking-caution"
+                        }
+                        if lot.heavyMotoTier == .dedicated {
+                            return "shiori-icon-parking-bigbike"
+                        }
+                        if lot.supports(.scooter) && !lot.supports(.car) {
+                            return "shiori-icon-parking-scooter"
+                        }
+                        return "shiori-icon-parking-car"
+                    }()
+                    f.attributes = [
+                        "parking_id": NSNumber(value: lot.id),
+                        "icon_name": iconImg
+                    ]
+                    return f
+                }
+                let parkCollection = MLNShapeCollectionFeature(shapes: parkFeatures)
+                if let existingParkSrc = style.source(withIdentifier: "shiori-ov-parking-src") as? MLNShapeSource {
+                    existingParkSrc.shape = parkCollection
+                } else if !parkFeatures.isEmpty {
+                    let parkSrc = MLNShapeSource(identifier: "shiori-ov-parking-src", shape: parkCollection, options: nil)
+                    style.addSource(parkSrc)
+
+                    let parkLayer = MLNSymbolStyleLayer(identifier: "shiori-ov-parking-layer", source: parkSrc)
+                    parkLayer.iconImageName = NSExpression(forKeyPath: "icon_name")
+                    parkLayer.iconAnchor = NSExpression(forConstantValue: "center")
+                    parkLayer.iconScale = NSExpression(forConstantValue: 0.90)
+                    parkLayer.iconAllowsOverlap = NSExpression(forConstantValue: false)
+                    parkLayer.iconIgnoresPlacement = NSExpression(forConstantValue: false)
+                    parkLayer.minimumZoomLevel = 13.5
+                    style.addLayer(parkLayer)
                     enforceOverlayZOrder(in: style)
                 }
             }
@@ -2374,6 +2472,28 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                         )
                         callback(item)
                         return
+                    }
+                }
+            }
+            if let parkingCallback = parent.onSelectParkingLot, !parent.visibleParkingLots.isEmpty {
+                let parkHitRect = CGRect(x: pt.x - 16, y: pt.y - 16, width: 32, height: 32)
+                let parkFeatures = mapView.visibleFeatures(
+                    in: parkHitRect,
+                    styleLayerIdentifiers: Set(["shiori-ov-parking-layer"])
+                )
+                if let feature = parkFeatures.first,
+                   let pid = (feature.attributes["parking_id"] as? NSNumber)?.int64Value,
+                   let lot = parent.visibleParkingLots.first(where: { $0.id == pid }) {
+                    parkingCallback(lot)
+                    return
+                }
+                if mapView.zoomLevel >= 13.5 {
+                    for lot in parent.visibleParkingLots {
+                        let screenPt = mapView.convert(lot.coordinate, toPointTo: mapView)
+                        if hypot(screenPt.x - pt.x, screenPt.y - pt.y) <= 22.0 {
+                            parkingCallback(lot)
+                            return
+                        }
                     }
                 }
             }
