@@ -29,6 +29,8 @@ const ALLOWED_REPORT_CATEGORIES = new Set([
   "camera_gone",
   "camera_missing",
   "camera_wrong_limit",
+  "parking_error",
+  "tag_error",
   "lane_error",
   "turn_restriction_error",
   "road_error",
