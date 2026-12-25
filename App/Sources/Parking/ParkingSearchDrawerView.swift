@@ -1,0 +1,682 @@
+import SwiftUI
+import CoreLocation
+#if canImport(UIKit)
+import UIKit
+#endif
+import ShioriMapCoreSwift
+
+/// Three-Vehicle Offline + Keyless Live Parking Search Drawer.
+/// Designed to sit seamlessly inside `SHAppleMapsGlassDrawerContainer` (via `.shDrawerNavigationBackground()`)
+/// or as a standalone `.sheet`. Supports Near-Me & Near-Destination anchors, Car / BigBike / Scooter switching,
+/// mechanical/height/EV/free/live-space filters, and 1-tap Navigate or Add-as-Waypoint actions.
+public struct ParkingSearchDrawerView: View {
+    private struct QueryKey: Equatable {
+        let anchor: SHParkingSearchAnchor
+        let vehicleMode: SHVehicleMode
+        let radiusMeters: Double
+        let keyword: String
+    }
+
+    @Environment(\.dismiss) private var dismiss
+
+    public let userCoordinate: CLLocationCoordinate2D
+    public let destinationCoordinate: CLLocationCoordinate2D?
+    public let destinationTitle: String
+    public let vehicleHeightMeters: Double
+    public let theme: ThemeManager
+    public let repository: any SHParkingRepository
+    public let liveService: SHParkingLiveAvailabilityService
+    public let onNavigateToLot: ((SHParkingLotItem) -> Void)?
+    public let onAddAsWaypoint: ((SHParkingLotItem) -> Void)?
+    public let onRequestDismiss: (() -> Void)?
+
+    @State private var searchAnchor: SHParkingSearchAnchor
+    @State private var filter: SHParkingFilterOptions
+    @State private var keyword: String = ""
+    @State private var rawLots: [SHParkingLotItem] = []
+    @State private var availabilities: [String: SHParkingAvailabilitySnapshot] = [:]
+    @State private var isLoadingOffline: Bool = false
+    @State private var isLoadingLive: Bool = false
+    @State private var selectedLotForDetail: SHParkingLotItem?
+
+    private var activeAnchorCoordinate: CLLocationCoordinate2D {
+        if searchAnchor == .nearDestination, let dest = destinationCoordinate {
+            return dest
+        }
+        return userCoordinate
+    }
+
+    private var queryKey: QueryKey {
+        QueryKey(
+            anchor: searchAnchor,
+            vehicleMode: filter.vehicleMode,
+            radiusMeters: filter.radiusMeters,
+            keyword: keyword
+        )
+    }
+
+    private var displayedLots: [SHParkingLotItem] {
+        let filtered = rawLots.filter { lot in
+            filter.matches(lot, availability: availabilities[lot.liveLookupKey])
+        }
+        return filter.sort(filtered, availabilities: availabilities)
+    }
+
+    public init(
+        userCoordinate: CLLocationCoordinate2D,
+        destinationCoordinate: CLLocationCoordinate2D? = nil,
+        destinationTitle: String = "",
+        initialVehicleMode: SHVehicleMode = .car,
+        vehicleHeightMeters: Double = 0.0,
+        theme: ThemeManager,
+        repository: any SHParkingRepository,
+        liveService: SHParkingLiveAvailabilityService = .shared,
+        onNavigateToLot: ((SHParkingLotItem) -> Void)? = nil,
+        onAddAsWaypoint: ((SHParkingLotItem) -> Void)? = nil,
+        onRequestDismiss: (() -> Void)? = nil
+    ) {
+        self.userCoordinate = userCoordinate
+        self.destinationCoordinate = destinationCoordinate
+        self.destinationTitle = destinationTitle
+        self.vehicleHeightMeters = vehicleHeightMeters
+        self.theme = theme
+        self.repository = repository
+        self.liveService = liveService
+        self.onNavigateToLot = onNavigateToLot
+        self.onAddAsWaypoint = onAddAsWaypoint
+        self.onRequestDismiss = onRequestDismiss
+
+        let startAnchor: SHParkingSearchAnchor = (destinationCoordinate != nil) ? .nearDestination : .nearbyMe
+        self._searchAnchor = State(initialValue: startAnchor)
+        self._filter = State(initialValue: SHParkingFilterOptions(
+            vehicleMode: initialVehicleMode,
+            radiusMeters: 1500,
+            excludeMechanical: initialVehicleMode == .bigBike,
+            minHeightMeters: vehicleHeightMeters > 0.1 ? vehicleHeightMeters : nil,
+            sortOrder: initialVehicleMode == .bigBike ? .heavyMotoPriority : .distance
+        ))
+    }
+
+    public var body: some View {
+        NavigationStack {
+            VStack(spacing: 10) {
+                if destinationCoordinate != nil {
+                    anchorPicker
+                }
+
+                vehicleModePicker
+
+                searchBarRow
+
+                filterChipsBar
+
+                resultsContent
+            }
+            .shDrawerNavigationBackground()
+            .navigationTitle(theme.tr("找停車場", "Find Parking", "駐車場検索"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    sortMenuButton
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(theme.tr("關閉", "Close", "閉じる")) {
+                        closeDrawer()
+                    }
+                    .bold()
+                }
+            }
+        }
+        .sheet(item: $selectedLotForDetail) { lot in
+            ParkingDetailSheetView(
+                lot: lot,
+                vehicleMode: filter.vehicleMode,
+                vehicleHeightMeters: vehicleHeightMeters,
+                theme: theme,
+                initialAvailability: availabilities[lot.liveLookupKey],
+                liveService: liveService,
+                onNavigateToLot: { chosen in
+                    onNavigateToLot?(chosen)
+                    closeDrawer()
+                },
+                onAddAsWaypoint: onAddAsWaypoint.map { cb in
+                    { chosen in
+                        cb(chosen)
+                        closeDrawer()
+                    }
+                }
+            )
+        }
+        .task(id: queryKey) {
+            await performQuery(forceLiveRefresh: false)
+        }
+    }
+
+    // MARK: - Top Controls
+
+    private var anchorPicker: some View {
+        Picker(theme.tr("搜尋範圍基準", "Search Around", "検索基準"), selection: $searchAnchor) {
+            Text(SHParkingSearchAnchor.nearbyMe.localizedTitle(theme.appLanguage))
+                .tag(SHParkingSearchAnchor.nearbyMe)
+            Text(destinationTitle.isEmpty
+                 ? SHParkingSearchAnchor.nearDestination.localizedTitle(theme.appLanguage)
+                 : theme.tr("終點・\(destinationTitle)", "Dest · \(destinationTitle)", "目的地・\(destinationTitle)"))
+                .tag(SHParkingSearchAnchor.nearDestination)
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, 16)
+    }
+
+    private var vehicleModePicker: some View {
+        HStack(spacing: 8) {
+            ForEach(SHVehicleMode.allCases) { mode in
+                let isSelected = (filter.vehicleMode == mode)
+                Button {
+                    #if canImport(UIKit)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    #endif
+                    withAnimation(.spring(duration: 0.24)) {
+                        filter.vehicleMode = mode
+                        if mode == .bigBike && filter.sortOrder == .distance {
+                            filter.excludeMechanical = true
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: mode.sfSymbolName)
+                            .font(.caption.bold())
+                        Text(localizedVehicleLabel(mode))
+                            .font(.caption.bold())
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(isSelected ? .white : .primary)
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .background(
+                        isSelected ? vehicleAccent(mode) : Color.primary.opacity(0.08),
+                        in: Capsule(style: .continuous)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private var searchBarRow: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField(
+                    theme.tr("搜尋場名、路名或行政區…", "Search lot name, road, district…", "駐車場名・エリアで検索…"),
+                    text: $keyword
+                )
+                .textFieldStyle(.plain)
+                .autocorrectionDisabled()
+                if !keyword.isEmpty {
+                    Button {
+                        keyword = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 40)
+            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            Menu {
+                ForEach([500.0, 1000.0, 1500.0, 3000.0, 5000.0], id: \.self) { radius in
+                    Button {
+                        filter.radiusMeters = radius
+                    } label: {
+                        HStack {
+                            Text(radius >= 1000
+                                 ? (radius.truncatingRemainder(dividingBy: 1000) == 0 ? "\(Int(radius / 1000)) km" : String(format: "%.1f km", radius / 1000.0))
+                                 : "\(Int(radius)) m")
+                            if filter.radiusMeters == radius {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Text(filter.radiusMeters >= 1000
+                     ? String(format: "%.1fkm", filter.radiusMeters / 1000.0)
+                     : "\(Int(filter.radiusMeters))m")
+                    .font(.caption.bold().monospacedDigit())
+                    .padding(.horizontal, 10)
+                    .frame(height: 40)
+                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private var filterChipsBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                filterChip(
+                    title: theme.tr("僅看空位", "Open Now", "空車のみ"),
+                    systemImage: "dot.radiowaves.left.and.right",
+                    isOn: $filter.onlyWithLiveAvailability,
+                    tint: .green
+                )
+
+                if filter.vehicleMode == .bigBike {
+                    filterChip(
+                        title: theme.tr("重機專用／友善", "BigBike Friendly", "大型二輪推奨"),
+                        systemImage: "checkmark.seal.fill",
+                        isOn: $filter.onlyHeavyMotoFriendlyOrDedicated,
+                        tint: .teal
+                    )
+                }
+
+                filterChip(
+                    title: theme.tr("排除機械車位", "No Mechanical", "機械式除外"),
+                    systemImage: "exclamationmark.triangle",
+                    isOn: $filter.excludeMechanical,
+                    tint: .orange
+                )
+
+                filterChip(
+                    title: theme.tr("免費停車", "Free", "無料"),
+                    systemImage: "sparkles",
+                    isOn: $filter.onlyFree,
+                    tint: .mint
+                )
+
+                filterChip(
+                    title: theme.tr("充電樁", "EV Charge", "EV充電"),
+                    systemImage: "bolt.car.fill",
+                    isOn: $filter.onlyEVCharging,
+                    tint: .cyan
+                )
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private var sortMenuButton: some View {
+        Menu {
+            ForEach(SHParkingSortOrder.allCases) { order in
+                Button {
+                    filter.sortOrder = order
+                } label: {
+                    HStack {
+                        Text(order.localizedTitle(theme.appLanguage))
+                        if filter.sortOrder == order {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button {
+                Task { await performQuery(forceLiveRefresh: true) }
+            } label: {
+                Label(theme.tr("重新整理即時空位", "Refresh Live Spaces", "空き状況を更新"), systemImage: "arrow.clockwise")
+            }
+        } label: {
+            Label(filter.sortOrder.localizedTitle(theme.appLanguage), systemImage: "arrow.up.arrow.down")
+                .font(.caption.bold())
+        }
+    }
+
+    // MARK: - Results List
+
+    @ViewBuilder
+    private var resultsContent: some View {
+        if isLoadingOffline && rawLots.isEmpty {
+            VStack(spacing: 12) {
+                ProgressView()
+                Text(theme.tr("正在搜尋離線停車場…", "Searching offline parking…", "オフライン駐車場を検索中…"))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if displayedLots.isEmpty {
+            ContentUnavailableView {
+                Label(
+                    theme.tr("附近查無符合條件的停車場", "No Matching Parking Found", "条件に合う駐車場がありません"),
+                    systemImage: "parkingsign.circle"
+                )
+            } description: {
+                Text(theme.tr(
+                    "試著放寬篩選條件、擴大搜尋半徑，或切換其他車種。",
+                    "Try clearing filters, expanding search radius, or switching vehicle mode.",
+                    "条件を緩めるか検索範囲を広げてみてください。"
+                ))
+            } actions: {
+                if filter.onlyWithLiveAvailability || filter.onlyFree || filter.onlyEVCharging || filter.onlyHeavyMotoFriendlyOrDedicated {
+                    Button(theme.tr("重設篩選條件", "Reset Filters", "条件をリセット")) {
+                        filter.onlyWithLiveAvailability = false
+                        filter.onlyFree = false
+                        filter.onlyEVCharging = false
+                        filter.onlyHeavyMotoFriendlyOrDedicated = false
+                        filter.excludeMechanical = false
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    summaryHeaderRow
+
+                    ForEach(displayedLots) { lot in
+                        ParkingLotRowCard(
+                            lot: lot,
+                            vehicleMode: filter.vehicleMode,
+                            vehicleHeightMeters: vehicleHeightMeters,
+                            availability: availabilities[lot.liveLookupKey],
+                            theme: theme,
+                            onTapCard: {
+                                selectedLotForDetail = lot
+                            },
+                            onQuickNavigate: onNavigateToLot.map { cb in
+                                {
+                                    cb(lot)
+                                    closeDrawer()
+                                }
+                            },
+                            onQuickWaypoint: onAddAsWaypoint.map { cb in
+                                {
+                                    cb(lot)
+                                    closeDrawer()
+                                }
+                            }
+                        )
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 24)
+            }
+            .refreshable {
+                await performQuery(forceLiveRefresh: true)
+            }
+        }
+    }
+
+    private var summaryHeaderRow: some View {
+        HStack {
+            Text(theme.tr(
+                "找到 \(displayedLots.count) 處停車場",
+                "\(displayedLots.count) parking lots found",
+                "\(displayedLots.count) 件の駐車場"
+            ))
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+
+            Spacer()
+
+            if isLoadingLive {
+                HStack(spacing: 4) {
+                    ProgressView().controlSize(.mini)
+                    Text(theme.tr("更新空位中", "Updating live…", "空き取得中"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.horizontal, 2)
+    }
+
+    // MARK: - Helpers & Async Orchestration
+
+    private func filterChip(
+        title: String,
+        systemImage: String,
+        isOn: Binding<Bool>,
+        tint: Color
+    ) -> some View {
+        Button {
+            withAnimation(.spring(duration: 0.22)) {
+                isOn.wrappedValue.toggle()
+            }
+        } label: {
+            Label(title, systemImage: systemImage)
+                .font(.caption.bold())
+                .foregroundStyle(isOn.wrappedValue ? .white : .primary)
+                .padding(.horizontal, 11)
+                .frame(height: 32)
+                .background(
+                    isOn.wrappedValue ? tint : Color.primary.opacity(0.08),
+                    in: Capsule(style: .continuous)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func vehicleAccent(_ mode: SHVehicleMode) -> Color {
+        switch mode {
+        case .car:     return .blue
+        case .bigBike: return .orange
+        case .scooter: return .purple
+        }
+    }
+
+    private func localizedVehicleLabel(_ mode: SHVehicleMode) -> String {
+        switch (mode, theme.appLanguage) {
+        case (.car, .traditionalChinese):     return "汽車"
+        case (.car, .english):                return "Car"
+        case (.car, .japanese):               return "自動車"
+        case (.bigBike, .traditionalChinese): return "大型重機"
+        case (.bigBike, .english):            return "BigBike"
+        case (.bigBike, .japanese):           return "大型二輪"
+        case (.scooter, .traditionalChinese): return "白牌機車"
+        case (.scooter, .english):            return "Scooter"
+        case (.scooter, .japanese):           return "原付・小型"
+        }
+    }
+
+    private func closeDrawer() {
+        if let onRequestDismiss {
+            onRequestDismiss()
+        } else {
+            dismiss()
+        }
+    }
+
+    private func performQuery(forceLiveRefresh: Bool) async {
+        isLoadingOffline = true
+        let anchor = activeAnchorCoordinate
+        let results: [SHParkingLotItem]
+        if keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            results = await repository.nearbyParkingLots(
+                center: anchor,
+                radiusMeters: filter.radiusMeters,
+                vehicleMode: filter.vehicleMode,
+                limit: 80
+            )
+        } else {
+            results = await repository.searchParkingLots(
+                keyword: keyword,
+                center: anchor,
+                radiusMeters: max(filter.radiusMeters, 15_000),
+                vehicleMode: filter.vehicleMode,
+                limit: 60
+            )
+        }
+        guard !Task.isCancelled else { return }
+        rawLots = results
+        isLoadingOffline = false
+
+        let liveEligible = results.filter(\.supportsLiveAvailability)
+        guard !liveEligible.isEmpty else { return }
+        isLoadingLive = true
+        let fetched = await liveService.availabilities(for: liveEligible, forceRefresh: forceLiveRefresh)
+        guard !Task.isCancelled else { return }
+        for (k, v) in fetched {
+            availabilities[k] = v
+        }
+        isLoadingLive = false
+    }
+}
+
+// MARK: - Extracted Row Card Subview
+
+private struct ParkingLotRowCard: View {
+    let lot: SHParkingLotItem
+    let vehicleMode: SHVehicleMode
+    let vehicleHeightMeters: Double
+    let availability: SHParkingAvailabilitySnapshot?
+    let theme: ThemeManager
+    let onTapCard: () -> Void
+    let onQuickNavigate: (() -> Void)?
+    let onQuickWaypoint: (() -> Void)?
+
+    private var liveBadge: (text: String, color: Color)? {
+        guard let snap = availability else { return nil }
+        let level = snap.effectiveCongestion(for: vehicleMode, totalCapacity: lot.totalSpaces(for: vehicleMode))
+        if let n = snap.availableSpaces(for: vehicleMode) {
+            return (theme.tr("餘 \(n)", "\(n) open", "空 \(n)"), level.color)
+        }
+        if level != .unknown {
+            return (level.localizedLabel(theme.appLanguage), level.color)
+        }
+        return nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(lot.name)
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+
+                    if !lot.displayAddress.isEmpty {
+                        Text(lot.displayAddress)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(SHParkingLotItem.formatDistance(lot.distanceMeters, lang: theme.appLanguage))
+                        .font(.caption.weight(.heavy).monospacedDigit())
+                        .foregroundStyle(theme.routeGlowColor)
+
+                    if let badge = liveBadge {
+                        Text(badge.text)
+                            .font(.caption2.weight(.black).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(badge.color, in: Capsule())
+                    }
+                }
+            }
+
+            // Metadata & 3-vehicle badges
+            HStack(spacing: 6) {
+                Text(lot.structureType.localizedLabel(theme.appLanguage))
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(Color.primary.opacity(0.08), in: Capsule())
+
+                if lot.carSpaces > 0 {
+                    Label("\(lot.carSpaces)", systemImage: "car.fill")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.blue)
+                }
+                if lot.scooterSpaces > 0 {
+                    Label("\(lot.scooterSpaces)", systemImage: "moped.fill")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.purple)
+                }
+                if vehicleMode == .bigBike || lot.heavyMotoTier == .dedicated || lot.isMechanical {
+                    Label(lot.heavyMotoTier.shortBadge(theme.appLanguage), systemImage: lot.heavyMotoTier.sfSymbolName)
+                        .font(.caption2.bold())
+                        .foregroundStyle(lot.heavyMotoTier.tintColor)
+                }
+                if lot.evSpaces > 0 {
+                    Image(systemName: "bolt.car.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.green)
+                }
+                if lot.exceedsHeightLimit(vehicleHeightMeters: vehicleHeightMeters) {
+                    Label(String(format: "%.1fm", lot.maxHeightMeters), systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption2.bold())
+                        .foregroundStyle(.red)
+                }
+            }
+
+            if !lot.feeSummary.isEmpty {
+                Text(lot.feeSummary)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            if onQuickNavigate != nil || onQuickWaypoint != nil {
+                HStack(spacing: 8) {
+                    if let onQuickNavigate {
+                        Button(action: onQuickNavigate) {
+                            Label(
+                                lot.hasDedicatedEntrance
+                                    ? theme.tr("導航至入口", "Go to Entrance", "入口へナビ")
+                                    : theme.tr("導航", "Navigate", "ナビ"),
+                                systemImage: "arrow.triangle.turn.up.right.diamond.fill"
+                            )
+                            .font(.caption.bold())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 34)
+                            .background(Color.blue.gradient, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if let onQuickWaypoint {
+                        Button(action: onQuickWaypoint) {
+                            Label(theme.tr("中途點", "Add Stop", "経由地"), systemImage: "plus.circle")
+                                .font(.caption.bold())
+                                .padding(.horizontal, 11)
+                                .frame(minHeight: 34)
+                                .background(Color.primary.opacity(0.08), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Spacer()
+
+                    Text(theme.tr("詳情 ›", "Details ›", "詳細 ›"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .shLiquidGlass(theme, cornerRadius: 18)
+        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .onTapGesture(perform: onTapCard)
+    }
+}
+
+// MARK: - Isolated Previews
+
+#Preview("找停車場抽屜・三車種") {
+    let theme = ThemeManager()
+    ParkingSearchDrawerView(
+        userCoordinate: CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468),
+        destinationCoordinate: CLLocationCoordinate2D(latitude: 25.03752, longitude: 121.56442),
+        destinationTitle: "台北 101",
+        initialVehicleMode: .bigBike,
+        vehicleHeightMeters: 1.9,
+        theme: theme,
+        repository: SHPreviewParkingRepository(),
+        onNavigateToLot: { _ in },
+        onAddAsWaypoint: { _ in }
+    )
+}
