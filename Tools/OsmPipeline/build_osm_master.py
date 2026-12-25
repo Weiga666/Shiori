@@ -3714,6 +3714,74 @@ def apply_custom_overrides(
     return hooks_out, tr_work, applied
 
 
+def _camera_matches_override_rule(
+    cid: int,
+    ctype: str,
+    hdg: float | None,
+    lon: float,
+    lat: float,
+    rule: dict,
+) -> bool:
+    """Match an enforcement_cameras record against a camera_overrides rule (spatial + optional type/heading)."""
+    req_type = str(rule.get("camera_type") or "").strip()
+    if req_type and ctype != req_type:
+        return False
+    req_hdg = rule.get("heading_deg")
+    if req_hdg is not None and hdg is not None:
+        ang_diff = abs((float(hdg) - float(req_hdg) + 180.0) % 360.0 - 180.0)
+        if ang_diff > float(rule.get("max_angle_deg", 45.0)):
+            return False
+    if rule.get("lat") is not None and rule.get("lon") is not None:
+        radius_m = float(rule.get("radius_m", 25.0))
+        rx, ry = wgs84_to_twd97(float(rule["lon"]), float(rule["lat"]))
+        cx, cy = wgs84_to_twd97(float(lon), float(lat))
+        return math.hypot(cx - rx, cy - ry) <= radius_m
+    hint = rule.get("camera_id_hint")
+    return hint is not None and int(cid) == int(hint)
+
+
+def apply_camera_overrides(
+    overrides_path: str,
+    cameras_rows: list[tuple],
+) -> tuple[list[tuple], int]:
+    """Apply `camera_overrides` (schema v2) to in-memory `enforcement_cameras` tuples before DB write."""
+    if not overrides_path or not os.path.exists(overrides_path) or not cameras_rows:
+        return cameras_rows, 0
+    with open(overrides_path, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    rules = [r for r in cfg.get("camera_overrides", []) if r.get("enabled", True)]
+    if not rules:
+        return cameras_rows, 0
+
+    delete_rules = [r for r in rules if str(r.get("action", "")).lower() == "delete"]
+    if not delete_rules:
+        return cameras_rows, 0
+
+    kept: list[tuple] = []
+    removed = 0
+    for row in cameras_rows:
+        # Tuple layout: (cid, ctype, lid, dir, off, spd, slen, paired, hdg, rname, tags, label, src, upd, gblob)
+        cid, ctype = int(row[0]), str(row[1] or "")
+        hdg = row[8]
+        pt = decode_point(row[14])
+        if pt is None:
+            kept.append(row)
+            continue
+        lon, lat = pt
+        should_delete = any(
+            _camera_matches_override_rule(cid, ctype, hdg, lon, lat, rule)
+            for rule in delete_rules
+        )
+        if should_delete:
+            removed += 1
+        else:
+            kept.append(row)
+
+    if removed > 0:
+        print(f"[Overrides] Applied camera_overrides: removed {removed} camera(s) via {len(delete_rules)} delete rule(s)", flush=True)
+    return kept, removed
+
+
 # =============================================================================
 # Fast Spatial Re-binding of 6.68M Doorplates -> OSM link_addresses
 # + Automatic Taiwan Alley / Street Name Backfill for Unnamed OSM Links
@@ -19734,6 +19802,8 @@ def main() -> None:
         args.overrides, links, sidx, mig["hooks"], mig["turn_restrictions"],
         nodes=nodes, time_windows=mig["time_windows"],
     )
+    mig["cameras"], cam_ov_count = apply_camera_overrides(args.overrides, mig["cameras"])
+    ov_count += cam_ov_count
     lanes_final = mig["lanes"]
 
     # -------------------------------------------------------------------------
