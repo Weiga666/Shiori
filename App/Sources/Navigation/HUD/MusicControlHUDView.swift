@@ -103,7 +103,7 @@ struct HUDMusicExpandedMiniPlayerCard: View {
 
     var body: some View {
         let radius = SHLayout.secondaryCardRadius(compact: compact)
-        VStack(alignment: .leading, spacing: compact ? 8 : 10) {
+        VStack(alignment: .leading, spacing: compact ? 6 : 8) {
             headerRow
 
             if music.isControllingAppleMusic {
@@ -114,7 +114,7 @@ struct HUDMusicExpandedMiniPlayerCard: View {
 
             platformSwitcherRow
         }
-        .padding(compact ? 10 : 12)
+        .padding(compact ? 9 : 11)
         .frame(maxWidth: maxExpandedWidth)
         .shAppleMapsSheetGlass(theme, cornerRadius: radius)
         .shadow(color: .black.opacity(0.18), radius: 14, x: 0, y: 6)
@@ -124,7 +124,7 @@ struct HUDMusicExpandedMiniPlayerCard: View {
 
     private var headerRow: some View {
         HStack(spacing: 10) {
-            artworkBadge(size: compact ? 38 : 44)
+            artworkBadge(size: compact ? 36 : 40)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(headerTitle)
