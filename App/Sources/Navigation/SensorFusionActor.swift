@@ -161,9 +161,11 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
     private var hasInitializedHeading: Bool = false
     private var snapNextCompassSample: Bool = false
     private var lastCompassEmitTimestamp: TimeInterval = 0
+    private var lastOrientationSyncTimestamp: TimeInterval = 0
     private var lastEmittedCompassHeadingDeg: Double = .nan
     private var isCompassActive: Bool = false
     private var isObservingOrientationChanges: Bool = false
+    private var orientationSyncTask: Task<Void, Never>?
 
     public var hasValidCompassHeading: Bool {
         latestCompassHeadingDeg != nil
@@ -252,6 +254,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
     /// v3.4.1 Task 1: Synchronizes `locationManager.headingOrientation` with the active foreground `UIWindowScene`
     /// orientation so rotating the phone to landscape NEVER introduces a 90° compass/puck heading offset!
     public func syncHeadingOrientation() {
+        lastOrientationSyncTimestamp = Date().timeIntervalSince1970
         #if canImport(UIKit)
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let interfaceOrientation: UIInterfaceOrientation = {
@@ -302,7 +305,16 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
 
     @objc nonisolated private func handleOrientationOrSceneNotification(_ notification: Notification) {
         Task { @MainActor [weak self] in
-            self?.syncHeadingOrientation()
+            guard let self else { return }
+            self.syncHeadingOrientation()
+            // iOS often fires `UIDevice.orientationDidChangeNotification` 50–150ms before
+            // `UIWindowScene.interfaceOrientation` commits; re-sync once after 250ms!
+            self.orientationSyncTask?.cancel()
+            self.orientationSyncTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                self?.syncHeadingOrientation()
+            }
         }
     }
 
@@ -512,6 +524,8 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         #endif
         deadReckoningTask?.cancel()
         deadReckoningTask = nil
+        orientationSyncTask?.cancel()
+        orientationSyncTask = nil
     }
 
     public func setPerformanceSettings(_ settings: SHPerformanceSettings) {
@@ -673,6 +687,9 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         guard !currentRoadIsTunnel, ekfSpeedMps < 1.5 else { return }
 
         let now = Date().timeIntervalSince1970
+        if (now - lastOrientationSyncTimestamp) >= 1.0 {
+            syncHeadingOrientation()
+        }
         let snappedNow: Bool
         if !hasInitializedHeading || snapNextCompassSample {
             hasInitializedHeading = true
