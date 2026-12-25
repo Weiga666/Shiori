@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "version": "3.2.0",
-  "build": 43,
-  "released_at": "2026-12-25T06:00:00Z",
-  "notes": "v3.2.0：三車種停車場離線＋五都即時空位、Waze 音樂控制列、通話防炸耳等響度、超速統一 TTA 10 秒預警、Dev 膠囊零重疊、App 內測速回報與全台 v38 路網／金門路由修復。",
+  "version": "3.3.0",
+  "build": 44,
+  "released_at": "2026-12-25T09:15:00Z",
+  "notes": "v3.3.0：回報介面瘦身（僅保留點擊測速與停車場標籤對錯回報）、停車場入口移入搜尋頁並於導航最後 500 公尺自動於左側獨立浮現、音樂播放設定支援 Apple Music／Spotify／YouTube Music（零 Client ID 最高原生整合＋藍牙／AirPlay 切換）與不擋路 44pt 精巧圓鈕重設計。",
   "download_url_enc": "SHURL001.b9HiNGeagRYzjXB4I2zCjfCJRWiS9hAWEr4a5iyP+r5snMlNtqx1ZuHVT5hOH2CROXaB4/91X9u07W07Di5Oo5mliO+8/+u9XczTc1Imee0teLiPlU+LHwFiVkotNOcMcR8xOg=="
 }
