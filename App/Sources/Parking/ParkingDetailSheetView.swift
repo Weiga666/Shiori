@@ -28,6 +28,7 @@ public struct ParkingDetailSheetView: View {
     @State private var availability: SHParkingAvailabilitySnapshot?
     @State private var isLoadingLive: Bool = false
     @State private var copiedAddressToast: Bool = false
+    @State private var copyToastTask: Task<Void, Never>?
     @State private var showTagReportOptions: Bool = false
     @State private var tagReportOutcome: SHFeedbackSubmissionOutcome?
 
@@ -93,13 +94,23 @@ public struct ParkingDetailSheetView: View {
 
                     facilityInfoCard
 
-                    actionButtonsSection
-
                     if let reportService {
                         parkingTagReportCard(reportService: reportService)
                     }
                 }
                 .padding(16)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if onNavigateToLot != nil || onAddAsWaypoint != nil {
+                    actionButtonsSection
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+                        .padding(.bottom, 12)
+                        .background(.ultraThinMaterial)
+                        .overlay(alignment: .top) {
+                            Divider()
+                        }
+                }
             }
             .navigationTitle(theme.tr("停車場詳情", "Parking Details", "駐車場詳細"))
             .navigationBarTitleDisplayMode(.inline)
@@ -111,21 +122,24 @@ public struct ParkingDetailSheetView: View {
                     .bold()
                 }
             }
-            .overlay(alignment: .bottom) {
+            .overlay(alignment: .top) {
                 if copiedAddressToast {
                     Text(theme.tr("已複製地址", "Address copied", "住所をコピーしました"))
                         .font(.caption.bold())
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
                         .shAppleMapsCapsuleGlass(theme)
-                        .padding(.bottom, 12)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .padding(.top, 10)
+                        .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
         }
         .presentationDetents([.medium, .large])
         .task(id: lot.id) {
             await refreshLiveAvailability(force: false)
+        }
+        .onDisappear {
+            copyToastTask?.cancel()
         }
     }
 
@@ -155,36 +169,44 @@ public struct ParkingDetailSheetView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                HStack(spacing: 6) {
-                    Label(
-                        lot.structureType.localizedLabel(theme.appLanguage),
-                        systemImage: lot.structureType.sfSymbolName
-                    )
-                    .font(.caption2.bold())
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(accentColor.opacity(0.16), in: Capsule())
-                    .foregroundStyle(accentColor)
-
-                    if lot.isFree {
-                        Text(theme.tr("免費", "Free", "無料"))
-                            .font(.caption2.bold())
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color.green.opacity(0.18), in: Capsule())
-                            .foregroundStyle(.green)
-                    }
-
-                    if lot.hasDedicatedEntrance {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
                         Label(
-                            theme.tr("已配對入口", "Entrance Pin", "入口対応"),
-                            systemImage: "arrow.right.to.line.compact"
+                            lot.structureType.localizedLabel(theme.appLanguage),
+                            systemImage: lot.structureType.sfSymbolName
                         )
                         .font(.caption2.bold())
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(Color.cyan.opacity(0.16), in: Capsule())
-                        .foregroundStyle(.cyan)
+                        .background(accentColor.opacity(0.16), in: Capsule())
+                        .foregroundStyle(accentColor)
+
+                        if lot.isFree {
+                            Text(theme.tr("免費", "Free", "無料"))
+                                .font(.caption2.bold())
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.green.opacity(0.18), in: Capsule())
+                                .foregroundStyle(.green)
+                        }
+
+                        if lot.hasDedicatedEntrance {
+                            Label(
+                                theme.tr("已配對入口", "Entrance Pin", "入口対応"),
+                                systemImage: "arrow.right.to.line.compact"
+                            )
+                            .font(.caption2.bold())
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.cyan.opacity(0.16), in: Capsule())
+                            .foregroundStyle(.cyan)
+                        }
                     }
                 }
             }
@@ -304,33 +326,37 @@ public struct ParkingDetailSheetView: View {
                 .foregroundStyle(.secondary)
             } else if let snap = availability {
                 let level = snap.effectiveCongestion(for: vehicleMode, totalCapacity: lot.totalSpaces(for: vehicleMode))
-                HStack(spacing: 10) {
-                    liveCountTile(
-                        title: theme.tr("汽車剩餘", "Car Open", "四輪空き"),
-                        count: snap.availableCar,
-                        level: snap.effectiveCongestion(for: .car, totalCapacity: max(0, lot.carSpaces))
-                    )
-                    if lot.scooterSpaces > 0 || snap.availableScooter != nil {
-                        liveCountTile(
-                            title: theme.tr("機車剩餘", "Scooter Open", "二輪空き"),
-                            count: snap.availableScooter,
-                            level: snap.effectiveCongestion(for: .scooter, totalCapacity: max(0, lot.scooterSpaces))
-                        )
-                    }
-                    if snap.availableCar == nil && snap.availableScooter == nil {
-                        HStack(spacing: 8) {
-                            Circle()
-                                .fill(level.color)
-                                .frame(width: 12, height: 12)
-                            Text(level.localizedLabel(theme.appLanguage))
-                                .font(.headline.bold())
-                                .foregroundStyle(level.color)
+                if snap.availableCar != nil || snap.availableScooter != nil {
+                    HStack(spacing: 10) {
+                        if let carAvail = snap.availableCar {
+                            liveCountTile(
+                                title: theme.tr("汽車剩餘", "Car Open", "四輪空き"),
+                                count: carAvail,
+                                level: snap.effectiveCongestion(for: .car, totalCapacity: max(0, lot.carSpaces))
+                            )
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(level.color.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        if let scooterAvail = snap.availableScooter {
+                            liveCountTile(
+                                title: theme.tr("機車剩餘", "Scooter Open", "二輪空き"),
+                                count: scooterAvail,
+                                level: snap.effectiveCongestion(for: .scooter, totalCapacity: max(0, lot.scooterSpaces))
+                            )
+                        }
                     }
+                } else {
+                    let displayTint: Color = (level == .moderate) ? .orange : level.color
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(level.color)
+                            .frame(width: 12, height: 12)
+                        Text(level.localizedLabel(theme.appLanguage))
+                            .font(.headline.bold())
+                            .foregroundStyle(displayTint)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(displayTint.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
                 HStack(spacing: 6) {
@@ -457,15 +483,28 @@ public struct ParkingDetailSheetView: View {
             }
 
             if !lot.displayAddress.isEmpty {
-                HStack(alignment: .top, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
                     Text(theme.tr("地址", "Address", "住所"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    Spacer(minLength: 12)
-                    Text(lot.displayAddress)
-                        .font(.subheadline.weight(.medium))
-                        .multilineTextAlignment(.trailing)
-                        .onTapGesture { copyAddress() }
+                    Spacer(minLength: 10)
+                    Button {
+                        copyAddress()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(lot.displayAddress)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.trailing)
+                            Image(systemName: "doc.on.doc")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: SHLayout.minTouchTarget - 8)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(theme.tr("複製地址：\(lot.displayAddress)", "Copy address: \(lot.displayAddress)", "住所をコピー"))
                 }
             }
 
@@ -499,7 +538,28 @@ public struct ParkingDetailSheetView: View {
     }
 
     private var actionButtonsSection: some View {
-        VStack(spacing: 10) {
+        HStack(spacing: 10) {
+            if let onAddAsWaypoint {
+                Button {
+                    #if canImport(UIKit)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    #endif
+                    onAddAsWaypoint(lot)
+                    dismiss()
+                } label: {
+                    Label(
+                        theme.tr("設為中途點", "Add Stop", "経由地"),
+                        systemImage: "plus.circle.fill"
+                    )
+                    .font(.subheadline.bold())
+                    .lineLimit(1)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: max(SHLayout.minTouchTarget, theme.isGloveLargeButtonMode ? 54 : 48))
+                    .shLiquidGlass(theme, cornerRadius: 15, prominent: true)
+                }
+                .buttonStyle(.plain)
+            }
+
             if let onNavigateToLot {
                 Button {
                     #if canImport(UIKit)
@@ -510,52 +570,18 @@ public struct ParkingDetailSheetView: View {
                 } label: {
                     Label(
                         lot.hasDedicatedEntrance
-                            ? theme.tr("導航至停車場入口", "Navigate to Entrance", "駐車場入口へナビ")
-                            : theme.tr("開始導航至此停車場", "Navigate Here", "ここへナビ開始"),
+                            ? theme.tr("導航至入口", "Navigate to Entrance", "入口へナビ")
+                            : theme.tr("開始導航", "Navigate Here", "ナビ開始"),
                         systemImage: "arrow.triangle.turn.up.right.diamond.fill"
                     )
                     .font(.headline.bold())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                     .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: max(SHLayout.minTouchTarget, theme.isGloveLargeButtonMode ? 56 : 50))
-                    .background(accentColor.gradient, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .frame(maxWidth: .infinity, minHeight: max(SHLayout.minTouchTarget, theme.isGloveLargeButtonMode ? 54 : 48))
+                    .background(accentColor.gradient, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
                 }
                 .buttonStyle(.plain)
-            }
-
-            HStack(spacing: 10) {
-                if let onAddAsWaypoint {
-                    Button {
-                        #if canImport(UIKit)
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        #endif
-                        onAddAsWaypoint(lot)
-                        dismiss()
-                    } label: {
-                        Label(
-                            theme.tr("設為中途點", "Add Stop", "経由地に追加"),
-                            systemImage: "plus.circle.fill"
-                        )
-                        .font(.subheadline.bold())
-                        .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
-                        .shLiquidGlass(theme, cornerRadius: 14, prominent: true)
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if !lot.displayAddress.isEmpty {
-                    Button {
-                        copyAddress()
-                    } label: {
-                        Label(
-                            theme.tr("複製地址", "Copy Address", "住所コピー"),
-                            systemImage: "doc.on.doc"
-                        )
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
-                        .shLiquidGlass(theme, cornerRadius: 14)
-                    }
-                    .buttonStyle(.plain)
-                }
             }
         }
     }
@@ -563,7 +589,8 @@ public struct ParkingDetailSheetView: View {
     // MARK: - Sub-helpers
 
     private func liveCountTile(title: String, count: Int?, level: SHParkingCongestionLevel) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let readableTint: Color = (level == .moderate) ? .orange : level.color
+        return VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.caption2.bold())
                 .foregroundStyle(.secondary)
@@ -571,20 +598,20 @@ public struct ParkingDetailSheetView: View {
                 if let count {
                     Text("\(count)")
                         .font(.title2.weight(.black).monospacedDigit())
-                        .foregroundStyle(level.color)
+                        .foregroundStyle(readableTint)
                     Text(theme.tr("格", "open", "台"))
                         .font(.caption.bold())
                         .foregroundStyle(.secondary)
                 } else {
                     Text(level.localizedLabel(theme.appLanguage))
                         .font(.subheadline.bold())
-                        .foregroundStyle(level.color)
+                        .foregroundStyle(readableTint)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(level.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(readableTint.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func capacityTile(
@@ -644,11 +671,13 @@ public struct ParkingDetailSheetView: View {
         UIPasteboard.general.string = lot.displayAddress
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         #endif
+        copyToastTask?.cancel()
         withAnimation(.spring(duration: 0.25)) {
             copiedAddressToast = true
         }
-        Task {
+        copyToastTask = Task {
             try? await Task.sleep(for: .seconds(1.6))
+            guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.25)) {
                 copiedAddressToast = false
             }
@@ -682,18 +711,11 @@ public struct ParkingDetailSheetView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
-                    if let outcome = tagReportOutcome {
-                        Text(outcome.isSent
-                             ? theme.tr("已回報 ✓", "Reported ✓", "報告済 ✓")
-                             : theme.tr("已暫存 ✓", "Saved ✓", "一時保存 ✓"))
-                            .font(.caption2.bold())
-                            .foregroundStyle(outcome.isSent ? .green : .secondary)
-                    } else {
-                        Image(systemName: showTagReportOptions ? "chevron.up" : "chevron.down")
-                            .font(.caption2.bold())
-                            .foregroundStyle(.secondary)
-                    }
+                    Image(systemName: showTagReportOptions ? "chevron.up" : "chevron.down")
+                        .font(.caption2.bold())
+                        .foregroundStyle(.secondary)
                 }
+                .frame(minHeight: SHLayout.minTouchTarget - 12)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

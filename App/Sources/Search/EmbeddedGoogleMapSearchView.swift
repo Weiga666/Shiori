@@ -1,6 +1,9 @@
 import SwiftUI
 import WebKit
 import CoreLocation
+#if canImport(UIKit)
+import UIKit
+#endif
 #if canImport(GooglePlaces)
 import GooglePlaces
 #endif
@@ -13,6 +16,12 @@ import GooglePlaces
 ///      `target="_blank"` popups, and Universal Link handoffs on tapped links) by intercepting in `WKNavigationDelegate`
 ///      & `WKUIDelegate` and using Desktop Safari UA so clicking the search box NEVER jumps out to the Google Maps app!
 public struct EmbeddedGoogleMapSearchView: View {
+    private static let safeSearchPathAllowed: CharacterSet = {
+        var set = CharacterSet.urlPathAllowed
+        set.remove(charactersIn: "/?#&%")
+        return set
+    }()
+
     public let initialCenter: CLLocationCoordinate2D
     public let theme: ThemeManager
     public let confirmButtonTitle: String?
@@ -23,6 +32,13 @@ public struct EmbeddedGoogleMapSearchView: View {
     @State private var currentWebTitle: String = ""
     @State private var detectedPinCoordinate: CLLocationCoordinate2D?
     @State private var isAwaitingPinSelection: Bool = false
+    @State private var isWebLoading: Bool = true
+    @State private var webErrorMessage: String?
+    @State private var linkResolveError: String?
+    @State private var canGoBack: Bool = false
+    @State private var goBackTrigger: Int = 0
+    @State private var reloadTrigger: Int = 0
+    @FocusState private var isSearchFocused: Bool
 
     public init(
         initialCenter: CLLocationCoordinate2D,
@@ -38,41 +54,79 @@ public struct EmbeddedGoogleMapSearchView: View {
 
     public var body: some View {
         VStack(spacing: 8) {
-            // Native in-sheet search bar so users can search Google Maps instantaneously with zero app redirect!
+            // Native in-sheet search bar + WebView Back button so users search Google Maps without leaving Shiori
             HStack(spacing: 8) {
+                if canGoBack {
+                    Button {
+                        dismissKeyboard()
+                        goBackTrigger &+= 1
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(.primary)
+                            .frame(width: 36, height: 36)
+                            .background(Color.secondary.opacity(0.14), in: Circle())
+                            .shMinimumTouchTarget()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(theme.tr("返回上一頁", "Back", "前のページへ"))
+                }
+
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.secondary)
-                    TextField(theme.tr("在 Google 地圖搜尋店家、景點或地址", "Search places or addresses on Google Maps"), text: $searchInput)
-                        .autocorrectionDisabled()
-                        .writingToolsBehavior(.disabled)
-                        .submitLabel(.search)
-                        .onSubmit {
-                            submitEmbeddedSearch()
-                        }
+                    TextField(
+                        theme.tr("在 Google 地圖搜尋店家、景點或地址", "Search places or addresses on Google Maps", "Googleマップで施設・住所を検索"),
+                        text: $searchInput
+                    )
+                    .focused($isSearchFocused)
+                    .autocorrectionDisabled()
+                    .writingToolsBehavior(.disabled)
+                    .submitLabel(.search)
+                    .onSubmit {
+                        submitEmbeddedSearch()
+                    }
                     if !searchInput.isEmpty {
                         Button {
                             searchInput = ""
+                            linkResolveError = nil
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundStyle(.secondary)
+                                .shMinimumTouchTarget()
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(theme.tr("清除搜尋字詞", "Clear Search", "検索語をクリア"))
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 9)
-                .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                .padding(.leading, 10)
+                .padding(.trailing, searchInput.isEmpty ? 10 : 2)
+                .frame(minHeight: SHLayout.minTouchTarget)
+                .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-                Button(theme.tr("搜尋", "Search")) {
+                Button {
                     submitEmbeddedSearch()
+                } label: {
+                    Text(theme.tr("搜尋", "Search", "検索"))
+                        .font(.subheadline.bold())
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: SHLayout.minTouchTarget)
+                        .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .foregroundStyle(theme.routeGlowForegroundColor)
                 }
-                .font(.subheadline.bold())
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 12))
-                .foregroundStyle(.black)
                 .buttonStyle(.plain)
+            }
+
+            if let linkErr = linkResolveError {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    Text(linkErr)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                    Spacer(minLength: 0)
+                }
             }
 
             ZStack(alignment: .bottom) {
@@ -80,28 +134,92 @@ public struct EmbeddedGoogleMapSearchView: View {
                     initialCenter: initialCenter,
                     languageCode: theme.appLanguage.googleMapsHlCode,
                     requestedURL: submittedSearchURL,
+                    goBackTrigger: goBackTrigger,
+                    reloadTrigger: reloadTrigger,
                     onDetectedPlace: { title, coord in
                         currentWebTitle = title
                         detectedPinCoordinate = coord
                         isAwaitingPinSelection = false
+                        linkResolveError = nil
                     },
                     onClearedPlace: {
                         detectedPinCoordinate = nil
                         currentWebTitle = ""
                         isAwaitingPinSelection = true
+                    },
+                    onNavigationStateChanged: { loading, backAvailable, errorText in
+                        isWebLoading = loading
+                        canGoBack = backAvailable
+                        if let errorText {
+                            webErrorMessage = errorText
+                        } else if !loading {
+                            webErrorMessage = nil
+                        }
                     }
                 )
+                .background(theme.effectiveDarkMapMode ? Color(white: 0.10) : Color(uiColor: .secondarySystemBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
 
-                if let coord = detectedPinCoordinate {
+                // Subtle top loading bar while WKWebView fetches tiles / place cards
+                if isWebLoading {
+                    VStack {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(theme.tr("載入 Google 地圖中...", "Loading Google Maps...", "Googleマップ読み込み中..."))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.primary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .shAppleMapsCapsuleGlass(theme)
+                        .padding(.top, 10)
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                }
+
+                // Offline / Load Error Overlay with 1-tap Retry
+                if let webErr = webErrorMessage {
+                    VStack(spacing: 10) {
+                        Image(systemName: "wifi.exclamationmark")
+                            .font(.title2)
+                            .foregroundStyle(.orange)
+                        Text(theme.tr("無法載入 Google 地圖", "Unable to Load Google Maps", "Googleマップを読み込めません"))
+                            .font(.subheadline.bold())
+                        Text(webErr)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal)
+                        Button {
+                            webErrorMessage = nil
+                            isWebLoading = true
+                            reloadTrigger &+= 1
+                        } label: {
+                            Label(theme.tr("重新載入", "Retry", "再読み込み"), systemImage: "arrow.clockwise")
+                                .font(.subheadline.bold())
+                                .padding(.horizontal, 16)
+                                .frame(minHeight: SHLayout.minTouchTarget)
+                                .background(theme.routeGlowColor, in: Capsule())
+                                .foregroundStyle(theme.routeGlowForegroundColor)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background((theme.effectiveDarkMapMode ? Color(white: 0.10) : Color(uiColor: .systemBackground)).opacity(0.92))
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                } else if let coord = detectedPinCoordinate {
                     let effectiveTitle = currentWebTitle.isEmpty
-                        ? theme.tr("Google 地圖目前選點", "Selected Google Maps Pin")
+                        ? theme.tr("Google 地圖目前選點", "Selected Google Maps Pin", "選択中のGoogleマップ地点")
                         : currentWebTitle
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(effectiveTitle)
                                 .font(.subheadline.bold())
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .layoutPriority(1)
                             Text(String(
                                 format: theme.tr(
                                     "%.5f, %.5f • 可看評論與街景後直導",
@@ -111,28 +229,31 @@ public struct EmbeddedGoogleMapSearchView: View {
                                 coord.latitude,
                                 coord.longitude
                             ))
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                         }
-                        Spacer()
+                        Spacer(minLength: 4)
                         Button {
+                            dismissKeyboard()
                             onSelectDestination(effectiveTitle, coord)
                         } label: {
                             Label(
-                                confirmButtonTitle ?? theme.tr("路線預覽", "Preview"),
+                                confirmButtonTitle ?? theme.tr("路線預覽", "Preview", "プレビュー"),
                                 systemImage: "arrow.triangle.turn.up.right.circle.fill"
                             )
-                                .font(.subheadline.bold())
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 10)
-                                .background(theme.routeGlowColor, in: Capsule())
-                                .foregroundStyle(.black)
+                            .font(.subheadline.bold())
+                            .lineLimit(1)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: SHLayout.minTouchTarget)
+                            .background(theme.routeGlowColor, in: Capsule())
+                            .foregroundStyle(theme.routeGlowForegroundColor)
                         }
                         .buttonStyle(.plain)
                     }
-                    .padding(14)
-                    .shLiquidGlass(theme, cornerRadius: 22, prominent: true)
                     .padding(12)
+                    .shLiquidGlass(theme, cornerRadius: 22, prominent: true)
+                    .padding(10)
                 } else if isAwaitingPinSelection {
                     HStack(spacing: 8) {
                         Image(systemName: "mappin.and.ellipse")
@@ -150,20 +271,31 @@ public struct EmbeddedGoogleMapSearchView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .shLiquidGlass(theme, cornerRadius: 18, prominent: true)
-                    .padding(12)
+                    .padding(10)
                 }
             }
         }
     }
 
+    private func dismissKeyboard() {
+        isSearchFocused = false
+        #if canImport(UIKit)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
+    }
+
     private func submitEmbeddedSearch() {
+        dismissKeyboard()
+        linkResolveError = nil
         let trimmed = searchInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+
         if GoogleMapsLinkParser.containsGoogleMapsLink(trimmed) {
             Task {
                 if let resolved = await GoogleMapsLinkParser.resolveSharedInput(trimmed) {
                     currentWebTitle = resolved.title
                     detectedPinCoordinate = resolved.coordinate
+                    linkResolveError = nil
                     let hl = theme.appLanguage.googleMapsHlCode
                     let urlStr = String(
                         format: "https://www.google.com/maps/place/%.6f,%.6f/@%.6f,%.6f,17z?hl=%@",
@@ -172,15 +304,24 @@ public struct EmbeddedGoogleMapSearchView: View {
                         hl
                     )
                     submittedSearchURL = URL(string: urlStr)
+                } else {
+                    linkResolveError = theme.tr(
+                        "無法解析此 Google 地圖連結，請確認網路連線或改輸入店名／座標。",
+                        "Could not resolve this Google Maps link. Check your connection or enter a place name.",
+                        "Googleマップリンクを解析できませんでした。通信状況をご確認のうえ再試行してください。"
+                    )
                 }
             }
             return
         }
+
         // Clear previous pin so stale coordinates (or initialCenter) NEVER leak into Route Preview!
         detectedPinCoordinate = nil
         currentWebTitle = ""
         isAwaitingPinSelection = true
-        let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? trimmed
+        webErrorMessage = nil
+        isWebLoading = true
+        let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: Self.safeSearchPathAllowed) ?? trimmed
         let hl = theme.appLanguage.googleMapsHlCode
         let urlStr = String(
             format: "https://www.google.com/maps/search/%@/@%.5f,%.5f,15z?hl=%@",
@@ -199,14 +340,18 @@ private struct GoogleMapsInteractiveWebView: UIViewRepresentable {
     let initialCenter: CLLocationCoordinate2D
     let languageCode: String
     let requestedURL: URL?
+    let goBackTrigger: Int
+    let reloadTrigger: Int
     var onDetectedPlace: @MainActor (String, CLLocationCoordinate2D) -> Void
     var onClearedPlace: @MainActor () -> Void
+    var onNavigationStateChanged: @MainActor (_ isLoading: Bool, _ canGoBack: Bool, _ errorText: String?) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
             initialCenter: initialCenter,
             onDetectedPlace: onDetectedPlace,
-            onClearedPlace: onClearedPlace
+            onClearedPlace: onClearedPlace,
+            onNavigationStateChanged: onNavigationStateChanged
         )
     }
 
@@ -261,13 +406,17 @@ private struct GoogleMapsInteractiveWebView: UIViewRepresentable {
                 setTimeout(reportPlace, 250);
                 setTimeout(reportPlace, 900);
             }, true);
-            setInterval(reportPlace, 800);
+            const timerId = setInterval(reportPlace, 800);
+            window.addEventListener('pagehide', function() { clearInterval(timerId); });
         })();
         """
         let userScript = WKUserScript(source: bridgeJS, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         cfg.userContentController.addUserScript(userScript)
 
         let webView = WKWebView(frame: .zero, configuration: cfg)
+        webView.isOpaque = false
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
         // Bug #97 (v1.0.31): Use Desktop Safari UA so Google Maps renders its real in-page search box
         // instead of the mobile-web trap that hijacks taps to open the external Google Maps iOS app!
         webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15"
@@ -281,6 +430,7 @@ private struct GoogleMapsInteractiveWebView: UIViewRepresentable {
             languageCode
         )
         if let url = URL(string: urlStr) {
+            context.coordinator.initialLoadURL = url
             webView.load(URLRequest(url: url))
         }
         context.coordinator.observeURLChanges(of: webView)
@@ -291,9 +441,25 @@ private struct GoogleMapsInteractiveWebView: UIViewRepresentable {
         context.coordinator.initialCenter = initialCenter
         context.coordinator.onDetectedPlace = onDetectedPlace
         context.coordinator.onClearedPlace = onClearedPlace
+        context.coordinator.onNavigationStateChanged = onNavigationStateChanged
+
         if let reqURL = requestedURL, reqURL != context.coordinator.lastLoadedRequestedURL {
             context.coordinator.lastLoadedRequestedURL = reqURL
             uiView.load(URLRequest(url: reqURL))
+        }
+        if goBackTrigger != context.coordinator.lastGoBackTrigger {
+            context.coordinator.lastGoBackTrigger = goBackTrigger
+            if uiView.canGoBack {
+                uiView.goBack()
+            }
+        }
+        if reloadTrigger != context.coordinator.lastReloadTrigger {
+            context.coordinator.lastReloadTrigger = reloadTrigger
+            if uiView.url != nil {
+                uiView.reload()
+            } else if let target = requestedURL ?? context.coordinator.initialLoadURL {
+                uiView.load(URLRequest(url: target))
+            }
         }
     }
 
@@ -309,18 +475,24 @@ private struct GoogleMapsInteractiveWebView: UIViewRepresentable {
         var initialCenter: CLLocationCoordinate2D
         var onDetectedPlace: @MainActor (String, CLLocationCoordinate2D) -> Void
         var onClearedPlace: @MainActor () -> Void
+        var onNavigationStateChanged: @MainActor (_ isLoading: Bool, _ canGoBack: Bool, _ errorText: String?) -> Void
+        var initialLoadURL: URL?
         var lastLoadedRequestedURL: URL?
+        var lastGoBackTrigger: Int = 0
+        var lastReloadTrigger: Int = 0
         private var urlObservation: NSKeyValueObservation?
         private var lastReportedURL: String = ""
 
         init(
             initialCenter: CLLocationCoordinate2D,
             onDetectedPlace: @escaping @MainActor (String, CLLocationCoordinate2D) -> Void,
-            onClearedPlace: @escaping @MainActor () -> Void
+            onClearedPlace: @escaping @MainActor () -> Void,
+            onNavigationStateChanged: @escaping @MainActor (_ isLoading: Bool, _ canGoBack: Bool, _ errorText: String?) -> Void
         ) {
             self.initialCenter = initialCenter
             self.onDetectedPlace = onDetectedPlace
             self.onClearedPlace = onClearedPlace
+            self.onNavigationStateChanged = onNavigationStateChanged
         }
 
         func teardown() {
@@ -364,6 +536,26 @@ private struct GoogleMapsInteractiveWebView: UIViewRepresentable {
             return false
         }
 
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            onNavigationStateChanged(true, webView.canGoBack, nil)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            onNavigationStateChanged(false, webView.canGoBack, nil)
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            let nsErr = error as NSError
+            if nsErr.code == NSURLErrorCancelled { return }
+            onNavigationStateChanged(false, webView.canGoBack, error.localizedDescription)
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            let nsErr = error as NSError
+            if nsErr.code == NSURLErrorCancelled { return }
+            onNavigationStateChanged(false, webView.canGoBack, error.localizedDescription)
+        }
+
         func webView(
             _ webView: WKWebView,
             decidePolicyFor navigationAction: WKNavigationAction
@@ -402,6 +594,7 @@ private struct GoogleMapsInteractiveWebView: UIViewRepresentable {
             urlObservation = webView.observe(\.url, options: [.new]) { [weak self] wv, _ in
                 MainActor.assumeIsolated {
                     guard let self, let urlStr = wv.url?.absoluteString else { return }
+                    self.onNavigationStateChanged(wv.isLoading, wv.canGoBack, nil)
                     self.handleLiveWebURL(urlStr, domTitle: nil)
                 }
             }

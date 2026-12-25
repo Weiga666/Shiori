@@ -21,6 +21,7 @@ public struct LiveRouteStopsOverlayView: View {
     @State private var editableStops: [SHRouteWaypoint] = []
     @State private var isUpdatingRoute: Bool = false
     @State private var showingAddStopSheet: Bool = false
+    @State private var addStopSheetDetent: PresentationDetent = .medium
     @State private var pendingRecalcTask: Task<Void, Never>?
 
     public init(
@@ -102,11 +103,12 @@ public struct LiveRouteStopsOverlayView: View {
             if isLandscape {
                 let usableW = max(320, geo.size.width - hMargin * 2)
                 let sidebarWidth = SHLayout.landscapePreviewSidebarWidth(usableWidth: usableW)
-                let maxListH = max(86, geo.size.height - 224)
+                let maxCardH = max(220, geo.size.height - 16)
+                let maxListH = max(56, maxCardH - 210)
                 HStack(alignment: .bottom, spacing: 10) {
-                    topItineraryCard(compact: true, maxListHeight: maxListH)
+                    topItineraryCard(compact: true, maxListHeight: maxListH, maxCardHeight: maxCardH)
                         .frame(width: sidebarWidth)
-                        .frame(maxHeight: .infinity, alignment: .top)
+                        .frame(maxHeight: maxCardH, alignment: .top)
                         .padding(.leading, hMargin)
                         .padding(.vertical, 8)
 
@@ -130,9 +132,11 @@ public struct LiveRouteStopsOverlayView: View {
                 let portraitMaxW: CGFloat = SHLayout.isRegularCanvas(viewport: geo.size, horizontalSizeClass: horizontalSizeClass)
                     ? SHLayout.portraitMaxFloatingWidth
                     : .infinity
+                let maxCardH = max(260, geo.size.height - topMargin - bottomMargin - 76)
+                let maxListH = max(72, min(240, maxCardH - 240))
                 VStack(spacing: 0) {
-                    topItineraryCard(compact: false, maxListHeight: 212)
-                        .frame(maxWidth: portraitMaxW)
+                    topItineraryCard(compact: false, maxListHeight: maxListH, maxCardHeight: maxCardH)
+                        .frame(maxWidth: portraitMaxW, maxHeight: maxCardH, alignment: .top)
                         .padding(.horizontal, hMargin)
                         .padding(.top, topMargin)
 
@@ -177,21 +181,22 @@ public struct LiveRouteStopsOverlayView: View {
                 nav: nav,
                 theme: theme,
                 searchCenter: searchAnchorCoordinate(),
+                selectedDetent: $addStopSheetDetent,
                 onSelectStop: { title, address, coord in
                     showingAddStopSheet = false
                     insertNewStop(title: title, address: address, coordinate: coord)
                 }
             )
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.medium, .large], selection: $addStopSheetDetent)
             .presentationDragIndicator(.visible)
         }
     }
 
     // MARK: - Floating Top Apple Maps Liquid Glass Itinerary Card
 
-    private func topItineraryCard(compact: Bool, maxListHeight: CGFloat) -> some View {
-        let rowHeight: CGFloat = compact ? 46 : 50
-        let listHeight: CGFloat = min(CGFloat(max(1, editableStops.count)) * rowHeight + 4, maxListHeight)
+    private func topItineraryCard(compact: Bool, maxListHeight: CGFloat, maxCardHeight: CGFloat) -> some View {
+        let estimatedRowHeight: CGFloat = compact ? 52 : 58
+        let listHeight: CGFloat = min(CGFloat(max(1, editableStops.count)) * estimatedRowHeight + 6, maxListHeight)
         let outerRadius = SHLayout.primaryCardRadius(compact: compact)
         let hPad: CGFloat = compact ? 12 : 14
         let innerRadius = SHLayout.concentricRadius(outer: outerRadius, padding: hPad, minRadius: 10)
@@ -294,9 +299,10 @@ public struct LiveRouteStopsOverlayView: View {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.system(size: 18))
                                     .foregroundStyle(.secondary)
-                                    .shMinimumTouchTarget(minWidth: 36, minHeight: 36)
+                                    .shMinimumTouchTarget()
                             }
                             .buttonStyle(.plain)
+                            .padding(.trailing, 6)
                             .accessibilityLabel(theme.tr("移除 \(stop.name)", "Remove \(stop.name)", "\(stop.name) を削除"))
                         }
                     }
@@ -315,10 +321,12 @@ public struct LiveRouteStopsOverlayView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .environment(\.editMode, .constant(.active))
-            .frame(height: listHeight)
+            .frame(minHeight: min(estimatedRowHeight, maxListHeight), maxHeight: listHeight)
+            .layoutPriority(1)
 
             // 4. Unified "+ Add Stop" Action Button
             Button {
+                addStopSheetDetent = .medium
                 showingAddStopSheet = true
             } label: {
                 HStack(spacing: 10) {
@@ -369,6 +377,7 @@ public struct LiveRouteStopsOverlayView: View {
         }
         .padding(.horizontal, hPad)
         .padding(.vertical, compact ? 10 : 13)
+        .frame(maxHeight: maxCardHeight, alignment: .top)
         .shAppleMapsSheetGlass(theme, cornerRadius: outerRadius)
     }
 
@@ -457,6 +466,7 @@ public struct AddRouteStopPickerSheet: View {
     public let nav: NavSessionController
     public let theme: ThemeManager
     public let searchCenter: CLLocationCoordinate2D
+    public var selectedDetent: Binding<PresentationDetent>?
     public var onSelectStop: (_ title: String, _ address: String, _ coordinate: CLLocationCoordinate2D) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -489,6 +499,7 @@ public struct AddRouteStopPickerSheet: View {
     @State private var poiResults: [SHPoiItem] = []
     @State private var isSearching: Bool = false
     @State private var linkResolveError: String?
+    @FocusState private var isSearchFieldFocused: Bool
 
     private let quickCategories: [(zhTitle: String, enTitle: String, jaTitle: String, keyword: String, symbol: String, color: Color)] = [
         ("加油站", "Gas", "ガソリン", "加油站", "fuelpump.fill", .orange),
@@ -502,11 +513,13 @@ public struct AddRouteStopPickerSheet: View {
         nav: NavSessionController,
         theme: ThemeManager,
         searchCenter: CLLocationCoordinate2D,
+        selectedDetent: Binding<PresentationDetent>? = nil,
         onSelectStop: @escaping (_ title: String, _ address: String, _ coordinate: CLLocationCoordinate2D) -> Void
     ) {
         self.nav = nav
         self.theme = theme
         self.searchCenter = searchCenter
+        self.selectedDetent = selectedDetent
         self.onSelectStop = onSelectStop
     }
 
@@ -541,6 +554,7 @@ public struct AddRouteStopPickerSheet: View {
                         theme.tr("搜尋地址、地標或貼上 Google 地圖連結", "Search address, place or paste map link", "住所・スポット検索またはリンク貼付"),
                         text: $queryText
                     )
+                    .focused($isSearchFieldFocused)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .writingToolsBehavior(.disabled)
@@ -563,12 +577,15 @@ public struct AddRouteStopPickerSheet: View {
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundStyle(.secondary)
+                                .shMinimumTouchTarget()
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(theme.tr("清除搜尋字詞", "Clear Search", "クリア"))
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+                .padding(.leading, 12)
+                .padding(.trailing, queryText.isEmpty ? 12 : 2)
+                .frame(minHeight: SHLayout.minTouchTarget)
                 .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .padding(.horizontal)
 
@@ -609,6 +626,7 @@ public struct AddRouteStopPickerSheet: View {
                             Button {
                                 selectedQuickCategory = cat.zhTitle
                                 queryText = cat.keyword
+                                selectedDetent?.wrappedValue = .large
                             } label: {
                                 HStack(spacing: 5) {
                                     Image(systemName: cat.symbol)
@@ -672,7 +690,33 @@ public struct AddRouteStopPickerSheet: View {
                         }
                     }
 
-                    if queryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !favoriteModels.isEmpty {
+                    let trimmedQuery = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let isLinkInput = GoogleMapsLinkParser.containsGoogleMapsLink(trimmedQuery) ||
+                        GoogleMapsLinkParser.looksLikeCoordinatePair(trimmedQuery)
+                    if !trimmedQuery.isEmpty && !isSearching && !isLinkInput && poiResults.isEmpty && addressResults.isEmpty {
+                        ContentUnavailableView {
+                            Label(
+                                theme.tr("離線圖資查無相符停靠點", "No Offline Matches Found", "一致する経由地が見つかりません"),
+                                systemImage: "magnifyingglass"
+                            )
+                        } description: {
+                            Text(theme.tr(
+                                "可改試路名關鍵字，或切換至 Google 地圖搜尋店家。",
+                                "Try a road name or switch to Google Maps search.",
+                                "キーワードを変えるか Google マップで検索してください。"
+                            ))
+                        } actions: {
+                            Button(theme.tr("改用 Google 地圖搜尋", "Search on Google Maps", "Google マップで検索")) {
+                                isSearchFieldFocused = false
+                                searchEngine = .googleMaps
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    }
+
+                    if trimmedQuery.isEmpty && !favoriteModels.isEmpty {
                         Section(theme.tr("常用收藏", "Saved Places", "お気に入り")) {
                             ForEach(favoriteModels.prefix(12)) { fav in
                                 stopCandidateRow(
@@ -688,6 +732,7 @@ public struct AddRouteStopPickerSheet: View {
                     }
                 }
                 .listStyle(.plain)
+                .scrollDismissesKeyboard(.interactively)
                 }
             }
             .padding(.top, 8)
@@ -696,6 +741,17 @@ public struct AddRouteStopPickerSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(theme.tr("取消", "Cancel", "キャンセル")) { dismiss() }
+                }
+            }
+            .onChange(of: searchEngine) { _, newEngine in
+                if newEngine == .googleMaps {
+                    isSearchFieldFocused = false
+                    selectedDetent?.wrappedValue = .large
+                }
+            }
+            .onChange(of: isSearchFieldFocused) { _, focused in
+                if focused {
+                    selectedDetent?.wrappedValue = .large
                 }
             }
             .task(id: queryText) {
@@ -830,7 +886,9 @@ public struct WaypointManagerSheetView: View {
 
     @State private var editableStops: [SHRouteWaypoint] = []
     @State private var showingAddStopSheet: Bool = false
+    @State private var addStopSheetDetent: PresentationDetent = .medium
     @State private var isUpdatingRoute: Bool = false
+    @State private var pendingCommitTask: Task<Void, Never>?
 
     public init(nav: NavSessionController, theme: ThemeManager, draft: DraftBindings? = nil) {
         self.nav = nav
@@ -841,6 +899,7 @@ public struct WaypointManagerSheetView: View {
     public var body: some View {
         NavigationStack {
             List {
+                // Dedicated locked Origin section so draggable stops can NEVER move above Origin
                 Section {
                     HStack(spacing: 10) {
                         Image(systemName: "location.circle.fill")
@@ -848,13 +907,18 @@ public struct WaypointManagerSheetView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(theme.tr("你的位置", "My Location", "現在地"))
                                 .font(.subheadline.weight(.semibold))
-                            Text(nav.currentRoadName.isEmpty ? theme.tr("定位中...", "Locating...") : nav.currentRoadName)
+                            Text(nav.currentRoadName.isEmpty ? theme.tr("定位中...", "Locating...", "測位中...") : nav.currentRoadName)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
                     .deleteDisabled(true)
+                    .moveDisabled(true)
+                } header: {
+                    Text(theme.tr("起點", "Start", "出発地"))
+                }
 
+                Section {
                     ForEach(Array(editableStops.enumerated()), id: \.element.id) { idx, stop in
                         let isFinal = (idx == editableStops.count - 1)
                         let letters = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]
@@ -890,9 +954,13 @@ public struct WaypointManagerSheetView: View {
                                     commitStops()
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 18))
                                         .foregroundStyle(.secondary)
+                                        .shMinimumTouchTarget()
                                 }
                                 .buttonStyle(.plain)
+                                .padding(.trailing, 8)
+                                .accessibilityLabel(theme.tr("移除 \(stop.name)", "Remove \(stop.name)", "\(stop.name) を削除"))
                             }
                         }
                         .deleteDisabled(true)
@@ -913,10 +981,12 @@ public struct WaypointManagerSheetView: View {
 
                 Section {
                     Button {
+                        addStopSheetDetent = .medium
                         showingAddStopSheet = true
                     } label: {
                         Label(theme.tr("新增停靠點", "Add Stop", "経由地を追加"), systemImage: "plus.circle.fill")
                             .font(.subheadline.weight(.semibold))
+                            .frame(minHeight: SHLayout.minTouchTarget - 6)
                     }
                 }
             }
@@ -931,11 +1001,15 @@ public struct WaypointManagerSheetView: View {
             .onAppear {
                 loadInitialStops()
             }
+            .onDisappear {
+                pendingCommitTask?.cancel()
+            }
             .sheet(isPresented: $showingAddStopSheet) {
                 AddRouteStopPickerSheet(
                     nav: nav,
                     theme: theme,
                     searchCenter: editableStops.last?.coordinate ?? nav.currentCoordinate,
+                    selectedDetent: $addStopSheetDetent,
                     onSelectStop: { title, address, coord in
                         showingAddStopSheet = false
                         let wp = SHRouteWaypoint(name: title, address: address, coordinate: coord)
@@ -947,7 +1021,7 @@ public struct WaypointManagerSheetView: View {
                         commitStops()
                     }
                 )
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.medium, .large], selection: $addStopSheetDetent)
                 .presentationDragIndicator(.visible)
             }
         }
@@ -969,7 +1043,8 @@ public struct WaypointManagerSheetView: View {
     private func commitStops() {
         let snapshot = editableStops
         guard let last = snapshot.last else { return }
-        Task {
+        pendingCommitTask?.cancel()
+        pendingCommitTask = Task { @MainActor in
             isUpdatingRoute = true
             if let d = draft {
                 d.waypoints.wrappedValue = Array(snapshot.dropLast())
@@ -980,7 +1055,9 @@ public struct WaypointManagerSheetView: View {
             } else {
                 await nav.applyOrderedStops(snapshot)
             }
-            isUpdatingRoute = false
+            if !Task.isCancelled {
+                isUpdatingRoute = false
+            }
         }
     }
 }

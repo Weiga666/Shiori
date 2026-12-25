@@ -106,6 +106,7 @@ public struct DualSearchSheetView: View {
     @State private var addressResults: [SHAddressItem] = []
     @State private var poiResults: [SHPoiItem] = []
     @State private var intersectionResults: [SHIntersectionItem] = []
+    @State private var isSearchingOffline: Bool = false
 
     // Favorites Folder & Rename State
     @State private var selectedFolderFilter: String = "全部"
@@ -131,6 +132,7 @@ public struct DualSearchSheetView: View {
     @State private var routeAlternatives: [SHCalculatedRoute] = []
     @State private var previewWeather: SHDestinationWeatherSummary?
     @State private var isCalculatingRoutes: Bool = false
+    @State private var isStartingNavigation: Bool = false
 
     public init(
         nav: NavSessionController,
@@ -154,7 +156,12 @@ public struct DualSearchSheetView: View {
         self.onRequestDismiss = onRequestDismiss
     }
 
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
     private func closeSheet() {
+        dismissKeyboard()
         if let onRequestDismiss {
             onRequestDismiss()
         } else {
@@ -259,8 +266,8 @@ public struct DualSearchSheetView: View {
                 : theme.tr("規劃路線", "Directions", "ルート"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if selectedCoord != nil {
-                    ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .cancellationAction) {
+                    if selectedCoord != nil {
                         Button(theme.tr("返回", "Back", "戻る")) {
                             selectedCoord = nil
                             selectedTitle = nil
@@ -268,6 +275,11 @@ public struct DualSearchSheetView: View {
                             draftWaypoints = []
                             routeAlternatives = []
                         }
+                    } else {
+                        Button(theme.tr("關閉", "Done", "閉じる")) {
+                            closeSheet()
+                        }
+                        .bold()
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
@@ -377,7 +389,7 @@ public struct DualSearchSheetView: View {
             }
             .sheet(isPresented: $showingSaveFavoriteSheet) {
                 saveFavoriteSheet
-                    .presentationDetents([.height(380)])
+                    .presentationDetents([.medium, .large])
             }
         }
         .background(Color.clear)
@@ -411,8 +423,10 @@ public struct DualSearchSheetView: View {
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundStyle(.secondary)
+                                .shMinimumTouchTarget()
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(theme.tr("清除搜尋字詞", "Clear Search", "クリア"))
                     } else {
                         Button {
                             if let pb = UIPasteboard.general.string, GoogleMapsLinkParser.containsGoogleMapsLink(pb) {
@@ -423,13 +437,15 @@ public struct DualSearchSheetView: View {
                             Image(systemName: "link")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(Color.blue)
+                                .shMinimumTouchTarget()
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(theme.tr("貼上地圖連結搜尋", "Paste Map Link"))
+                        .accessibilityLabel(theme.tr("貼上地圖連結搜尋", "Paste Map Link", "マップリンクを貼り付け"))
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 11)
+                .padding(.leading, 12)
+                .padding(.trailing, 2)
+                .frame(minHeight: SHLayout.minTouchTarget)
                 .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .padding(.horizontal)
 
@@ -501,11 +517,12 @@ public struct DualSearchSheetView: View {
             }
             .padding(.horizontal)
 
-            // v3.3 Req #2: Prominent Parking Finder entry + Map P-Marker toggle integrated directly into Search
-            if onOpenParking != nil || onToggleParkingLayer != nil {
+            // v3.3 Req #2: Prominent Parking Finder entry + Map P-Marker toggle integrated directly into Search (`all` mode only)
+            if subMode == .all && (onOpenParking != nil || onToggleParkingLayer != nil) {
                 HStack(spacing: 8) {
                     if let onOpenParking {
                         Button {
+                            dismissKeyboard()
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             onOpenParking()
                         } label: {
@@ -527,7 +544,7 @@ public struct DualSearchSheetView: View {
                                     .foregroundStyle(.secondary)
                             }
                             .padding(.horizontal, 10)
-                            .frame(maxWidth: .infinity, minHeight: 38)
+                            .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
                             .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         .buttonStyle(.plain)
@@ -545,8 +562,8 @@ public struct DualSearchSheetView: View {
                                     .lineLimit(1)
                             }
                             .foregroundStyle(isParkingLayerVisible ? .white : .secondary)
-                            .padding(.horizontal, 11)
-                            .frame(minHeight: 38)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: SHLayout.minTouchTarget)
                             .background(
                                 isParkingLayerVisible ? Color.blue : Color.secondary.opacity(0.12),
                                 in: RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -628,6 +645,42 @@ public struct DualSearchSheetView: View {
                         }
                         recentSearchHistorySection
                     } else {
+                        let trimmedQ = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let isLinkInput = GoogleMapsLinkParser.containsGoogleMapsLink(trimmedQ) ||
+                            GoogleMapsLinkParser.looksLikeCoordinatePair(trimmedQ)
+                        if isSearchingOffline && addressResults.isEmpty && poiResults.isEmpty {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                Text(theme.tr("搜尋離線圖資中...", "Searching offline map...", "オフライン地図を検索中..."))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 20)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                        } else if !isSearchingOffline && !isLinkInput && addressResults.isEmpty && poiResults.isEmpty {
+                            ContentUnavailableView {
+                                Label(
+                                    theme.tr("離線圖資查無相符地點", "No Offline Matches Found", "オフライン検索で見つかりません"),
+                                    systemImage: "magnifyingglass"
+                                )
+                            } description: {
+                                Text(theme.tr(
+                                    "若搜尋新開幕店家或景點，可一鍵切換至 Google 地圖。",
+                                    "Switch to Google Maps to search for businesses, reviews, or new places.",
+                                    "店舗や最新スポットは Google マップに切り替えて検索できます。"
+                                ))
+                            } actions: {
+                                Button(theme.tr("切換至 Google 地圖搜尋", "Search on Google Maps", "Google マップで検索")) {
+                                    dismissKeyboard()
+                                    activeTab = .embeddedGoogle
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                        }
                         if !addressResults.isEmpty {
                             Section(theme.tr("門牌地址", "Addresses", "住所")) {
                                 ForEach(addressResults) { item in
@@ -669,24 +722,45 @@ public struct DualSearchSheetView: View {
                     }
 
                 case .intersection:
-                    ForEach(intersectionResults) { inter in
-                        Button {
-                            Task {
-                                await prepareRoutePreview(
-                                    title: inter.description,
-                                    address: inter.description,
-                                    coordinate: inter.coordinate
-                                )
-                            }
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
-                                    .foregroundStyle(.blue)
-                                Text(inter.description)
-                                    .font(.subheadline.weight(.semibold))
-                            }
+                    if isSearchingOffline && intersectionResults.isEmpty {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text(theme.tr("搜尋交叉路口中...", "Searching intersections...", "交差点を検索中..."))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
                         }
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 20)
                         .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    } else if !crossRoadA.isEmpty && !crossRoadB.isEmpty && intersectionResults.isEmpty {
+                        ContentUnavailableView(
+                            theme.tr("查無此交叉路口", "No Matching Crossroad", "交差点が見つかりません"),
+                            systemImage: "point.topleft.down.to.point.bottomright.curvepath",
+                            description: Text(theme.tr("請確認兩條路名拼寫（例如：信義路五段 × 松仁路）。", "Check both road names and try again.", "2つの道路名を確認して再入力してください。"))
+                        )
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    } else {
+                        ForEach(intersectionResults) { inter in
+                            Button {
+                                Task {
+                                    await prepareRoutePreview(
+                                        title: inter.description,
+                                        address: inter.description,
+                                        coordinate: inter.coordinate
+                                    )
+                                }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
+                                        .foregroundStyle(.blue)
+                                    Text(inter.description)
+                                        .font(.subheadline.weight(.semibold))
+                                }
+                            }
+                            .listRowBackground(Color.clear)
+                        }
                     }
 
                 case .favorites:
@@ -806,6 +880,7 @@ public struct DualSearchSheetView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
         }
     }
 
@@ -874,7 +949,7 @@ public struct DualSearchSheetView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .background(active ? theme.routeGlowColor : Color.secondary.opacity(0.14), in: Capsule())
-            .foregroundStyle(active ? Color.black : Color.primary)
+            .foregroundStyle(active ? theme.routeGlowForegroundColor : Color.primary)
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -1219,16 +1294,43 @@ public struct DualSearchSheetView: View {
                     ))
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.vertical, 24)
+                } else if routeAlternatives.isEmpty {
+                    ContentUnavailableView {
+                        Label(
+                            theme.tr("無法規劃可行路線", "No Route Available", "ルートを探索できません"),
+                            systemImage: "exclamationmark.triangle"
+                        )
+                    } description: {
+                        Text(theme.tr(
+                            "請確認起終點皆位於台灣本島／聯通道路，或嘗試調整車種與避開選項。",
+                            "Check that origin and destination are on connected roads, or adjust route preferences.",
+                            "出発地・目的地または車種設定を確認して再試行してください。"
+                        ))
+                    } actions: {
+                        Button(theme.tr("重新規劃", "Retry", "再計算")) {
+                            Task {
+                                await prepareRoutePreview(
+                                    title: title,
+                                    address: address,
+                                    coordinate: destination,
+                                    recordHistory: false,
+                                    preserveDraftWaypoints: true
+                                )
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .padding(.vertical, 16)
                 } else {
                     ForEach(routeAlternatives) { route in
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 10) {
                             HStack {
                                 Text(SHAppLocalizer.routeStrategyLabel(route.strategyLabel, lang: theme.appLanguage))
                                     .font(.caption.bold())
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
                                     .background(theme.routeGlowColor, in: Capsule())
-                                    .foregroundStyle(.black)
+                                    .foregroundStyle(theme.routeGlowForegroundColor)
                                 let mins = max(1, Int(route.expectedTravelTimeSeconds / 60))
                                 Text(theme.tr("\(mins) 分鐘", "\(mins) min", "\(mins) 分"))
                                     .font(.title3.bold())
@@ -1242,59 +1344,66 @@ public struct DualSearchSheetView: View {
                                         .foregroundStyle(.secondary)
                                 }
                             }
+
                             HStack(spacing: 14) {
                                 Label(theme.tr("紅綠燈 \(route.trafficLightCount) 處", "\(route.trafficLightCount) lights", "信号 \(route.trafficLightCount)箇所"), systemImage: "light.beacon.max")
                                     .font(.caption)
+                                    .foregroundStyle(.secondary)
                                 if route.vehicle == .scooter {
                                     Label(theme.tr("兩段式待轉 \(route.twoStageLeftTurnCount) 處", "\(route.twoStageLeftTurnCount) 2-stage", "二段階左折 \(route.twoStageLeftTurnCount)箇所"), systemImage: "2.square")
                                         .font(.caption)
                                         .foregroundStyle(.orange)
                                 }
                                 Spacer()
-                                HStack(spacing: 8) {
-                                    // Req #32 & #83: Left = Hollow 「開始導航」, Right = Solid 「預覽路線」 (both carry draftWaypoints!)
-                                    Button {
-                                        Task {
-                                            await nav.startNavigation(
-                                                to: destination,
-                                                title: title,
-                                                precomputedRoute: route,
-                                                initialWaypoints: draftWaypoints
-                                            )
-                                            closeSheet()
-                                        }
-                                    } label: {
-                                        Text(theme.tr("開始導航", "Start"))
-                                            .font(.subheadline.bold())
-                                            .padding(.horizontal, 14)
-                                            .padding(.vertical, 8)
-                                            .foregroundStyle(Color.green)
-                                            .background(Color.green.opacity(0.06), in: Capsule())
-                                            .overlay(Capsule().strokeBorder(Color.green, lineWidth: 1.8))
-                                    }
-                                    .buttonStyle(.plain)
+                            }
 
-                                    Button {
-                                        nav.enterRoutePreview(
-                                            destination: destination,
+                            HStack(spacing: 10) {
+                                // Req #32 & #83: Left = Hollow 「開始導航」, Right = Solid 「預覽路線」 (two-row card prevents 375pt crowding)
+                                Button {
+                                    guard !isStartingNavigation else { return }
+                                    isStartingNavigation = true
+                                    Task {
+                                        await nav.startNavigation(
+                                            to: destination,
                                             title: title,
-                                            address: address,
-                                            routes: routeAlternatives,
-                                            selectedRouteID: route.id,
-                                            weather: previewWeather,
+                                            precomputedRoute: route,
                                             initialWaypoints: draftWaypoints
                                         )
+                                        isStartingNavigation = false
                                         closeSheet()
-                                    } label: {
-                                        Text(theme.tr("預覽路線", "Preview"))
-                                            .font(.subheadline.bold())
-                                            .padding(.horizontal, 15)
-                                            .padding(.vertical, 9)
-                                            .background(theme.routeGlowColor, in: Capsule())
-                                            .foregroundStyle(.white)
                                     }
-                                    .buttonStyle(.plain)
+                                } label: {
+                                    Text(theme.tr("開始導航", "Start", "ナビ開始"))
+                                        .font(.subheadline.bold())
+                                        .lineLimit(1)
+                                        .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
+                                        .foregroundStyle(Color.green)
+                                        .background(Color.green.opacity(0.08), in: Capsule())
+                                        .overlay(Capsule().strokeBorder(Color.green, lineWidth: 1.8))
                                 }
+                                .buttonStyle(.plain)
+                                .disabled(isStartingNavigation)
+
+                                Button {
+                                    nav.enterRoutePreview(
+                                        destination: destination,
+                                        title: title,
+                                        address: address,
+                                        routes: routeAlternatives,
+                                        selectedRouteID: route.id,
+                                        weather: previewWeather,
+                                        initialWaypoints: draftWaypoints
+                                    )
+                                    closeSheet()
+                                } label: {
+                                    Text(theme.tr("預覽路線", "Preview", "プレビュー"))
+                                        .font(.subheadline.bold())
+                                        .lineLimit(1)
+                                        .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
+                                        .background(theme.routeGlowColor, in: Capsule())
+                                        .foregroundStyle(theme.routeGlowForegroundColor)
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
                         .padding(14)
@@ -1383,8 +1492,10 @@ public struct DualSearchSheetView: View {
                   !GoogleMapsLinkParser.looksLikeCoordinatePair(trimmed) else {
                 addressResults = []
                 poiResults = []
+                isSearchingOffline = false
                 return
             }
+            isSearchingOffline = true
             do {
                 try await Task.sleep(for: .milliseconds(140))
             } catch {
@@ -1413,12 +1524,15 @@ public struct DualSearchSheetView: View {
             guard !Task.isCancelled else { return }
             addressResults = addrRes
             poiResults = poiRes
+            isSearchingOffline = false
 
         case .intersection:
             guard !trigger.crossRoadA.isEmpty, !trigger.crossRoadB.isEmpty else {
                 intersectionResults = []
+                isSearchingOffline = false
                 return
             }
+            isSearchingOffline = true
             do {
                 try await Task.sleep(for: .milliseconds(180))
             } catch {
@@ -1430,9 +1544,10 @@ public struct DualSearchSheetView: View {
             )
             guard !Task.isCancelled else { return }
             intersectionResults = results
+            isSearchingOffline = false
 
         case .favorites:
-            break
+            isSearchingOffline = false
         }
     }
 
