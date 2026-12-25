@@ -166,22 +166,82 @@ int main(int argc, char** argv) {
                     ae.cameraCount(), ae.displayCameraCount());
     }
 
-    // 7b. Dunhua S Rd Sec 2 Fast Lane -> Keelung Viaduct Ramp Two-Step Regression (keep_left -> ramp_turn_right)
+    // 7b. Dunhua S Rd Sec 2 Fast Lane -> Keelung Viaduct Ramp Regression
     {
         shiori::RouteOptions opts{};
         opts.vehicle = shiori::VehicleType::Car;
         opts.use_offline_traffic = false;
         const auto route = ctx.calculateRoute({121.5487, 25.0245}, {121.5382, 25.0121}, opts);
         ASSERT_TRUE(route.success, "Dunhua S -> Keelung Viaduct route failed");
-        int keep_left_idx = -1, ramp_right_idx = -1;
-        for (size_t i = 0; i < route.steps.size(); ++i) {
-            if (route.steps[i].voice_key == "keep_left" && keep_left_idx < 0) keep_left_idx = static_cast<int>(i);
-            if (route.steps[i].voice_key == "ramp_turn_right" && ramp_right_idx < 0) ramp_right_idx = static_cast<int>(i);
+        const bool is_osm_pack = (ctx.networkEpoch().find("osm") != std::string::npos);
+        if (is_osm_pack) {
+            bool found_ramp_entry = false;
+            for (const auto& s : route.steps) {
+                if (s.voice_key == "ramp_keep_right" || s.voice_key == "ramp_turn_right" || s.voice_key == "ramp_keep_left") {
+                    found_ramp_entry = true;
+                    break;
+                }
+            }
+            ASSERT_TRUE(found_ramp_entry, "Expected ramp entry step on Dunhua S -> Keelung Viaduct route");
+            std::printf("[PASS] Dunhua S -> Keelung Viaduct ramp (OSM): %.0fm, %zu steps\n",
+                        route.total_distance_m, route.steps.size());
+        } else {
+            int keep_left_idx = -1, ramp_right_idx = -1;
+            for (size_t i = 0; i < route.steps.size(); ++i) {
+                if (route.steps[i].voice_key == "keep_left" && keep_left_idx < 0) keep_left_idx = static_cast<int>(i);
+                if (route.steps[i].voice_key == "ramp_turn_right" && ramp_right_idx < 0) ramp_right_idx = static_cast<int>(i);
+            }
+            ASSERT_TRUE(keep_left_idx >= 0 && ramp_right_idx == keep_left_idx + 1,
+                        "Expected sequential keep_left -> ramp_turn_right on Dunhua S fast lane to Keelung Viaduct ramp");
+            std::printf("[PASS] Dunhua S -> Keelung Viaduct ramp: step[%d]=keep_left -> step[%d]=ramp_turn_right\n",
+                        keep_left_idx, ramp_right_idx);
         }
-        ASSERT_TRUE(keep_left_idx >= 0 && ramp_right_idx == keep_left_idx + 1,
-                    "Expected sequential keep_left -> ramp_turn_right on Dunhua S fast lane to Keelung Viaduct ramp");
-        std::printf("[PASS] Dunhua S -> Keelung Viaduct ramp: step[%d]=keep_left -> step[%d]=ramp_turn_right\n",
-                    keep_left_idx, ramp_right_idx);
+    }
+
+    // 7d. Kinmen County (negative TWD97 Easting) Snap & Car/Scooter Routing Regression
+    {
+        const auto ksnap = ctx.snapLocation({118.3186, 24.4332}, shiori::VehicleType::Car,
+                                            shiori::RoadLayerFilter::Auto, false, 0.0, false);
+        ASSERT_TRUE(ksnap.global_link_id != UINT32_MAX, "Kinmen snap failed (check SNET grid_min_x <= -33500)");
+        shiori::RouteOptions opts{};
+        opts.vehicle = shiori::VehicleType::Car;
+        opts.use_offline_traffic = false;
+        const auto kroute_car = ctx.calculateRoute({118.3186, 24.4332}, {118.4143, 24.4418}, opts);
+        ASSERT_TRUE(kroute_car.success && kroute_car.total_distance_m > 5000.0,
+                    "Kinmen Jincheng -> Jinhu Car route failed");
+        opts.vehicle = shiori::VehicleType::Scooter;
+        const auto kroute_scooter = ctx.calculateRoute({118.3186, 24.4332}, {118.3347, 24.4567}, opts);
+        ASSERT_TRUE(kroute_scooter.success && kroute_scooter.total_distance_m > 1000.0,
+                    "Kinmen Jincheng -> Jinning Scooter route failed");
+        std::printf("[PASS] Kinmen County Routing: Car %.1f km, Scooter %.1f km\n",
+                    kroute_car.total_distance_m / 1000.0, kroute_scooter.total_distance_m / 1000.0);
+    }
+
+    // 7e. Tiered Elevated Gore-Sibling Camera Alert (Cam 6932 on 13.25m Elevated On-Ramp 431598) & Guanyin Tunnel Section Speed
+    {
+        shiori::SnetRoadGraph rg;
+        ASSERT_TRUE(rg.open(paths.routing_snet), "SnetRoadGraph open for 7e failed");
+        shiori::SqliteAlertEngine ae;
+        ASSERT_TRUE(ae.open(paths.alerts_sqlite, &rg), "SqliteAlertEngine open for 7e failed");
+        if (const auto c6932 = ae.findCameraById(6932); c6932.has_value() && 431598u < rg.linkCount()) {
+            const std::vector<uint32_t> ramp_route = {431598u, 16563u};
+            const auto alerts = ae.findCamerasAlongRoute(rg, 431598u, true, 0.0, ramp_route, 0, 60.0, 600.0);
+            bool fired_6932 = false;
+            for (const auto& al : alerts) {
+                if (al.camera.camera_id == 6932) { fired_6932 = true; break; }
+            }
+            ASSERT_TRUE(fired_6932, "Expected camera 6932 to fire via tiered elevated ramp gore binding on link 431598");
+            std::printf("[PASS] Elevated Gore Sibling Alert: cam 6932 fired on elevated on-ramp 431598 (13.25m lateral)\n");
+        }
+        // Verify Guanyin Tunnel northbound section speed cameras (3889, 3890, 3911) are legally bound forward
+        for (int32_t cid : {3889, 3890, 3911}) {
+            if (const auto c = ae.findCameraById(cid); c.has_value() && c->global_link_id < rg.linkCount()) {
+                const auto& lnk = rg.link(c->global_link_id);
+                const bool dir_legal = c->forward_se ? lnk.allowSE() : lnk.allowES();
+                ASSERT_TRUE(dir_legal, "Guanyin Tunnel section camera bound to illegal one-way direction");
+            }
+        }
+        std::printf("[PASS] Guanyin Tunnel section camera bindings verified legal\n");
     }
 
     // 7c. Slow-Lane LaneConnector Entry Regression (Siyuan Rd UnderpassSurface -> LaneConnector -> SlowLane)

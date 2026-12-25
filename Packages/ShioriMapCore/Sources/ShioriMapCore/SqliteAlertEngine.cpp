@@ -275,10 +275,21 @@ bool SqliteAlertEngine::open(const std::filesystem::path& alerts_sqlite_path, co
                 const auto sib_poly = road_graph->linkPolyline(e.link_id);
                 double best_d = 1e9, off_u = 0.0, total_len = 0.0, seg_brg = 0.0;
                 if (!projectOntoPolyline(c.x, c.y, sib_poly, best_d, off_u, total_len, seg_brg)) continue;
-                if (best_d > 9.5) continue;
+
+                // Tiered shared-deck / gore sibling lateral threshold:
+                // - Standard same-deck splits/merges (surface or non-ramp): <= 9.5m laterally, <= 25 deg heading.
+                // - Elevated viaduct/bridge/freeway/expressway ramp<->mainline gores (e.g. 新港社大道 cam 6932 at
+                //   13.25m on elevated on-ramp 431598, 台74 大里一/南屯二, 市民大道建國匝道, 國3南州, 國10仁武):
+                //   wide elevated merge/split decks physically span 10-15.5m between centerlines while running
+                //   nearly parallel on the same elevated structure (strict <= 15.5m & <= 18 deg heading guard).
+                const bool is_elevated_ramp_gore =
+                    lnk.isElevated() && sib_lnk.isElevated() && (lnk.isRamp() != sib_lnk.isRamp());
+                const double max_lat_m = is_elevated_ramp_gore ? 15.5 : 9.5;
+                const double max_ang_deg = is_elevated_ramp_gore ? 18.0 : 25.0;
+                if (best_d > max_lat_m) continue;
 
                 double sib_brg = sib_fwd ? seg_brg : std::fmod(seg_brg + 180.0, 360.0);
-                if (angleDiffDeg(c.heading_deg, sib_brg) > 25.0) continue;
+                if (angleDiffDeg(c.heading_deg, sib_brg) > max_ang_deg) continue;
 
                 const double sib_dist_along = sib_fwd ? off_u : (total_len - off_u);
                 if (is_split_entry && total_len > 15.0 && sib_dist_along >= total_len - 0.5) continue;

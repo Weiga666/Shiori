@@ -18262,6 +18262,1024 @@ def harden_v37_in_gpkg(gpkg_path: str, legacy_path: str, dry_run: bool = False) 
     return res
 
 
+def harden_v38_in_gpkg(
+    gpkg_path: str,
+    legacy_path: str = "",
+    overrides_path: str = "",
+    dry_run: bool = False,
+) -> dict:
+    """All-22-counties v38 systemic hardening pass (Pillars 1-5):
+    P1: Purge wrong-way / disconnected / TR-contradicting lane_connections; repair gapped & mixed
+        lateral-inversion approaches; backfill missing freeway/expressway diverge split lanes.
+    P2: Re-bind wrong-way, heading-inverted (e.g. Guanyin Tunnel NB, Beiyi Rd Sec 7, County 174),
+        and far-misbound enforcement_cameras onto nearest legal heading-aligned links; align
+        officially verified section-speed start/end speed limits (226->60, 9026->70).
+    P3: Purge wrong-way & applies-nobody turn_restrictions; purge stale deg_out<=1 mid-block
+        scooter_two_stage_turns; restore Binjiang St expressway ramp BigBike continuity (47440/47441);
+        enforce Reference-corroborated fast_lane allow_scooter=0 where parallel slow_lane exists;
+        seal freeway-only service_area internal scooter/bigbike trap links.
+    P4: Idempotently materialize enabled `added_links` from custom_overrides.json (10 PBF-verified
+        missing drivable public roads & Lingang Rd Sec 2 fast/slow cutout) into ShioriOsmMaster.gpkg.
+    P5: Smooth same-name continuous speed_spike_sandwich_ge30 cliffs (e.g. 台61 surface bridge 40->90->40)
+        and short <=25m <=30 km/h arterial stubs; heal deg-1 one-way cul-de-sac dead-end traps on
+        local/lane/minor/collector roads; heal short <=45m same-name viaduct/tunnel 1-link flickers.
+    """
+    t0 = time.time()
+    con = sqlite3.connect(gpkg_path)
+    cur = con.cursor()
+    cur.execute("PRAGMA cache_size = -65536;")
+    stats: dict = {"dry_run": dry_run}
+
+    def _bearing_deg(x1: float, y1: float, x2: float, y2: float) -> float:
+        return (math.degrees(math.atan2(x2 - x1, y2 - y1)) + 360.0) % 360.0
+
+    def _adiff(a: float, b: float) -> float:
+        return abs((a - b + 540.0) % 360.0 - 180.0)
+
+    def _sdelta(a: float, b: float) -> float:
+        d = (b - a + 540.0) % 360.0 - 180.0
+        return d
+
+    def _proj_poly(px: float, py: float, poly97: list[tuple[float, float]]):
+        bd2 = 1e18
+        boff = 0.0
+        bbrg = 0.0
+        cum = 0.0
+        for i in range(len(poly97) - 1):
+            x1, y1 = poly97[i]
+            x2, y2 = poly97[i + 1]
+            dx, dy = x2 - x1, y2 - y1
+            l2 = dx * dx + dy * dy
+            sl = math.sqrt(l2)
+            t = 0.0 if l2 < 1e-12 else max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / l2))
+            qx, qy = x1 + t * dx, y1 + t * dy
+            d2 = (px - qx) ** 2 + (py - qy) ** 2
+            if d2 < bd2:
+                bd2 = d2
+                boff = cum + t * sl
+                bbrg = _bearing_deg(x1, y1, x2, y2) if sl > 1e-4 else 0.0
+            cum += sl
+        return math.sqrt(bd2), boff, cum, bbrg
+
+    def _encode_gpkg_point(lon: float, lat: float) -> bytes:
+        hdr = b"GP" + bytes([0, 0x01]) + struct.pack("<i", 4326)
+        wkb = struct.pack("<BIdd", 1, 1, lon, lat)
+        return hdr + wkb
+
+    def _encode_gpkg_linestring(coords: list[tuple[float, float]]) -> bytes:
+        xs = [c[0] for c in coords]
+        ys = [c[1] for c in coords]
+        hdr = b"GP" + bytes([0, 0x03]) + struct.pack("<i", 4326)
+        env = struct.pack("<dddd", min(xs), max(xs), min(ys), max(ys))
+        wkb = struct.pack("<BII", 1, 2, len(coords)) + b"".join(struct.pack("<dd", x, y) for x, y in coords)
+        return hdr + env + wkb
+
+    # Load nodes & links metadata
+    nodes: dict[int, tuple[int, int]] = {
+        nid: (int(x), int(y)) for nid, x, y in cur.execute("SELECT node_id, x_twd97, y_twd97 FROM road_nodes")
+    }
+    links: dict[int, list] = {}
+    node_inc: dict[int, list[tuple[int, int, bool]]] = collections.defaultdict(list)
+    # list indices: 0=u, 1=v, 2=name, 3=rref, 4=rclass, 5=rform, 6=ow, 7=lm, 8=sf, 9=sb, 10=acar, 11=abig, 12=asco, 13=elev, 14=tun, 15=rmp
+    for row in cur.execute(
+        "SELECT link_id, from_node, to_node, name, route_ref, road_class, road_form, oneway, length_m, "
+        "speed_fwd_kmh, speed_bwd_kmh, allow_car, allow_bigbike, allow_scooter, is_elevated, is_tunnel, is_ramp "
+        "FROM road_links"
+    ):
+        lid = row[0]
+        rec = list(row[1:])
+        links[lid] = rec
+        node_inc[rec[0]].append((lid, rec[1], True))
+        node_inc[rec[1]].append((lid, rec[0], False))
+
+    link_updates: dict[int, dict] = collections.defaultdict(dict)
+
+    # =========================================================================
+    # PILLAR 3E & 3C & 3D: Vehicle Access Fixes
+    # =========================================================================
+    # 3C: Binjiang St expressway ramp BigBike corridor (47440/47441 -> Jianguo Expwy 20674)
+    p3_binjiang_fixed = 0
+    for lid in (47440, 47441):
+        if lid in links and links[lid][2] == "濱江街入口匝道" and links[lid][10] == 1 and links[lid][11] == 0:
+            links[lid][11] = 1
+            link_updates[lid]["allow_bigbike"] = 1
+            p3_binjiang_fixed += 1
+
+    # 3D: Reference-corroborated fast_lane allow_scooter=0 (only where a parallel slow_lane allow_scooter=1 exists!)
+    p3_fast_lane_scooter_fixed = 0
+    fast_cands = [
+        lid for lid, l in links.items()
+        if l[5] == "fast_lane" and l[12] == 1 and l[4] in ("arterial", "major_road", "highway")
+    ]
+    if fast_cands and legacy_path and os.path.exists(legacy_path):
+        # Index OSM slow_lanes with allow_scooter=1 in 60m grid
+        slow_grid: dict[tuple[int, int], list[tuple[float, float]]] = collections.defaultdict(list)
+        for lid, l in links.items():
+            if l[5] == "slow_lane" and l[12] == 1:
+                p1 = nodes.get(l[0])
+                p2 = nodes.get(l[1])
+                if p1 and p2:
+                    mx, my = 0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1])
+                    slow_grid[(int(mx // 60), int(my // 60))].append((mx, my))
+
+        # Index Reference fast_lane allow_scooter=0 in 60m grid
+        rcon = sqlite3.connect(f"file:{legacy_path}?mode=ro", uri=True)
+        ref_fl_grid: dict[tuple[int, int], list[tuple[float, float, float]]] = collections.defaultdict(list)
+        rnodes = {nid: (x, y) for nid, x, y in rcon.execute("SELECT node_id, x_twd97, y_twd97 FROM road_nodes")}
+        for ru, rv in rcon.execute(
+            "SELECT from_node, to_node FROM road_links WHERE road_form='fast_lane' AND allow_scooter=0"
+        ):
+            p1 = rnodes.get(ru)
+            p2 = rnodes.get(rv)
+            if not p1 or not p2:
+                continue
+            mx, my = 0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1])
+            rb = _bearing_deg(p1[0], p1[1], p2[0], p2[1])
+            ref_fl_grid[(int(mx // 60), int(my // 60))].append((mx, my, rb))
+        rcon.close()
+        del rnodes
+
+        for lid in fast_cands:
+            l = links[lid]
+            p1, p2 = nodes.get(l[0]), nodes.get(l[1])
+            if not p1 or not p2:
+                continue
+            mx, my = 0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1])
+            ob = _bearing_deg(p1[0], p1[1], p2[0], p2[1])
+            gx, gy = int(mx // 60), int(my // 60)
+            has_slow = False
+            for ox in (-1, 0, 1):
+                for oy in (-1, 0, 1):
+                    for sx, sy in slow_grid.get((gx + ox, gy + oy), ()):
+                        if (sx - mx) ** 2 + (sy - my) ** 2 <= 45.0 * 45.0:
+                            has_slow = True
+                            break
+                    if has_slow:
+                        break
+                if has_slow:
+                    break
+            if not has_slow:
+                continue
+            has_ref_fl = False
+            for ox in (-1, 0, 1):
+                for oy in (-1, 0, 1):
+                    for rx, ry, rb in ref_fl_grid.get((gx + ox, gy + oy), ()):
+                        if (rx - mx) ** 2 + (ry - my) ** 2 <= 35.0 * 35.0:
+                            if min(_adiff(ob, rb), _adiff(ob, (rb + 180.0) % 360.0)) <= 30.0:
+                                has_ref_fl = True
+                                break
+                    if has_ref_fl:
+                        break
+                if has_ref_fl:
+                    break
+            if has_ref_fl:
+                l[12] = 0
+                link_updates[lid]["allow_scooter"] = 0
+                p3_fast_lane_scooter_fixed += 1
+
+    # 3E: Seal freeway-only service_area internal scooter/bigbike trap links
+    # Find connected components of road_form='service_area' with allow_scooter=1 or allow_bigbike=1
+    # whose ONLY boundary edges to non-service_area links are freeway/freeway_ramp (allow_bigbike=0, allow_scooter=0)
+    p3_service_area_sealed = 0
+    sa_lids = [lid for lid, l in links.items() if l[5] == "service_area" and (l[11] == 1 or l[12] == 1)]
+    sa_set = set(sa_lids)
+    sa_visited: set[int] = set()
+    for start_lid in sa_lids:
+        if start_lid in sa_visited:
+            continue
+        comp_lids = []
+        q = [start_lid]
+        sa_visited.add(start_lid)
+        has_public_moto_exit = False
+        touches_freeway = False
+        while q:
+            cl = q.pop()
+            comp_lids.append(cl)
+            u, v = links[cl][0], links[cl][1]
+            for nd in (u, v):
+                for olid, _, _ in node_inc[nd]:
+                    if olid == cl:
+                        continue
+                    if olid in sa_set:
+                        if olid not in sa_visited:
+                            sa_visited.add(olid)
+                            q.append(olid)
+                    else:
+                        ol = links[olid]
+                        if ol[4] == "freeway" or ol[5] == "freeway_ramp":
+                            touches_freeway = True
+                        elif ol[11] == 1 or ol[12] == 1:
+                            if ol[5] != "restricted_lane":
+                                has_public_moto_exit = True
+        if touches_freeway and not has_public_moto_exit:
+            for cl in comp_lids:
+                if links[cl][11] != 0 or links[cl][12] != 0:
+                    links[cl][11] = 0
+                    links[cl][12] = 0
+                    link_updates[cl]["allow_bigbike"] = 0
+                    link_updates[cl]["allow_scooter"] = 0
+                    p3_service_area_sealed += 1
+
+    # =========================================================================
+    # PILLAR 5A, 5B, 5C: Speed Cliffs, Deg-1 One-Way Traps, Elev/Tunnel Flickers
+    # =========================================================================
+    # 5A: Smooth same-name continuous degree-2 speed_spike_sandwich_ge30 + short <=25m arterial stubs
+    p5_speed_cliffs_fixed = 0
+    for lid, l in links.items():
+        u, v, name, rref, rclass, rform, ow, lm, sf, sb, acar, abig, asco, elev, tun, rmp = l
+        if not name or rmp == 1 or rclass in ("freeway", "expressway"):
+            continue
+        if acar == 0 and abig == 0 and asco == 0:
+            continue
+        same_u = [links[ol] for ol, _, _ in node_inc[u] if ol != lid and links[ol][2] == name and links[ol][15] == 0]
+        same_v = [links[ol] for ol, _, _ in node_inc[v] if ol != lid and links[ol][2] == name and links[ol][15] == 0]
+        if len(same_u) == 1 and len(same_v) == 1 and lm <= 200:
+            su = max(same_u[0][8], same_u[0][9])
+            sv = max(same_v[0][8], same_v[0][9])
+            spd_cur = max(sf if ow != "backward" else 0, sb if ow != "forward" else 0)
+            if su >= 20 and sv >= 20 and abs(su - sv) <= 10 and abs(spd_cur - su) >= 30:
+                target_spd = int(round((su + sv) / 2.0 / 10.0) * 10)
+                target_spd = max(20, min(90, target_spd))
+                if target_spd != sf or target_spd != sb:
+                    l[8] = target_spd
+                    l[9] = target_spd
+                    link_updates[lid]["speed_fwd_kmh"] = target_spd
+                    link_updates[lid]["speed_bwd_kmh"] = target_spd
+                    p5_speed_cliffs_fixed += 1
+                    continue
+        # Short <=25m arterial/highway stub with speed <=30 adjacent to same-name >=60 links on at least one end
+        if lm <= 25 and rclass in ("arterial", "highway", "major_road") and sf <= 30 and sb <= 30:
+            same_all = same_u + same_v
+            if same_all and all(max(x[8], x[9]) >= 60 for x in same_all):
+                target_spd = min(max(x[8], x[9]) for x in same_all)
+                l[8] = target_spd
+                l[9] = target_spd
+                link_updates[lid]["speed_fwd_kmh"] = target_spd
+                link_updates[lid]["speed_bwd_kmh"] = target_spd
+                p5_speed_cliffs_fixed += 1
+
+    # 5B: Heal degree-1 one-way cul-de-sac dead-end traps on local/lane/minor/collector non-ramp roads
+    p5_deg1_oneway_healed = 0
+    for nd, inc in node_inc.items():
+        if len(inc) != 1:
+            continue
+        lid, other_nd, _ = inc[0]
+        l = links[lid]
+        if l[6] in ("forward", "backward") and l[15] == 0 and l[7] <= 250 and l[4] in ("local", "lane", "alley", "minor_road", "collector") and l[5] not in ("roundabout", "fast_lane", "slow_lane", "freeway_ramp", "interchange_ramp", "system_interchange_ramp"):
+            if l[10] == 1 or l[11] == 1 or l[12] == 1:
+                l[6] = "both"
+                link_updates[lid]["oneway"] = "both"
+                p5_deg1_oneway_healed += 1
+
+    # 5C: Heal short <=45m same-name viaduct/tunnel 1-link flickers (only restoring missing elev/tunnel gap!)
+    p5_elev_flickers_healed = 0
+    p5_tunnel_flickers_healed = 0
+    for lid, l in links.items():
+        u, v, name, rref, rclass, rform, ow, lm, sf, sb, acar, abig, asco, elev, tun, rmp = l
+        if not name or lm > 45 or rmp == 1:
+            continue
+        same_u = [links[ol] for ol, _, _ in node_inc[u] if ol != lid and links[ol][2] == name and links[ol][15] == 0]
+        same_v = [links[ol] for ol, _, _ in node_inc[v] if ol != lid and links[ol][2] == name and links[ol][15] == 0]
+        if not same_u or not same_v:
+            continue
+        if elev == 0 and rclass in ("freeway", "expressway") and all(x[13] == 1 for x in same_u) and all(x[13] == 1 for x in same_v):
+            l[13] = 1
+            link_updates[lid]["is_elevated"] = 1
+            p5_elev_flickers_healed += 1
+        if tun == 0 and all(x[14] == 1 for x in same_u) and all(x[14] == 1 for x in same_v):
+            l[14] = 1
+            link_updates[lid]["is_tunnel"] = 1
+            p5_tunnel_flickers_healed += 1
+
+    # =========================================================================
+    # PILLAR 3A & 3B: Turn Restrictions & Scooter Two-Stage Turns Hygiene
+    # =========================================================================
+    tr_delete_ids: list[int] = []
+    all_day_car_tr_pairs: set[tuple[int, int]] = set()
+    all_day_tws = {
+        str(r[0]) for r in cur.execute("SELECT window_id, date_from, date_to, time_from, time_to FROM time_windows")
+        if r[1] == "01-01" and r[2] == "12-31" and r[3] == "00:00" and r[4] in ("24:00", "23:59")
+    }
+    for rid, lpath, ac, ab, asc, days, tws in cur.execute(
+        "SELECT restriction_id, link_path, applies_car, applies_bigbike, applies_scooter, days, time_window_ids FROM turn_restrictions"
+    ):
+        if ac == 0 and ab == 0 and asc == 0:
+            tr_delete_ids.append(rid)
+            continue
+        toks = [t.strip() for t in str(lpath or "").split(",") if t.strip()]
+        if len(toks) < 2:
+            tr_delete_ids.append(rid)
+            continue
+        bad = False
+        parsed = []
+        for t in toks:
+            fwd = not t.startswith("-")
+            s = t.lstrip("+-")
+            if not s.isdigit() or int(s) not in links:
+                bad = True
+                break
+            lid = int(s)
+            ow = links[lid][6]
+            if (fwd and ow == "backward") or (not fwd and ow == "forward") or ow == "closed":
+                bad = True
+                break
+            parsed.append((lid, fwd))
+        if not bad:
+            for i in range(len(parsed) - 1):
+                lid, fwd = parsed[i]
+                nlid, nfwd = parsed[i + 1]
+                exit_nd = links[lid][1] if fwd else links[lid][0]
+                entry_nd = links[nlid][0] if nfwd else links[nlid][1]
+                if exit_nd != entry_nd:
+                    bad = True
+                    break
+        if bad:
+            tr_delete_ids.append(rid)
+        elif ac == 1 and len(parsed) == 2 and days in ("all", "", None) and (tws in ("", None) or str(tws) in all_day_tws):
+            all_day_car_tr_pairs.add((parsed[0][0], parsed[1][0]))
+
+    hook_delete_ids: list[int] = []
+    for hid, lid, hdir in cur.execute("SELECT id, link_id, direction FROM scooter_two_stage_turns"):
+        if lid not in links:
+            hook_delete_ids.append(hid)
+            continue
+        l = links[lid]
+        ow = l[6]
+        if l[12] == 0 or l[13] == 1 or l[15] == 1 or l[4] in ("freeway", "expressway"):
+            hook_delete_ids.append(hid)
+            continue
+        if (hdir == "forward" and ow == "backward") or (hdir == "backward" and ow == "forward") or ow == "closed":
+            hook_delete_ids.append(hid)
+            continue
+        exit_nd = l[1] if hdir == "forward" else l[0]
+        deg_out = 0
+        for olid, _, ofwd in node_inc[exit_nd]:
+            if olid == lid:
+                continue
+            ol = links[olid]
+            if (ofwd and ol[6] == "backward") or (not ofwd and ol[6] == "forward") or ol[6] == "closed":
+                continue
+            if ol[12] == 1:
+                deg_out += 1
+        if deg_out <= 1:
+            hook_delete_ids.append(hid)
+
+    # =========================================================================
+    # PILLAR 1: lane_connections Hygiene, Gap/Inversion Repair & Highway Split Backfill
+    # =========================================================================
+    lc_delete_ids: list[int] = []
+    lc_inserts: list[tuple] = []
+    # Group valid rows by (from_link_id, exit_node) for gap & inversion checks
+    app_rows: dict[tuple[int, int], list[tuple]] = collections.defaultdict(list)
+    p1_ww_or_disc = 0
+    p1_tr_conflict = 0
+
+    for lcid, flid, flane, lcnt, arrows_str, to_csv, src in cur.execute(
+        "SELECT id, from_link_id, first_lane, lane_count, lane_arrows, to_link_ids, source FROM lane_connections"
+    ):
+        if flid not in links or flane is None or lcnt is None or flane < 1 or lcnt < 1 or (flane - 1 + lcnt) > 8:
+            lc_delete_ids.append(lcid)
+            p1_ww_or_disc += 1
+            continue
+        toks = [t.strip() for t in str(to_csv or "").split(",") if t.strip()]
+        if not toks or any((not t.isdigit() or int(t) not in links) for t in toks):
+            lc_delete_ids.append(lcid)
+            p1_ww_or_disc += 1
+            continue
+        tids = [int(t) for t in toks]
+        la = links[flid]
+        lb = links[tids[0]]
+        if la[1] == lb[0] or la[1] == lb[1]:
+            exit_nd = la[1]
+            a_fwd = True
+        elif la[0] == lb[0] or la[0] == lb[1]:
+            exit_nd = la[0]
+            a_fwd = False
+        else:
+            lc_delete_ids.append(lcid)
+            p1_ww_or_disc += 1
+            continue
+        if (a_fwd and la[6] == "backward") or (not a_fwd and la[6] == "forward") or la[6] == "closed":
+            lc_delete_ids.append(lcid)
+            p1_ww_or_disc += 1
+            continue
+        b_fwd = (lb[0] == exit_nd)
+        if (b_fwd and lb[6] == "backward") or (not b_fwd and lb[6] == "forward") or lb[6] == "closed":
+            lc_delete_ids.append(lcid)
+            p1_ww_or_disc += 1
+            continue
+        # Multi-hop connectivity check
+        if len(tids) > 1:
+            cur_nd = lb[1] if b_fwd else lb[0]
+            chain_bad = False
+            for k in range(1, len(tids)):
+                lk = links[tids[k]]
+                if lk[0] == cur_nd:
+                    cur_nd = lk[1]
+                elif lk[1] == cur_nd:
+                    cur_nd = lk[0]
+                else:
+                    chain_bad = True
+                    break
+            if chain_bad:
+                lc_delete_ids.append(lcid)
+                p1_ww_or_disc += 1
+                continue
+        if (flid, tids[0]) in all_day_car_tr_pairs:
+            lc_delete_ids.append(lcid)
+            p1_tr_conflict += 1
+            continue
+        app_rows[(flid, exit_nd)].append((lcid, flane, lcnt, str(arrows_str or ""), tids[0], to_csv, src))
+
+    # 1D & 1E: Repair gapped approaches & true mixed lateral inversions
+    p1_gapped_repaired = 0
+    p1_gapped_purged = 0
+    p1_latinv_purged = 0
+    for (flid, exit_nd), rows in app_rows.items():
+        ml = max(r[1] - 1 + r[2] for r in rows)
+        if ml < 2:
+            continue
+        arrs = [0] * ml
+        for _, flane, lcnt, a_str, _, _, _ in rows:
+            parts = a_str.split("|")
+            for i in range(min(lcnt, len(parts))):
+                b = 0
+                if "L" in parts[i]: b |= 1
+                if "S" in parts[i]: b |= 2
+                if "R" in parts[i]: b |= 4
+                if "U" in parts[i]: b |= 8
+                arrs[flane - 1 + i] |= b
+
+        # Check gap
+        missing_slots = [i for i in range(ml) if arrs[i] == 0]
+        if missing_slots:
+            # Try to find a straight continuation outgoing link at exit_nd not yet in rows
+            la = links[flid]
+            entry_nd = la[0] if exit_nd == la[1] else la[1]
+            in_brg = _bearing_deg(nodes[entry_nd][0], nodes[entry_nd][1], nodes[exit_nd][0], nodes[exit_nd][1]) if (entry_nd in nodes and exit_nd in nodes) else None
+            best_straight = None
+            best_ang = 30.0
+            if in_brg is not None:
+                for olid, onode, ofwd in node_inc[exit_nd]:
+                    if olid == flid:
+                        continue
+                    ol = links[olid]
+                    if (ofwd and ol[6] == "backward") or (not ofwd and ol[6] == "forward") or ol[10] == 0:
+                        continue
+                    if onode in nodes:
+                        ob = _bearing_deg(nodes[exit_nd][0], nodes[exit_nd][1], nodes[onode][0], nodes[onode][1])
+                        ang = _adiff(in_brg, ob)
+                        if ang < best_ang:
+                            best_ang = ang
+                            best_straight = olid
+            if best_straight is not None:
+                # Fill each contiguous missing slot run with 'S' -> best_straight
+                for slot in missing_slots:
+                    lc_inserts.append((flid, slot + 1, 1, "S", str(best_straight), "harden_v38_gap"))
+                    arrs[slot] |= 2
+                p1_gapped_repaired += 1
+            else:
+                for r in rows:
+                    lc_delete_ids.append(r[0])
+                p1_gapped_purged += 1
+                continue
+
+        # Check true mixed lateral inversion (lane 0 pure R while not all R, OR rightmost pure L while not all L)
+        all_r = all(x == 4 for x in arrs)
+        all_l = all(x == 1 for x in arrs)
+        if (arrs[0] == 4 and not all_r) or (arrs[-1] == 1 and not all_l):
+            # Drop the offending inverted row(s) whose arrow is pure R on lane 0 or pure L on lane ml-1
+            dropped_any = False
+            for r in rows:
+                lcid, flane, lcnt, a_str, tid0, _, _ = r
+                parts = a_str.split("|")
+                bad_row = False
+                if arrs[0] == 4 and not all_r and flane == 1 and parts and parts[0] == "R":
+                    bad_row = True
+                if arrs[-1] == 1 and not all_l and (flane - 1 + lcnt) == ml and parts and parts[-1] == "L":
+                    bad_row = True
+                if bad_row:
+                    lc_delete_ids.append(lcid)
+                    dropped_any = True
+            if dropped_any:
+                # Purge entire corrupted approach if dropping left a gap
+                remaining_arrs = [0] * ml
+                rem_ids = []
+                bad_set = set(lc_delete_ids[-len(rows):])
+                for r in rows:
+                    if r[0] in bad_set:
+                        continue
+                    rem_ids.append(r[0])
+                    parts = r[3].split("|")
+                    for i in range(min(r[2], len(parts))):
+                        b = (1 if "L" in parts[i] else 0) | (2 if "S" in parts[i] else 0) | (4 if "R" in parts[i] else 0) | (8 if "U" in parts[i] else 0)
+                        remaining_arrs[r[1] - 1 + i] |= b
+                if any(x == 0 for x in remaining_arrs):
+                    lc_delete_ids.extend(rem_ids)
+                p1_latinv_purged += 1
+
+    # 1F: Backfill missing freeway/expressway mainline->(mainline + off-ramp) split lane_connections
+    p1_hwy_splits_added = 0
+    for lid, l in links.items():
+        u, v, name, rref, rclass, rform, ow, lm, sf, sb, acar, abig, asco, elev, tun, rmp = l
+        if rclass not in ("freeway", "expressway") or rmp == 1 or acar == 0:
+            continue
+        for fwd in (True, False):
+            if (fwd and ow == "backward") or (not fwd and ow == "forward") or ow == "closed":
+                continue
+            exit_nd = v if fwd else u
+            entry_nd = u if fwd else v
+            if (lid, exit_nd) in app_rows or entry_nd not in nodes or exit_nd not in nodes:
+                continue
+            outs = []
+            for olid, onode, ofwd in node_inc[exit_nd]:
+                if olid == lid:
+                    continue
+                ol = links[olid]
+                if (ofwd and ol[6] == "backward") or (not ofwd and ol[6] == "forward") or ol[10] == 0:
+                    continue
+                if onode in nodes:
+                    outs.append((olid, onode, ol))
+            if len(outs) != 2:
+                continue
+            mains = [o for o in outs if o[2][15] == 0 and o[2][4] in ("freeway", "expressway")]
+            ramps = [o for o in outs if o[2][15] == 1]
+            if len(mains) == 1 and len(ramps) == 1:
+                main_id, main_nd, _ = mains[0]
+                ramp_id, ramp_nd, _ = ramps[0]
+                b_main = _bearing_deg(nodes[exit_nd][0], nodes[exit_nd][1], nodes[main_nd][0], nodes[main_nd][1])
+                b_ramp = _bearing_deg(nodes[exit_nd][0], nodes[exit_nd][1], nodes[ramp_nd][0], nodes[ramp_nd][1])
+                sd = _sdelta(b_main, b_ramp)
+                if sd >= 0.0:
+                    # Right off-ramp: 3-lane standard highway split [S][S][S|R] (lanes 1-2 mainline, lane 3 ramp+straight)
+                    lc_inserts.append((lid, 1, 2, "S|S", str(main_id), "harden_v38_hwy_split"))
+                    lc_inserts.append((lid, 3, 1, "R", str(ramp_id), "harden_v38_hwy_split"))
+                else:
+                    # Left off-ramp: [L][S][S]
+                    lc_inserts.append((lid, 1, 1, "L", str(ramp_id), "harden_v38_hwy_split"))
+                    lc_inserts.append((lid, 2, 2, "S|S", str(main_id), "harden_v38_hwy_split"))
+                p1_hwy_splits_added += 1
+
+    # =========================================================================
+    # PILLAR 2: Enforcement Camera Binding & Section Speed Consistency Repair
+    # =========================================================================
+    cam_rebinds: list[tuple] = []  # (new_lid, new_dir, new_off, cid)
+    cam_speed_updates: list[tuple] = []  # (new_spd, cid)
+
+    # First identify cameras needing rebinding: wrong_way, heading_mismatch > 75 deg, or far > 25m
+    cam_rows = list(cur.execute(
+        "SELECT camera_id, camera_type, link_id, direction, offset_m, speed_limit_kmh, heading_deg, road_name, geom "
+        "FROM enforcement_cameras"
+    ))
+    bound_lids = {r[2] for r in cam_rows if r[2] in links}
+    bound_geoms97: dict[int, list[tuple[float, float]]] = {}
+    bl_list = list(bound_lids)
+    for i in range(0, len(bl_list), 900):
+        ch = bl_list[i:i + 900]
+        for lid, gblob in cur.execute(f"SELECT link_id, geom FROM road_links WHERE link_id IN ({','.join('?' * len(ch))})", ch):
+            if gblob:
+                wgs = decode_linestring(gblob)
+                if len(wgs) >= 2:
+                    bound_geoms97[lid] = [wgs84_to_twd97(lo, la) for lo, la in wgs]
+
+    suspect_cams = []
+    for cid, ctype, lid, cdir, off_m, spd, hdg, rname, gblob in cam_rows:
+        if not gblob:
+            continue
+        pt = decode_point(gblob)
+        if not pt:
+            continue
+        cx, cy = wgs84_to_twd97(pt[0], pt[1])
+        if lid not in links:
+            suspect_cams.append((cid, ctype, lid, cdir, off_m, hdg, rname or "", cx, cy, "invalid_link", 999.0, 180.0))
+            continue
+        l = links[lid]
+        fwd = (cdir != "backward")
+        ww = (fwd and l[6] == "backward") or (not fwd and l[6] == "forward") or (l[6] == "closed")
+        poly = bound_geoms97.get(lid)
+        d_cur, hdiff_cur = 0.0, 0.0
+        if poly:
+            d_cur, _, _, sb = _proj_poly(cx, cy, poly)
+            lbrg = sb if fwd else (sb + 180.0) % 360.0
+            hdiff_cur = _adiff(hdg, lbrg)
+        if ww or hdiff_cur > 75.0 or d_cur > 25.0:
+            reason = "wrong_way" if ww else ("heading" if hdiff_cur > 75.0 else "far")
+            suspect_cams.append((cid, ctype, lid, cdir, off_m, hdg, rname or "", cx, cy, reason, d_cur, hdiff_cur))
+
+    # Build quick node grid ONLY if we have suspect cameras
+    if suspect_cams:
+        nd_grid: dict[tuple[int, int], list[int]] = collections.defaultdict(list)
+        for nid, (nx, ny) in nodes.items():
+            nd_grid[(nx // 400, ny // 400)].append(nid)
+        name_to_lids: dict[str, list[int]] = collections.defaultdict(list)
+        for lid, l in links.items():
+            if l[2]:
+                name_to_lids[l[2]].append(lid)
+
+        cand_lid_pool: set[int] = set()
+        per_cam_pool: dict[int, set[int]] = {}
+        for item in suspect_cams:
+            cid, _, cur_lid, _, _, _, rname, cx, cy, _, _, _ = item
+            gx, gy = int(cx // 400), int(cy // 400)
+            pool: set[int] = {cur_lid} if cur_lid in links else set()
+            for ox in (-2, -1, 0, 1, 2):
+                for oy in (-2, -1, 0, 1, 2):
+                    for nid in nd_grid.get((gx + ox, gy + oy), ()):
+                        for olid, _, _ in node_inc[nid]:
+                            pool.add(olid)
+            if rname and rname in name_to_lids:
+                for olid in name_to_lids[rname]:
+                    pool.add(olid)
+            per_cam_pool[cid] = pool
+            cand_lid_pool.update(pool)
+
+        # Fetch missing candidate geometries in chunks
+        need_fetch = [x for x in cand_lid_pool if x not in bound_geoms97]
+        for i in range(0, len(need_fetch), 900):
+            ch = need_fetch[i:i + 900]
+            for lid, gblob in cur.execute(f"SELECT link_id, geom FROM road_links WHERE link_id IN ({','.join('?' * len(ch))})", ch):
+                if gblob:
+                    wgs = decode_linestring(gblob)
+                    if len(wgs) >= 2:
+                        bound_geoms97[lid] = [wgs84_to_twd97(lo, la) for lo, la in wgs]
+
+        for cid, ctype, cur_lid, cur_dir, cur_off, hdg, rname, cx, cy, reason, d_cur, hdiff_cur in suspect_cams:
+            best = None
+            cur_l = links.get(cur_lid)
+            cur_tun = cur_l[14] if cur_l else 0
+            for lid in per_cam_pool[cid]:
+                l = links.get(lid)
+                if not l or (l[10] == 0 and l[11] == 0 and l[12] == 0) or l[6] == "closed":
+                    continue
+                poly = bound_geoms97.get(lid)
+                if not poly:
+                    continue
+                d, off_u, tot, sb = _proj_poly(cx, cy, poly)
+                if d > 35.0 or tot < 0.5:
+                    continue
+                for dstr, ok_dir, lbrg, off_dir in (
+                    ("forward", l[6] in ("both", "forward"), sb, off_u),
+                    ("backward", l[6] in ("both", "backward"), (sb + 180.0) % 360.0, tot - off_u),
+                ):
+                    if not ok_dir:
+                        continue
+                    ad = _adiff(hdg, lbrg)
+                    same_nm = bool(rname and l[2] == rname)
+                    tun_pen = 0.0 if l[14] == cur_tun else (0.0 if (same_nm and "隧道" in rname and l[14] == 1) else 12.0)
+                    sc = d + ad * 0.45 + (0.0 if same_nm else 6.0) + tun_pen
+                    if best is None or sc < best[0]:
+                        best = (sc, d, ad, lid, dstr, max(0, min(int(l[7]), int(round(off_dir)))), same_nm)
+            if best is None:
+                continue
+            _, bd, bad, blid, bdir, boff, bsame = best
+            should_apply = False
+            if reason in ("wrong_way", "invalid_link") and bad <= 45.0:
+                should_apply = True
+            elif reason == "heading":
+                # Accept if heading drastically improves (<= 25 deg on better link, or opposite dir on same two-way link improves >= 10 deg)
+                if (bad <= 25.0 and bd <= 22.0) or (blid == cur_lid and bdir != cur_dir and bad + 10.0 <= hdiff_cur):
+                    should_apply = True
+            elif reason == "far":
+                # Accept ONLY when exact same-name link is dramatically closer (<= 10m) and reasonably heading-aligned (<= 65 deg)
+                if bsame and bd <= 10.0 and bad <= 65.0 and bd + 15.0 < d_cur:
+                    should_apply = True
+            if should_apply and (blid != cur_lid or bdir != cur_dir):
+                cam_rebinds.append((blid, bdir, boff, cid))
+
+    # 2B: Officially verified section-speed start/end speed limit consistency
+    # - 238/226: 台2線 79.7K-84K (南雅奇岩-鼻頭) official NTPC limit = 60 km/h
+    # - 9020/9026: 台9線南迴改 草埔森永隧道 official THB tunnel section speed limit = 70 km/h
+    for cid, target_spd in ((226, 60), (9026, 70)):
+        r = cur.execute("SELECT speed_limit_kmh FROM enforcement_cameras WHERE camera_id=?", (cid,)).fetchone()
+        if r and r[0] != target_spd:
+            cam_speed_updates.append((target_spd, cid))
+
+    # =========================================================================
+    # PILLAR 4: Idempotent materialization of custom_overrides.json `added_links`
+    # =========================================================================
+    p4_added_links = 0
+    p4_new_nodes: list[tuple] = []
+    p4_new_links: list[tuple] = []
+    p4_split_updates: list[tuple] = []
+    p4_split_meta: list[tuple] = []
+    if overrides_path and os.path.exists(overrides_path):
+        with open(overrides_path, "r", encoding="utf-8") as f:
+            ov_cfg = json.load(f)
+        added_rules = [r for r in ov_cfg.get("added_links", []) if r.get("enabled", True) and len(r.get("coords") or []) >= 2]
+        if added_rules:
+            # Build 40m node grid + existing link midpoint grid for idempotency check
+            nd_grid40: dict[tuple[int, int], list[int]] = collections.defaultdict(list)
+            for nid, (nx, ny) in nodes.items():
+                nd_grid40[(nx // 40, ny // 40)].append(nid)
+            mid_grid40: dict[tuple[int, int], list[tuple[float, float, int]]] = collections.defaultdict(list)
+            for lid, l in links.items():
+                p1, p2 = nodes.get(l[0]), nodes.get(l[1])
+                if p1 and p2:
+                    mx, my = 0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1])
+                    mid_grid40[(int(mx // 40), int(my // 40))].append((mx, my, lid))
+
+            next_nid = max(nodes.keys()) + 1
+            next_lid = max(links.keys()) + 1
+
+            def _find_or_snap_node(lon: float, lat: float, snap_m: float) -> int:
+                nonlocal next_nid, next_lid
+                x97, y97 = wgs84_to_twd97(lon, lat)
+                gx, gy = int(x97 // 40), int(y97 // 40)
+                best_nid = -1
+                best_d = snap_m
+                for ox in (-1, 0, 1):
+                    for oy in (-1, 0, 1):
+                        for nid in nd_grid40.get((gx + ox, gy + oy), ()):
+                            nx, ny = nodes[nid]
+                            d = math.hypot(nx - x97, ny - y97)
+                            if d <= best_d:
+                                best_d = d
+                                best_nid = nid
+                if best_nid >= 0:
+                    return best_nid
+                # Try splitting nearest existing road_link within snap_m
+                cand_lids = set()
+                for ox in (-2, -1, 0, 1, 2):
+                    for oy in (-2, -1, 0, 1, 2):
+                        for _, _, clid in mid_grid40.get((gx + ox, gy + oy), ()):
+                            cand_lids.add(clid)
+                best_split = None
+                for clid in cand_lids:
+                    row = cur.execute("SELECT geom FROM road_links WHERE link_id=?", (clid,)).fetchone()
+                    if not row or not row[0]:
+                        continue
+                    wgs = decode_linestring(row[0])
+                    if len(wgs) < 2:
+                        continue
+                    p97 = [wgs84_to_twd97(a, b) for a, b in wgs]
+                    d, off_u, tot, _ = _proj_poly(x97, y97, p97)
+                    if d <= snap_m and off_u >= 2.0 and (tot - off_u) >= 2.0:
+                        if best_split is None or d < best_split[0]:
+                            best_split = (d, clid, wgs, p97)
+                if best_split is not None:
+                    _, clid, wgs, p97 = best_split
+                    # Split clid at closest segment point
+                    bd2 = 1e18
+                    bi, bt = 0, 0.5
+                    for i in range(len(p97) - 1):
+                        dx = p97[i + 1][0] - p97[i][0]
+                        dy = p97[i + 1][1] - p97[i][1]
+                        l2 = dx * dx + dy * dy
+                        if l2 < 1e-6:
+                            continue
+                        t = max(0.0, min(1.0, ((x97 - p97[i][0]) * dx + (y97 - p97[i][1]) * dy) / l2))
+                        px, py = p97[i][0] + t * dx, p97[i][1] + t * dy
+                        d2 = (x97 - px) ** 2 + (y97 - py) ** 2
+                        if d2 < bd2:
+                            bd2 = d2; bi = i; bt = t
+                    mlon = wgs[bi][0] + bt * (wgs[bi + 1][0] - wgs[bi][0])
+                    mlat = wgs[bi][1] + bt * (wgs[bi + 1][1] - wgs[bi][1])
+                    mx, my = wgs84_to_twd97(mlon, mlat)
+                    mid_nid = next_nid
+                    next_nid += 1
+                    nodes[mid_nid] = (int(round(mx)), int(round(my)))
+                    nd_grid40[(int(mx // 40), int(my // 40))].append(mid_nid)
+                    p4_new_nodes.append((mid_nid, int(round(mx)), int(round(my)), _encode_gpkg_point(mlon, mlat)))
+
+                    c1 = list(wgs[:bi + 1]) + [(mlon, mlat)]
+                    c2 = [(mlon, mlat)] + list(wgs[bi + 1:])
+                    p1 = [wgs84_to_twd97(a, b) for a, b in c1]
+                    p2 = [wgs84_to_twd97(a, b) for a, b in c2]
+                    len1 = max(1, int(round(sum(math.hypot(p1[k+1][0]-p1[k][0], p1[k+1][1]-p1[k][1]) for k in range(len(p1)-1)))))
+                    len2 = max(1, int(round(sum(math.hypot(p2[k+1][0]-p2[k][0], p2[k+1][1]-p2[k][1]) for k in range(len(p2)-1)))))
+
+                    full_row = cur.execute("SELECT * FROM road_links WHERE link_id=?", (clid,)).fetchone()
+                    orig_u = full_row[1]
+                    orig_to = full_row[2]
+                    p4_split_updates.append((mid_nid, len1, _encode_gpkg_linestring(c1), clid))
+                    links[clid][1] = mid_nid
+                    links[clid][7] = len1
+
+                    split_lid = next_lid
+                    next_lid += 1
+                    new_r = list(full_row)
+                    new_r[0] = split_lid
+                    new_r[1] = mid_nid
+                    new_r[2] = orig_to
+                    new_r[8] = len2
+                    new_r[-1] = _encode_gpkg_linestring(c2)
+                    p4_new_links.append(tuple(new_r))
+                    p4_split_meta.append((clid, split_lid, orig_u, mid_nid, orig_to, len1, len2))
+                    links[split_lid] = list(links[clid])
+                    links[split_lid][0] = mid_nid
+                    links[split_lid][1] = orig_to
+                    links[split_lid][7] = len2
+                    return mid_nid
+
+                # Otherwise create new node
+                nid = next_nid
+                next_nid += 1
+                nodes[nid] = (int(round(x97)), int(round(y97)))
+                nd_grid40[(gx, gy)].append(nid)
+                p4_new_nodes.append((nid, int(round(x97)), int(round(y97)), _encode_gpkg_point(lon, lat)))
+                return nid
+
+            today_str = datetime.date.today().strftime("%Y-%m-%d")
+            for rule in added_rules:
+                coords = [(float(pt[0]), float(pt[1])) for pt in rule["coords"]]
+                pts97 = [wgs84_to_twd97(a, b) for a, b in coords]
+                mid_x, mid_y = pts97[len(pts97) // 2]
+                # Idempotency check: skip if an existing link connects the same start/end pair within 18m (or chord midpoint within 5m)
+                gx_s, gy_s = int(pts97[0][0] // 40), int(pts97[0][1] // 40)
+                already = False
+                for ox in (-1, 0, 1):
+                    for oy in (-1, 0, 1):
+                        for emx, emy, elid in mid_grid40.get((int(mid_x // 40) + ox, int(mid_y // 40) + oy), ()):
+                            if math.hypot(emx - mid_x, emy - mid_y) <= 5.0:
+                                already = True
+                                break
+                        if already:
+                            break
+                    if already:
+                        break
+                if not already:
+                    for ox in (-1, 0, 1):
+                        for oy in (-1, 0, 1):
+                            for nid in nd_grid40.get((gx_s + ox, gy_s + oy), ()):
+                                nx, ny = nodes[nid]
+                                if math.hypot(nx - pts97[0][0], ny - pts97[0][1]) <= 18.0:
+                                    for olid, other_nd, _ in node_inc[nid]:
+                                        onx, ony = nodes.get(other_nd, (-1e9, -1e9))
+                                        if math.hypot(onx - pts97[-1][0], ony - pts97[-1][1]) <= 18.0:
+                                            already = True
+                                            break
+                                if already:
+                                    break
+                            if already:
+                                break
+                        if already:
+                            break
+                if already:
+                    continue
+                snap_m = float(rule.get("snap_radius_m", 15.0))
+                u_nid = _find_or_snap_node(coords[0][0], coords[0][1], snap_m)
+                v_nid = _find_or_snap_node(coords[-1][0], coords[-1][1], snap_m)
+                if u_nid == v_nid:
+                    continue
+                # Snap endpoint coords to exact node coords
+                ux, uy = nodes[u_nid]
+                vx, vy = nodes[v_nid]
+                # Compute WGS84 of snapped endpoints from DB or rule
+                for end_i, end_nid in ((0, u_nid), (-1, v_nid)):
+                    nr = cur.execute("SELECT geom FROM road_nodes WHERE node_id=?", (end_nid,)).fetchone()
+                    if nr and nr[0]:
+                        pt = decode_point(nr[0])
+                        if pt:
+                            coords[end_i] = pt
+                pts97 = [wgs84_to_twd97(a, b) for a, b in coords]
+                lm = max(1, int(round(sum(math.hypot(pts97[k+1][0]-pts97[k][0], pts97[k+1][1]-pts97[k][1]) for k in range(len(pts97)-1)))))
+                new_lid = next_lid
+                next_lid += 1
+                row_tuple = (
+                    new_lid, u_nid, v_nid,
+                    str(rule.get("name", "")), str(rule.get("route_ref", "")),
+                    str(rule.get("road_class", "local")), str(rule.get("road_form", "normal")),
+                    str(rule.get("oneway", "both")), lm,
+                    int(rule.get("speed_fwd_kmh", 40)), int(rule.get("speed_bwd_kmh", rule.get("speed_fwd_kmh", 40))),
+                    int(rule.get("allow_car", 1)), int(rule.get("allow_bigbike", 1)), int(rule.get("allow_scooter", 1)),
+                    int(rule.get("is_elevated", 0)), int(rule.get("is_tunnel", 0)), int(rule.get("is_ramp", 0)),
+                    int(rule.get("signal_fwd", 0)), int(rule.get("signal_bwd", 0)), int(rule.get("freeway_connected", 0)),
+                    int(rule.get("width_level", 2)), float(rule.get("height_limit_m", 0.0)), float(rule.get("weight_limit_t", 0.0)),
+                    0, 0, 0, 0,
+                    "custom_override_v38", today_str,
+                    _encode_gpkg_linestring(coords),
+                )
+                p4_new_links.append(row_tuple)
+                mid_grid40[(gx, gy)].append((mid_x, mid_y, new_lid))
+                p4_added_links += 1
+
+    stats.update({
+        "p1_lc_ww_or_disc_purged": p1_ww_or_disc,
+        "p1_lc_tr_conflict_purged": p1_tr_conflict,
+        "p1_lc_gapped_repaired": p1_gapped_repaired,
+        "p1_lc_gapped_purged": p1_gapped_purged,
+        "p1_lc_latinv_purged": p1_latinv_purged,
+        "p1_lc_hwy_splits_added": p1_hwy_splits_added,
+        "p1_lc_total_deleted": len(set(lc_delete_ids)),
+        "p1_lc_total_inserted": len(lc_inserts),
+        "p2_cameras_rebound": len(cam_rebinds),
+        "p2_cameras_rebound_list": [(c[3], c[0], c[1], c[2]) for c in cam_rebinds],
+        "p2_section_speeds_aligned": len(cam_speed_updates),
+        "p3_tr_purged": len(tr_delete_ids),
+        "p3_hooks_purged": len(hook_delete_ids),
+        "p3_binjiang_bigbike_fixed": p3_binjiang_fixed,
+        "p3_fast_lane_scooter_fixed": p3_fast_lane_scooter_fixed,
+        "p3_service_area_sealed": p3_service_area_sealed,
+        "p4_added_missing_links": p4_added_links,
+        "p4_split_existing_links": len(p4_split_updates),
+        "p5_speed_cliffs_fixed": p5_speed_cliffs_fixed,
+        "p5_deg1_oneway_healed": p5_deg1_oneway_healed,
+        "p5_elev_flickers_healed": p5_elev_flickers_healed,
+        "p5_tunnel_flickers_healed": p5_tunnel_flickers_healed,
+        "total_link_rows_updated": len(link_updates),
+    })
+
+    if not dry_run:
+        cur.execute("PRAGMA synchronous = OFF;")
+        cur.execute("PRAGMA journal_mode = WAL;")
+        # Apply link column updates grouped by identical column sets
+        by_cols: dict[tuple[str, ...], list[tuple]] = collections.defaultdict(list)
+        for lid, upd in link_updates.items():
+            cols = tuple(sorted(upd.keys()))
+            by_cols[cols].append(tuple(upd[c] for c in cols) + (lid,))
+        for cols, batch in by_cols.items():
+            set_clause = ", ".join(f"{c} = ?" for c in cols)
+            cur.executemany(f"UPDATE road_links SET {set_clause} WHERE link_id = ?", batch)
+
+        # Apply Pillar 3 deletes
+        if tr_delete_ids:
+            cur.executemany("DELETE FROM turn_restrictions WHERE restriction_id = ?", [(x,) for x in set(tr_delete_ids)])
+        if hook_delete_ids:
+            cur.executemany("DELETE FROM scooter_two_stage_turns WHERE id = ?", [(x,) for x in set(hook_delete_ids)])
+
+        # Apply Pillar 1 deletes & inserts
+        if lc_delete_ids:
+            cur.executemany("DELETE FROM lane_connections WHERE id = ?", [(x,) for x in set(lc_delete_ids)])
+        if lc_inserts:
+            cur.executemany(
+                "INSERT INTO lane_connections (from_link_id, first_lane, lane_count, lane_arrows, to_link_ids, source) VALUES (?,?,?,?,?,?)",
+                lc_inserts,
+            )
+
+        # Apply Pillar 2 camera rebinds & section speed alignments
+        if cam_rebinds:
+            cur.executemany(
+                "UPDATE enforcement_cameras SET link_id = ?, direction = ?, offset_m = ? WHERE camera_id = ?",
+                cam_rebinds,
+            )
+        if cam_speed_updates:
+            cur.executemany(
+                "UPDATE enforcement_cameras SET speed_limit_kmh = ? WHERE camera_id = ?",
+                cam_speed_updates,
+            )
+
+        # Apply Pillar 4 added links & splits (and migrate any camera/LC/TR references across split links!)
+        if p4_new_nodes:
+            cur.executemany("INSERT INTO road_nodes (node_id, x_twd97, y_twd97, geom) VALUES (?,?,?,?)", p4_new_nodes)
+        if p4_split_updates:
+            cur.executemany("UPDATE road_links SET to_node = ?, length_m = ?, geom = ? WHERE link_id = ?", p4_split_updates)
+        if p4_new_links:
+            cur.executemany(
+                "INSERT INTO road_links VALUES (" + ",".join("?" * 30) + ")",
+                p4_new_links,
+            )
+        if p4_split_meta:
+            for clid, split_lid, orig_u, mid_nid, orig_to, len1, len2 in p4_split_meta:
+                # 1. Cameras on clid beyond split point -> move to split_lid
+                for cid, cdir, coff in list(cur.execute("SELECT camera_id, direction, offset_m FROM enforcement_cameras WHERE link_id=?", (clid,))):
+                    if cdir != "backward" and coff > len1:
+                        cur.execute("UPDATE enforcement_cameras SET link_id=?, offset_m=? WHERE camera_id=?", (split_lid, max(0, coff - len1), cid))
+                    elif cdir == "backward" and coff < len2:
+                        cur.execute("UPDATE enforcement_cameras SET link_id=?, offset_m=? WHERE camera_id=?", (split_lid, coff, cid))
+                    elif cdir == "backward" and coff >= len2:
+                        cur.execute("UPDATE enforcement_cameras SET offset_m=? WHERE camera_id=?", (max(0, coff - len2), cid))
+                # 2. lane_connections departing clid at orig_to -> re-anchor to split_lid,
+                #    AND lane_connections targeting clid from orig_to -> retarget to split_lid!
+                for lcid, to_csv in list(cur.execute("SELECT id, to_link_ids FROM lane_connections WHERE from_link_id=?", (clid,))):
+                    first_tgt = str(to_csv or "").split(",")[0].strip()
+                    if first_tgt.isdigit() and int(first_tgt) in links:
+                        tl = links[int(first_tgt)]
+                        if tl[0] == orig_to or tl[1] == orig_to:
+                            cur.execute("UPDATE lane_connections SET from_link_id=? WHERE id=?", (split_lid, lcid))
+                for lcid, flid_in, to_csv in list(cur.execute("SELECT id, from_link_id, to_link_ids FROM lane_connections WHERE to_link_ids LIKE ?", (f"%{clid}%",))):
+                    toks = [t.strip() for t in str(to_csv or "").split(",") if t.strip()]
+                    if str(clid) not in toks or flid_in not in links:
+                        continue
+                    fl = links[flid_in]
+                    if toks[0] == str(clid) and (fl[0] == orig_to or fl[1] == orig_to):
+                        toks[0] = str(split_lid)
+                        cur.execute("UPDATE lane_connections SET to_link_ids=? WHERE id=?", (",".join(toks), lcid))
+                # 3. turn_restrictions containing clid -> expand +clid to +clid,+split_lid / -clid to -split_lid,-clid
+                for rid, lp in list(cur.execute("SELECT restriction_id, link_path FROM turn_restrictions WHERE link_path LIKE ?", (f"%{clid}%",))):
+                    toks = [t.strip() for t in str(lp or "").split(",") if t.strip()]
+                    new_toks = []
+                    changed = False
+                    for t in toks:
+                        if t == f"+{clid}" or t == str(clid):
+                            new_toks.extend([f"+{clid}", f"+{split_lid}"])
+                            changed = True
+                        elif t == f"-{clid}":
+                            new_toks.extend([f"-{split_lid}", f"-{clid}"])
+                            changed = True
+                        else:
+                            new_toks.append(t)
+                    if changed:
+                        cur.execute("UPDATE turn_restrictions SET link_path=? WHERE restriction_id=?", (",".join(new_toks), rid))
+
+        con.commit()
+        cur.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+
+    con.close()
+    stats["elapsed_s"] = round(time.time() - t0, 1)
+    print(f"[Harden-v38] Done in {stats['elapsed_s']}s (dry_run={dry_run}): {json.dumps(stats, ensure_ascii=False)}", flush=True)
+    return stats
+
+
 def fix_section_speed_pairs_in_gpkg(gpkg_path: str, fixes_path: str, dry_run: bool = False) -> dict:
     """Apply verified section-speed start/end pair corrections (see section_pair_fixes.json).
 
@@ -18354,6 +19372,7 @@ def main() -> None:
     parser.add_argument("--harden-v35", action="store_true", help="All-17-counties & island-wide v35 hardening: timed BigBike cbs=100 parity + exact timed TR recovery, interchange/system/freeway ramp 24/7 TR recovery, collector/under_viaduct missing one-ways, dead-end moto stub & cul-de-sac cleanup")
     parser.add_argument("--harden-v36", action="store_true", help="All-22-counties exhaustive island-wide v36 hardening: 24/7 cbs=100 BigBike parity, Taiwan Car-Only One-Way streets (both + cbs=100 guards), expressway ramp BigBike access, remaining dead/collision nodes, timed TR polish & diamond-interchange slip-lane phantom purge")
     parser.add_argument("--harden-v37", action="store_true", help="All-22-counties Plan-B exhaustive island-wide v37 hardening: Tarjan SCC multi-node one-way traps, deg-1 cul-de-sac stubs, local/lane/alley strict 3-pt one-ways, bypass-guarded missing 24/7 and timed TRs, over-migrated Y-junction phantom purge, and stale hook-turn cleanup")
+    parser.add_argument("--harden-v38", action="store_true", help="All-22-counties v38 dynamic-sim audit hardening (Pillars 1-5): lane hygiene/gaps/inversions/hwy-splits, camera rebinding & section speed alignment, TR/hook/fast-lane/service-area access, verified missing roads, speed cliffs, deg-1 traps & viaduct/tunnel flickers")
     parser.add_argument("--dry-run", action="store_true", help="Run hardening pass in read-only dry-run mode (prints counts & samples without mutating GPKG)")
     parser.add_argument("--fix-section-pairs", action="store_true", help="Apply verified section-speed start/end pair corrections from section_pair_fixes.json to --out")
     parser.add_argument("--section-pair-fixes", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "section_pair_fixes.json"), help="Path to section_pair_fixes.json")
@@ -18363,6 +19382,16 @@ def main() -> None:
         if not os.path.exists(args.out):
             raise SystemExit("--fix-section-pairs requires existing --out (ShioriOsmMaster.gpkg)")
         res = fix_section_speed_pairs_in_gpkg(args.out, args.section_pair_fixes, dry_run=args.dry_run)
+        if args.stats_json:
+            with open(args.stats_json, "w", encoding="utf-8") as f:
+                json.dump(res, f, ensure_ascii=False, indent=2)
+        return
+
+    if args.harden_v38:
+        if not os.path.exists(args.out):
+            raise SystemExit("--harden-v38 requires existing --out (ShioriOsmMaster.gpkg)")
+        ov = args.overrides or os.path.join(os.path.dirname(os.path.abspath(__file__)), "custom_overrides.json")
+        res = harden_v38_in_gpkg(args.out, args.legacy, overrides_path=ov, dry_run=args.dry_run)
         if args.stats_json:
             with open(args.stats_json, "w", encoding="utf-8") as f:
                 json.dump(res, f, ensure_ascii=False, indent=2)
