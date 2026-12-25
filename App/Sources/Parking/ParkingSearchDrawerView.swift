@@ -23,6 +23,7 @@ public struct ParkingSearchDrawerView: View {
     }
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     public let userCoordinate: CLLocationCoordinate2D
     public let destinationCoordinate: CLLocationCoordinate2D?
@@ -123,18 +124,35 @@ public struct ParkingSearchDrawerView: View {
 
     public var body: some View {
         NavigationStack {
-            VStack(spacing: 10) {
-                if destinationCoordinate != nil {
-                    anchorPicker
+            GeometryReader { geo in
+                let isCompactHeight = (geo.size.height < 500 || verticalSizeClass == .compact)
+
+                Group {
+                    if isCompactHeight {
+                        // Compact-height / landscape side drawer: fold all 4 top filter controls into the unified
+                        // ScrollView so the entire drawer scrolls smoothly with zero pinned-header squeeze!
+                        ScrollView {
+                            LazyVStack(spacing: 8) {
+                                topFilterControls(compact: true)
+
+                                resultsBodyItems(compact: true)
+                            }
+                            .padding(.top, 4)
+                            .padding(.bottom, 20)
+                        }
+                        .scrollDismissesKeyboard(.interactively)
+                        .refreshable {
+                            await performQuery(forceLiveRefresh: true)
+                        }
+                    } else {
+                        VStack(spacing: 10) {
+                            topFilterControls(compact: false)
+
+                            resultsContent
+                        }
+                    }
                 }
-
-                vehicleModePicker
-
-                searchBarRow
-
-                filterChipsBar
-
-                resultsContent
+                .frame(width: geo.size.width, height: geo.size.height)
             }
             .shDrawerNavigationBackground()
             .navigationTitle(theme.tr("找停車場", "Find Parking", "駐車場検索"))
@@ -183,7 +201,23 @@ public struct ParkingSearchDrawerView: View {
 
     // MARK: - Top Controls
 
-    private var anchorPicker: some View {
+    @ViewBuilder
+    private func topFilterControls(compact: Bool) -> some View {
+        let hPad: CGFloat = compact ? 12 : 16
+        VStack(spacing: compact ? 6 : 10) {
+            if destinationCoordinate != nil {
+                anchorPicker(horizontalPadding: hPad)
+            }
+
+            vehicleModePicker(horizontalPadding: hPad)
+
+            searchBarRow(horizontalPadding: hPad)
+
+            filterChipsBar(horizontalPadding: hPad)
+        }
+    }
+
+    private func anchorPicker(horizontalPadding: CGFloat = 16) -> some View {
         Picker(theme.tr("搜尋範圍基準", "Search Around", "検索基準"), selection: $searchAnchor) {
             Text(SHParkingSearchAnchor.nearbyMe.localizedTitle(theme.appLanguage))
                 .tag(SHParkingSearchAnchor.nearbyMe)
@@ -193,10 +227,10 @@ public struct ParkingSearchDrawerView: View {
                 .tag(SHParkingSearchAnchor.nearDestination)
         }
         .pickerStyle(.segmented)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, horizontalPadding)
     }
 
-    private var vehicleModePicker: some View {
+    private func vehicleModePicker(horizontalPadding: CGFloat = 16) -> some View {
         HStack(spacing: 8) {
             ForEach(SHVehicleMode.allCases) { mode in
                 let isSelected = (filter.vehicleMode == mode)
@@ -228,10 +262,10 @@ public struct ParkingSearchDrawerView: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, horizontalPadding)
     }
 
-    private var searchBarRow: some View {
+    private func searchBarRow(horizontalPadding: CGFloat = 16) -> some View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
@@ -286,10 +320,10 @@ public struct ParkingSearchDrawerView: View {
                     .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, horizontalPadding)
     }
 
-    private var filterChipsBar: some View {
+    private func filterChipsBar(horizontalPadding: CGFloat = 16) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 filterChip(
@@ -329,7 +363,7 @@ public struct ParkingSearchDrawerView: View {
                     tint: .cyan
                 )
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, horizontalPadding)
         }
     }
 
@@ -365,6 +399,76 @@ public struct ParkingSearchDrawerView: View {
     }
 
     // MARK: - Results List
+
+    @ViewBuilder
+    private func resultsBodyItems(compact: Bool) -> some View {
+        let hPad: CGFloat = compact ? 12 : 16
+        if isLoadingOffline && rawLots.isEmpty {
+            VStack(spacing: 10) {
+                ProgressView()
+                Text(theme.tr("正在搜尋離線停車場…", "Searching offline parking…", "オフライン駐車場を検索中…"))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 24)
+        } else if displayedLots.isEmpty {
+            ContentUnavailableView {
+                Label(
+                    theme.tr("附近查無符合條件的停車場", "No Matching Parking Found", "条件に合う駐車場がありません"),
+                    systemImage: "parkingsign.circle"
+                )
+            } description: {
+                Text(theme.tr(
+                    "試著放寬篩選條件、擴大搜尋半徑，或切換其他車種。",
+                    "Try clearing filters, expanding search radius, or switching vehicle mode.",
+                    "条件を緩めるか検索範囲を広げてみてください。"
+                ))
+            } actions: {
+                if hasActiveFilters {
+                    Button(theme.tr("重設篩選條件", "Reset Filters", "条件をリセット")) {
+                        filter.onlyWithLiveAvailability = false
+                        filter.onlyFree = false
+                        filter.onlyEVCharging = false
+                        filter.onlyHeavyMotoFriendlyOrDedicated = false
+                        filter.excludeMechanical = false
+                        filter.minHeightMeters = nil
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(.vertical, 12)
+        } else {
+            summaryHeaderRow
+                .padding(.horizontal, hPad)
+
+            ForEach(displayedLots) { lot in
+                ParkingLotRowCard(
+                    lot: lot,
+                    vehicleMode: filter.vehicleMode,
+                    vehicleHeightMeters: vehicleHeightMeters,
+                    availability: availabilities[lot.liveLookupKey],
+                    theme: theme,
+                    onTapCard: {
+                        selectedLotForDetail = lot
+                    },
+                    onQuickNavigate: onNavigateToLot.map { cb in
+                        {
+                            cb(lot)
+                            closeDrawer()
+                        }
+                    },
+                    onQuickWaypoint: onAddAsWaypoint.map { cb in
+                        {
+                            cb(lot)
+                            closeDrawer()
+                        }
+                    }
+                )
+                .padding(.horizontal, hPad)
+            }
+        }
+    }
 
     @ViewBuilder
     private var resultsContent: some View {
@@ -404,34 +508,8 @@ public struct ParkingSearchDrawerView: View {
         } else {
             ScrollView {
                 LazyVStack(spacing: 10) {
-                    summaryHeaderRow
-
-                    ForEach(displayedLots) { lot in
-                        ParkingLotRowCard(
-                            lot: lot,
-                            vehicleMode: filter.vehicleMode,
-                            vehicleHeightMeters: vehicleHeightMeters,
-                            availability: availabilities[lot.liveLookupKey],
-                            theme: theme,
-                            onTapCard: {
-                                selectedLotForDetail = lot
-                            },
-                            onQuickNavigate: onNavigateToLot.map { cb in
-                                {
-                                    cb(lot)
-                                    closeDrawer()
-                                }
-                            },
-                            onQuickWaypoint: onAddAsWaypoint.map { cb in
-                                {
-                                    cb(lot)
-                                    closeDrawer()
-                                }
-                            }
-                        )
-                    }
+                    resultsBodyItems(compact: false)
                 }
-                .padding(.horizontal, 16)
                 .padding(.bottom, 24)
             }
             .scrollDismissesKeyboard(.interactively)

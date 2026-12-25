@@ -12,6 +12,7 @@ import ShioriMapCoreSwift
 public struct ParkingDetailSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     public let lot: SHParkingLotItem
     public let vehicleMode: SHVehicleMode
@@ -75,9 +76,10 @@ public struct ParkingDetailSheetView: View {
     }
 
     public var body: some View {
+        let isCompactHeight = (verticalSizeClass == .compact)
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: isCompactHeight ? 10 : 14) {
                     headerBannerCard
 
                     if hasHeightWarning {
@@ -88,9 +90,9 @@ public struct ParkingDetailSheetView: View {
                         heavyMotoGuidanceCard
                     }
 
-                    liveAvailabilityCard
+                    liveAvailabilityCard(compact: isCompactHeight)
 
-                    threeVehicleCapacityCard
+                    threeVehicleCapacityCard(compact: isCompactHeight)
 
                     facilityInfoCard
 
@@ -98,14 +100,14 @@ public struct ParkingDetailSheetView: View {
                         parkingTagReportCard(reportService: reportService)
                     }
                 }
-                .padding(16)
+                .padding(isCompactHeight ? 12 : 16)
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if onNavigateToLot != nil || onAddAsWaypoint != nil {
-                    actionButtonsSection
-                        .padding(.horizontal, 16)
-                        .padding(.top, 10)
-                        .padding(.bottom, 12)
+                    actionButtonsSection(compact: isCompactHeight)
+                        .padding(.horizontal, isCompactHeight ? 12 : 16)
+                        .padding(.top, isCompactHeight ? 6 : 10)
+                        .padding(.bottom, isCompactHeight ? 8 : 12)
                         .background(.ultraThinMaterial)
                         .overlay(alignment: .top) {
                             Divider()
@@ -284,8 +286,8 @@ public struct ParkingDetailSheetView: View {
         .shLiquidGlass(theme, cornerRadius: 18, prominent: tier == .cautionMechanical || tier == .dedicated)
     }
 
-    private var liveAvailabilityCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func liveAvailabilityCard(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: compact ? 8 : 10) {
             HStack {
                 Label(
                     lot.supportsLiveAvailability
@@ -327,20 +329,50 @@ public struct ParkingDetailSheetView: View {
             } else if let snap = availability {
                 let level = snap.effectiveCongestion(for: vehicleMode, totalCapacity: lot.totalSpaces(for: vehicleMode))
                 if snap.availableCar != nil || snap.availableScooter != nil {
+                    let carLabel = (vehicleMode == .bigBike)
+                        ? theme.tr("汽車／重機剩餘", "Car / BigBike Open", "四輪・大型二輪空き")
+                        : theme.tr("汽車剩餘", "Car Open", "四輪空き")
+                    let scooterLabel = theme.tr("機車剩餘", "Scooter Open", "二輪空き")
+
                     HStack(spacing: 10) {
-                        if let carAvail = snap.availableCar {
-                            liveCountTile(
-                                title: theme.tr("汽車剩餘", "Car Open", "四輪空き"),
-                                count: carAvail,
-                                level: snap.effectiveCongestion(for: .car, totalCapacity: max(0, lot.carSpaces))
-                            )
-                        }
-                        if let scooterAvail = snap.availableScooter {
-                            liveCountTile(
-                                title: theme.tr("機車剩餘", "Scooter Open", "二輪空き"),
-                                count: scooterAvail,
-                                level: snap.effectiveCongestion(for: .scooter, totalCapacity: max(0, lot.scooterSpaces))
-                            )
+                        if vehicleMode == .scooter {
+                            if let scooterAvail = snap.availableScooter {
+                                liveCountTile(
+                                    title: scooterLabel,
+                                    count: scooterAvail,
+                                    level: snap.effectiveCongestion(for: .scooter, totalCapacity: max(0, lot.scooterSpaces)),
+                                    isPrimary: true,
+                                    compact: compact
+                                )
+                            }
+                            if let carAvail = snap.availableCar {
+                                liveCountTile(
+                                    title: carLabel,
+                                    count: carAvail,
+                                    level: snap.effectiveCongestion(for: .car, totalCapacity: max(0, lot.carSpaces)),
+                                    isPrimary: snap.availableScooter == nil,
+                                    compact: compact
+                                )
+                            }
+                        } else {
+                            if let carAvail = snap.availableCar {
+                                liveCountTile(
+                                    title: carLabel,
+                                    count: carAvail,
+                                    level: snap.effectiveCongestion(for: .car, totalCapacity: max(0, lot.carSpaces)),
+                                    isPrimary: true,
+                                    compact: compact
+                                )
+                            }
+                            if let scooterAvail = snap.availableScooter {
+                                liveCountTile(
+                                    title: scooterLabel,
+                                    count: scooterAvail,
+                                    level: snap.effectiveCongestion(for: .scooter, totalCapacity: max(0, lot.scooterSpaces)),
+                                    isPrimary: snap.availableCar == nil,
+                                    compact: compact
+                                )
+                            }
                         }
                     }
                 } else {
@@ -354,7 +386,7 @@ public struct ParkingDetailSheetView: View {
                             .foregroundStyle(displayTint)
                     }
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
+                    .padding(.vertical, compact ? 8 : 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(displayTint.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
@@ -394,62 +426,254 @@ public struct ParkingDetailSheetView: View {
                 .foregroundStyle(.secondary)
             }
         }
-        .padding(16)
+        .padding(compact ? 12 : 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .shLiquidGlass(theme, cornerRadius: 20)
     }
 
-    private var threeVehicleCapacityCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label(theme.tr("三車種總格位配置", "Capacity by Vehicle Type", "車種別収容台数"), systemImage: "square.grid.2x2.fill")
+    private func threeVehicleCapacityCard(compact: Bool) -> some View {
+        let hero = activeVehicleHeroSpec()
+        let otherModes = SHVehicleMode.allCases.filter { $0 != vehicleMode }
+
+        return VStack(alignment: .leading, spacing: compact ? 8 : 11) {
+            // Header row + prominent active-vehicle capsule
+            HStack(spacing: 8) {
+                Label(
+                    theme.tr("三車種總格位配置", "Capacity by Vehicle", "車種別収容台数"),
+                    systemImage: "square.grid.2x2.fill"
+                )
                 .font(.subheadline.bold())
                 .foregroundStyle(.primary)
+                .lineLimit(1)
 
-            HStack(spacing: 10) {
-                capacityTile(
-                    symbol: SHVehicleMode.car.sfSymbolName,
-                    label: theme.tr("汽車", "Car", "自動車"),
-                    value: formatCapacity(lot.carSpaces, supported: lot.supports(.car)),
-                    highlighted: vehicleMode == .car,
-                    tint: .blue
+                Spacer(minLength: 4)
+
+                HStack(spacing: 4) {
+                    Image(systemName: vehicleMode.sfSymbolName)
+                        .font(.caption2.bold())
+                    Text(theme.tr(
+                        "目前：\(localizedVehicleName(vehicleMode))",
+                        "Mode: \(localizedVehicleName(vehicleMode))",
+                        "現在：\(localizedVehicleName(vehicleMode))"
+                    ))
+                    .font(.caption2.weight(.bold))
+                    .lineLimit(1)
+                }
+                .foregroundStyle(hero.tint)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(hero.tint.opacity(0.16), in: Capsule())
+            }
+
+            // Hero Card: Active Vehicle Primary Capacity & Context
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: vehicleMode.sfSymbolName)
+                    .font(.system(size: compact ? 20 : 22, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: compact ? 42 : 46, height: compact ? 42 : 46)
+                    .background(hero.tint.gradient, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(hero.primaryValue)
+                        .font((compact ? Font.headline : Font.title3).weight(.black).monospacedDigit())
+                        .foregroundStyle(hero.tint)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
+
+                    if !hero.subtitle.isEmpty {
+                        Text(hero.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(compact ? 10 : 13)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(hero.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(hero.tint.opacity(0.50), lineWidth: 1.2)
+            )
+
+            // Secondary Reference Strip: Only the Other 2 Vehicles (Compact & Subordinate)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(theme.tr("其他車種參考", "Other Vehicles", "他車種の参考"))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+
+                HStack(spacing: 8) {
+                    ForEach(otherModes) { mode in
+                        otherVehicleReferenceTile(for: mode, compact: compact)
+                    }
+                }
+            }
+        }
+        .padding(compact ? 12 : 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .shLiquidGlass(theme, cornerRadius: 20)
+    }
+
+    private struct ActiveVehicleHeroSpec {
+        let primaryValue: String
+        let subtitle: String
+        let tint: Color
+    }
+
+    private func activeVehicleHeroSpec() -> ActiveVehicleHeroSpec {
+        switch vehicleMode {
+        case .car:
+            let mainText: String
+            let tint: Color
+            if lot.carSpaces > 0 {
+                mainText = theme.tr("\(lot.carSpaces) 格", "\(lot.carSpaces) Car Bays", "普通車 \(lot.carSpaces) 台")
+                tint = .blue
+            } else if lot.supports(.car) {
+                mainText = theme.tr("支援汽車", "Car Supported", "自動車対応")
+                tint = .blue
+            } else {
+                mainText = theme.tr("無汽車格位", "No Car Bays", "自動車枠なし")
+                tint = .orange
+            }
+            var notes: [String] = []
+            if lot.evSpaces > 0 {
+                notes.append(theme.tr(
+                    "含電動車充電 \(lot.evSpaces) 格",
+                    "Includes \(lot.evSpaces) EV chargers",
+                    "EV充電 \(lot.evSpaces) 台あり"
+                ))
+            }
+            if lot.maxHeightMeters > 0.1 {
+                notes.append(theme.tr(
+                    String(format: "限高 %.2f 公尺", lot.maxHeightMeters),
+                    String(format: "Max height %.2fm", lot.maxHeightMeters),
+                    String(format: "高さ制限 %.2fm", lot.maxHeightMeters)
+                ))
+            }
+            if lot.isMechanical {
+                notes.append(theme.tr("機械式車位", "Mechanical lift", "機械式"))
+            }
+            if notes.isEmpty && lot.supports(.car) {
+                notes.append(lot.structureType.localizedLabel(theme.appLanguage))
+            }
+            return ActiveVehicleHeroSpec(
+                primaryValue: mainText,
+                subtitle: notes.joined(separator: " • "),
+                tint: tint
+            )
+
+        case .bigBike:
+            if lot.heavyMotoSpaces > 0 {
+                let sub = lot.carSpaces > 0
+                    ? theme.tr("官方標記大型重機專區（另有汽車格 \(lot.carSpaces) 格）", "Dedicated BigBike bays (\(lot.carSpaces) car bays)", "大型二輪専用枠あり（普通車 \(lot.carSpaces) 台）")
+                    : theme.tr("官方標記大型重機專用格位", "Verified dedicated BigBike bays", "大型自動二輪専用スペース")
+                return ActiveVehicleHeroSpec(
+                    primaryValue: theme.tr("專用格 \(lot.heavyMotoSpaces) 格", "\(lot.heavyMotoSpaces) Dedicated Bays", "専用枠 \(lot.heavyMotoSpaces) 台"),
+                    subtitle: sub,
+                    tint: .green
                 )
-                capacityTile(
-                    symbol: SHVehicleMode.bigBike.sfSymbolName,
-                    label: theme.tr("大型重機", "BigBike", "大型二輪"),
-                    value: lot.heavyMotoSpaces > 0
-                        ? "\(lot.heavyMotoSpaces)"
-                        : (lot.heavyMotoTier == .cautionMechanical
-                           ? theme.tr("慎入", "Avoid", "注意")
-                           : (lot.supports(.bigBike) ? theme.tr("汽車格", "Car Bay", "四輪枠") : "—")),
-                    highlighted: vehicleMode == .bigBike,
-                    tint: lot.heavyMotoTier.tintColor
+            }
+            if lot.heavyMotoTier == .cautionMechanical || lot.isMechanical {
+                return ActiveVehicleHeroSpec(
+                    primaryValue: theme.tr("機械式慎入", "Mechanical Caution", "機械式注意"),
+                    subtitle: theme.tr("機械升降／塔式車位，建議改選平面車場", "Mechanical lift / tower — flat lot recommended", "機械式・タワー型のため平面駐車場を推奨"),
+                    tint: .orange
                 )
-                capacityTile(
-                    symbol: SHVehicleMode.scooter.sfSymbolName,
-                    label: theme.tr("白牌機車", "Scooter", "原付/小型"),
-                    value: formatCapacity(lot.scooterSpaces, supported: lot.supports(.scooter)),
-                    highlighted: vehicleMode == .scooter,
+            }
+            if lot.supports(.bigBike) {
+                let mainText = lot.carSpaces > 0
+                    ? theme.tr("可停汽車格（\(lot.carSpaces) 格）", "Car Bays (\(lot.carSpaces))", "四輪枠利用可（\(lot.carSpaces) 台）")
+                    : theme.tr("可停汽車格（支援）", "Car Bays Supported", "四輪枠利用可")
+                let sub = lot.heavyMotoTier == .friendly
+                    ? theme.tr("平面／非機械式，依規定停放汽車格", "Flat / non-mechanical — park in car bays", "平面・非機械式（普通車枠に駐車可）")
+                    : theme.tr("入場請留意車牌辨識與現場規範", "Verify gate plate-reader & local signage", "入場前にナンバー認識と現地案内を確認")
+                return ActiveVehicleHeroSpec(
+                    primaryValue: mainText,
+                    subtitle: sub,
+                    tint: lot.heavyMotoTier == .friendly ? .teal : .green
+                )
+            }
+            return ActiveVehicleHeroSpec(
+                primaryValue: theme.tr("不支援大型重機", "BigBike Not Supported", "大型二輪非対応"),
+                subtitle: theme.tr("本場為一般白牌機車區或限停特定車種", "Scooter-only or restricted facility", "原付・小型二輪専用または制限あり"),
+                tint: .orange
+            )
+
+        case .scooter:
+            if lot.scooterSpaces > 0 {
+                let sub = lot.isFree
+                    ? theme.tr("\(lot.structureType.localizedLabel(theme.appLanguage)) • 免費機車停車", "\(lot.structureType.localizedLabel(theme.appLanguage)) • Free scooter parking", "\(lot.structureType.localizedLabel(theme.appLanguage)) • 無料")
+                    : theme.tr("\(lot.structureType.localizedLabel(theme.appLanguage)) • 支援白牌機車", "\(lot.structureType.localizedLabel(theme.appLanguage)) • Scooter bays", "\(lot.structureType.localizedLabel(theme.appLanguage)) • 二輪対応")
+                return ActiveVehicleHeroSpec(
+                    primaryValue: theme.tr("\(lot.scooterSpaces) 格", "\(lot.scooterSpaces) Scooter Bays", "二輪 \(lot.scooterSpaces) 台"),
+                    subtitle: sub,
                     tint: .purple
                 )
             }
-
-            if lot.evSpaces > 0 {
-                HStack(spacing: 6) {
-                    Image(systemName: "bolt.car.fill")
-                        .foregroundStyle(.green)
-                    Text(theme.tr(
-                        "附設電動車充電格位：\(lot.evSpaces) 格",
-                        "EV Charging Bays: \(lot.evSpaces)",
-                        "EV充電スペース：\(lot.evSpaces) 台"
-                    ))
-                    .font(.caption.weight(.semibold))
-                }
-                .padding(.top, 2)
+            if lot.supports(.scooter) {
+                return ActiveVehicleHeroSpec(
+                    primaryValue: theme.tr("支援白牌機車", "Scooter Supported", "原付・小型対応"),
+                    subtitle: lot.structureType.localizedLabel(theme.appLanguage),
+                    tint: .purple
+                )
             }
+            return ActiveVehicleHeroSpec(
+                primaryValue: theme.tr("無機車格位", "No Scooter Bays", "二輪枠なし"),
+                subtitle: theme.tr("此停車場未提供白牌機車格位", "No standard scooter spaces on record", "原付・小型二輪スペースはありません"),
+                tint: .orange
+            )
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .shLiquidGlass(theme, cornerRadius: 20)
+    }
+
+    private func otherVehicleReferenceTile(for mode: SHVehicleMode, compact: Bool) -> some View {
+        let value: String = {
+            switch mode {
+            case .car:
+                return formatCapacity(lot.carSpaces, supported: lot.supports(.car))
+            case .bigBike:
+                if lot.heavyMotoSpaces > 0 { return theme.tr("專用 \(lot.heavyMotoSpaces)", "\(lot.heavyMotoSpaces) ded.", "専用 \(lot.heavyMotoSpaces)") }
+                if lot.heavyMotoTier == .cautionMechanical || lot.isMechanical { return theme.tr("機械慎入", "Caution", "機械注意") }
+                return lot.supports(.bigBike) ? theme.tr("汽車格", "Car Bay", "四輪枠") : "—"
+            case .scooter:
+                return formatCapacity(lot.scooterSpaces, supported: lot.supports(.scooter))
+            }
+        }()
+
+        return HStack(spacing: 6) {
+            Image(systemName: mode.sfSymbolName)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text(localizedVehicleName(mode))
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 2)
+            Text(value)
+                .font(.caption.weight(.bold).monospacedDigit())
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, compact ? 7 : 9)
+        .frame(maxWidth: .infinity)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
+
+    private func localizedVehicleName(_ mode: SHVehicleMode) -> String {
+        switch (mode, theme.appLanguage) {
+        case (.car, .traditionalChinese):     return "汽車"
+        case (.car, .english):                return "Car"
+        case (.car, .japanese):               return "自動車"
+        case (.bigBike, .traditionalChinese): return "大型重機"
+        case (.bigBike, .english):            return "BigBike"
+        case (.bigBike, .japanese):           return "大型二輪"
+        case (.scooter, .traditionalChinese): return "白牌機車"
+        case (.scooter, .english):            return "Scooter"
+        case (.scooter, .japanese):           return "原付・小型"
+        }
     }
 
     private var facilityInfoCard: some View {
@@ -537,8 +761,11 @@ public struct ParkingDetailSheetView: View {
         .shLiquidGlass(theme, cornerRadius: 20)
     }
 
-    private var actionButtonsSection: some View {
-        HStack(spacing: 10) {
+    private func actionButtonsSection(compact: Bool) -> some View {
+        let btnHeight: CGFloat = compact
+            ? SHLayout.minTouchTarget
+            : max(SHLayout.minTouchTarget, theme.isGloveLargeButtonMode ? 54 : 48)
+        return HStack(spacing: 10) {
             if let onAddAsWaypoint {
                 Button {
                     #if canImport(UIKit)
@@ -554,7 +781,7 @@ public struct ParkingDetailSheetView: View {
                     .font(.subheadline.bold())
                     .lineLimit(1)
                     .padding(.horizontal, 14)
-                    .frame(minHeight: max(SHLayout.minTouchTarget, theme.isGloveLargeButtonMode ? 54 : 48))
+                    .frame(minHeight: btnHeight)
                     .shLiquidGlass(theme, cornerRadius: 15, prominent: true)
                 }
                 .buttonStyle(.plain)
@@ -578,7 +805,7 @@ public struct ParkingDetailSheetView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
                     .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: max(SHLayout.minTouchTarget, theme.isGloveLargeButtonMode ? 54 : 48))
+                    .frame(maxWidth: .infinity, minHeight: btnHeight)
                     .background(accentColor.gradient, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -588,16 +815,23 @@ public struct ParkingDetailSheetView: View {
 
     // MARK: - Sub-helpers
 
-    private func liveCountTile(title: String, count: Int?, level: SHParkingCongestionLevel) -> some View {
+    private func liveCountTile(
+        title: String,
+        count: Int?,
+        level: SHParkingCongestionLevel,
+        isPrimary: Bool = false,
+        compact: Bool = false
+    ) -> some View {
         let readableTint: Color = (level == .moderate) ? .orange : level.color
         return VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.caption2.bold())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(isPrimary ? readableTint : .secondary)
+                .lineLimit(1)
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 if let count {
                     Text("\(count)")
-                        .font(.title2.weight(.black).monospacedDigit())
+                        .font((compact ? Font.title3 : Font.title2).weight(.black).monospacedDigit())
                         .foregroundStyle(readableTint)
                     Text(theme.tr("格", "open", "台"))
                         .font(.caption.bold())
@@ -610,40 +844,11 @@ public struct ParkingDetailSheetView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(readableTint.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-
-    private func capacityTile(
-        symbol: String,
-        label: String,
-        value: String,
-        highlighted: Bool,
-        tint: Color
-    ) -> some View {
-        VStack(spacing: 5) {
-            Image(systemName: symbol)
-                .font(.headline)
-                .foregroundStyle(highlighted ? tint : .secondary)
-            Text(label)
-                .font(.caption2.bold())
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.subheadline.weight(.heavy).monospacedDigit())
-                .foregroundStyle(highlighted ? tint : .primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 10)
-        .padding(.horizontal, 6)
-        .background(
-            (highlighted ? tint.opacity(0.14) : Color.primary.opacity(0.06)),
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-        )
+        .padding(compact ? 10 : 12)
+        .background(readableTint.opacity(isPrimary ? 0.16 : 0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(highlighted ? tint.opacity(0.55) : Color.clear, lineWidth: 1.0)
+                .strokeBorder(isPrimary ? readableTint.opacity(0.65) : Color.clear, lineWidth: 1.4)
         )
     }
 

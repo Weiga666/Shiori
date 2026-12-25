@@ -73,6 +73,7 @@ public struct DualSearchSheetView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @Query(
         sort: [SortDescriptor(\SHFavoritePlaceModel.createdAt, order: .reverse)],
@@ -222,43 +223,52 @@ public struct DualSearchSheetView: View {
 
     public var body: some View {
         NavigationStack {
-            VStack(spacing: 10) {
-                if selectedCoord == nil {
-                    Picker(theme.tr("搜尋引擎", "Search Engine"), selection: $activeTab) {
-                        ForEach(SearchTab.allCases) { tab in
-                            Text(tab.localizedTitle(theme.appLanguage)).tag(tab)
+            GeometryReader { geo in
+                let isCompactHeight = (geo.size.height < 500 || verticalSizeClass == .compact)
+
+                Group {
+                    if let destTitle = selectedTitle, let destCoord = selectedCoord {
+                        routeComparisonPanel(
+                            title: destTitle,
+                            address: selectedAddress,
+                            destination: destCoord,
+                            isCompactHeight: isCompactHeight
+                        )
+                    } else if isCompactHeight && activeTab == .offlineTaiwan {
+                        // Compact-height / landscape side drawer: fold the entire header (engine picker,
+                        // search field, sub-mode pills, parking strip) INTO the List so the full drawer scrolls smoothly!
+                        offlineSearchContent(isCompactHeight: true)
+                    } else {
+                        VStack(spacing: isCompactHeight ? 6 : 10) {
+                            searchEngineSegmentedPicker(compact: isCompactHeight)
+
+                            switch activeTab {
+                            case .offlineTaiwan:
+                                offlineSearchContent(isCompactHeight: false)
+                            case .embeddedGoogle:
+                                EmbeddedGoogleMapSearchView(
+                                    initialCenter: nav.currentCoordinate,
+                                    theme: theme,
+                                    confirmButtonTitle: nav.driveMode == .activeNavigation
+                                        ? theme.tr("選擇此地點", "Select Place", "この地点を選択")
+                                        : nil,
+                                    onSelectDestination: { title, coord in
+                                        Task {
+                                            await prepareRoutePreview(
+                                                title: title,
+                                                address: String(format: "%.5f, %.5f", coord.latitude, coord.longitude),
+                                                coordinate: coord
+                                            )
+                                        }
+                                    }
+                                )
+                                .padding(.horizontal, isCompactHeight ? 10 : 16)
+                                .padding(.bottom, isCompactHeight ? 6 : 0)
+                            }
                         }
                     }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal)
                 }
-
-                if let destTitle = selectedTitle, let destCoord = selectedCoord {
-                    routeComparisonPanel(title: destTitle, address: selectedAddress, destination: destCoord)
-                } else {
-                    switch activeTab {
-                    case .offlineTaiwan:
-                        offlineSearchContent
-                    case .embeddedGoogle:
-                        EmbeddedGoogleMapSearchView(
-                            initialCenter: nav.currentCoordinate,
-                            theme: theme,
-                            confirmButtonTitle: nav.driveMode == .activeNavigation
-                                ? theme.tr("選擇此地點", "Select Place", "この地点を選択")
-                                : nil,
-                            onSelectDestination: { title, coord in
-                                Task {
-                                    await prepareRoutePreview(
-                                        title: title,
-                                        address: String(format: "%.5f, %.5f", coord.latitude, coord.longitude),
-                                        coordinate: coord
-                                    )
-                                }
-                            }
-                        )
-                        .padding(.horizontal, 16)
-                    }
-                }
+                .frame(width: geo.size.width, height: geo.size.height)
             }
             .shDrawerNavigationBackground()
             .navigationTitle(selectedCoord == nil
@@ -397,8 +407,24 @@ public struct DualSearchSheetView: View {
 
     // MARK: - Unified Apple Maps Offline Search (Address + Places Together) + Quick Favorites + Crossroad
 
-    private var offlineSearchContent: some View {
-        VStack(spacing: 10) {
+    private func searchEngineSegmentedPicker(compact: Bool) -> some View {
+        Picker(theme.tr("搜尋引擎", "Search Engine"), selection: $activeTab) {
+            ForEach(SearchTab.allCases) { tab in
+                Text(tab.localizedTitle(theme.appLanguage)).tag(tab)
+            }
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, compact ? 12 : 16)
+    }
+
+    @ViewBuilder
+    private func offlineSearchHeaderChrome(compact: Bool) -> some View {
+        let hPad: CGFloat = compact ? 12 : 16
+        VStack(spacing: compact ? 6 : 10) {
+            if compact {
+                searchEngineSegmentedPicker(compact: true)
+            }
+
             if subMode == .all {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
@@ -447,7 +473,7 @@ public struct DualSearchSheetView: View {
                 .padding(.trailing, 2)
                 .frame(minHeight: SHLayout.minTouchTarget)
                 .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .padding(.horizontal)
+                .padding(.horizontal, hPad)
 
                 if GoogleMapsLinkParser.containsGoogleMapsLink(queryText) ||
                    GoogleMapsLinkParser.looksLikeCoordinatePair(queryText) {
@@ -472,23 +498,23 @@ public struct DualSearchSheetView: View {
                                 .foregroundStyle(.white.opacity(0.85))
                         }
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
+                        .padding(.vertical, compact ? 8 : 10)
                         .background(Color.blue, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .padding(.horizontal)
+                    .padding(.horizontal, hPad)
                 }
 
                 if let err = linkErrorBanner {
                     Text(err)
                         .font(.caption)
                         .foregroundStyle(.red)
-                        .padding(.horizontal)
+                        .padding(.horizontal, hPad)
                 }
             }
 
             // Compact 3-pill Apple Maps filter strip: Search | Saved | Crossroad
-            HStack(spacing: 8) {
+            HStack(spacing: compact ? 6 : 8) {
                 ForEach(OfflineSubMode.allCases) { m in
                     let active = (subMode == m)
                     Button {
@@ -506,31 +532,32 @@ public struct DualSearchSheetView: View {
                                 .font(.caption2.weight(.semibold))
                             Text(m.localizedTitle(theme.appLanguage))
                                 .font(.caption.weight(.semibold))
+                                .lineLimit(1)
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
+                        .padding(.vertical, compact ? 6 : 7)
                         .background(active ? Color.blue.opacity(0.16) : Color.secondary.opacity(0.10), in: Capsule())
                         .foregroundStyle(active ? Color.blue : Color.primary)
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal)
+            .padding(.horizontal, hPad)
 
             // v3.3 Req #2: Prominent Parking Finder entry + Map P-Marker toggle integrated directly into Search (`all` mode only)
             if subMode == .all && (onOpenParking != nil || onToggleParkingLayer != nil) {
-                HStack(spacing: 8) {
+                HStack(spacing: compact ? 6 : 8) {
                     if let onOpenParking {
                         Button {
                             dismissKeyboard()
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             onOpenParking()
                         } label: {
-                            HStack(spacing: 8) {
+                            HStack(spacing: compact ? 6 : 8) {
                                 Image(systemName: "parkingsign.circle.fill")
                                     .font(.subheadline.weight(.bold))
                                     .foregroundStyle(.white)
-                                    .frame(width: 26, height: 26)
+                                    .frame(width: 24, height: 24)
                                     .background(Color.blue.gradient, in: Circle())
                                 Text(nav.destinationCoordinate != nil
                                      ? theme.tr("找目的地／附近停車場", "Find Destination / Nearby Parking", "目的地・周辺の駐車場を探す")
@@ -543,7 +570,7 @@ public struct DualSearchSheetView: View {
                                     .font(.caption2.weight(.bold))
                                     .foregroundStyle(.secondary)
                             }
-                            .padding(.horizontal, 10)
+                            .padding(.horizontal, compact ? 8 : 10)
                             .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
                             .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
@@ -562,7 +589,7 @@ public struct DualSearchSheetView: View {
                                     .lineLimit(1)
                             }
                             .foregroundStyle(isParkingLayerVisible ? .white : .secondary)
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, compact ? 10 : 12)
                             .frame(minHeight: SHLayout.minTouchTarget)
                             .background(
                                 isParkingLayerVisible ? Color.blue : Color.secondary.opacity(0.12),
@@ -575,7 +602,7 @@ public struct DualSearchSheetView: View {
                             : theme.tr("顯示地圖停車場 P 標記", "Show Map Parking P Markers", "駐車場Pマークを表示"))
                     }
                 }
-                .padding(.horizontal)
+                .padding(.horizontal, hPad)
             }
 
             switch subMode {
@@ -587,22 +614,41 @@ public struct DualSearchSheetView: View {
                     TextField(theme.tr("道路 A (如：信義路五段)", "Road A (e.g. Xinyi Rd Sec 5)"), text: $crossRoadA)
                         .autocorrectionDisabled()
                         .writingToolsBehavior(.disabled)
-                        .padding(10)
+                        .padding(compact ? 8 : 10)
+                        .frame(minHeight: SHLayout.minTouchTarget)
                         .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
                     Text("×").font(.headline).foregroundStyle(.secondary)
                     TextField(theme.tr("道路 B (如：松仁路)", "Road B (e.g. Songren Rd)"), text: $crossRoadB)
                         .autocorrectionDisabled()
                         .writingToolsBehavior(.disabled)
-                        .padding(10)
+                        .padding(compact ? 8 : 10)
+                        .frame(minHeight: SHLayout.minTouchTarget)
                         .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
                 }
-                .padding(.horizontal)
+                .padding(.horizontal, hPad)
 
             case .favorites:
                 favoritesFolderBar
             }
+        }
+    }
+
+    private func offlineSearchContent(isCompactHeight: Bool) -> some View {
+        VStack(spacing: isCompactHeight ? 0 : 10) {
+            if !isCompactHeight {
+                offlineSearchHeaderChrome(compact: false)
+            }
 
             List {
+                if isCompactHeight {
+                    Section {
+                        offlineSearchHeaderChrome(compact: true)
+                            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                }
+
                 switch subMode {
                 case .all:
                     if queryText.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -1140,9 +1186,14 @@ public struct DualSearchSheetView: View {
 
     // MARK: - Multi-Route Strategy Comparison + Destination ETA Weather
 
-    private func routeComparisonPanel(title: String, address: String, destination: CLLocationCoordinate2D) -> some View {
+    private func routeComparisonPanel(
+        title: String,
+        address: String,
+        destination: CLLocationCoordinate2D,
+        isCompactHeight: Bool = false
+    ) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: isCompactHeight ? 10 : 14) {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(title).font(.title3.bold())
