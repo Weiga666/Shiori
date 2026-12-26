@@ -1138,11 +1138,14 @@ public final class NavSessionController {
             horizontalAccuracyMeters: 10.0
         )
         if let freshSnap {
+            let snapOnRoute = (driveMode == .activeNavigation) && (activeRoute?.linkIDs.contains(freshSnap.globalLinkID) ?? false)
             applyCommittedSnap(
                 freshSnap,
                 isDeadReckoningInTunnel: false,
                 speedKmh: currentSpeedKmh,
-                travelHeadingFallback: snapHeading
+                travelHeadingFallback: snapHeading,
+                hasFreshMovementHeading: false,
+                isOnActiveRoute: snapOnRoute
             )
         }
 
@@ -1225,33 +1228,77 @@ public final class NavSessionController {
         await selectRoadLayerLock(locked)
     }
 
+    /// v3.4.3 Pure Displayed-Heading Resolution Policy (Gate 1 & Gate 2 audited):
+    /// - `snapIsWrongWay == true`: NEVER invert a wrong-way arrow; preserve `liveHeading`.
+    /// - `isDeadReckoningInTunnel == true`: follow snapped tunnel road tangent.
+    /// - `speedKmh >= 4.5`:
+    ///   - If `!hasFreshMovementHeading` (only stale `lastReliableTravelHeadingDeg`, not fresh GPS Doppler)
+    ///     and `snapDistanceMeters <= 12.0`: align cleanly to `snapRoadHeadingDegrees` so stale pre-turn
+    ///     heading never vetoes the newly snapped road!
+    ///   - If `hasFreshMovementHeading`: align to `snapRoadHeadingDegrees` when angle diff <= 45° (or <= 75°
+    ///     on active route with `snapDistanceMeters <= 10.0`); follow `liveHeading` only on genuine > 75° cross/U-turns.
+    /// - `speedKmh < 4.5`: follow live compass `liveHeading ?? snapRoadHeadingDegrees` (preserves v3.4.1 stationary/landscape compass).
+    nonisolated public static func resolveDisplayedHeading(
+        snapRoadHeadingDegrees: Double,
+        snapIsWrongWay: Bool,
+        snapDistanceMeters: Double,
+        isDeadReckoningInTunnel: Bool,
+        speedKmh: Double,
+        liveHeading: Double?,
+        hasFreshMovementHeading: Bool,
+        isOnActiveRoute: Bool
+    ) -> Double? {
+        if snapIsWrongWay {
+            return liveHeading
+        }
+        if isDeadReckoningInTunnel {
+            return snapRoadHeadingDegrees
+        }
+        if speedKmh >= 4.5 {
+            if !hasFreshMovementHeading {
+                if snapDistanceMeters <= 12.0 {
+                    return snapRoadHeadingDegrees
+                }
+                return liveHeading ?? snapRoadHeadingDegrees
+            }
+            if let liveHdg = liveHeading {
+                let diff = angleDifferenceDegrees(liveHdg, snapRoadHeadingDegrees)
+                if diff <= 45.0 {
+                    return snapRoadHeadingDegrees
+                }
+                if diff <= 75.0 && isOnActiveRoute && snapDistanceMeters <= 10.0 {
+                    return snapRoadHeadingDegrees
+                }
+                return liveHdg
+            }
+            return snapRoadHeadingDegrees
+        }
+        return liveHeading ?? snapRoadHeadingDegrees
+    }
+
     private func applyCommittedSnap(
         _ snap: SHRoadSnapInfo,
         isDeadReckoningInTunnel: Bool,
         speedKmh: Double,
         travelHeadingFallback: Double? = nil,
+        hasFreshMovementHeading: Bool = false,
+        isOnActiveRoute: Bool = false,
         sampleTimestamp: TimeInterval = Date().timeIntervalSince1970
     ) {
         lastSnappedLinkID = snap.globalLinkID
         lastCommittedSnap = snap
         currentCoordinate = snap.snappedCoordinate
-        if snap.isWrongWay {
-            if let fallback = travelHeadingFallback {
-                currentHeading = fallback
-            }
-        } else if isDeadReckoningInTunnel {
-            currentHeading = snap.roadHeadingDegrees
-        } else if speedKmh >= 4.5 {
-            // Follow road tangent when aligned (<= 30 deg); during active turns/intersections follow live travel course smoothly!
-            if let liveHdg = travelHeadingFallback,
-               Self.angleDifferenceDegrees(liveHdg, snap.roadHeadingDegrees) > 30.0 {
-                currentHeading = liveHdg
-            } else {
-                currentHeading = snap.roadHeadingDegrees
-            }
-        } else if let compassFallback = travelHeadingFallback {
-            // Stationary / low-speed (< 4.5 km/h): always honor live compass heading instead of freezing at 0 deg!
-            currentHeading = compassFallback
+        if let resolvedHeading = Self.resolveDisplayedHeading(
+            snapRoadHeadingDegrees: snap.roadHeadingDegrees,
+            snapIsWrongWay: snap.isWrongWay,
+            snapDistanceMeters: snap.distanceMeters,
+            isDeadReckoningInTunnel: isDeadReckoningInTunnel,
+            speedKmh: speedKmh,
+            liveHeading: travelHeadingFallback,
+            hasFreshMovementHeading: hasFreshMovementHeading,
+            isOnActiveRoute: isOnActiveRoute
+        ) {
+            currentHeading = resolvedHeading
         }
         if !snap.roadName.isEmpty {
             if currentRoadName != snap.roadName { currentRoadName = snap.roadName }
@@ -1668,11 +1715,15 @@ public final class NavSessionController {
             : effectiveHeadingHint
 
         if let snap = effectiveSnap {
+            let hasFreshMovementHeading = sample.hasReliableMovementHeading || isSimulating
+            let snapOnActiveRoute = (driveMode == .activeNavigation) && (activeRoute?.linkIDs.contains(snap.globalLinkID) ?? false)
             applyCommittedSnap(
                 snap,
                 isDeadReckoningInTunnel: sample.isDeadReckoningInTunnel,
                 speedKmh: sample.speedKmh,
                 travelHeadingFallback: liveHeadingForDisplay,
+                hasFreshMovementHeading: hasFreshMovementHeading,
+                isOnActiveRoute: snapOnActiveRoute,
                 sampleTimestamp: sample.timestamp
             )
             // Item #5 Refinement: Keep parallel-lane availability lightly refreshed on real GPS fixes (not 4 Hz sub-ticks)

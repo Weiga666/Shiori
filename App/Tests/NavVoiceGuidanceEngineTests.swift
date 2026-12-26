@@ -2678,4 +2678,100 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             )
         )
     }
+
+    // MARK: - v3.4.3: Turn Displayed Heading Alignment & Regression Guards
+
+    func testV343TurnDisplayedHeadingAlignmentAndGuards() {
+        // Positive 1: Moving 12 km/h with stale pre-turn heading (90° off, `hasFreshMovementHeading == false`)
+        // and tight snap (`snapDistanceMeters = 3m`) MUST align to newly snapped road tangent!
+        let staleTurnAligned = NavSessionController.resolveDisplayedHeading(
+            snapRoadHeadingDegrees: 90.0,
+            snapIsWrongWay: false,
+            snapDistanceMeters: 3.0,
+            isDeadReckoningInTunnel: false,
+            speedKmh: 12.0,
+            liveHeading: 0.0,
+            hasFreshMovementHeading: false,
+            isOnActiveRoute: false
+        )
+        XCTAssertEqual(staleTurnAligned ?? -1, 90.0, accuracy: 0.01)
+
+        // Positive 2: Fresh GPS heading within widened <= 45° window (38° diff) aligns smoothly to road tangent.
+        let fresh38Aligned = NavSessionController.resolveDisplayedHeading(
+            snapRoadHeadingDegrees: 128.0,
+            snapIsWrongWay: false,
+            snapDistanceMeters: 6.0,
+            isDeadReckoningInTunnel: false,
+            speedKmh: 28.0,
+            liveHeading: 90.0,
+            hasFreshMovementHeading: true,
+            isOnActiveRoute: false
+        )
+        XCTAssertEqual(fresh38Aligned ?? -1, 128.0, accuracy: 0.01)
+
+        // Positive 3: Active-route turn with fresh GPS heading 65° off (<= 75°) and tight <= 10m snap aligns to road tangent.
+        let activeRoute65Aligned = NavSessionController.resolveDisplayedHeading(
+            snapRoadHeadingDegrees: 155.0,
+            snapIsWrongWay: false,
+            snapDistanceMeters: 5.0,
+            isDeadReckoningInTunnel: false,
+            speedKmh: 18.0,
+            liveHeading: 90.0,
+            hasFreshMovementHeading: true,
+            isOnActiveRoute: true
+        )
+        XCTAssertEqual(activeRoute65Aligned ?? -1, 155.0, accuracy: 0.01)
+
+        // Positive 4: Tunnel dead reckoning always follows snapped tunnel road tangent.
+        let tunnelAligned = NavSessionController.resolveDisplayedHeading(
+            snapRoadHeadingDegrees: 210.0,
+            snapIsWrongWay: false,
+            snapDistanceMeters: 15.0,
+            isDeadReckoningInTunnel: true,
+            speedKmh: 60.0,
+            liveHeading: 10.0,
+            hasFreshMovementHeading: true,
+            isOnActiveRoute: true
+        )
+        XCTAssertEqual(tunnelAligned ?? -1, 210.0, accuracy: 0.01)
+
+        // Negative 1: Wrong-way snap MUST NEVER invert the arrow — always preserve live heading!
+        let wrongWayPreserved = NavSessionController.resolveDisplayedHeading(
+            snapRoadHeadingDegrees: 180.0,
+            snapIsWrongWay: true,
+            snapDistanceMeters: 2.0,
+            isDeadReckoningInTunnel: false,
+            speedKmh: 35.0,
+            liveHeading: 0.0,
+            hasFreshMovementHeading: true,
+            isOnActiveRoute: true
+        )
+        XCTAssertEqual(wrongWayPreserved ?? -1, 0.0, accuracy: 0.01)
+
+        // Negative 2: Stationary / low-speed (< 4.5 km/h) MUST preserve live compass heading (v3.4.1 landscape compass guard).
+        let stationaryCompass = NavSessionController.resolveDisplayedHeading(
+            snapRoadHeadingDegrees: 90.0,
+            snapIsWrongWay: false,
+            snapDistanceMeters: 2.0,
+            isDeadReckoningInTunnel: false,
+            speedKmh: 1.0,
+            liveHeading: 245.0,
+            hasFreshMovementHeading: false,
+            isOnActiveRoute: true
+        )
+        XCTAssertEqual(stationaryCompass ?? -1, 245.0, accuracy: 0.01)
+
+        // Negative 3: Genuine cross-cut / U-turn with fresh GPS heading 110° (> 75°) follows live heading.
+        let genuineUTurn = NavSessionController.resolveDisplayedHeading(
+            snapRoadHeadingDegrees: 90.0,
+            snapIsWrongWay: false,
+            snapDistanceMeters: 4.0,
+            isDeadReckoningInTunnel: false,
+            speedKmh: 20.0,
+            liveHeading: 200.0,
+            hasFreshMovementHeading: true,
+            isOnActiveRoute: true
+        )
+        XCTAssertEqual(genuineUTurn ?? -1, 200.0, accuracy: 0.01)
+    }
 }

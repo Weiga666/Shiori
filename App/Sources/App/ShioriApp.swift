@@ -317,6 +317,7 @@ public struct RootNavigationShellView: View {
     @State private var isBottomControlsExpanded: Bool = false
     @State private var isFooterWheelPickerExpanded: Bool = false
     @State private var hudAutoHideTask: Task<Void, Never>?
+    @State private var lastHudInteractionTime: TimeInterval = 0
     @State private var showWindshieldHud: Bool = false
     @State private var parkedVehicleStore = SHParkedVehicleStore()
     @State private var dismissedMapNoticeBanner: Bool = false
@@ -1264,8 +1265,11 @@ public struct RootNavigationShellView: View {
     }
 
     private func wakeHudControls() {
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
-            isHudControlsVisible = true
+        lastHudInteractionTime = Date().timeIntervalSinceReferenceDate
+        if !isHudControlsVisible {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+                isHudControlsVisible = true
+            }
         }
         scheduleHudAutoHide()
     }
@@ -1303,6 +1307,9 @@ public struct RootNavigationShellView: View {
     }
 
     private func toggleOrWakeHudControlsFromMapTap() {
+        // v3.4.3 Guard: Ignore map taps arriving within 350ms of any HUD orb/rail touch-down
+        // so a bumpy-ride finger slip on the right orb rail NEVER accidentally retracts the HUD!
+        guard (Date().timeIntervalSinceReferenceDate - lastHudInteractionTime) >= 0.35 else { return }
         if music.isExpanded {
             withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                 music.isExpanded = false

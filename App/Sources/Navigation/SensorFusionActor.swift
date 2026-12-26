@@ -883,7 +883,9 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
             setCompassRunning(true)
         }
 
-        // DEF-05 Fix: Use GPS Doppler course above 1.2 m/s (4.3 km/h); below that, honor live smoothed compass immediately!
+        // DEF-05 + v3.4.3 Fix: Use GPS Doppler course above 1.2 m/s (4.3 km/h) with adaptive turn alpha,
+        // bridge the slow-turn accuracy dead zone (35..65 deg) without marking course reliable for reroute,
+        // and gracefully fall back to smoothed live compass below 2.2 m/s when GPS course is absent/poor!
         let reliableCourse = (ekfSpeedMps >= 1.2) && (course >= 0) && (courseAccuracy < 0 || courseAccuracy <= 35.0)
         lastCourseWasReliable = reliableCourse
         if reliableCourse {
@@ -893,10 +895,32 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
             } else {
                 var diff = fmod(course - ekfHeadingDeg + 540.0, 360.0) - 180.0
                 if diff < -180.0 { diff += 360.0 }
-                let courseAlpha = (ekfSpeedMps < 5.0) ? 0.55 : 0.80
+                let courseAlpha: Double
+                if ekfSpeedMps < 5.0 {
+                    // Faster convergence during crisp >=25° turns while preserving straight-line stability
+                    if Swift.abs(diff) >= 25.0 && (courseAccuracy < 0 || courseAccuracy <= 25.0) {
+                        courseAlpha = 0.80
+                    } else {
+                        courseAlpha = 0.55
+                    }
+                } else {
+                    courseAlpha = 0.80
+                }
                 ekfHeadingDeg = fmod(ekfHeadingDeg + diff * courseAlpha + 360.0, 360.0)
             }
-        } else if ekfSpeedMps < 1.2, let compass = latestCompassHeadingDeg {
+        } else if ekfSpeedMps >= 1.2 && course >= 0 && courseAccuracy > 35.0 && courseAccuracy <= 65.0 {
+            // Slow-turn transitional GPS course: gently advance heading without flipping `reliableCourse = true`
+            if !hasInitializedHeading {
+                hasInitializedHeading = true
+                ekfHeadingDeg = course
+            } else {
+                var diff = fmod(course - ekfHeadingDeg + 540.0, 360.0) - 180.0
+                if diff < -180.0 { diff += 360.0 }
+                ekfHeadingDeg = fmod(ekfHeadingDeg + diff * 0.35 + 360.0, 360.0)
+            }
+        } else if ekfSpeedMps < 2.2,
+                  (ekfSpeedMps < 1.2 || course < 0 || courseAccuracy > 65.0),
+                  let compass = latestCompassHeadingDeg {
             if !hasInitializedHeading {
                 hasInitializedHeading = true
                 ekfHeadingDeg = compass
