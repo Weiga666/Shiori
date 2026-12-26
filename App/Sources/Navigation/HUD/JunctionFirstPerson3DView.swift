@@ -1971,6 +1971,25 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                         exPts[k] = CGPoint(x: CGFloat(px), y: CGFloat(py))
                     }
 
+                    // 4-pass 0.25/0.50/0.25 XY smoothing on exit launch interior vertices j = 2 ..< min(count - 1, 18)
+                    // (strictly locking j = 0 and j = 1 so the sFork C¹ approach tangent stays exact)
+                    let smoothEnd = min(exPts.count - 1, 18)
+                    if smoothEnd > 2 {
+                        for _ in 0..<4 {
+                            var nextExPts = exPts
+                            for j in 2..<smoothEnd {
+                                let prev = exPts[j - 1]
+                                let curr = exPts[j]
+                                let next = exPts[j + 1]
+                                nextExPts[j] = CGPoint(
+                                    x: 0.25 * prev.x + 0.50 * curr.x + 0.25 * next.x,
+                                    y: 0.25 * prev.y + 0.50 * curr.y + 0.25 * next.y
+                                )
+                            }
+                            exPts = nextExPts
+                        }
+                    }
+
                     if appPts.count >= 2 && exPts.count >= 2 {
                         let mergedPts = appPts + Array(exPts.dropFirst())
                         let mergedZ = appZ + Array(exZ.dropFirst())
