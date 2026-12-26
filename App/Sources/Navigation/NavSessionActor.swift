@@ -182,9 +182,11 @@ public final class NavSessionController {
     public internal(set) var remainingDurationSeconds: Double = 0.0
     /// Pre-decoded once per ramp (avoids decoding junction images inside SwiftUI `body` at 10Hz).
     public internal(set) var activeJunctionImage: UIImage?
-    /// Fallback schematic/top-down payload when a junction has no custom artwork in `junctions.spack` yet.
+    /// Fallback schematic/top-down/3D payload when a junction has no custom artwork in `junctions.spack` yet.
     public internal(set) var activeJunctionFallback: SHJunctionFallbackPayload?
     public internal(set) var activeJunctionFallbackDistanceMeters: Double = 0.0
+    /// One-shot OSM 3D building footprints extracted around `activeJunctionFallback` for SceneKit 3D view.
+    public internal(set) var activeJunctionBuildings: [SHJunctionLocalBuilding] = []
     public internal(set) var approachingCameras: [SHSpeedCameraAlert] = []
     public internal(set) var activeSectionSpeedZone: SHSectionSpeedZoneState?
     public internal(set) var destinationEtaWeather: SHDestinationWeatherSummary?
@@ -192,6 +194,7 @@ public final class NavSessionController {
     public internal(set) var routeWeatherSamples: [SHRouteWeatherSample] = []
 
     var loadedJunctionImageName: String?
+    var loadedJunctionFallbackMode: SHJunctionFallbackMode?
     var dismissedJunctionImageName: String?
     var activeRouteToken: UInt64 = 0
     var cumulativeRemainingMeters: [Double] = []
@@ -632,6 +635,12 @@ public final class NavSessionController {
         dismissedJunctionImageName = loadedJunctionImageName
         activeJunctionImage = nil
         activeJunctionFallback = nil
+        activeJunctionBuildings = []
+    }
+
+    public func updateActiveJunctionBuildings(forKey key: String, buildings: [SHJunctionLocalBuilding]) {
+        guard activeJunctionFallback?.junctionKey == key else { return }
+        activeJunctionBuildings = buildings
     }
 
     public func startCruiseRadarMode() {
@@ -908,6 +917,7 @@ public final class NavSessionController {
         activeJunctionImage = nil
         activeJunctionFallback = nil
         activeJunctionFallbackDistanceMeters = 0.0
+        activeJunctionBuildings = []
         cumulativeRemainingMeters = Self.buildCumulativeRemainingTable(for: route.coordinates)
         let effectiveVoiceSteps = NavVoiceGuidanceEngine.buildSteps(
             from: route,
@@ -1022,6 +1032,7 @@ public final class NavSessionController {
         activeJunctionImage = nil
         activeJunctionFallback = nil
         activeJunctionFallbackDistanceMeters = 0.0
+        activeJunctionBuildings = []
         destinationEtaWeather = nil
         routeWeatherSamples = []
         freewayLaneSpeedAdvisory = nil
@@ -1063,6 +1074,7 @@ public final class NavSessionController {
         activeJunctionImage = nil
         activeJunctionFallback = nil
         activeJunctionFallbackDistanceMeters = 0.0
+        activeJunctionBuildings = []
         approachingCameras = []
         activeSectionSpeedZone = nil
         pendingSectionStartCam = nil
@@ -2766,6 +2778,7 @@ public final class NavSessionController {
                 activeJunctionImage = nil
                 activeJunctionFallback = nil
                 activeJunctionFallbackDistanceMeters = 0.0
+                activeJunctionBuildings = []
             }
         } else {
             var candidateJunction: (key: String, step: SHRouteStep, distToFork: Double, overrideSignpost: String?, overrideBoardStyle: UInt8)?
@@ -2839,14 +2852,22 @@ public final class NavSessionController {
             }
             if let picked = candidateJunction, picked.key != dismissedJunctionImageName {
                 activeJunctionFallbackDistanceMeters = picked.distToFork
-                if loadedJunctionImageName != picked.key {
+                let needsLocalGeometry = (themeManager.junctionFallbackMode == .topDownTactical ||
+                                          themeManager.junctionFallbackMode == .firstPerson3D)
+                let needsGeometryUpgrade = (activeJunctionImage == nil &&
+                                            needsLocalGeometry &&
+                                            activeJunctionFallback?.geometry == nil &&
+                                            loadedJunctionFallbackMode != themeManager.junctionFallbackMode)
+                if loadedJunctionImageName != picked.key || needsGeometryUpgrade {
                     loadedJunctionImageName = picked.key
+                    loadedJunctionFallbackMode = themeManager.junctionFallbackMode
                     let imgData = picked.key.hasPrefix("tactical_")
                         ? nil
                         : await routingClient.junctionAssetData(named: picked.key)
                     if let imgData, let decoded = UIImage(data: imgData) {
                         activeJunctionImage = decoded
                         activeJunctionFallback = nil
+                        activeJunctionBuildings = []
                     } else {
                         activeJunctionImage = nil
                         if themeManager.junctionFallbackMode != .customImagesOnly {
@@ -2874,15 +2895,19 @@ public final class NavSessionController {
                                 }
                                 return currentHeading
                             }()
-                            let geom: SHJunctionLocalGeometry? = (themeManager.junctionFallbackMode == .topDownTactical)
+                            let queryRadiusMeters: Double = (themeManager.junctionFallbackMode == .firstPerson3D)
+                                ? (picked.step.roadFRC <= 1 ? 140.0 : 95.0)
+                                : (picked.step.roadFRC <= 1 ? 84.0 : 56.0)
+                            let geom: SHJunctionLocalGeometry? = needsLocalGeometry
                                 ? await routingClient.junctionLocalGeometry(
                                     center: picked.step.coordinate,
                                     approachHeadingDegrees: approachHdg,
-                                    radiusMeters: picked.step.roadFRC <= 1 ? 84.0 : 56.0,
+                                    radiusMeters: queryRadiusMeters,
                                     activeRouteToken: activeRouteToken,
                                     centerRouteIndex: activeRouteLinkIndex
                                 )
                                 : nil
+                            activeJunctionBuildings = []
                             activeJunctionFallback = SHJunctionFallbackPayload(
                                 junctionKey: picked.key,
                                 maneuver: picked.step.maneuver,
@@ -2896,6 +2921,7 @@ public final class NavSessionController {
                             )
                         } else {
                             activeJunctionFallback = nil
+                            activeJunctionBuildings = []
                         }
                     }
                 }
@@ -2904,6 +2930,7 @@ public final class NavSessionController {
                 activeJunctionImage = nil
                 activeJunctionFallback = nil
                 activeJunctionFallbackDistanceMeters = 0.0
+                activeJunctionBuildings = []
             }
         }
 

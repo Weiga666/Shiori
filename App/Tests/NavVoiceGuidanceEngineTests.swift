@@ -3014,4 +3014,171 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             )
         )
     }
+
+    /// v3.5.0: Verifies `SHJunctionFallbackMode` rawValue & `.sbak` backward-compatibility with `.firstPerson3D` first.
+    func testJunctionFallbackModeRawValuesAndSbakCompatibility() {
+        XCTAssertEqual(SHJunctionFallbackMode.allCases.first, .firstPerson3D)
+        XCTAssertEqual(SHJunctionFallbackMode.firstPerson3D.rawValue, "firstPerson3D")
+        XCTAssertEqual(SHJunctionFallbackMode.topDownTactical.rawValue, "topDownTactical")
+        XCTAssertEqual(SHJunctionFallbackMode.signboardAndLaneCard.rawValue, "signboardAndLaneCard")
+        XCTAssertEqual(SHJunctionFallbackMode.customImagesOnly.rawValue, "customImagesOnly")
+
+        XCTAssertEqual(SHJunctionFallbackMode(rawValue: "firstPerson3D"), .firstPerson3D)
+        XCTAssertEqual(SHJunctionFallbackMode(rawValue: "topDownTactical"), .topDownTactical)
+        XCTAssertEqual(SHJunctionFallbackMode(rawValue: "signboardAndLaneCard"), .signboardAndLaneCard)
+        XCTAssertEqual(SHJunctionFallbackMode(rawValue: "customImagesOnly"), .customImagesOnly)
+        XCTAssertNil(SHJunctionFallbackMode(rawValue: "legacyUnknown"))
+
+        XCTAssertEqual(SHJunctionFallbackMode.firstPerson3D.localizedTitle(.traditionalChinese), "3D 第一人稱實景路口（推薦）")
+        XCTAssertEqual(SHJunctionFallbackMode.firstPerson3D.localizedTitle(.english), "3D First-Person Junction View (Recommended)")
+        XCTAssertEqual(SHJunctionFallbackMode.firstPerson3D.localizedTitle(.japanese), "3D 一人称交差点ビュー（推奨）")
+    }
+
+    /// v3.5.0: Verifies right-handed coordinate conversion `(x, y, z) -> (x, z, -y)` with zero left/right mirroring,
+    /// discrete `width_level (1..5)` real-meter road width lookup, and `localZ` length-mismatch fallback guard.
+    func testJunction3DMathCoordinatesWidthsAndZFallback() {
+        // Right-handed conversion: +X right stays +X, +Y forward maps to -Z, +Z up maps to +Y
+        let rightTurnAhead = SHJunction3DMath.localToSceneKit(x: 12.5, y: 40.0, z: 6.5)
+        XCTAssertEqual(rightTurnAhead.x, 12.5, accuracy: 0.001)
+        XCTAssertEqual(rightTurnAhead.y, 6.5, accuracy: 0.001)
+        XCTAssertEqual(rightTurnAhead.z, -40.0, accuracy: 0.001)
+
+        let leftBehindUnderpass = SHJunction3DMath.localToSceneKit(x: -8.0, y: -15.0, z: -5.0)
+        XCTAssertEqual(leftBehindUnderpass.x, -8.0, accuracy: 0.001)
+        XCTAssertEqual(leftBehindUnderpass.y, -5.0, accuracy: 0.001)
+        XCTAssertEqual(leftBehindUnderpass.z, 15.0, accuracy: 0.001)
+
+        // Discrete width_level (1..5) lookup (NEVER width_dm / 10.0!)
+        XCTAssertEqual(SHJunction3DMath.roadWidthMeters(frc: 0, widthLevel: 1, isRamp: false), 10.5, accuracy: 0.01)
+        XCTAssertEqual(SHJunction3DMath.roadWidthMeters(frc: 0, widthLevel: 5, isRamp: false), 14.5, accuracy: 0.01)
+        XCTAssertEqual(SHJunction3DMath.roadWidthMeters(frc: 1, widthLevel: 1, isRamp: false), 9.0, accuracy: 0.01)
+        XCTAssertEqual(SHJunction3DMath.roadWidthMeters(frc: 1, widthLevel: 5, isRamp: false), 12.0, accuracy: 0.01)
+        XCTAssertEqual(SHJunction3DMath.roadWidthMeters(frc: 2, widthLevel: 1, isRamp: false), 7.5, accuracy: 0.01)
+        XCTAssertEqual(SHJunction3DMath.roadWidthMeters(frc: 3, widthLevel: 5, isRamp: false), 11.5, accuracy: 0.01)
+        XCTAssertEqual(SHJunction3DMath.roadWidthMeters(frc: 0, widthLevel: 1, isRamp: true), 5.5, accuracy: 0.01)
+        XCTAssertEqual(SHJunction3DMath.roadWidthMeters(frc: 1, widthLevel: 5, isRamp: true), 7.5, accuracy: 0.01)
+        XCTAssertEqual(SHJunction3DMath.roadWidthMeters(frc: 5, widthLevel: 1, isRamp: false), 5.5, accuracy: 0.01)
+        XCTAssertEqual(SHJunction3DMath.roadWidthMeters(frc: 5, widthLevel: 5, isRamp: false), 7.0, accuracy: 0.01)
+
+        // Safe Z fallback when localZ count does not match points count
+        XCTAssertEqual(SHJunction3DMath.resolvedSegmentZ(pointsCount: 3, localZ: [], isElevated: true, isTunnel: false), [6.5, 6.5, 6.5])
+        XCTAssertEqual(SHJunction3DMath.resolvedSegmentZ(pointsCount: 2, localZ: [1.0], isElevated: false, isTunnel: true), [-5.0, -5.0])
+        XCTAssertEqual(SHJunction3DMath.resolvedSegmentZ(pointsCount: 2, localZ: [], isElevated: false, isTunnel: false), [0.0, 0.0])
+        XCTAssertEqual(SHJunction3DMath.resolvedSegmentZ(pointsCount: 3, localZ: [0.0, 3.2, 6.4], isElevated: true, isTunnel: false), [0.0, 3.2, 6.4])
+    }
+
+    /// v3.5.0: Verifies first-person camera eye height, overhead viaduct anti-clipping clamp,
+    /// building LOS culling/corridor fading, and safe bridge pier lower-road clearance.
+    func testJunction3DCameraOverheadClampBuildingLOSAndPierSafety() {
+        let routePts: [CGPoint] = [
+            CGPoint(x: 0, y: -60),
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: 15, y: 60)
+        ]
+        let routeZ: [Float] = [0.0, 0.0, 0.0]
+        let forkPts: [CGPoint] = [CGPoint(x: 0, y: 0)]
+
+        // 1. Open sky: camera sits at s_cam = s_user - 6m with eyeZ = deckZ + 3.2m
+        let openPose = SHJunction3DMath.computeFirstPersonCameraPose(
+            activeRoutePoints: routePts,
+            activeRouteZ: routeZ,
+            forkPoints: forkPts,
+            userLocalPoint: CGPoint(x: 0, y: -20),
+            overheadCandidates: []
+        )
+        XCTAssertFalse(openPose.wasOverheadClamped)
+        XCTAssertEqual(openPose.eyeY, -26.0, accuracy: 0.2)
+        XCTAssertEqual(openPose.eyeZ, 3.2, accuracy: 0.05)
+        XCTAssertEqual(openPose.sceneEyeY, 3.2, accuracy: 0.05)
+        XCTAssertEqual(openPose.sceneEyeZ, 26.0, accuracy: 0.2)
+        XCTAssertEqual(openPose.lookAtZ, 1.6, accuracy: 0.05)
+
+        // 2. Low overhead viaduct deck at z = 4.0m directly above camera (within 8m horizontal):
+        // eyeZ must clamp to max(deckZ + 1.8, min(3.2, 4.0 - 1.5)) = 2.5m!
+        let overheadBridge = SHJunction3DSegmentElevationProfile(
+            points: [CGPoint(x: -20, y: -25), CGPoint(x: 20, y: -25)],
+            zValues: [4.0, 4.0],
+            isElevated: true,
+            isOnActiveRoute: false
+        )
+        let clampedPose = SHJunction3DMath.computeFirstPersonCameraPose(
+            activeRoutePoints: routePts,
+            activeRouteZ: routeZ,
+            forkPoints: forkPts,
+            userLocalPoint: CGPoint(x: 0, y: -20),
+            overheadCandidates: [overheadBridge]
+        )
+        XCTAssertTrue(clampedPose.wasOverheadClamped)
+        XCTAssertEqual(clampedPose.eyeZ, 2.5, accuracy: 0.05)
+
+        // 3. Building LOS guard: < 6m from route -> culled; in camera->fork ±12m corridor -> faded(0.10); else visible
+        let onRoadBld = SHJunctionLocalBuilding(
+            footprint: [CGPoint(x: 3, y: -12), CGPoint(x: 9, y: -12), CGPoint(x: 9, y: -6), CGPoint(x: 3, y: -6)],
+            heightMeters: 18,
+            centroid: CGPoint(x: 6, y: -9)
+        )
+        XCTAssertEqual(
+            SHJunction3DMath.evaluateBuildingVisibility(
+                building: onRoadBld,
+                activeRoutePoints: routePts,
+                cameraLocalXY: CGPoint(x: 0, y: -26),
+                forkLocalXY: CGPoint(x: 0, y: 0),
+                isDark: true
+            ),
+            .culled
+        )
+
+        let corridorBld = SHJunctionLocalBuilding(
+            footprint: [CGPoint(x: 7, y: -14), CGPoint(x: 13, y: -14), CGPoint(x: 13, y: -8), CGPoint(x: 7, y: -8)],
+            heightMeters: 22,
+            centroid: CGPoint(x: 10, y: -11)
+        )
+        XCTAssertEqual(
+            SHJunction3DMath.evaluateBuildingVisibility(
+                building: corridorBld,
+                activeRoutePoints: routePts,
+                cameraLocalXY: CGPoint(x: 0, y: -26),
+                forkLocalXY: CGPoint(x: 0, y: 0),
+                isDark: true
+            ),
+            .faded(alpha: 0.10)
+        )
+
+        let sideBld = SHJunctionLocalBuilding(
+            footprint: [CGPoint(x: 22, y: 10), CGPoint(x: 32, y: 10), CGPoint(x: 32, y: 20), CGPoint(x: 22, y: 20)],
+            heightMeters: 28,
+            centroid: CGPoint(x: 27, y: 15)
+        )
+        XCTAssertEqual(
+            SHJunction3DMath.evaluateBuildingVisibility(
+                building: sideBld,
+                activeRoutePoints: routePts,
+                cameraLocalXY: CGPoint(x: 0, y: -26),
+                forkLocalXY: CGPoint(x: 0, y: 0),
+                isDark: true
+            ),
+            .visible(alpha: 0.42)
+        )
+        XCTAssertEqual(
+            SHJunction3DMath.evaluateBuildingVisibility(
+                building: sideBld,
+                activeRoutePoints: routePts,
+                cameraLocalXY: CGPoint(x: 0, y: -26),
+                forkLocalXY: CGPoint(x: 0, y: 0),
+                isDark: false
+            ),
+            .visible(alpha: 0.36)
+        )
+
+        // 4. Bridge pier safety: reject if lower road within 4.5m or deckZ < 3.2m; accept when clear
+        let surfaceRoad = SHJunction3DSegmentElevationProfile(
+            points: [CGPoint(x: -30, y: 0), CGPoint(x: 30, y: 0)],
+            zValues: [0.0, 0.0],
+            isElevated: false,
+            isOnActiveRoute: false
+        )
+        XCTAssertFalse(SHJunction3DMath.isBridgePierSafe(atXY: CGPoint(x: 0, y: 2.0), deckZ: 6.5, allSegments: [surfaceRoad]))
+        XCTAssertFalse(SHJunction3DMath.isBridgePierSafe(atXY: CGPoint(x: 0, y: 20.0), deckZ: 2.8, allSegments: [surfaceRoad]))
+        XCTAssertTrue(SHJunction3DMath.isBridgePierSafe(atXY: CGPoint(x: 0, y: 20.0), deckZ: 6.5, allSegments: [surfaceRoad]))
+    }
 }

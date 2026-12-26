@@ -807,6 +807,7 @@ private struct JunctionRealViewCard: View {
                 isShortViewport: isShortViewport,
                 userCoordinate: nav.currentCoordinate,
                 userHeadingDegrees: nav.currentHeading,
+                buildings: nav.activeJunctionBuildings,
                 onDismiss: {
                     nav.dismissActiveJunctionImage()
                 }
@@ -976,7 +977,7 @@ private struct EdgeActionIconRailView: View {
                 .shAppleMapsOrbGlass(theme, highlightedTint: muted ? .red : nil)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(SHOrbPressButtonStyle(onPressDown: handleOrbPressDown))
+        .buttonStyle(SHOrbPressButtonStyle(onPressDown: { handleOrbPressDown() }))
         .animation(.spring(response: 0.28, dampingFraction: 0.82), value: muted)
         .accessibilityLabel(muted
             ? theme.tr("語音已靜音（點擊開啟語音播報）", "Voice muted (tap to unmute)", "音声ミュート中（タップで解除）")
@@ -1010,7 +1011,7 @@ private struct EdgeActionIconRailView: View {
             .shAppleMapsOrbGlass(theme, highlightedTint: nav.isDeveloperDebugMode ? .orange : nil)
             .contentShape(Rectangle())
         }
-        .buttonStyle(SHOrbPressButtonStyle(onPressDown: handleOrbPressDown))
+        .buttonStyle(SHOrbPressButtonStyle(onPressDown: { handleOrbPressDown() }))
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.65).onEnded { _ in
                 suppressNextSettingsTap = true
@@ -1067,7 +1068,7 @@ private struct EdgeActionIconRailView: View {
                 .shAppleMapsOrbGlass(theme, highlightedTint: isVehicleDrawerExpanded ? .blue : nil)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(SHOrbPressButtonStyle(onPressDown: handleOrbPressDown))
+        .buttonStyle(SHOrbPressButtonStyle(onPressDown: { handleOrbPressDown() }))
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.65).onEnded { _ in
                 suppressNextVehicleTap = true
@@ -1155,7 +1156,7 @@ private struct EdgeActionIconRailView: View {
             .shAppleMapsOrbGlass(theme)
             .contentShape(Rectangle())
         }
-        .buttonStyle(SHOrbPressButtonStyle(onPressDown: handleOrbPressDown))
+        .buttonStyle(SHOrbPressButtonStyle(onPressDown: { handleOrbPressDown() }))
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.65).onEnded { _ in
                 suppressNextCompassTap = true
@@ -1191,7 +1192,7 @@ private struct EdgeActionIconRailView: View {
                 .shAppleMapsOrbGlass(theme)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(SHOrbPressButtonStyle(onPressDown: handleOrbPressDown))
+        .buttonStyle(SHOrbPressButtonStyle(onPressDown: { handleOrbPressDown() }))
         .accessibilityLabel(label)
     }
 }
