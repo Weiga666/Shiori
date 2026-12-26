@@ -25,14 +25,16 @@ struct ShioriLiveActivityWidget: Widget {
             let isStale = context.isStale
             let isOverspeed = !isStale && state.speedLimitKmh > 0 && state.speedKmh > state.speedLimitKmh
             let hasCamera = !isStale && (state.cameraAlertText != nil)
+            let isCruiseMode = Self.isCruiseMode(state: state, isStale: isStale)
+            let cruiseSpeedColor = Self.cruiseSpeedTint(isOverspeed: isOverspeed, hasCamera: hasCamera)
 
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Image(systemName: isStale ? "location.slash" : (hasCamera ? "camera.metering.spot" : state.maneuverSymbol))
+                        Image(systemName: isStale ? "location.slash" : (hasCamera ? "camera.metering.spot" : (isCruiseMode ? "speedometer" : state.maneuverSymbol)))
                             .font(.system(size: 26, weight: .bold))
                             .foregroundStyle(isStale ? Color.gray : (hasCamera ? Color.red : Color.cyan))
-                        if !isStale {
+                        if !isStale && state.distanceMeters > 0 {
                             Text(Self.formatDistance(state.distanceMeters))
                                 .font(.headline.monospacedDigit().bold())
                                 .foregroundStyle(.white)
@@ -128,9 +130,18 @@ struct ShioriLiveActivityWidget: Widget {
                     .padding(.horizontal, 6)
                 }
             } compactLeading: {
-                Image(systemName: isStale ? "location.slash" : (hasCamera ? "camera.metering.spot" : state.maneuverSymbol))
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(isStale ? Color.gray : (hasCamera ? Color.red : Color.cyan))
+                if isCruiseMode {
+                    Text("\(state.speedKmh)")
+                        .font(.system(size: Self.cruiseSpeedFontSize(speedKmh: state.speedKmh), weight: .heavy, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(cruiseSpeedColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
+                } else {
+                    Image(systemName: isStale ? "location.slash" : (hasCamera ? "camera.metering.spot" : state.maneuverSymbol))
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(isStale ? Color.gray : (hasCamera ? Color.red : Color.cyan))
+                }
             } compactTrailing: {
                 if isStale {
                     Text("已結束")
@@ -138,6 +149,26 @@ struct ShioriLiveActivityWidget: Widget {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
+                } else if isCruiseMode {
+                    if hasCamera && state.distanceMeters > 0 {
+                        Text(Self.formatDistance(state.distanceMeters))
+                            .font(.caption2.bold().monospacedDigit())
+                            .foregroundStyle(.red)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    } else if state.speedLimitKmh > 0 {
+                        Text("限\(state.speedLimitKmh)")
+                            .font(.caption2.bold().monospacedDigit())
+                            .foregroundStyle(isOverspeed ? .orange : .white.opacity(0.88))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    } else {
+                        Text("km/h")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
                 } else if state.etaMinutes > 0 && state.distanceMeters > 0 {
                     Text(Self.formatDistance(state.distanceMeters))
                         .font(.caption2.bold().monospacedDigit())
@@ -157,11 +188,34 @@ struct ShioriLiveActivityWidget: Widget {
                     .minimumScaleFactor(0.75)
                 }
             } minimal: {
-                Image(systemName: isStale ? "location.slash" : (hasCamera ? "camera.metering.spot" : state.maneuverSymbol))
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(isStale ? Color.gray : (hasCamera ? Color.red : Color.cyan))
+                if isCruiseMode {
+                    Text("\(state.speedKmh)")
+                        .font(.system(size: Self.cruiseSpeedFontSize(speedKmh: state.speedKmh), weight: .heavy, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(cruiseSpeedColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
+                } else {
+                    Image(systemName: isStale ? "location.slash" : (hasCamera ? "camera.metering.spot" : state.maneuverSymbol))
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(isStale ? Color.gray : (hasCamera ? Color.red : Color.cyan))
+                }
             }
         }
+    }
+
+    static func isCruiseMode(state: ShioriActivityAttributes.ContentState, isStale: Bool) -> Bool {
+        !isStale && state.etaMinutes <= 0 && state.maneuverSymbol == "shield.checkered"
+    }
+
+    static func cruiseSpeedFontSize(speedKmh: Int) -> CGFloat {
+        speedKmh >= 100 ? 12 : 14
+    }
+
+    static func cruiseSpeedTint(isOverspeed: Bool, hasCamera: Bool) -> Color {
+        if isOverspeed { return .orange }
+        if hasCamera { return .red }
+        return .cyan
     }
 
     static func formatDistance(_ meters: Int) -> String {
