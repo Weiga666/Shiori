@@ -435,6 +435,12 @@ public struct SHJunctionLocalSegment: Identifiable, Sendable, Equatable {
     public let roadName: String
     /// Heading-up local meter coordinates relative to junction center (`+X` right, `+Y` ahead).
     public let points: [CGPoint]
+    /// Elevation in meters, 1:1 with `points` (`localZ.count == points.count`).
+    public let localZ: [Float]
+    /// Raw `SnetRoadForm` code for structural styling (viaduct, bridge, tunnel, ramp, etc.).
+    public let roadForm: UInt8
+    /// Coarse vertical layer (`-1` underground, `0` surface, `+1` elevated).
+    public let baseTier: Int8
 
     public init(
         id: UInt32,
@@ -448,7 +454,10 @@ public struct SHJunctionLocalSegment: Identifiable, Sendable, Equatable {
         isCompetingFork: Bool = false,
         isOtherVerticalLayer: Bool = false,
         roadName: String,
-        points: [CGPoint]
+        points: [CGPoint],
+        localZ: [Float] = [],
+        roadForm: UInt8 = 0,
+        baseTier: Int8 = 0
     ) {
         self.id = id
         self.frc = frc
@@ -462,6 +471,9 @@ public struct SHJunctionLocalSegment: Identifiable, Sendable, Equatable {
         self.isOtherVerticalLayer = isOtherVerticalLayer
         self.roadName = roadName
         self.points = points
+        self.localZ = localZ
+        self.roadForm = roadForm
+        self.baseTier = baseTier
     }
 }
 
@@ -474,6 +486,8 @@ public struct SHJunctionLocalGeometry: Sendable, Equatable {
     public let activeRoutePoints: [CGPoint]
     /// Heading-up local coordinates of diverging fork gore apexes along the active route.
     public let forkPoints: [CGPoint]
+    /// Elevation in meters along `activeRoutePoints` (`activeRouteZ.count == activeRoutePoints.count`).
+    public let activeRouteZ: [Float]
 
     public init(
         radiusMeters: Double,
@@ -482,7 +496,8 @@ public struct SHJunctionLocalGeometry: Sendable, Equatable {
         centerLongitude: Double = 0.0,
         segments: [SHJunctionLocalSegment],
         activeRoutePoints: [CGPoint],
-        forkPoints: [CGPoint] = []
+        forkPoints: [CGPoint] = [],
+        activeRouteZ: [Float] = []
     ) {
         self.radiusMeters = radiusMeters
         self.approachHeadingDegrees = approachHeadingDegrees
@@ -491,6 +506,7 @@ public struct SHJunctionLocalGeometry: Sendable, Equatable {
         self.segments = segments
         self.activeRoutePoints = activeRoutePoints
         self.forkPoints = forkPoints
+        self.activeRouteZ = activeRouteZ
     }
 }
 
@@ -2085,6 +2101,12 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
                 for p in 0..<nPairs {
                     pts.append(CGPoint(x: CGFloat(s.local_xy[p * 2]), y: CGFloat(s.local_xy[p * 2 + 1])))
                 }
+                let nZ = s.local_z.size()
+                var zs: [Float] = []
+                zs.reserveCapacity(nZ)
+                for p in 0..<nZ {
+                    zs.append(s.local_z[p])
+                }
                 segments.append(SHJunctionLocalSegment(
                     id: s.link_id,
                     frc: s.frc,
@@ -2097,7 +2119,10 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
                     isCompetingFork: s.is_competing_fork,
                     isOtherVerticalLayer: s.is_other_vertical_layer,
                     roadName: String(s.road_name),
-                    points: pts
+                    points: pts,
+                    localZ: zs,
+                    roadForm: s.road_form,
+                    baseTier: s.base_tier
                 ))
             }
 
@@ -2106,6 +2131,13 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
             routePts.reserveCapacity(routePairs)
             for p in 0..<routePairs {
                 routePts.append(CGPoint(x: CGFloat(geom.active_route_xy[p * 2]), y: CGFloat(geom.active_route_xy[p * 2 + 1])))
+            }
+
+            let routeZCount = geom.active_route_z.size()
+            var routeZ: [Float] = []
+            routeZ.reserveCapacity(routeZCount)
+            for p in 0..<routeZCount {
+                routeZ.append(geom.active_route_z[p])
             }
 
             let forkPairs = geom.fork_xy.size() / 2
@@ -2122,7 +2154,8 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
                 centerLongitude: geom.center_lon,
                 segments: segments,
                 activeRoutePoints: routePts,
-                forkPoints: forkPts
+                forkPoints: forkPts,
+                activeRouteZ: routeZ
             )
         }
     }

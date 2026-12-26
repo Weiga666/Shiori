@@ -138,6 +138,9 @@ struct JunctionLocalSegment {
     std::string road_name;
     // Heading-up local meter coordinates relative to junction center (+X right, +Y ahead)
     std::vector<float> local_xy; // Interleaved [x0, y0, x1, y1, ...]
+    std::vector<float> local_z;  // Elevation in meters, 1:1 with local_xy vertex count (local_z.size() == local_xy.size() / 2)
+    uint8_t road_form = 0;       // SnetRoadForm raw value
+    int8_t base_tier = 0;        // -1 underground, 0 surface, +1 elevated
 };
 
 struct JunctionLocalGeometry {
@@ -148,6 +151,7 @@ struct JunctionLocalGeometry {
     std::vector<JunctionLocalSegment> segments;
     std::vector<float> active_route_xy; // Interleaved heading-up route polyline across the junction
     std::vector<float> fork_xy;         // Interleaved [fx0, fy0, ...] of diverging fork gore points on active route
+    std::vector<float> active_route_z;  // Elevation in meters, 1:1 with active_route_xy vertex count
 };
 
 // Zero-copy mmap road graph over routing.snet ("SNET0002")
