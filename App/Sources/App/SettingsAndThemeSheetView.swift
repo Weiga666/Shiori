@@ -931,17 +931,36 @@ private struct VoiceSettingsContainerView: View {
                 Text(theme.tr("語音來源與語音包", "Voice Source & Packs", "音声ソース・パック"))
             }
 
-            // 3. Volume, Bluetooth & Audio Mixing
+            // 3. Volume, Bluetooth & Audio Mixing (v3.4.3: 3-Mode Independent Voice Volume Sliders)
             Section(theme.tr("音量與藍牙", "Volume & Bluetooth", "音量・Bluetooth")) {
-                HStack(spacing: 10) {
-                    Label(theme.tr("導航語音音量", "Voice Volume", "案内音量"), systemImage: "speaker.wave.3.fill")
-                        .font(.subheadline)
-                    Slider(value: $audio.voiceVolume, in: 0.0...1.0, step: 0.05)
-                    Text("\(Int((audio.voiceVolume * 100).rounded()))%")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(width: 40, alignment: .trailing)
-                }
+                volumeSliderRow(
+                    title: theme.tr("一般導航音量", "Navigation Volume", "通常ナビ音量"),
+                    activeSymbol: "speaker.wave.3.fill",
+                    value: $audio.voiceVolume,
+                    context: .navigation
+                )
+
+                volumeSliderRow(
+                    title: theme.tr("播放媒體時音量", "Media Playback Volume", "メディア再生時音量"),
+                    activeSymbol: "music.note",
+                    value: $audio.mediaVoiceVolume,
+                    context: .media
+                )
+
+                volumeSliderRow(
+                    title: theme.tr("通話中導航音量", "During-Call Volume", "通話中ナビ音量"),
+                    activeSymbol: "phone.fill",
+                    value: $audio.phoneCallVoiceVolume,
+                    context: .phoneCall
+                )
+
+                Text(theme.tr(
+                    "優先順序：通話中 > 播放媒體時 > 一般導航。調至 0% 即該情境完全靜音；通話中自動維持 -16 dBFS 防爆音與停用連續超速警報。",
+                    "Priority: During Call > Media Playback > Navigation. Set to 0% to mute that mode; calls keep -16 dBFS protection and disable continuous overspeed beeps.",
+                    "優先順：通話中 > メディア再生時 > 通常ナビ。0% でその状況のみ無音、通話中は -16 dBFS 保護と連続超過音オフを自動維持します。"
+                ))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
 
                 Toggle(isOn: Binding(
                     get: { audio.isContinuousVolumeTestPlaying },
@@ -991,25 +1010,6 @@ private struct VoiceSettingsContainerView: View {
                         step: 20
                     )
                 }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Picker(
-                        theme.tr("通話中導航播報方式", "Voice Behavior During Calls", "通話中の案内動作"),
-                        selection: $audio.phoneCallVoiceBehavior
-                    ) {
-                        ForEach(SHPhoneCallVoiceBehavior.allCases) { mode in
-                            Text(mode.localizedTitle(theme.appLanguage)).tag(mode)
-                        }
-                    }
-                    Text(theme.tr(
-                        "接通電話自動停用連續超速警示音並繞過響度增幅（-16 dB）；藍牙通話通道 (HFP) 與聽筒亦自動等響度校準至 -16 dBFS，避免爆音炸耳。",
-                        "Stops continuous overspeed beeps on call connect and bypasses loudness boost (-16 dB). HFP/earpiece channels auto-calibrate to -16 dBFS.",
-                        "通話開始で連続超過音を停止しブーストをバイパス（-16 dB）。HFP・受話口も -16 dBFS に自動校正します。"
-                    ))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 2)
 
                 Toggle(isOn: $audio.duckOtherAppsDuringSpeech) {
                     Label(
@@ -1091,6 +1091,47 @@ private struct VoiceSettingsContainerView: View {
         }
     }
 
+    @ViewBuilder
+    private func volumeSliderRow(
+        title: String,
+        activeSymbol: String,
+        value: Binding<Double>,
+        context: SHAudioVolumeContext
+    ) -> some View {
+        let isMutedValue = value.wrappedValue <= SHVoiceLoudnessPolicy.muteThreshold
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Label(title, systemImage: isMutedValue ? "speaker.slash.fill" : activeSymbol)
+                    .font(.subheadline)
+                    .foregroundStyle(isMutedValue ? .secondary : .primary)
+                Spacer()
+                Text(isMutedValue
+                     ? theme.tr("靜音", "Muted", "ミュート")
+                     : "\(Int((value.wrappedValue * 100).rounded()))%")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(isMutedValue ? Color.orange : Color.secondary)
+            }
+            Slider(
+                value: Binding(
+                    get: { value.wrappedValue },
+                    set: { newVal in
+                        if audio.isContinuousVolumeTestPlaying {
+                            audio.setVolumeTestPreviewContext(context)
+                        }
+                        value.wrappedValue = newVal
+                    }
+                ),
+                in: 0.0...1.0,
+                step: 0.05,
+                onEditingChanged: { editing in
+                    if editing && audio.isContinuousVolumeTestPlaying {
+                        audio.setVolumeTestPreviewContext(context)
+                    }
+                }
+            )
+        }
+    }
+
     private func performVoicePackImport(from url: URL) async {
         do {
             let imported = try await audio.importVoicePack(from: url)
@@ -1151,6 +1192,27 @@ private struct SavedAudioDeviceProfilesSubView: View {
                         case .ultra: return theme.tr("超強", "Max", "最大")
                         }
                     }()
+                    let navVol = min(1.0, max(0.0, profile.voiceVolume))
+                    let mediaVol = SHVoiceLoudnessPolicy.resolveMediaVoiceVolume(
+                        savedMediaVolume: profile.mediaVoiceVolume,
+                        fallbackNavigationVolume: navVol,
+                        hasSavedLegacyNavigationVolume: true
+                    )
+                    let callVol = SHVoiceLoudnessPolicy.resolvePhoneCallVoiceVolume(
+                        savedCallVolume: profile.phoneCallVoiceVolume,
+                        legacyBehavior: profile.phoneCallVoiceBehavior,
+                        legacyPlayDuringCall: profile.playVoiceDuringPhoneCall
+                    )
+                    let fmtVol: (Double) -> String = { v in
+                        v <= SHVoiceLoudnessPolicy.muteThreshold
+                            ? theme.tr("靜音", "Muted", "ミュート")
+                            : "\(Int((v * 100).rounded()))%"
+                    }
+                    let volumesSummary = theme.tr(
+                        "導航 \(fmtVol(navVol))・媒體 \(fmtVol(mediaVol))・通話 \(fmtVol(callVol))",
+                        "Nav \(fmtVol(navVol))・Media \(fmtVol(mediaVol))・Call \(fmtVol(callVol))",
+                        "ナビ \(fmtVol(navVol))・メディア \(fmtVol(mediaVol))・通話 \(fmtVol(callVol))"
+                    )
                     HStack(spacing: 12) {
                         Image(systemName: profile.category.sfSymbolName)
                             .font(.subheadline.weight(.semibold))
@@ -1172,9 +1234,10 @@ private struct SavedAudioDeviceProfilesSubView: View {
                                         .foregroundStyle(Color.green)
                                 }
                             }
-                            Text("\(profile.voiceLanguage.nativeLabel) • \(Int((profile.voiceVolume * 100).rounded()))% • \(boostLabel) • \(profile.bluetoothLeadInSilenceMs)ms")
+                            Text("\(profile.voiceLanguage.nativeLabel) • \(volumesSummary) • \(boostLabel) • \(profile.bluetoothLeadInSilenceMs)ms")
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(.secondary)
+                                .lineLimit(2)
                         }
                     }
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {

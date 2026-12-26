@@ -214,6 +214,13 @@ public final class BackupManager {
 
         if let jsonData = try? Data(contentsOf: settingsURL),
            let dict = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] {
+            if dict["shiori.voice.mediaVolume"] == nil && dict["shiori.voice.volume"] != nil {
+                UserDefaults.standard.removeObject(forKey: "shiori.voice.mediaVolume")
+            }
+            if dict["shiori.voice.audio.phoneCallVolume"] == nil &&
+                (dict["shiori.voice.audio.phoneCallBehavior"] != nil || dict["shiori.voice.audio.playVoiceDuringCall"] != nil) {
+                UserDefaults.standard.removeObject(forKey: "shiori.voice.audio.phoneCallVolume")
+            }
             for (k, v) in dict where k.hasPrefix("shiori.") {
                 UserDefaults.standard.set(v, forKey: k)
             }
