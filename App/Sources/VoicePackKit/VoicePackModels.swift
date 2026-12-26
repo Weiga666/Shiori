@@ -1148,6 +1148,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     @ObservationIgnored private var activePlayerWatchdogTask: Task<Void, Never>?
     @ObservationIgnored private var volumeTestLoopPlayer: AVAudioPlayer?
     @ObservationIgnored private var volumeTestPrepTask: Task<Void, Never>?
+    @ObservationIgnored private var volumeTestPrepGeneration: UInt64 = 0
     @ObservationIgnored private var volumeTestLoopIsCommunicationCalibrated: Bool? = nil
     @ObservationIgnored private var volumeTestPrepCommCalibrated: Bool? = nil
     @ObservationIgnored private var leadInPlayer: AVAudioPlayer?
@@ -1601,6 +1602,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let label = previewContextDiagLabel(resolvedCtx)
         let targetVol = effectiveVolumeTestPlayerVolume
         if targetVol <= 0.001 {
+            volumeTestPrepGeneration &+= 1
             volumeTestPrepTask?.cancel()
             volumeTestPrepTask = nil
             volumeTestPrepCommCalibrated = nil
@@ -1635,6 +1637,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     }
 
     public func stopContinuousVolumeTest() {
+        volumeTestPrepGeneration &+= 1
         volumeTestPrepTask?.cancel()
         volumeTestPrepTask = nil
         volumeTestPrepCommCalibrated = nil
@@ -1665,6 +1668,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let previewCtx = volumeTestPreviewContext ?? currentEffectiveVolumeContext()
         let label = previewContextDiagLabel(previewCtx)
         let targetVol = effectiveVolumeTestPlayerVolume
+        volumeTestPrepGeneration &+= 1
+        let prepGen = volumeTestPrepGeneration
         volumeTestPrepTask?.cancel()
         volumeTestPrepTask = nil
         volumeTestPrepCommCalibrated = nil
@@ -1730,9 +1735,9 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                     sourceLabel = useComm ? "系統語音等響度循環 (-16 dBFS)" : "系統語音循環"
                 }
             }
+            guard !Task.isCancelled, self.volumeTestPrepGeneration == prepGen, self.isContinuousVolumeTestPlaying else { return }
             self.volumeTestPrepTask = nil
             self.volumeTestPrepCommCalibrated = nil
-            guard !Task.isCancelled, self.isContinuousVolumeTestPlaying else { return }
 
             let activeCtx = self.volumeTestPreviewContext ?? self.currentEffectiveVolumeContext()
             let activeLabel = self.previewContextDiagLabel(activeCtx)
