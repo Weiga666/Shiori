@@ -222,6 +222,16 @@ public final class NavSessionController {
     var isRerouting: Bool = false
     var isSwitchingRoadLayer: Bool = false
     var lastRerouteTimestamp: TimeInterval = 0
+    // v3.4.4: Sustained same-name parallel carriageway off-route accumulator (1Hz real GPS ticks only)
+    @ObservationIgnored private var sustainedOffRouteLinkCount: Int = 0
+    @ObservationIgnored private var sustainedOffRouteTravelMeters: Double = 0.0
+    @ObservationIgnored private var sustainedOffRouteLastCoord: CLLocationCoordinate2D? = nil
+
+    private func resetSustainedParallelOffRouteState() {
+        sustainedOffRouteLinkCount = 0
+        sustainedOffRouteTravelMeters = 0.0
+        sustainedOffRouteLastCoord = nil
+    }
 
     // Simulation Mode (realistic 1x / 2x arc-length speed + Bug #93 custom km/h override)
     public internal(set) var isSimulating: Bool = false {
@@ -641,6 +651,7 @@ public final class NavSessionController {
         initialWaypoints: [SHRouteWaypoint] = []
     ) async {
         stopSimulation()
+        resetSustainedParallelOffRouteState()
         waypoints = initialWaypoints
         destinationName = title
         destinationCoordinate = destination
@@ -889,6 +900,7 @@ public final class NavSessionController {
         activePolylineSegmentFraction = 0.0
         activeRouteLinkIndex = 0
         consecutiveOffRouteSamples = 0
+        resetSustainedParallelOffRouteState()
         activeAnnouncedCamera = nil
         activeAnnouncedCameras.removeAll()
         loadedJunctionImageName = nil
@@ -1002,6 +1014,7 @@ public final class NavSessionController {
         remainingDurationSeconds = 0
         distanceToNextManeuverMeters = 0
         consecutiveOffRouteSamples = 0
+        resetSustainedParallelOffRouteState()
         voiceGuidanceEngine.reset(steps: [])
         lastSpokenRouteStepIndex = nil
         loadedJunctionImageName = nil
@@ -1041,6 +1054,7 @@ public final class NavSessionController {
         activePolylineSegmentFraction = 0.0
         cumulativeRemainingMeters = []
         lastDoorplateUpdateTimestamp = 0
+        resetSustainedParallelOffRouteState()
         voiceGuidanceEngine.reset(steps: [])
         lastSpokenRouteStepIndex = nil
         announcedCameraCoords.removeAll()
@@ -1123,6 +1137,7 @@ public final class NavSessionController {
         pendingSwitchLinkID = nil
         pendingSwitchCount = 0
         consecutiveOffRouteSamples = 0
+        resetSustainedParallelOffRouteState()
         lastDoorplateUpdateTimestamp = 0
 
         let snapHeading: Double? = lastReliableTravelHeadingDeg ?? (currentSpeedKmh > 3.5 ? currentHeading : nil)
@@ -2419,12 +2434,52 @@ public final class NavSessionController {
             remainingDistanceMeters <= NavVoiceGuidanceEngine.arrivalTriggerRadiusMeters + 6.0
         )
 
-        let canTriggerMovingOffRoute = sample.speedKmh > 6.0 && isClearlyOffRoute
+        // v3.4.4 Sustained Same-Name Parallel Off-Route Accumulator (1Hz real GPS ticks ONLY — never 4Hz sub-ticks,
+        // and intentionally NOT suppressed by `isNearIntersectionTurn` so missed turns on same-name parallel lanes recover!)
+        if !sample.isPredictedSubTick {
+            if !isSimulating && !isInTunnel && !nearFinalDestination,
+               !route.linkIDs.isEmpty,
+               let snap = effectiveSnap ?? rawMatchedSnap {
+                let curLegIsTunnel: Bool = activeCorridorLegIndex.map { route.steps[$0].isTunnel } ?? false
+                let isCandidate = Self.isSustainedParallelOffRouteCandidate(
+                    speedKmh: sample.speedKmh,
+                    horizontalAccuracyMeters: sample.horizontalAccuracyMeters,
+                    snapDistanceMeters: snap.distanceMeters,
+                    snapIsRamp: snap.isRamp,
+                    snapIsTunnel: snap.isTunnel,
+                    snapIsWrongWay: snap.isWrongWay,
+                    curLegIsTunnel: curLegIsTunnel,
+                    routeContainsSnapLink: route.linkIDs.contains(snap.globalLinkID),
+                    effectiveOffRouteDist: effectiveOffRouteDist,
+                    rawGPSOffRouteDist: rawGPSProj.perpendicularDistanceMeters
+                )
+                if isCandidate {
+                    sustainedOffRouteLinkCount += 1
+                    if let last = sustainedOffRouteLastCoord {
+                        let stepDist = min(60.0, Self.planarApproxDistanceMeters(last, rawGPSCoordinate))
+                        sustainedOffRouteTravelMeters += stepDist
+                    }
+                    sustainedOffRouteLastCoord = rawGPSCoordinate
+                } else {
+                    resetSustainedParallelOffRouteState()
+                }
+            } else {
+                resetSustainedParallelOffRouteState()
+            }
+        }
+        let sustainedParallelOffRoute = Self.shouldTriggerSustainedParallelOffRoute(
+            consecutiveSamples: sustainedOffRouteLinkCount,
+            accumulatedTravelMeters: sustainedOffRouteTravelMeters
+        )
+        let effectiveIsClearlyOffRoute = isClearlyOffRoute || sustainedParallelOffRoute
+        let effectiveRequiredOffRouteSamples: Int = sustainedParallelOffRoute ? 1 : requiredOffRouteSamples
+
+        let canTriggerMovingOffRoute = sample.speedKmh > 6.0 && effectiveIsClearlyOffRoute
         let canTriggerStationaryOffRoute = stationaryClearlyOffRoute
         if !sample.isPredictedSubTick && !isSimulating && !isInTunnel && !nearFinalDestination &&
            (canTriggerMovingOffRoute || canTriggerStationaryOffRoute) {
             consecutiveOffRouteSamples += 1
-            let neededOffRouteSamples = canTriggerMovingOffRoute ? requiredOffRouteSamples : 3
+            let neededOffRouteSamples = canTriggerMovingOffRoute ? effectiveRequiredOffRouteSamples : 3
             let rerouteCooldownSec: TimeInterval = canTriggerMovingOffRoute ? 4.0 : 12.0
             if consecutiveOffRouteSamples >= neededOffRouteSamples &&
                !isRerouting &&
@@ -2433,6 +2488,7 @@ public final class NavSessionController {
                 isRerouting = true
                 lastRerouteTimestamp = sample.timestamp
                 consecutiveOffRouteSamples = 0
+                resetSustainedParallelOffRouteState()
                 // Req #26 Fix: Reroute prompt ("偏離行程，重新規劃路線") is OFF by default; only speak if user enabled it!
                 if themeManager.canSpeakReroute {
                     audioManager.enqueuePrompt(slotID: "reroute")
@@ -2460,7 +2516,7 @@ public final class NavSessionController {
                 // paired with multi-hop A* & meet-boundary runway enforcement so reroute NEVER demands immediate U-turns!
                 let rerouteBufferM = max(110.0, (currentSpeedKmh / 3.6) * 5.5)
                 let rerouteHeading = effectiveHeadingHint ?? currentHeading
-                if let rerouted = await computeMultiLegRoute(
+                var rerouted = await computeMultiLegRoute(
                     from: currentCoordinate,
                     waypoints: waypoints,
                     to: dest,
@@ -2469,7 +2525,34 @@ public final class NavSessionController {
                     strategyLabel: "偏航重算",
                     isReroute: true,
                     rerouteBufferMeters: rerouteBufferM
-                ) {
+                )
+                if rerouted == nil && reroutePrefs.pinnedOriginLinkID != nil {
+                    var unpinnedPrefs = reroutePrefs
+                    unpinnedPrefs.pinnedOriginLinkID = nil
+                    rerouted = await computeMultiLegRoute(
+                        from: currentCoordinate,
+                        waypoints: waypoints,
+                        to: dest,
+                        originHeadingDegrees: rerouteHeading,
+                        preferences: unpinnedPrefs,
+                        strategyLabel: "偏航重算",
+                        isReroute: true,
+                        rerouteBufferMeters: rerouteBufferM
+                    )
+                    if rerouted == nil && unpinnedPrefs.startLayer != preferences.startLayer {
+                        rerouted = await computeMultiLegRoute(
+                            from: currentCoordinate,
+                            waypoints: waypoints,
+                            to: dest,
+                            originHeadingDegrees: rerouteHeading,
+                            preferences: preferences,
+                            strategyLabel: "偏航重算",
+                            isReroute: true,
+                            rerouteBufferMeters: rerouteBufferM
+                        )
+                    }
+                }
+                if let rerouted {
                     applyNewActiveRoute(rerouted)
                     // Req #76: Playful Reroute Cheer Easter Egg (slot egg_reroute)
                     if themeManager.canSpeakReroute {
@@ -3479,5 +3562,39 @@ public final class NavSessionController {
         let normSnap = normalizedCorridorRoadName(snapRoadName)
         let normLeg = normalizedCorridorRoadName(curLegRoadName)
         return !normSnap.isEmpty && !normLeg.isEmpty && normSnap != normLeg
+    }
+
+    /// v3.4.4 Sustained Same-Name Parallel Carriageway Off-Route Candidate Guard (5-layer physical filter):
+    /// Catches physically separated parallel carriageways sharing the same road name (e.g. 中和環河東路五段
+    /// `L1238213` vs `L554971`, ~10.3m apart) even when stuck near a missed intersection turn,
+    /// while rejecting poor GPS accuracy, ambiguous mid-lane drift, ramps, tunnels, wrong-way snaps, and slow creeps.
+    nonisolated public static func isSustainedParallelOffRouteCandidate(
+        speedKmh: Double,
+        horizontalAccuracyMeters: Double,
+        snapDistanceMeters: Double,
+        snapIsRamp: Bool,
+        snapIsTunnel: Bool,
+        snapIsWrongWay: Bool,
+        curLegIsTunnel: Bool,
+        routeContainsSnapLink: Bool,
+        effectiveOffRouteDist: Double,
+        rawGPSOffRouteDist: Double
+    ) -> Bool {
+        guard speedKmh >= 8.0 else { return false }
+        guard horizontalAccuracyMeters >= 0.0 && horizontalAccuracyMeters <= 20.0 else { return false }
+        guard !routeContainsSnapLink && snapDistanceMeters <= 7.5 else { return false }
+        guard !snapIsRamp && !snapIsTunnel && !snapIsWrongWay && !curLegIsTunnel else { return false }
+        guard effectiveOffRouteDist >= 8.0 && rawGPSOffRouteDist >= snapDistanceMeters + 4.0 else { return false }
+        return true
+    }
+
+    /// v3.4.4 Sustained Same-Name Parallel Off-Route Trigger Threshold:
+    /// Requires both >= 4 consecutive 1Hz real GPS fixes AND >= 35m cumulative travel distance
+    /// so brief multipath spikes or short turn-pocket merges never cause false reroutes.
+    nonisolated public static func shouldTriggerSustainedParallelOffRoute(
+        consecutiveSamples: Int,
+        accumulatedTravelMeters: Double
+    ) -> Bool {
+        consecutiveSamples >= 4 && accumulatedTravelMeters >= 35.0
     }
 }
