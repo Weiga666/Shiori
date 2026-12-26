@@ -55,6 +55,8 @@ public struct ShioriMapLibreView: View {
     public let visibleParkingLots: [SHParkingLotItem]
     public let bottomHudOcclusionHeight: CGFloat
     public let isMusicExpanded: Bool
+    public let junctionBuildingQuery: SHJunctionBuildingQueryRequest?
+    public var onJunctionBuildingsExtracted: (@MainActor (String, [SHJunctionLocalBuilding]) -> Void)?
     public var onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)?
     public var onSelectEnforcement: ((SHEnforcementDetailItem) -> Void)?
     public var onSelectParkingLot: ((SHParkingLotItem) -> Void)?
@@ -91,6 +93,8 @@ public struct ShioriMapLibreView: View {
         visibleParkingLots: [SHParkingLotItem] = [],
         bottomHudOcclusionHeight: CGFloat = 0.0,
         isMusicExpanded: Bool = false,
+        junctionBuildingQuery: SHJunctionBuildingQueryRequest? = nil,
+        onJunctionBuildingsExtracted: (@MainActor (String, [SHJunctionLocalBuilding]) -> Void)? = nil,
         onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)? = nil,
         onSelectEnforcement: ((SHEnforcementDetailItem) -> Void)? = nil,
         onSelectParkingLot: ((SHParkingLotItem) -> Void)? = nil,
@@ -126,6 +130,8 @@ public struct ShioriMapLibreView: View {
         self.visibleParkingLots = visibleParkingLots
         self.bottomHudOcclusionHeight = bottomHudOcclusionHeight
         self.isMusicExpanded = isMusicExpanded
+        self.junctionBuildingQuery = junctionBuildingQuery
+        self.onJunctionBuildingsExtracted = onJunctionBuildingsExtracted
         self.onLongPressCoordinate = onLongPressCoordinate
         self.onSelectEnforcement = onSelectEnforcement
         self.onSelectParkingLot = onSelectParkingLot
@@ -172,6 +178,8 @@ public struct ShioriMapLibreView: View {
             visibleParkingLots: visibleParkingLots,
             bottomHudOcclusionHeight: bottomHudOcclusionHeight,
             isMusicExpanded: isMusicExpanded,
+            junctionBuildingQuery: junctionBuildingQuery,
+            onJunctionBuildingsExtracted: onJunctionBuildingsExtracted,
             onLongPressCoordinate: onLongPressCoordinate,
             onSelectEnforcement: onSelectEnforcement,
             onSelectParkingLot: onSelectParkingLot,
@@ -421,6 +429,8 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
     let visibleParkingLots: [SHParkingLotItem]
     let bottomHudOcclusionHeight: CGFloat
     let isMusicExpanded: Bool
+    let junctionBuildingQuery: SHJunctionBuildingQueryRequest?
+    var onJunctionBuildingsExtracted: (@MainActor (String, [SHJunctionLocalBuilding]) -> Void)?
     var onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)?
     var onSelectEnforcement: ((SHEnforcementDetailItem) -> Void)?
     var onSelectParkingLot: ((SHParkingLotItem) -> Void)?
@@ -574,6 +584,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             on: mapView
         )
         context.coordinator.updatePreviewCameraIfNeeded(on: mapView)
+        context.coordinator.extractJunctionBuildingsIfNeeded(on: mapView)
     }
 
     static func dismantleUIView(_ uiView: MLNMapView, coordinator: Coordinator) {
@@ -651,6 +662,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         private var lastAppliedCamNorthUp: Bool?
         private var recenterTask: Task<Void, Never>?
         private var observers: [NSObjectProtocol] = []
+        private var lastQueriedJunctionKey: String? = nil
 
         init(parent: ShioriMapLibreRepresentable) {
             self.parent = parent
@@ -1540,6 +1552,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 syncActiveSectionZoneHighlight(on: mapView, activeStartCamID: parent.activeSectionStartCameraID, force: true)
                 syncTunnelBuildingOpacity(on: mapView, inTunnel: parent.isInTunnel, force: true)
                 syncOverlaysIfNeeded(on: mapView, force: true)
+                extractJunctionBuildingsIfNeeded(on: mapView)
                 if parent.isRoutePreviewMode {
                     updatePreviewCameraIfNeeded(on: mapView)
                 } else if parent.isFollowingUser && !isPausedForBackground &&
@@ -2611,6 +2624,162 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             let pt = recognizer.location(in: mapView)
             let coord = mapView.convert(pt, toCoordinateFrom: mapView)
             parent.onLongPressCoordinate?(coord)
+        }
+
+        // MARK: - One-Shot OSM 3D Building Extraction for SceneKit Junction View
+
+        func extractJunctionBuildingsIfNeeded(on mapView: MLNMapView) {
+            guard let query = parent.junctionBuildingQuery else {
+                lastQueriedJunctionKey = nil
+                return
+            }
+            guard lastQueriedJunctionKey != query.junctionKey else { return }
+            guard mapView.style != nil,
+                  mapView.bounds.width > 10,
+                  mapView.bounds.height > 10 else {
+                return
+            }
+            lastQueriedJunctionKey = query.junctionKey
+
+            let features = mapView.visibleFeatures(
+                in: mapView.bounds,
+                styleLayerIdentifiers: Set(["buildings-3d", "buildings-3d-elevated"])
+            )
+            let extracted = Self.extractLocalBuildings(from: features, request: query)
+            if let callback = parent.onJunctionBuildingsExtracted {
+                let key = query.junctionKey
+                // Defer out of SwiftUI's updateUIView pass to avoid modifying @Observable state mid-update
+                Task { @MainActor in
+                    callback(key, extracted)
+                }
+            }
+        }
+
+        private static func numericAttribute(_ raw: Any?) -> Float? {
+            if let num = raw as? NSNumber { return num.floatValue }
+            if let d = raw as? Double { return Float(d) }
+            if let f = raw as? Float { return f }
+            if let i = raw as? Int { return Float(i) }
+            if let s = raw as? String, let d = Double(s) { return Float(d) }
+            return nil
+        }
+
+        private static func extractLocalBuildings(
+            from features: [any MLNFeature],
+            request: SHJunctionBuildingQueryRequest
+        ) -> [SHJunctionLocalBuilding] {
+            guard !features.isEmpty else { return [] }
+            struct GridKey: Hashable {
+                let gx: Int
+                let gy: Int
+            }
+            let maxDist = request.radiusMeters + 25.0
+            let maxDistSq = maxDist * maxDist
+            var seenCentroids: Set<GridKey> = []
+            var candidates: [(distSq: Double, building: SHJunctionLocalBuilding)] = []
+            candidates.reserveCapacity(min(features.count, 96))
+
+            for feature in features {
+                let rawHeight = numericAttribute(feature.attributes["height"]) ?? 10.0
+                let rawMinHeight = numericAttribute(feature.attributes["min_height"]) ?? 0.0
+                guard rawHeight.isFinite, rawHeight >= 3.0 else { continue }
+                let clampedHeight = min(max(rawHeight, 3.0), 220.0)
+                let clampedMinHeight = rawMinHeight.isFinite
+                    ? min(max(rawMinHeight, 0.0), max(0.0, clampedHeight - 1.5))
+                    : 0.0
+
+                let polygons: [MLNPolygon]
+                if let poly = feature as? MLNPolygonFeature {
+                    polygons = [poly]
+                } else if let multi = feature as? MLNMultiPolygonFeature {
+                    polygons = multi.polygons
+                } else {
+                    continue
+                }
+
+                for poly in polygons {
+                    let count = Int(poly.pointCount)
+                    guard count >= 3 else { continue }
+                    let coordBuf = UnsafeBufferPointer(start: poly.coordinates, count: count)
+                    var ring: [CGPoint] = []
+                    ring.reserveCapacity(min(count, 24))
+
+                    var minX: CGFloat = .greatestFiniteMagnitude
+                    var maxX: CGFloat = -.greatestFiniteMagnitude
+                    var minY: CGFloat = .greatestFiniteMagnitude
+                    var maxY: CGFloat = -.greatestFiniteMagnitude
+
+                    for idx in 0..<count {
+                        let c = coordBuf[idx]
+                        guard CLLocationCoordinate2DIsValid(c) else { continue }
+                        let pt = SHJunction3DMath.projectToLocalMeters(
+                            coordinate: c,
+                            centerLat: request.centerLatitude,
+                            centerLon: request.centerLongitude,
+                            approachHeadingDeg: request.approachHeadingDegrees
+                        )
+                        if pt.x < minX { minX = pt.x }
+                        if pt.x > maxX { maxX = pt.x }
+                        if pt.y < minY { minY = pt.y }
+                        if pt.y > maxY { maxY = pt.y }
+                        ring.append(pt)
+                    }
+
+                    // Drop redundant closing point if identical to opening point
+                    if ring.count >= 2,
+                       let first = ring.first,
+                       let last = ring.last,
+                       hypot(last.x - first.x, last.y - first.y) < 0.05 {
+                        ring.removeLast()
+                    }
+                    guard ring.count >= 3 else { continue }
+
+                    // Filter < 4m clutter footprints
+                    let bboxW = maxX - minX
+                    let bboxH = maxY - minY
+                    guard max(bboxW, bboxH) >= 4.0 else { continue }
+
+                    // Cap single ring vertex count to 24
+                    if ring.count > 24 {
+                        var decimated: [CGPoint] = []
+                        decimated.reserveCapacity(24)
+                        let step = Double(ring.count) / 24.0
+                        for k in 0..<24 {
+                            let srcIdx = min(ring.count - 1, Int((Double(k) * step).rounded(.down)))
+                            decimated.append(ring[srcIdx])
+                        }
+                        ring = decimated
+                    }
+
+                    var sumX: CGFloat = 0
+                    var sumY: CGFloat = 0
+                    for p in ring {
+                        sumX += p.x
+                        sumY += p.y
+                    }
+                    let invCount = 1.0 / CGFloat(ring.count)
+                    let centroid = CGPoint(x: sumX * invCount, y: sumY * invCount)
+                    let distSq = Double(centroid.x * centroid.x + centroid.y * centroid.y)
+                    guard distSq <= maxDistSq else { continue }
+
+                    let key = GridKey(gx: Int(centroid.x.rounded()), gy: Int(centroid.y.rounded()))
+                    guard seenCentroids.insert(key).inserted else { continue }
+
+                    let b = SHJunctionLocalBuilding(
+                        footprint: ring,
+                        heightMeters: clampedHeight,
+                        minHeightMeters: clampedMinHeight,
+                        centroid: centroid
+                    )
+                    candidates.append((distSq: distSq, building: b))
+                }
+            }
+
+            if candidates.count > 45 {
+                candidates.sort { $0.distSq < $1.distSq }
+                return candidates.prefix(45).map(\.building)
+            }
+            return candidates.sorted { $0.distSq < $1.distSq }.map(\.building)
         }
     }
 }

@@ -807,6 +807,7 @@ private struct JunctionRealViewCard: View {
                 isShortViewport: isShortViewport,
                 userCoordinate: nav.currentCoordinate,
                 userHeadingDegrees: nav.currentHeading,
+                buildings: nav.activeJunctionBuildings,
                 onDismiss: {
                     nav.dismissActiveJunctionImage()
                 }
@@ -819,7 +820,7 @@ private struct RecenterCameraButtonView: View {
     let theme: ThemeManager
     @Binding var isFollowingMapCamera: Bool
     var compact: Bool = false
-    var onHudInteraction: (() -> Void)? = nil
+    var onHudInteraction: (@MainActor () -> Void)? = nil
 
     private var btnScale: CGFloat {
         compact ? min(1.06, max(0.90, theme.effectiveUiScale)) : theme.effectiveUiScale

@@ -4,6 +4,7 @@ import ShioriMapCoreSwift
 
 /// User-configurable display mode for complex junctions (ramps, forks, elevated interchanges).
 public enum SHJunctionFallbackMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case firstPerson3D = "firstPerson3D"
     case topDownTactical = "topDownTactical"
     case signboardAndLaneCard = "signboardAndLaneCard"
     case customImagesOnly = "customImagesOnly"
@@ -12,11 +13,17 @@ public enum SHJunctionFallbackMode: String, CaseIterable, Codable, Sendable, Ide
 
     public func localizedTitle(_ lang: SHAppLanguage) -> String {
         switch self {
+        case .firstPerson3D:
+            switch lang {
+            case .traditionalChinese: return "3D 第一人稱實景路口（推薦）"
+            case .english: return "3D First-Person Junction View (Recommended)"
+            case .japanese: return "3D 一人称交差点ビュー（推奨）"
+            }
         case .topDownTactical:
             switch lang {
-            case .traditionalChinese: return "即時互動路口俯視圖（預設）"
-            case .english: return "Live Tactical Top-Down Map (Default)"
-            case .japanese: return "リアルタイム交差点俯瞰マップ（標準）"
+            case .traditionalChinese: return "即時互動路口俯視圖"
+            case .english: return "Live Tactical Top-Down Map"
+            case .japanese: return "リアルタイム交差点俯瞰マップ"
             }
         case .signboardAndLaneCard:
             switch lang {
@@ -86,7 +93,12 @@ public struct JunctionFallbackSchematicView: View {
     public let isShortViewport: Bool
     public let userCoordinate: CLLocationCoordinate2D?
     public let userHeadingDegrees: Double
+    public let buildings: [SHJunctionLocalBuilding]
     public let onDismiss: () -> Void
+
+    @State private var isExpanded3D: Bool = false
+    @State private var dragOffsetX: CGFloat = 0
+    @State private var isThermallyThrottled: Bool = Self.isThermalSeriousOrCritical()
 
     public init(
         payload: SHJunctionFallbackPayload,
@@ -97,6 +109,7 @@ public struct JunctionFallbackSchematicView: View {
         isShortViewport: Bool = false,
         userCoordinate: CLLocationCoordinate2D? = nil,
         userHeadingDegrees: Double = 0.0,
+        buildings: [SHJunctionLocalBuilding] = [],
         onDismiss: @escaping () -> Void
     ) {
         self.payload = payload
@@ -107,10 +120,29 @@ public struct JunctionFallbackSchematicView: View {
         self.isShortViewport = isShortViewport
         self.userCoordinate = userCoordinate
         self.userHeadingDegrees = userHeadingDegrees
+        self.buildings = buildings
         self.onDismiss = onDismiss
     }
 
+    private static func isThermalSeriousOrCritical() -> Bool {
+        let state = ProcessInfo.processInfo.thermalState
+        return state == .serious || state == .critical
+    }
+
+    private var isShowing3DScene: Bool {
+        mode == .firstPerson3D && !isThermallyThrottled && (payload.geometry?.segments.isEmpty == false)
+    }
+
     private var cardHeight: CGFloat {
+        if isShowing3DScene {
+            if isLandscape {
+                return isShortViewport ? 94 : 122
+            }
+            if isExpanded3D {
+                return isShortViewport ? 220 : 270
+            }
+            return isShortViewport ? 148 : 178
+        }
         if isLandscape {
             return isShortViewport ? 94 : 114
         }
@@ -121,7 +153,9 @@ public struct JunctionFallbackSchematicView: View {
         let radius = SHLayout.junctionCardRadius(compact: isLandscape)
         ZStack(alignment: .topTrailing) {
             Group {
-                if mode == .topDownTactical, let geom = payload.geometry, !geom.segments.isEmpty {
+                if mode == .firstPerson3D, !isThermallyThrottled, let geom = payload.geometry, !geom.segments.isEmpty {
+                    firstPerson3DCard(geom: geom)
+                } else if (mode == .topDownTactical || mode == .firstPerson3D), let geom = payload.geometry, !geom.segments.isEmpty {
                     topDownTacticalCanvas(geom: geom)
                 } else {
                     signboardAndLaneCard
@@ -132,9 +166,16 @@ public struct JunctionFallbackSchematicView: View {
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8)
+                    .strokeBorder(Color.white.opacity(isShowing3DScene ? 0.30 : 0.24), lineWidth: isShowing3DScene ? 0.95 : 0.8)
             )
             .shadow(color: .black.opacity(0.28), radius: 14, x: 0, y: 6)
+            .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .onTapGesture {
+                guard isShowing3DScene, !isLandscape else { return }
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+                    isExpanded3D.toggle()
+                }
+            }
 
             Button(action: onDismiss) {
                 Image(systemName: "xmark.circle.fill")
@@ -144,9 +185,114 @@ public struct JunctionFallbackSchematicView: View {
                     .shMinimumTouchTarget()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(theme.tr("關閉路口俯視圖", "Dismiss Junction View", "交差点ビューを閉じる"))
+            .accessibilityLabel(theme.tr("關閉路口實景圖", "Dismiss Junction View", "交差点ビューを閉じる"))
         }
+        .offset(x: dragOffsetX)
+        .opacity(max(0.25, 1.0 - Double(Swift.abs(dragOffsetX)) / 180.0))
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 16)
+                .onChanged { value in
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    if Swift.abs(dx) > Swift.abs(dy) * 1.2 {
+                        dragOffsetX = dx
+                    }
+                }
+                .onEnded { value in
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    if Swift.abs(dx) > 68 && Swift.abs(dx) > Swift.abs(dy) * 1.5 {
+                        onDismiss()
+                    } else {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                            dragOffsetX = 0
+                        }
+                    }
+                }
+        )
+        .onChange(of: payload.junctionKey) { _, _ in
+            isExpanded3D = false
+            dragOffsetX = 0
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in
+            isThermallyThrottled = Self.isThermalSeriousOrCritical()
+        }
+        .animation(.spring(response: 0.32, dampingFraction: 0.84), value: isExpanded3D)
         .transition(AnyTransition.move(edge: .top).combined(with: .opacity))
+    }
+
+    // MARK: - Mode 0: Real-Time SceneKit First-Person 3D Junction View
+
+    private func firstPerson3DCard(geom: SHJunctionLocalGeometry) -> some View {
+        let isDark = theme.effectiveDarkMapMode
+        let hasOtherLayer = geom.segments.contains { $0.isOtherVerticalLayer }
+        return ZStack {
+            JunctionFirstPerson3DView(
+                payload: payload,
+                geometry: geom,
+                buildings: buildings,
+                isDark: isDark,
+                routeGlowHex: theme.effectiveRouteHex,
+                userCoordinate: userCoordinate,
+                userHeadingDegrees: userHeadingDegrees
+            )
+
+            // Minimalist HUD overlay: Top-left maneuver + distance badge; bottom lane strip; unobstructed 3D viewport
+            VStack(spacing: 0) {
+                HStack(alignment: .top, spacing: 6) {
+                    HStack(spacing: 5) {
+                        Image(systemName: payload.maneuver.sfSymbolName)
+                            .font(.system(size: isLandscape ? 12 : 14, weight: .bold))
+                            .foregroundStyle(Color(hex: "#4CE0FF"))
+                        Text(formatDist(distanceMeters))
+                            .font(.system(size: isLandscape ? 12 : 13.5, weight: .heavy, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, isLandscape ? 8 : 10)
+                    .padding(.vertical, isLandscape ? 4 : 5)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .background(Color.black.opacity(0.45), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.7))
+
+                    if !isLandscape && !isShortViewport {
+                        Image(systemName: isExpanded3D ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.78))
+                            .padding(6)
+                            .background(Color.black.opacity(0.42), in: Circle())
+                    }
+
+                    Spacer(minLength: 42)
+                }
+                .padding(.horizontal, 10)
+                .padding(.top, 8)
+
+                Spacer(minLength: 0)
+
+                if payload.laneCount > 0 || hasOtherLayer {
+                    HStack(alignment: .center, spacing: 8) {
+                        if payload.laneCount > 0 {
+                            compactLaneStrip
+                        } else if hasOtherLayer {
+                            HStack(spacing: 4) {
+                                Image(systemName: "cube.transparent.fill")
+                                    .font(.system(size: SHLayout.minReadableFontPt, weight: .bold))
+                                    .foregroundStyle(Color(hex: "#5CE6FF"))
+                                Text(theme.tr("3D 立體實景", "3D Multi-Level", "3D 立体表示"))
+                                    .font(.system(size: SHLayout.minReadableFontPt, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(0.88))
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(Color.black.opacity(0.52), in: Capsule())
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 8)
+                }
+            }
+        }
     }
 
     // MARK: - Mode A: Clean Live Heading-Up Tactical Top-Down Junction Map

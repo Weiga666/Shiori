@@ -537,7 +537,7 @@ public final class ThemeManager {
         self.enableFreewayLaneSpeedAdvisory = UserDefaults.standard.object(forKey: "shiori.alert.freewayLaneSpeed") as? Bool ?? true
         self.enableJunctionRealViewPopup = UserDefaults.standard.object(forKey: "shiori.alert.junctionPopup") as? Bool ?? true
         self.junctionFallbackMode = UserDefaults.standard.string(forKey: "shiori.alert.junctionFallbackMode")
-            .flatMap(SHJunctionFallbackMode.init(rawValue:)) ?? .topDownTactical
+            .flatMap(SHJunctionFallbackMode.init(rawValue:)) ?? .firstPerson3D
         self.enableVoiceGuidance = UserDefaults.standard.object(forKey: "shiori.alert.voiceGuidance") as? Bool ?? true
         self.enableEnforcementVoiceGroup = UserDefaults.standard.object(forKey: "shiori.alert.voice.enforcementGroup") as? Bool ?? true
         self.enableSpeedCameraVoice = UserDefaults.standard.object(forKey: "shiori.alert.voice.speedCamera") as? Bool ?? true
@@ -632,7 +632,7 @@ public final class ThemeManager {
         self.enableFreewayLaneSpeedAdvisory = UserDefaults.standard.object(forKey: "shiori.alert.freewayLaneSpeed") as? Bool ?? true
         self.enableJunctionRealViewPopup = UserDefaults.standard.object(forKey: "shiori.alert.junctionPopup") as? Bool ?? true
         self.junctionFallbackMode = UserDefaults.standard.string(forKey: "shiori.alert.junctionFallbackMode")
-            .flatMap(SHJunctionFallbackMode.init(rawValue:)) ?? .topDownTactical
+            .flatMap(SHJunctionFallbackMode.init(rawValue:)) ?? .firstPerson3D
         self.enableVoiceGuidance = UserDefaults.standard.object(forKey: "shiori.alert.voiceGuidance") as? Bool ?? true
         self.enableEnforcementVoiceGroup = UserDefaults.standard.object(forKey: "shiori.alert.voice.enforcementGroup") as? Bool ?? true
         self.enableSpeedCameraVoice = UserDefaults.standard.object(forKey: "shiori.alert.voice.speedCamera") as? Bool ?? true

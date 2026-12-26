@@ -176,6 +176,22 @@ private struct ShioriMapCanvasContainerView: View {
             ? (music.isControllingAppleMusic ? 188.0 : 116.0) * musicScale
             : 0.0
         let bottomOcclusion = baseOcclusion + musicLift + (isFooterWheelPickerExpanded ? 165.0 : 0.0)
+        let activeJunctionBuildingQuery: SHJunctionBuildingQueryRequest? = {
+            guard theme.junctionFallbackMode == .firstPerson3D,
+                  theme.enable3DBuildings,
+                  let fallback = nav.activeJunctionFallback,
+                  let geom = fallback.geometry,
+                  (Swift.abs(geom.centerLatitude) > 0.1 || Swift.abs(geom.centerLongitude) > 0.1) else {
+                return nil
+            }
+            return SHJunctionBuildingQueryRequest(
+                junctionKey: fallback.junctionKey,
+                centerLatitude: geom.centerLatitude,
+                centerLongitude: geom.centerLongitude,
+                approachHeadingDegrees: geom.approachHeadingDegrees,
+                radiusMeters: geom.radiusMeters
+            )
+        }()
         ShioriMapLibreView(
             userCoordinate: nav.currentCoordinate,
             userHeading: nav.currentHeading,
@@ -207,6 +223,10 @@ private struct ShioriMapCanvasContainerView: View {
             visibleParkingLots: visibleParkingLots,
             bottomHudOcclusionHeight: bottomOcclusion,
             isMusicExpanded: false,
+            junctionBuildingQuery: activeJunctionBuildingQuery,
+            onJunctionBuildingsExtracted: { key, buildings in
+                nav.updateActiveJunctionBuildings(forKey: key, buildings: buildings)
+            },
             onLongPressCoordinate: onLongPressCoordinate,
             onSelectEnforcement: onSelectEnforcement,
             onSelectParkingLot: onSelectParkingLot,
