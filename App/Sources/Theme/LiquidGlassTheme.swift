@@ -1338,6 +1338,7 @@ public struct SHLiquidGlassModifier: ViewModifier {
 /// v3.4.5 Native Tactile Orb Press Style:
 /// Replaces `.glassEffect(...).interactive()` on HUD orb buttons with deterministic `configuration.isPressed`
 /// scaling + brightness feedback and a zero-DragGesture touch-down hook (`onPressDown`) for instant auto-hide renewal.
+@MainActor
 public struct SHOrbPressButtonStyle: ButtonStyle {
     public let onPressDown: (@MainActor () -> Void)?
 
