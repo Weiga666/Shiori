@@ -536,8 +536,7 @@ public final class ThemeManager {
         self.enableSectionSpeedAlerts = UserDefaults.standard.object(forKey: "shiori.alert.sectionSpeed") as? Bool ?? true
         self.enableFreewayLaneSpeedAdvisory = UserDefaults.standard.object(forKey: "shiori.alert.freewayLaneSpeed") as? Bool ?? true
         self.enableJunctionRealViewPopup = UserDefaults.standard.object(forKey: "shiori.alert.junctionPopup") as? Bool ?? true
-        self.junctionFallbackMode = UserDefaults.standard.string(forKey: "shiori.alert.junctionFallbackMode")
-            .flatMap(SHJunctionFallbackMode.init(rawValue:)) ?? .firstPerson3D
+        self.junctionFallbackMode = Self.resolveMigratedJunctionFallbackMode(defaults: UserDefaults.standard)
         self.enableVoiceGuidance = UserDefaults.standard.object(forKey: "shiori.alert.voiceGuidance") as? Bool ?? true
         self.enableEnforcementVoiceGroup = UserDefaults.standard.object(forKey: "shiori.alert.voice.enforcementGroup") as? Bool ?? true
         self.enableSpeedCameraVoice = UserDefaults.standard.object(forKey: "shiori.alert.voice.speedCamera") as? Bool ?? true
@@ -975,6 +974,24 @@ public final class ThemeManager {
         if lower.hasPrefix("ja") { return .japanese }
         if lower.hasPrefix("en") { return .english }
         return nil
+    }
+
+    /// One-time v3.5.0+ migration: upgrades existing users on the legacy `"topDownTactical"` default
+    /// to `.firstPerson3D` once, while preserving custom selections (`.signboardAndLaneCard` / `.customImagesOnly`)
+    /// and permanently respecting any subsequent manual switch back to 2D.
+    public static func resolveMigratedJunctionFallbackMode(defaults: UserDefaults = .standard) -> SHJunctionFallbackMode {
+        let migrationKey = "shiori.migration.v350DefaultFirstPerson3D"
+        let modeKey = "shiori.alert.junctionFallbackMode"
+        let savedRaw = defaults.string(forKey: modeKey)
+
+        if !defaults.bool(forKey: migrationKey) {
+            defaults.set(true, forKey: migrationKey)
+            if savedRaw == SHJunctionFallbackMode.topDownTactical.rawValue {
+                defaults.set(SHJunctionFallbackMode.firstPerson3D.rawValue, forKey: modeKey)
+                return .firstPerson3D
+            }
+        }
+        return savedRaw.flatMap(SHJunctionFallbackMode.init(rawValue:)) ?? .firstPerson3D
     }
 
     private static func syncSystemLanguageDefaults(_ lang: SHAppLanguage) {

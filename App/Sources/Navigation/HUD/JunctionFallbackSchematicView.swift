@@ -221,20 +221,19 @@ public struct JunctionFallbackSchematicView: View {
         .transition(AnyTransition.move(edge: .top).combined(with: .opacity))
     }
 
-    // MARK: - Mode 0: Real-Time SceneKit First-Person 3D Junction View
+    // MARK: - Mode 0: Static Golden-Angle SceneKit 3D Fork & Multi-Lane Junction View
 
     private func firstPerson3DCard(geom: SHJunctionLocalGeometry) -> some View {
         let isDark = theme.effectiveDarkMapMode
         let hasOtherLayer = geom.segments.contains { $0.isOtherVerticalLayer }
         return ZStack {
+            // Static fork camera: omit live GPS props so high-frequency ticks only update SwiftUI distance badge
             JunctionFirstPerson3DView(
                 payload: payload,
                 geometry: geom,
                 buildings: buildings,
                 isDark: isDark,
-                routeGlowHex: theme.effectiveRouteHex,
-                userCoordinate: userCoordinate,
-                userHeadingDegrees: userHeadingDegrees
+                routeGlowHex: theme.effectiveRouteHex
             )
 
             // Minimalist HUD overlay: Top-left maneuver + distance badge; bottom lane strip; unobstructed 3D viewport

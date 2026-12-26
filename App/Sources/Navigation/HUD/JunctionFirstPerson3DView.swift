@@ -112,9 +112,39 @@ public struct SHJunction3DSegmentElevationProfile: Sendable, Equatable {
 // MARK: - Pure Logic Layer (100% Unit-Testable Without SceneKit Runtime)
 
 public enum SHJunction3DMath {
-    public static let defaultCameraFovDegrees: CGFloat = 56.0
+    public static let defaultCameraFovDegrees: CGFloat = 54.0
     public static let defaultCameraZNear: Double = 0.8
     public static let defaultCameraZFar: Double = 260.0
+
+    /// Computes lateral offset (meters; negative = left, positive = right) and width
+    /// for the 3D guidance ribbon so it aligns directly over the recommended lane(s).
+    public static func recommendedLaneLateralOffset(
+        laneCount: UInt8,
+        recommendedLaneMask: UInt8,
+        roadWidth: Float
+    ) -> (centerOffset: Float, ribbonWidth: Float) {
+        let safeRoadW = max(0.0, roadWidth)
+        guard laneCount > 0, safeRoadW > 0 else {
+            return (centerOffset: 0.0, ribbonWidth: safeRoadW * 0.48)
+        }
+        let n = max(1, min(6, Int(laneCount)))
+        var sumIdx = 0
+        var recCount = 0
+        for idx in 0..<n {
+            if (Int(recommendedLaneMask) & (1 << idx)) != 0 {
+                sumIdx += idx
+                recCount += 1
+            }
+        }
+        guard recCount > 0 else {
+            return (centerOffset: 0.0, ribbonWidth: safeRoadW * 0.48)
+        }
+        let laneW = safeRoadW / Float(n)
+        let avgIdx = Float(sumIdx) / Float(recCount)
+        let centerOffset = (avgIdx + 0.5) * laneW - safeRoadW * 0.5
+        let ribbonWidth = Float(recCount) * laneW * 0.70
+        return (centerOffset: centerOffset, ribbonWidth: ribbonWidth)
+    }
 
     /// Right-handed coordinate conversion from heading-up local meters (`+X` right, `+Y` ahead, `+Z` up)
     /// to SceneKit world coordinates (`+X` right, `+Y` up, `-Z` forward). Preserves handedness with zero mirroring.
@@ -360,7 +390,8 @@ public enum SHJunction3DMath {
         return (Float(last.x), Float(last.y), safeZ.last ?? 0.0, 0.0, 1.0)
     }
 
-    /// Computes first-person camera eye & look-at pose with overhead viaduct anti-clipping clearance clamp.
+    /// Computes static golden-angle 3D camera eye & look-at pose anchored to the primary fork
+    /// (completely independent of live GPS movement) with overhead viaduct anti-clipping clearance clamp.
     public static func computeFirstPersonCameraPose(
         activeRoutePoints: [CGPoint],
         activeRouteZ: [Float],
@@ -368,16 +399,17 @@ public enum SHJunction3DMath {
         userLocalPoint: CGPoint?,
         overheadCandidates: [SHJunction3DSegmentElevationProfile]
     ) -> SHJunction3DCameraPose {
+        _ = userLocalPoint // Static fork framing: ignore live GPS position for camera placement
         guard activeRoutePoints.count >= 2 else {
-            let eye = localToSceneKit(x: 0, y: -14, z: 3.2)
-            let look = localToSceneKit(x: 0, y: 24, z: 1.6)
+            let eye = localToSceneKit(x: 0, y: -34, z: 6.4)
+            let look = localToSceneKit(x: 0, y: 28, z: 1.4)
             return SHJunction3DCameraPose(
-                eyeX: 0, eyeY: -14, eyeZ: 3.2,
-                lookAtX: 0, lookAtY: 24, lookAtZ: 1.6,
+                eyeX: 0, eyeY: -34, eyeZ: 6.4,
+                lookAtX: 0, lookAtY: 28, lookAtZ: 1.4,
                 sceneEyeX: eye.x, sceneEyeY: eye.y, sceneEyeZ: eye.z,
                 sceneLookAtX: look.x, sceneLookAtY: look.y, sceneLookAtZ: look.z,
                 userProgressMeters: 0,
-                userX: 0, userY: -8, userZ: 0,
+                userX: 0, userY: -34, userZ: 0,
                 userHeadingRad: 0,
                 wasOverheadClamped: false
             )
@@ -391,21 +423,11 @@ public enum SHJunction3DMath {
         let forkProj = projectPointOntoPolyline(forkAnchor, polyline: activeRoutePoints, cumulativeLengths: cumLen)
         let sFork = forkProj.arcMeters
 
-        let minUserS = max(0.0, sFork - 95.0)
-        let maxUserS = min(totalLen, sFork + 15.0)
-        let rawUserS: Float
-        if let uPt = userLocalPoint {
-            rawUserS = projectPointOntoPolyline(uPt, polyline: activeRoutePoints, cumulativeLengths: cumLen).arcMeters
-        } else {
-            rawUserS = max(0.0, sFork - 34.0)
-        }
-        let sUser = min(max(rawUserS, min(minUserS, maxUserS)), max(minUserS, maxUserS))
-
-        let sCam = max(0.0, sUser - 6.0)
-        let sLook = min(totalLen, sUser + 38.0)
+        // Golden static viewpoint: 34m ahead of primary fork looking 28m past the fork
+        let sCam = max(0.0, sFork - 34.0)
+        let sLook = min(totalLen, sFork + 28.0)
 
         let camSample = samplePolyline3D(points: activeRoutePoints, zValues: safeRouteZ, cumulativeLengths: cumLen, atArcMeters: sCam)
-        let userSample = samplePolyline3D(points: activeRoutePoints, zValues: safeRouteZ, cumulativeLengths: cumLen, atArcMeters: sUser)
         var lookSample = samplePolyline3D(points: activeRoutePoints, zValues: safeRouteZ, cumulativeLengths: cumLen, atArcMeters: sLook)
 
         // Prevent degenerate eye == lookAt near the very end of the clipped route
@@ -420,7 +442,7 @@ public enum SHJunction3DMath {
         }
 
         let deckZ = camSample.z
-        var eyeZ = deckZ + 3.2
+        var eyeZ = deckZ + 6.4
         var lowestOverheadZ: Float = .greatestFiniteMagnitude
         let camXY = CGPoint(x: CGFloat(camSample.x), y: CGFloat(camSample.y))
 
@@ -443,10 +465,10 @@ public enum SHJunction3DMath {
             eyeZ = clamped
         }
 
-        let lookZ = lookSample.z + 1.6
+        let lookZ = lookSample.z + 1.4
         let sceneEye = localToSceneKit(x: camSample.x, y: camSample.y, z: eyeZ)
         let sceneLook = localToSceneKit(x: lookSample.x, y: lookSample.y, z: lookZ)
-        let headingRad = atan2(userSample.tx, userSample.ty)
+        let headingRad = atan2(camSample.tx, camSample.ty)
 
         return SHJunction3DCameraPose(
             eyeX: camSample.x,
@@ -461,10 +483,10 @@ public enum SHJunction3DMath {
             sceneLookAtX: sceneLook.x,
             sceneLookAtY: sceneLook.y,
             sceneLookAtZ: sceneLook.z,
-            userProgressMeters: sUser,
-            userX: userSample.x,
-            userY: userSample.y,
-            userZ: userSample.z,
+            userProgressMeters: sCam,
+            userX: camSample.x,
+            userY: camSample.y,
+            userZ: camSample.z,
             userHeadingRad: headingRad,
             wasOverheadClamped: wasClamped
         )
@@ -496,7 +518,7 @@ public enum SHJunction3DMath {
     /// Line-of-sight guard for 3D OSM buildings:
     /// - Culls any building within `< 6.0m` of `activeRoutePoints`
     /// - Fades buildings inside the camera-to-fork corridor (`±12m` lateral between camera and fork) to `0.10`
-    /// - Renders surrounding context buildings semi-transparently (`0.42` dark / `0.36` light)
+    /// - Renders surrounding context buildings semi-transparently (`0.62` dark / `0.36` light)
     public static func evaluateBuildingVisibility(
         building: SHJunctionLocalBuilding,
         activeRoutePoints: [CGPoint],
@@ -531,7 +553,7 @@ public enum SHJunction3DMath {
             }
         }
 
-        return .visible(alpha: isDark ? 0.42 : 0.36)
+        return .visible(alpha: isDark ? 0.62 : 0.36)
     }
 
     /// Ensures bridge piers only spawn on genuinely elevated decks (`z >= 3.2m`)
@@ -662,9 +684,22 @@ public struct JunctionFirstPerson3DView: View {
     }
 }
 
-// MARK: - SceneKit UIViewRepresentable & Metal-Safe Coordinator
+// MARK: - SceneKit UIViewRepresentable & Metal-Safe Static Coordinator
 
 #if canImport(SceneKit) && canImport(UIKit)
+private final class StaticJunctionSCNView: SCNView {
+    private var lastLaidOutSize: CGSize = .zero
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard UIApplication.shared.applicationState == .active else { return }
+        if bounds.size != lastLaidOutSize, bounds.width > 1, bounds.height > 1 {
+            lastLaidOutSize = bounds.size
+            setNeedsDisplay()
+        }
+    }
+}
+
 private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
     let payload: SHJunctionFallbackPayload
     let geometry: SHJunctionLocalGeometry
@@ -679,15 +714,16 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> SCNView {
-        let scnView = SCNView(frame: .zero)
+        let scnView = StaticJunctionSCNView(frame: .zero)
         scnView.backgroundColor = isDark
-            ? UIColor(shioriHex: "#091322")
+            ? UIColor(shioriHex: "#182C4D")
             : UIColor(shioriHex: "#CFE3F7")
         scnView.preferredFramesPerSecond = 30
         scnView.antialiasingMode = .multisampling2X
         scnView.allowsCameraControl = false
         scnView.autoenablesDefaultLighting = false
         scnView.rendersContinuously = false
+        scnView.isPlaying = false
         scnView.isUserInteractionEnabled = false
 
         context.coordinator.attach(scnView: scnView)
@@ -697,23 +733,20 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             geometry: geometry,
             buildings: buildings,
             isDark: isDark,
-            routeGlowHex: routeGlowHex,
-            userCoordinate: userCoordinate,
-            userHeadingDegrees: userHeadingDegrees
+            routeGlowHex: routeGlowHex
         )
         return scnView
     }
 
     func updateUIView(_ uiView: SCNView, context: Context) {
+        // Static fork view: GPS coordinate / heading updates never trigger SCNView redraws.
         context.coordinator.sync(
             on: uiView,
             payload: payload,
             geometry: geometry,
             buildings: buildings,
             isDark: isDark,
-            routeGlowHex: routeGlowHex,
-            userCoordinate: userCoordinate,
-            userHeadingDegrees: userHeadingDegrees
+            routeGlowHex: routeGlowHex
         )
     }
 
@@ -728,22 +761,22 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
         private var roadRootNode: SCNNode?
         private var buildingsRootNode: SCNNode?
         private var cameraNode: SCNNode?
-        private var egoMarkerNode: SCNNode?
         private var groundNode: SCNNode?
         private var ambientLightNode: SCNNode?
         private var directionalLightNode: SCNNode?
 
-        private var lastJunctionKey: String?
+        private var lastRoadSignature: String?
         private var lastIsDark: Bool?
-        private var lastRouteGlowHex: String?
         private var lastBuildings: [SHJunctionLocalBuilding] = []
-        private var hasAppliedInitialCamera: Bool = false
+        private var lastSyncedBoundsSize: CGSize = .zero
         private var isPausedForLifecycle: Bool = false
 
         private var cachedSignboardImage: UIImage?
         private var cachedSignboardKey: String?
-        private var cachedAsphaltImage: UIImage?
-        private var cachedAsphaltDark: Bool?
+        private var cachedMultiLaneAsphaltImage: UIImage?
+        private var cachedMultiLaneAsphaltKey: String?
+        private var cachedCompetingRoadImage: UIImage?
+        private var cachedCompetingRoadDark: Bool?
         private var cachedChevronImage: UIImage?
         private var cachedChevronHex: String?
         private var cachedSkyImage: UIImage?
@@ -777,10 +810,6 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             newScene.rootNode.addChildNode(camNode)
             cameraNode = camNode
 
-            let ego = Self.buildEgoVehicleMarkerNode()
-            newScene.rootNode.addChildNode(ego)
-            egoMarkerNode = ego
-
             let ambLight = SCNLight()
             ambLight.type = .ambient
             let ambNode = SCNNode()
@@ -797,7 +826,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             newScene.rootNode.addChildNode(dirNode)
             directionalLightNode = dirNode
 
-            let plane = SCNPlane(width: 420, height: 420)
+            let plane = SCNPlane(width: 480, height: 480)
             let gNode = SCNNode(geometry: plane)
             gNode.name = "ShioriGroundPlane"
             gNode.eulerAngles.x = -.pi * 0.5
@@ -808,16 +837,16 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
 
             scnView.scene = newScene
             scnView.pointOfView = camNode
+            scnView.rendersContinuously = false
+            scnView.isPlaying = false
 
             installLifecycleObservers()
             if UIApplication.shared.applicationState == .active {
                 isPausedForLifecycle = false
                 newScene.isPaused = false
-                scnView.isPlaying = true
             } else {
                 isPausedForLifecycle = true
                 newScene.isPaused = true
-                scnView.isPlaying = false
             }
         }
 
@@ -864,6 +893,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
         private func pauseForBackground() {
             isPausedForLifecycle = true
             scnViewRef?.isPlaying = false
+            scnViewRef?.rendersContinuously = false
             scene?.isPaused = true
         }
 
@@ -876,13 +906,16 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             }
             isPausedForLifecycle = false
             scene?.isPaused = false
-            scnViewRef?.isPlaying = true
+            scnViewRef?.isPlaying = false
+            scnViewRef?.rendersContinuously = false
+            scnViewRef?.setNeedsDisplay()
         }
 
         func teardown(scnView: SCNView) {
             removeLifecycleObservers()
             isPausedForLifecycle = true
             scnView.isPlaying = false
+            scnView.rendersContinuously = false
             scnView.delegate = nil
             if let root = scene?.rootNode {
                 Self.purgeSubtree(root)
@@ -894,21 +927,24 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             roadRootNode = nil
             buildingsRootNode = nil
             cameraNode = nil
-            egoMarkerNode = nil
             groundNode = nil
             ambientLightNode = nil
             directionalLightNode = nil
             scnViewRef = nil
             cachedSignboardImage = nil
             cachedSignboardKey = nil
-            cachedAsphaltImage = nil
-            cachedAsphaltDark = nil
+            cachedMultiLaneAsphaltImage = nil
+            cachedMultiLaneAsphaltKey = nil
+            cachedCompetingRoadImage = nil
+            cachedCompetingRoadDark = nil
             cachedChevronImage = nil
             cachedChevronHex = nil
             cachedSkyImage = nil
             cachedSkyDark = nil
             lastBuildings = []
-            lastJunctionKey = nil
+            lastRoadSignature = nil
+            lastIsDark = nil
+            lastSyncedBoundsSize = .zero
         }
 
         func sync(
@@ -917,58 +953,50 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             geometry: SHJunctionLocalGeometry,
             buildings: [SHJunctionLocalBuilding],
             isDark: Bool,
-            routeGlowHex: String,
-            userCoordinate: CLLocationCoordinate2D?,
-            userHeadingDegrees: Double
+            routeGlowHex: String
         ) {
-            // Strict P0 Metal safety: never mutate or animate while app is backgrounded/inactive
+            // Strict P0 Metal safety: never mutate or draw while app is backgrounded/inactive
             guard UIApplication.shared.applicationState == .active, !isPausedForLifecycle else {
                 scnView.isPlaying = false
+                scnView.rendersContinuously = false
                 scene?.isPaused = true
                 return
             }
             guard let scene else { return }
 
-            let needsAtmosphereRebuild = (lastIsDark != isDark)
-            let needsRoadRebuild = (lastJunctionKey != payload.junctionKey)
-                || (lastIsDark != isDark)
-                || (lastRouteGlowHex != routeGlowHex)
-            let needsBuildingsRebuild = needsRoadRebuild || (lastBuildings != buildings)
+            let arrowSig = payload.laneArrowMasks.map(String.init).joined(separator: ",")
+            let roadSignature = "\(payload.junctionKey)|\(isDark)|\(routeGlowHex)|\(payload.laneCount)|\(payload.recommendedLaneMask)|\(arrowSig)|\(payload.signpostBoardStyle)|\(payload.signpostText ?? "")|\(payload.roadName)|\(payload.maneuver.sfSymbolName)"
 
-            let userLocal: CGPoint? = {
-                guard let coord = userCoordinate,
-                      CLLocationCoordinate2DIsValid(coord),
-                      (Swift.abs(geometry.centerLatitude) > 0.1 || Swift.abs(geometry.centerLongitude) > 0.1) else {
-                    return nil
-                }
-                return SHJunction3DMath.projectToLocalMeters(
-                    coordinate: coord,
-                    centerLat: geometry.centerLatitude,
-                    centerLon: geometry.centerLongitude,
-                    approachHeadingDeg: geometry.approachHeadingDegrees
-                )
-            }()
+            let needsAtmosphereRebuild = (lastIsDark != isDark)
+            let needsRoadRebuild = (lastRoadSignature != roadSignature)
+            let needsBuildingsRebuild = needsRoadRebuild || (lastBuildings != buildings)
+            let currentSize = scnView.bounds.size
+            let needsResizeRedraw = (currentSize != lastSyncedBoundsSize && currentSize.width > 1 && currentSize.height > 1)
+
+            // Zero-cost static early-out: nothing structural changed -> 0% GPU work!
+            guard needsAtmosphereRebuild || needsRoadRebuild || needsBuildingsRebuild || needsResizeRedraw else {
+                return
+            }
 
             let pose = SHJunction3DMath.computeFirstPersonCameraPose(
                 geometry: geometry,
-                userLocalPoint: userLocal
+                userLocalPoint: nil
             )
 
             if needsAtmosphereRebuild {
+                lastIsDark = isDark
                 configureAtmosphere(on: scene, scnView: scnView, isDark: isDark)
             }
 
             if needsRoadRebuild {
-                lastJunctionKey = payload.junctionKey
-                lastIsDark = isDark
-                lastRouteGlowHex = routeGlowHex
-                hasAppliedInitialCamera = false
+                lastRoadSignature = roadSignature
                 rebuildRoadScene(
                     payload: payload,
                     geometry: geometry,
                     isDark: isDark,
                     routeGlowHex: routeGlowHex
                 )
+                applyStaticCameraTransform(pose: pose)
             }
 
             if needsBuildingsRebuild {
@@ -981,23 +1009,24 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 )
             }
 
-            // High-frequency GPS tick path: ONLY updates camera & ego marker transforms (0 mesh allocation!)
-            applyCameraAndEgoTransform(pose: pose, userHeadingDegrees: userHeadingDegrees, geometry: geometry)
-            if !scnView.isPlaying {
-                scene.isPaused = false
-                scnView.isPlaying = true
+            if currentSize.width > 1 && currentSize.height > 1 {
+                lastSyncedBoundsSize = currentSize
             }
+            scene.isPaused = false
+            scnView.rendersContinuously = false
+            scnView.isPlaying = false
+            scnView.setNeedsDisplay()
         }
 
         // MARK: - Atmosphere & Fog
 
         private func configureAtmosphere(on scene: SCNScene, scnView: SCNView, isDark: Bool) {
-            let fogColor = isDark ? UIColor(shioriHex: "#0C182C") : UIColor(shioriHex: "#C7DFF6")
+            let fogColor = isDark ? UIColor(shioriHex: "#182C4D") : UIColor(shioriHex: "#C7DFF6")
             scnView.backgroundColor = fogColor
             scene.fogColor = fogColor
-            scene.fogStartDistance = 75.0
-            scene.fogEndDistance = 155.0
-            scene.fogDensityExponent = 1.35
+            scene.fogStartDistance = 95.0
+            scene.fogEndDistance = 210.0
+            scene.fogDensityExponent = 1.25
 
             if cachedSkyDark != isDark || cachedSkyImage == nil {
                 cachedSkyDark = isDark
@@ -1006,21 +1035,21 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             scene.background.contents = cachedSkyImage
 
             if let amb = ambientLightNode?.light {
-                amb.color = isDark ? UIColor(shioriHex: "#7A95BD") : UIColor(shioriHex: "#E8EFF8")
-                amb.intensity = isDark ? 620 : 900
+                amb.color = isDark ? UIColor(shioriHex: "#9EB7DC") : UIColor(shioriHex: "#EBF2FA")
+                amb.intensity = isDark ? 920 : 950
             }
             if let dir = directionalLightNode?.light {
-                dir.color = isDark ? UIColor(shioriHex: "#B8D0F5") : UIColor(shioriHex: "#FFFDF7")
-                dir.intensity = isDark ? 680 : 920
+                dir.color = isDark ? UIColor(shioriHex: "#C7DCFA") : UIColor(shioriHex: "#FFFDF7")
+                dir.intensity = isDark ? 780 : 940
             }
             if let gMat = groundNode?.geometry?.firstMaterial {
-                gMat.diffuse.contents = isDark ? UIColor(shioriHex: "#0B1526") : UIColor(shioriHex: "#D5E1EC")
+                gMat.diffuse.contents = isDark ? UIColor(shioriHex: "#13223B") : UIColor(shioriHex: "#D5E1EC")
                 gMat.lightingModel = .constant
                 gMat.writesToDepthBuffer = true
             }
         }
 
-        // MARK: - Road Network, Piers & Gantry Rebuild (Only on Junction / Theme Change)
+        // MARK: - Road Network, Multi-Lane Pavement, Piers & Gantry Rebuild (Only on Static Junction Change)
 
         private func rebuildRoadScene(
             payload: SHJunctionFallbackPayload,
@@ -1041,30 +1070,36 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             }
 
             let contextMat = SCNMaterial()
-            contextMat.diffuse.contents = isDark ? UIColor(shioriHex: "#1F2E46") : UIColor(shioriHex: "#B5C3D4")
+            contextMat.diffuse.contents = isDark ? UIColor(shioriHex: "#283B57") : UIColor(shioriHex: "#B5C3D4")
             contextMat.lightingModel = .lambert
             contextMat.isDoubleSided = false
 
+            if cachedCompetingRoadDark != isDark || cachedCompetingRoadImage == nil {
+                cachedCompetingRoadDark = isDark
+                cachedCompetingRoadImage = Self.makeCompetingRoadTexture(isDark: isDark)
+            }
             let competingMat = SCNMaterial()
-            competingMat.diffuse.contents = isDark ? UIColor(shioriHex: "#2E4363") : UIColor(shioriHex: "#8EA4C0")
+            competingMat.diffuse.contents = cachedCompetingRoadImage
+            competingMat.diffuse.wrapS = .clamp
+            competingMat.diffuse.wrapT = .repeat
             competingMat.lightingModel = .lambert
             competingMat.isDoubleSided = false
 
             let girderMat = SCNMaterial()
-            girderMat.diffuse.contents = isDark ? UIColor(shioriHex: "#243145") : UIColor(shioriHex: "#9AA7B6")
+            girderMat.diffuse.contents = isDark ? UIColor(shioriHex: "#2E405C") : UIColor(shioriHex: "#9AA7B6")
             girderMat.lightingModel = .lambert
 
             let guardrailMat = SCNMaterial()
-            guardrailMat.diffuse.contents = isDark ? UIColor(shioriHex: "#556A87") : UIColor(shioriHex: "#D4DDE8")
+            guardrailMat.diffuse.contents = isDark ? UIColor(shioriHex: "#6A82A3") : UIColor(shioriHex: "#D4DDE8")
             guardrailMat.lightingModel = .lambert
 
             let shadowMat = SCNMaterial()
-            shadowMat.diffuse.contents = UIColor.black.withAlphaComponent(isDark ? 0.42 : 0.20)
+            shadowMat.diffuse.contents = UIColor.black.withAlphaComponent(isDark ? 0.36 : 0.20)
             shadowMat.lightingModel = .constant
             shadowMat.writesToDepthBuffer = false
 
             let pierMat = SCNMaterial()
-            pierMat.diffuse.contents = isDark ? UIColor(shioriHex: "#314159") : UIColor(shioriHex: "#A6B2C0")
+            pierMat.diffuse.contents = isDark ? UIColor(shioriHex: "#3E5270") : UIColor(shioriHex: "#A6B2C0")
             pierMat.lightingModel = .lambert
 
             // 1. Context & competing road ribbons (strict Z offsets: +0.00 context, +0.06 competing)
@@ -1134,18 +1169,35 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 }
             }
 
-            // 2. Seamless Active Route Pavement (`localZ + 0.12m`), elevated slab (`-0.65m`), guardrails (`+0.70m`)
+            // Expand mainline deck width to honor true physical lane count (3.55m/lane)
+            let effectiveLaneCount = max(1, min(6, Int(payload.laneCount)))
+            if payload.laneCount > 0 {
+                activeRoadWidth = max(activeRoadWidth, Float(effectiveLaneCount) * 3.55)
+            }
+
+            // 2. Seamless Multi-Lane Active Route Pavement (`localZ + 0.12m`), elevated slab (`-0.65m`), guardrails (`+0.70m`)
             if geometry.activeRoutePoints.count >= 2 {
                 let routePts = geometry.activeRoutePoints
                 let routeZ = SHJunction3DMath.resolvedActiveRouteZ(for: geometry)
                 let routeElevated = activeHasElevated || (routeZ.max() ?? 0.0) >= 2.6
 
-                if cachedAsphaltDark != isDark || cachedAsphaltImage == nil {
-                    cachedAsphaltDark = isDark
-                    cachedAsphaltImage = Self.makeAsphaltLaneTexture(isDark: isDark)
+                let textureLaneCount = payload.laneCount > 0
+                    ? effectiveLaneCount
+                    : (activeRoadWidth >= 7.0 ? 2 : 1)
+                let arrowKeyPart = payload.laneArrowMasks.map(String.init).joined(separator: ",")
+                let asphaltKey = "\(textureLaneCount)|\(payload.recommendedLaneMask)|\(arrowKeyPart)|\(isDark)|\(routeGlowHex)"
+                if cachedMultiLaneAsphaltKey != asphaltKey || cachedMultiLaneAsphaltImage == nil {
+                    cachedMultiLaneAsphaltKey = asphaltKey
+                    cachedMultiLaneAsphaltImage = Self.makeMultiLaneAsphaltTexture(
+                        laneCount: textureLaneCount,
+                        recommendedLaneMask: payload.recommendedLaneMask,
+                        laneArrowMasks: payload.laneArrowMasks,
+                        isDark: isDark,
+                        routeAccentHex: routeGlowHex
+                    )
                 }
                 let asphaltMat = SCNMaterial()
-                asphaltMat.diffuse.contents = cachedAsphaltImage
+                asphaltMat.diffuse.contents = cachedMultiLaneAsphaltImage
                 asphaltMat.diffuse.wrapS = .clamp
                 asphaltMat.diffuse.wrapT = .repeat
                 asphaltMat.lightingModel = .lambert
@@ -1156,7 +1208,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                     zValues: routeZ,
                     zOffset: 0.12,
                     width: activeRoadWidth,
-                    uvRepeatMeters: 14.0
+                    uvRepeatMeters: 18.0
                 ) {
                     activeDeck.materials = [asphaltMat]
                     let deckNode = SCNNode(geometry: activeDeck)
@@ -1205,10 +1257,10 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                     )
                 }
 
-                // 3. Glowing Guidance Strip + GPU UV-Scrolled Flowing Chevrons (`localZ + 0.22m`, 55% road width)
+                // 3. Static High-Contrast Glowing Guidance Arrow Strip (aligned strictly to recommended lane center!)
                 if cachedChevronHex != routeGlowHex || cachedChevronImage == nil {
                     cachedChevronHex = routeGlowHex
-                    cachedChevronImage = Self.makeFlowingChevronTexture(accentHex: routeGlowHex)
+                    cachedChevronImage = Self.makeStaticGuidanceArrowTexture(accentHex: routeGlowHex)
                 }
                 let guideMat = SCNMaterial()
                 guideMat.diffuse.contents = cachedChevronImage
@@ -1217,25 +1269,43 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 guideMat.emission.contents = cachedChevronImage
                 guideMat.emission.wrapS = .clamp
                 guideMat.emission.wrapT = .repeat
+                guideMat.emission.intensity = isDark ? 0.55 : 0.32
                 guideMat.lightingModel = .constant
                 guideMat.writesToDepthBuffer = false
                 guideMat.isDoubleSided = false
 
-                // Pure GPU UV-scroll animation (zero CPU bitmap redraws; pauses automatically with scene!)
-                let scrollAnim = CABasicAnimation(keyPath: "contentsTransform")
-                scrollAnim.fromValue = NSValue(scnMatrix4: SCNMatrix4Identity)
-                scrollAnim.toValue = NSValue(scnMatrix4: SCNMatrix4MakeTranslation(0, -1, 0))
-                scrollAnim.duration = 0.85
-                scrollAnim.repeatCount = .infinity
-                guideMat.diffuse.addAnimation(scrollAnim, forKey: "shioriChevronScroll")
-                guideMat.emission.addAnimation(scrollAnim, forKey: "shioriChevronScroll")
+                let recLane = SHJunction3DMath.recommendedLaneLateralOffset(
+                    laneCount: payload.laneCount,
+                    recommendedLaneMask: payload.recommendedLaneMask,
+                    roadWidth: activeRoadWidth
+                )
+                let resampledGuide = Self.resamplePolyline3D(points: routePts, zValues: routeZ, maxStepMeters: 4.0)
+                let guideCum = SHJunction3DMath.cumulativeArcLengths(resampledGuide.points)
+                let forkAnchor = geometry.forkPoints.first ?? .zero
+                let sForkGuide = SHJunction3DMath.projectPointOntoPolyline(
+                    forkAnchor,
+                    polyline: resampledGuide.points,
+                    cumulativeLengths: guideCum
+                ).arcMeters
+
+                let guideOffsets: [Float] = guideCum.map { arcS in
+                    guard Swift.abs(recLane.centerOffset) > 1e-3 else { return 0.0 }
+                    if arcS <= sForkGuide {
+                        return recLane.centerOffset
+                    }
+                    let convergeDist: Float = 22.0
+                    let t = min(1.0, max(0.0, (arcS - sForkGuide) / convergeDist))
+                    let smooth = t * t * (3.0 - 2.0 * t)
+                    return recLane.centerOffset * (1.0 - smooth)
+                }
 
                 if let guideGeom = Self.makeRibbonGeometry(
-                    points: routePts,
-                    zValues: routeZ,
+                    points: resampledGuide.points,
+                    zValues: resampledGuide.zValues,
                     zOffset: 0.22,
-                    width: activeRoadWidth * 0.55,
-                    uvRepeatMeters: 9.5
+                    width: recLane.ribbonWidth,
+                    uvRepeatMeters: 10.5,
+                    lateralOffsets: guideOffsets
                 ) {
                     guideGeom.materials = [guideMat]
                     let guideNode = SCNNode(geometry: guideGeom)
@@ -1243,7 +1313,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                     roadRoot.addChildNode(guideNode)
                 }
 
-                // 4. 3D Overhead Gantry Signboard (18 - 28m before primary fork, +5.4m vertical clearance)
+                // 4. Prominent 3D Overhead Gantry Signboard (~6m before primary fork, ~28m ahead of static camera)
                 addOverheadGantrySignboard(
                     to: roadRoot,
                     payload: payload,
@@ -1310,14 +1380,12 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             let forkAnchor = forkPoints.first ?? .zero
             let sFork = SHJunction3DMath.projectPointOntoPolyline(forkAnchor, polyline: routePts, cumulativeLengths: cum).arcMeters
 
-            // Place 18-28m ahead of the primary fork (default 22m before fork; safely clamped within route)
+            // Place gantry prominently at sFork - 6m (~28m directly ahead of static camera at sFork - 34m)
             let desiredS: Float
-            if sFork >= 28.0 {
-                desiredS = sFork - 22.0
-            } else if sFork >= 18.0 {
-                desiredS = max(8.0, sFork - 18.0)
+            if sFork >= 12.0 {
+                desiredS = min(totalLen - 4.0, sFork - 6.0)
             } else {
-                desiredS = min(totalLen - 6.0, max(12.0, sFork + 10.0))
+                desiredS = min(totalLen - 4.0, max(8.0, sFork))
             }
             let sample = SHJunction3DMath.samplePolyline3D(
                 points: routePts,
@@ -1326,10 +1394,10 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 atArcMeters: desiredS
             )
 
-            let boardW = CGFloat(min(max(roadWidth * 0.94, 6.8), 10.6))
-            let boardH: CGFloat = 2.15
-            let spanW = CGFloat(roadWidth + 2.2)
-            let clearanceY: Float = 5.4 // Clear above camera eye (+3.2m)
+            let boardW = CGFloat(min(max(roadWidth * 1.12, 8.2), 13.0))
+            let boardH: CGFloat = 2.65
+            let spanW = CGFloat(max(Float(boardW) + 1.6, roadWidth + 2.4))
+            let clearanceY: Float = 5.4
             let beamY: Float = clearanceY + Float(boardH) * 0.5
 
             let gantryNode = SCNNode()
@@ -1339,12 +1407,12 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             gantryNode.eulerAngles = SCNVector3(0, atan2(-sample.tx, sample.ty), 0)
 
             let steelMat = SCNMaterial()
-            steelMat.diffuse.contents = isDark ? UIColor(shioriHex: "#5C6E85") : UIColor(shioriHex: "#8C9AA8")
+            steelMat.diffuse.contents = isDark ? UIColor(shioriHex: "#6D83A1") : UIColor(shioriHex: "#8C9AA8")
             steelMat.lightingModel = .lambert
 
-            let pillarH = CGFloat(beamY + 0.8)
+            let pillarH = CGFloat(beamY + 0.9)
             for sideSign: Float in [-1.0, 1.0] {
-                let pillar = SCNCylinder(radius: 0.20, height: pillarH)
+                let pillar = SCNCylinder(radius: 0.22, height: pillarH)
                 pillar.radialSegmentCount = 8
                 pillar.materials = [steelMat]
                 let pNode = SCNNode(geometry: pillar)
@@ -1352,13 +1420,13 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 gantryNode.addChildNode(pNode)
             }
 
-            let crossBeam = SCNBox(width: spanW + 0.4, height: 0.28, length: 0.28, chamferRadius: 0.04)
+            let crossBeam = SCNBox(width: spanW + 0.4, height: 0.30, length: 0.30, chamferRadius: 0.04)
             crossBeam.materials = [steelMat]
             let beamNode = SCNNode(geometry: crossBeam)
-            beamNode.position = SCNVector3(0, beamY, -0.14)
+            beamNode.position = SCNVector3(0, beamY, -0.15)
             gantryNode.addChildNode(beamNode)
 
-            let signKey = "\(payload.junctionKey)_\(payload.signpostBoardStyle)_\(payload.signpostText ?? payload.roadName)"
+            let signKey = "\(payload.junctionKey)_\(payload.signpostBoardStyle)_\(payload.signpostText ?? payload.roadName)_\(payload.maneuver.sfSymbolName)"
             if cachedSignboardKey != signKey || cachedSignboardImage == nil {
                 cachedSignboardKey = signKey
                 cachedSignboardImage = Self.makeGantrySignboardTexture(payload: payload)
@@ -1367,14 +1435,14 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             let frontMat = SCNMaterial()
             frontMat.diffuse.contents = cachedSignboardImage
             frontMat.emission.contents = cachedSignboardImage
-            frontMat.emission.intensity = isDark ? 0.55 : 0.25
+            frontMat.emission.intensity = isDark ? 0.65 : 0.28
             frontMat.lightingModel = .constant
 
             let backMat = SCNMaterial()
-            backMat.diffuse.contents = isDark ? UIColor(shioriHex: "#2C394B") : UIColor(shioriHex: "#6D7B8A")
+            backMat.diffuse.contents = isDark ? UIColor(shioriHex: "#314563") : UIColor(shioriHex: "#6D7B8A")
             backMat.lightingModel = .lambert
 
-            let panel = SCNBox(width: boardW, height: boardH, length: 0.16, chamferRadius: 0.08)
+            let panel = SCNBox(width: boardW, height: boardH, length: 0.18, chamferRadius: 0.09)
             // SCNBox face order: [+Z front, +X right, -Z back, -X left, +Y top, -Y bottom]
             panel.materials = [frontMat, backMat, backMat, backMat, backMat, backMat]
             let panelNode = SCNNode(geometry: panel)
@@ -1400,8 +1468,8 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             let forkXY = geometry.forkPoints.first ?? .zero
             let routePts = geometry.activeRoutePoints
 
-            let wallColor = isDark ? UIColor(shioriHex: "#263B59") : UIColor(shioriHex: "#AEBFD4")
-            let roofColor = isDark ? UIColor(shioriHex: "#39567E") : UIColor(shioriHex: "#D2DFEE")
+            let wallColor = isDark ? UIColor(shioriHex: "#324E78") : UIColor(shioriHex: "#AEBFD4")
+            let roofColor = isDark ? UIColor(shioriHex: "#4E74AB") : UIColor(shioriHex: "#D2DFEE")
 
             for b in buildings {
                 guard b.footprint.count >= 3 else { continue }
@@ -1455,47 +1523,50 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             }
         }
 
-        // MARK: - High-Frequency Camera & Ego Marker Update (Zero Mesh Allocation)
+        // MARK: - Static Camera Transform (Set Once Per Junction)
 
-        private func applyCameraAndEgoTransform(
-            pose: SHJunction3DCameraPose,
-            userHeadingDegrees: Double,
-            geometry: SHJunctionLocalGeometry
-        ) {
-            guard let camNode = cameraNode, let egoNode = egoMarkerNode else { return }
+        private func applyStaticCameraTransform(pose: SHJunction3DCameraPose) {
+            guard let camNode = cameraNode else { return }
             let targetEye = SCNVector3(pose.sceneEyeX, pose.sceneEyeY, pose.sceneEyeZ)
             let targetLook = SCNVector3(pose.sceneLookAtX, pose.sceneLookAtY, pose.sceneLookAtZ)
-            let egoScn = SHJunction3DMath.localToSceneKit(x: pose.userX, y: pose.userY, z: pose.userZ + 0.34)
-            let relYaw: Float = {
-                if userHeadingDegrees.isFinite {
-                    let delta = (userHeadingDegrees - geometry.approachHeadingDegrees) * .pi / 180.0
-                    let routeYaw = -pose.userHeadingRad
-                    let gpsYaw = -Float(delta)
-                    // Blend gently toward route tangent so noisy low-speed compass doesn't jitter
-                    var diff = gpsYaw - routeYaw
-                    while diff > .pi { diff -= 2 * .pi }
-                    while diff < -.pi { diff += 2 * .pi }
-                    return Swift.abs(diff) < 0.45 ? (routeYaw + diff * 0.35) : routeYaw
-                }
-                return -pose.userHeadingRad
-            }()
 
             SCNTransaction.begin()
-            if hasAppliedInitialCamera {
-                SCNTransaction.animationDuration = 0.24
-                SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeOut)
-            } else {
-                SCNTransaction.animationDuration = 0.0
-                hasAppliedInitialCamera = true
-            }
+            SCNTransaction.animationDuration = 0.0
             camNode.position = targetEye
             camNode.look(at: targetLook, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
-            egoNode.position = SCNVector3(egoScn.x, egoScn.y, egoScn.z)
-            egoNode.eulerAngles = SCNVector3(0, relYaw, 0)
             SCNTransaction.commit()
         }
 
         // MARK: - Geometry Builders (Verified CCW +Y Outward Winding)
+
+        private static func resamplePolyline3D(
+            points: [CGPoint],
+            zValues: [Float],
+            maxStepMeters: Float
+        ) -> (points: [CGPoint], zValues: [Float]) {
+            guard points.count >= 2, zValues.count == points.count, maxStepMeters > 0.5 else {
+                return (points, zValues)
+            }
+            var outPts: [CGPoint] = [points[0]]
+            var outZ: [Float] = [zValues[0]]
+            for i in 0..<(points.count - 1) {
+                let a = points[i]
+                let b = points[i + 1]
+                let z0 = zValues[i]
+                let z1 = zValues[i + 1]
+                let segLen = Float(hypot(b.x - a.x, b.y - a.y))
+                let steps = max(1, Int(ceil(segLen / maxStepMeters)))
+                for step in 1...steps {
+                    let t = Float(step) / Float(steps)
+                    outPts.append(CGPoint(
+                        x: a.x + (b.x - a.x) * CGFloat(t),
+                        y: a.y + (b.y - a.y) * CGFloat(t)
+                    ))
+                    outZ.append(z0 + (z1 - z0) * t)
+                }
+            }
+            return (outPts, outZ)
+        }
 
         private static func computeMiteredNormals(_ points: [CGPoint]) -> [(rx: Float, ry: Float)] {
             let n = points.count
@@ -1542,13 +1613,15 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             zValues: [Float],
             zOffset: Float,
             width: Float,
-            uvRepeatMeters: Float
+            uvRepeatMeters: Float,
+            lateralOffsets: [Float]? = nil
         ) -> SCNGeometry? {
             let n = points.count
             guard n >= 2, zValues.count == n else { return nil }
             let normals2D = computeMiteredNormals(points)
             let cum = SHJunction3DMath.cumulativeArcLengths(points)
             let halfW = width * 0.5
+            let useOffsets = (lateralOffsets?.count == n)
 
             var vertices: [SCNVector3] = []
             var normals: [SCNVector3] = []
@@ -1560,10 +1633,11 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             indices.reserveCapacity((n - 1) * 6)
 
             for i in 0..<n {
-                let px = Float(points[i].x)
-                let py = Float(points[i].y)
-                let pz = zValues[i] + zOffset
+                let latOff: Float = useOffsets ? lateralOffsets![i] : 0.0
                 let r = normals2D[i]
+                let px = Float(points[i].x) + r.rx * latOff
+                let py = Float(points[i].y) + r.ry * latOff
+                let pz = zValues[i] + zOffset
 
                 let lx = px - r.rx * halfW
                 let ly = py - r.ry * halfW
@@ -1768,32 +1842,6 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             return SCNGeometry(sources: [vSrc, nSrc], elements: [elem])
         }
 
-        private static func buildEgoVehicleMarkerNode() -> SCNNode {
-            let root = SCNNode()
-            root.name = "ShioriEgoMarker"
-
-            let path = UIBezierPath()
-            path.move(to: CGPoint(x: 0.0, y: 1.45))
-            path.addLine(to: CGPoint(x: -1.05, y: -1.05))
-            path.addLine(to: CGPoint(x: 0.0, y: -0.52))
-            path.addLine(to: CGPoint(x: 1.05, y: -1.05))
-            path.close()
-
-            let shape = SCNShape(path: path, extrusionDepth: 0.24)
-            let mat = SCNMaterial()
-            mat.diffuse.contents = UIColor(shioriHex: "#FFFFFF")
-            mat.emission.contents = UIColor(shioriHex: "#38DFFF")
-            mat.emission.intensity = 0.55
-            mat.lightingModel = .constant
-            shape.materials = [mat]
-
-            let arrow = SCNNode(geometry: shape)
-            arrow.eulerAngles.x = -.pi * 0.5
-            arrow.renderingOrder = 8
-            root.addChildNode(arrow)
-            return root
-        }
-
         // MARK: - Procedural Cached Textures
 
         private static func makeSkyGradientImage(isDark: Bool) -> UIImage {
@@ -1801,9 +1849,9 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             let renderer = UIGraphicsImageRenderer(size: size)
             return renderer.image { ctx in
                 let colors: [CGColor] = isDark
-                    ? [UIColor(shioriHex: "#050B16").cgColor, UIColor(shioriHex: "#0D1C34").cgColor, UIColor(shioriHex: "#152B49").cgColor]
+                    ? [UIColor(shioriHex: "#101E38").cgColor, UIColor(shioriHex: "#172A49").cgColor, UIColor(shioriHex: "#1E355A").cgColor]
                     : [UIColor(shioriHex: "#5B9CE6").cgColor, UIColor(shioriHex: "#9DC8F5").cgColor, UIColor(shioriHex: "#D3E6FA").cgColor]
-                let locations: [CGFloat] = [0.0, 0.55, 1.0]
+                let locations: [CGFloat] = [0.0, 0.52, 1.0]
                 if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: locations) {
                     ctx.cgContext.drawLinearGradient(
                         grad,
@@ -1815,43 +1863,244 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             }
         }
 
-        private static func makeAsphaltLaneTexture(isDark: Bool) -> UIImage {
+        private static func makeCompetingRoadTexture(isDark: Bool) -> UIImage {
             let size = CGSize(width: 128, height: 256)
             let renderer = UIGraphicsImageRenderer(size: size)
             return renderer.image { ctx in
                 let cg = ctx.cgContext
-                let bg = isDark ? UIColor(shioriHex: "#27374F") : UIColor(shioriHex: "#4D5D73")
+                let bg = isDark ? UIColor(shioriHex: "#41597A") : UIColor(shioriHex: "#92A8C4")
                 cg.setFillColor(bg.cgColor)
                 cg.fill(CGRect(origin: .zero, size: size))
 
-                // Crisp solid white edge lines
-                cg.setFillColor(UIColor.white.withAlphaComponent(isDark ? 0.78 : 0.88).cgColor)
-                cg.fill(CGRect(x: 4, y: 0, width: 4, height: size.height))
-                cg.fill(CGRect(x: size.width - 8, y: 0, width: 4, height: size.height))
+                // Crisp white outer lane borders so competing branches clearly read as alternative roadways
+                cg.setFillColor(UIColor.white.withAlphaComponent(isDark ? 0.72 : 0.85).cgColor)
+                cg.fill(CGRect(x: 4, y: 0, width: 4.5, height: size.height))
+                cg.fill(CGRect(x: size.width - 8.5, y: 0, width: 4.5, height: size.height))
 
-                // Dashed white lane dividers
-                cg.setFillColor(UIColor.white.withAlphaComponent(isDark ? 0.58 : 0.72).cgColor)
-                let dashH: CGFloat = 96
-                let dashY: CGFloat = 28
-                cg.fill(CGRect(x: size.width * 0.34 - 1.5, y: dashY, width: 3, height: dashH))
-                cg.fill(CGRect(x: size.width * 0.66 - 1.5, y: dashY, width: 3, height: dashH))
+                // Subtle center dashed divider
+                cg.setFillColor(UIColor.white.withAlphaComponent(isDark ? 0.34 : 0.48).cgColor)
+                cg.fill(CGRect(x: size.width * 0.5 - 1.5, y: 24, width: 3.0, height: 86))
+                cg.fill(CGRect(x: size.width * 0.5 - 1.5, y: 152, width: 3.0, height: 86))
             }
         }
 
-        private static func makeFlowingChevronTexture(accentHex: String) -> UIImage {
-            let size = CGSize(width: 128, height: 256)
+        private static func makeMultiLaneAsphaltTexture(
+            laneCount: Int,
+            recommendedLaneMask: UInt8,
+            laneArrowMasks: [UInt16],
+            isDark: Bool,
+            routeAccentHex: String
+        ) -> UIImage {
+            let clampedLanes = max(1, min(6, laneCount))
+            let size = CGSize(width: 512, height: 512)
+            let renderer = UIGraphicsImageRenderer(size: size)
+            let accent = UIColor(shioriHex: routeAccentHex)
+
+            return renderer.image { ctx in
+                let cg = ctx.cgContext
+                let bg = isDark ? UIColor(shioriHex: "#2B3D58") : UIColor(shioriHex: "#4E5F76")
+                cg.setFillColor(bg.cgColor)
+                cg.fill(CGRect(origin: .zero, size: size))
+
+                let edgeInset: CGFloat = 18.0
+                let innerW = size.width - edgeInset * 2.0
+                let laneW = innerW / CGFloat(clampedLanes)
+
+                // 1. Recommended-lane exclusive cyan-blue glowing floor band
+                if recommendedLaneMask != 0 {
+                    for laneIdx in 0..<clampedLanes {
+                        let isRec = (Int(recommendedLaneMask) & (1 << laneIdx)) != 0
+                        guard isRec else { continue }
+                        let lx = edgeInset + CGFloat(laneIdx) * laneW
+                        let bandRect = CGRect(x: lx + 3.0, y: 0, width: max(4.0, laneW - 6.0), height: size.height)
+                        let edgeAlpha: CGFloat = isDark ? 0.24 : 0.22
+                        let midAlpha: CGFloat = isDark ? 0.44 : 0.38
+                        let gradColors = [
+                            accent.withAlphaComponent(edgeAlpha).cgColor,
+                            accent.withAlphaComponent(midAlpha).cgColor,
+                            accent.withAlphaComponent(edgeAlpha).cgColor
+                        ] as CFArray
+                        let locs: [CGFloat] = [0.0, 0.5, 1.0]
+                        if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: gradColors, locations: locs) {
+                            cg.saveGState()
+                            cg.clip(to: bandRect)
+                            cg.drawLinearGradient(
+                                grad,
+                                start: CGPoint(x: bandRect.minX, y: 0),
+                                end: CGPoint(x: bandRect.maxX, y: 0),
+                                options: []
+                            )
+                            cg.restoreGState()
+                        }
+                    }
+                }
+
+                // 2. Solid white outer road edge lines
+                cg.setFillColor(UIColor.white.withAlphaComponent(isDark ? 0.90 : 0.94).cgColor)
+                cg.fill(CGRect(x: 8, y: 0, width: 10, height: size.height))
+                cg.fill(CGRect(x: size.width - 18, y: 0, width: 10, height: size.height))
+
+                // 3. True N-lane white dashed dividers (N-1 dividers for N lanes)
+                if clampedLanes > 1 {
+                    cg.setFillColor(UIColor.white.withAlphaComponent(isDark ? 0.78 : 0.88).cgColor)
+                    let divW: CGFloat = 6.5
+                    let dashH: CGFloat = 152.0
+                    for divIdx in 1..<clampedLanes {
+                        let cx = edgeInset + CGFloat(divIdx) * laneW
+                        cg.fill(CGRect(x: cx - divW * 0.5, y: 34.0, width: divW, height: dashH))
+                        cg.fill(CGRect(x: cx - divW * 0.5, y: 290.0, width: divW, height: dashH))
+                    }
+                }
+
+                // 4. Pavement lane arrow markings (bitmask matches SnetRoadGraph / SHLaneArrowSymbolView:
+                //    0x02|0x40 = straight, 0x08 = right, 0x20 = left, 0x80 = U-turn).
+                //    In SceneKit, UIImage y=height corresponds to +V (forward along the route).
+                if !laneArrowMasks.isEmpty {
+                    for laneIdx in 0..<clampedLanes {
+                        let mask: UInt16 = laneIdx < laneArrowMasks.count ? laneArrowMasks[laneIdx] : 0
+                        guard mask != 0 else { continue }
+                        let isRec = recommendedLaneMask == 0 || ((Int(recommendedLaneMask) & (1 << laneIdx)) != 0)
+                        let arrowColor: UIColor = isRec
+                            ? UIColor.white.withAlphaComponent(0.96)
+                            : UIColor.white.withAlphaComponent(isDark ? 0.42 : 0.50)
+                        let cx = edgeInset + (CGFloat(laneIdx) + 0.5) * laneW
+                        drawPavementLaneArrow(
+                            in: cg,
+                            mask: mask,
+                            centerX: cx,
+                            centerY: size.height * 0.50,
+                            laneWidth: laneW,
+                            color: arrowColor
+                        )
+                    }
+                }
+            }
+        }
+
+        private static func drawPavementLaneArrow(
+            in cg: CGContext,
+            mask: UInt16,
+            centerX: CGFloat,
+            centerY: CGFloat,
+            laneWidth: CGFloat,
+            color: UIColor
+        ) {
+            let hasStraight = (mask & 0x02) != 0 || (mask & 0x40) != 0
+            let hasRight = (mask & 0x08) != 0
+            let hasLeft = (mask & 0x20) != 0
+            let hasUTurn = (mask & 0x80) != 0
+
+            let scaleX = min(laneWidth * 0.62, 108.0)
+            let halfH: CGFloat = 108.0
+            let strokeW = max(7.0, min(14.0, laneWidth * 0.115))
+            let headLen = max(20.0, strokeW * 2.4)
+            let headHalfW = max(14.0, strokeW * 1.55)
+
+            // Forward along route is +Y in UIKit texture space (tail at centerY - halfH, tip at centerY + halfH)
+            let tailY = centerY - halfH
+            let midY = centerY + halfH * 0.08
+            let straightTipY = centerY + halfH
+
+            cg.saveGState()
+            cg.setStrokeColor(color.cgColor)
+            cg.setFillColor(color.cgColor)
+            cg.setLineWidth(strokeW)
+            cg.setLineCap(.round)
+            cg.setLineJoin(.round)
+
+            func drawArrowhead(tip: CGPoint, dirX: CGFloat, dirY: CGFloat) {
+                let len = max(1e-3, hypot(dirX, dirY))
+                let ux = dirX / len
+                let uy = dirY / len
+                let px = -uy
+                let py = ux
+                let baseX = tip.x - ux * headLen
+                let baseY = tip.y - uy * headLen
+                cg.beginPath()
+                cg.move(to: tip)
+                cg.addLine(to: CGPoint(x: baseX + px * headHalfW, y: baseY + py * headHalfW))
+                cg.addLine(to: CGPoint(x: baseX - px * headHalfW, y: baseY - py * headHalfW))
+                cg.closePath()
+                cg.fillPath()
+            }
+
+            let drawDefaultStraight = !hasStraight && !hasLeft && !hasRight && !hasUTurn
+
+            // Shared vertical trunk from tail to junction fork point
+            let trunkEndY = (hasStraight || drawDefaultStraight) ? (straightTipY - headLen * 0.72) : midY
+            cg.beginPath()
+            cg.move(to: CGPoint(x: centerX, y: tailY))
+            cg.addLine(to: CGPoint(x: centerX, y: trunkEndY))
+            cg.strokePath()
+
+            if hasStraight || drawDefaultStraight {
+                drawArrowhead(tip: CGPoint(x: centerX, y: straightTipY), dirX: 0, dirY: 1)
+            }
+
+            if hasLeft {
+                let branchTip = CGPoint(x: centerX - scaleX * 0.56, y: centerY + halfH * 0.44)
+                let ctrl = CGPoint(x: centerX, y: centerY + halfH * 0.36)
+                let dx = branchTip.x - ctrl.x
+                let dy = branchTip.y - ctrl.y
+                let dLen = max(1e-3, hypot(dx, dy))
+                let stemEnd = CGPoint(
+                    x: branchTip.x - (dx / dLen) * headLen * 0.72,
+                    y: branchTip.y - (dy / dLen) * headLen * 0.72
+                )
+                cg.beginPath()
+                cg.move(to: CGPoint(x: centerX, y: midY))
+                cg.addQuadCurve(to: stemEnd, control: ctrl)
+                cg.strokePath()
+                drawArrowhead(tip: branchTip, dirX: dx, dirY: dy)
+            }
+
+            if hasRight {
+                let branchTip = CGPoint(x: centerX + scaleX * 0.56, y: centerY + halfH * 0.44)
+                let ctrl = CGPoint(x: centerX, y: centerY + halfH * 0.36)
+                let dx = branchTip.x - ctrl.x
+                let dy = branchTip.y - ctrl.y
+                let dLen = max(1e-3, hypot(dx, dy))
+                let stemEnd = CGPoint(
+                    x: branchTip.x - (dx / dLen) * headLen * 0.72,
+                    y: branchTip.y - (dy / dLen) * headLen * 0.72
+                )
+                cg.beginPath()
+                cg.move(to: CGPoint(x: centerX, y: midY))
+                cg.addQuadCurve(to: stemEnd, control: ctrl)
+                cg.strokePath()
+                drawArrowhead(tip: branchTip, dirX: dx, dirY: dy)
+            }
+
+            if hasUTurn {
+                let loopRadius = min(scaleX * 0.36, 30.0)
+                let arcCenter = CGPoint(x: centerX - loopRadius, y: centerY + halfH * 0.36)
+                let endTip = CGPoint(x: centerX - loopRadius * 2.0, y: centerY - halfH * 0.10)
+                cg.beginPath()
+                cg.move(to: CGPoint(x: centerX, y: midY))
+                cg.addLine(to: CGPoint(x: centerX, y: arcCenter.y))
+                cg.addArc(center: arcCenter, radius: loopRadius, startAngle: 0, endAngle: .pi, clockwise: false)
+                cg.addLine(to: CGPoint(x: endTip.x, y: endTip.y + headLen * 0.72))
+                cg.strokePath()
+                drawArrowhead(tip: endTip, dirX: 0, dirY: -1)
+            }
+
+            cg.restoreGState()
+        }
+
+        private static func makeStaticGuidanceArrowTexture(accentHex: String) -> UIImage {
+            let size = CGSize(width: 256, height: 256)
             let renderer = UIGraphicsImageRenderer(size: size)
             let accent = UIColor(shioriHex: accentHex)
             return renderer.image { ctx in
                 let cg = ctx.cgContext
                 cg.clear(CGRect(origin: .zero, size: size))
 
-                // Soft glowing corridor ribbon
+                // Sleek high-contrast glowing corridor (avoids washed-out white fog)
                 let gradColors = [
                     accent.withAlphaComponent(0.0).cgColor,
-                    accent.withAlphaComponent(0.55).cgColor,
-                    accent.withAlphaComponent(0.72).cgColor,
-                    accent.withAlphaComponent(0.55).cgColor,
+                    accent.withAlphaComponent(0.36).cgColor,
+                    accent.withAlphaComponent(0.52).cgColor,
+                    accent.withAlphaComponent(0.36).cgColor,
                     accent.withAlphaComponent(0.0).cgColor
                 ] as CFArray
                 let locs: [CGFloat] = [0.0, 0.16, 0.50, 0.84, 1.0]
@@ -1864,30 +2113,42 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                     )
                 }
 
-                // Bright white forward chevron pointing toward increasing V (bottom -> top in UIKit coords -> wait:
-                // SceneKit flips UIImage V so y=0 at top maps to v=0 or v=1; let's orient tip toward +V!)
-                // In SceneKit, UIImage top (y=0) maps to v=0 and bottom (y=height) maps to v=1.
-                // Since our mesh V increases forward along the route, tip pointing toward y=height points FORWARD!
-                cg.setStrokeColor(UIColor.white.withAlphaComponent(0.95).cgColor)
-                cg.setLineWidth(14.0)
-                cg.setLineCap(.round)
+                // Crisp accent side rails
+                cg.setFillColor(accent.withAlphaComponent(0.76).cgColor)
+                cg.fill(CGRect(x: size.width * 0.12, y: 0, width: 6.0, height: size.height))
+                cg.fill(CGRect(x: size.width * 0.88 - 6.0, y: 0, width: 6.0, height: size.height))
+
+                // Bold static forward arrow marker pointing toward +V (y = height)
+                let arrowPath = UIBezierPath()
+                arrowPath.move(to: CGPoint(x: 128, y: 204))
+                arrowPath.addLine(to: CGPoint(x: 204, y: 112))
+                arrowPath.addLine(to: CGPoint(x: 168, y: 112))
+                arrowPath.addLine(to: CGPoint(x: 128, y: 158))
+                arrowPath.addLine(to: CGPoint(x: 88, y: 112))
+                arrowPath.addLine(to: CGPoint(x: 52, y: 112))
+                arrowPath.close()
+
+                // Subtle dark outline so white chevron pops crisply against both light and dark scenes
+                cg.setStrokeColor(UIColor(shioriHex: "#09182E").withAlphaComponent(0.60).cgColor)
+                cg.setLineWidth(8.0)
                 cg.setLineJoin(.round)
-                cg.beginPath()
-                cg.move(to: CGPoint(x: 24, y: 92))
-                cg.addLine(to: CGPoint(x: 64, y: 164))
-                cg.addLine(to: CGPoint(x: 104, y: 92))
+                cg.addPath(arrowPath.cgPath)
                 cg.strokePath()
+
+                cg.setFillColor(UIColor.white.withAlphaComponent(0.96).cgColor)
+                cg.addPath(arrowPath.cgPath)
+                cg.fillPath()
             }
         }
 
         private static func makeGantrySignboardTexture(payload: SHJunctionFallbackPayload) -> UIImage {
-            let size = CGSize(width: 512, height: 160)
+            let size = CGSize(width: 768, height: 224)
             let renderer = UIGraphicsImageRenderer(size: size)
             let bgColor: UIColor = {
                 switch payload.signpostBoardStyle {
-                case 1: return UIColor(shioriHex: "#0D7A47") // Taiwan Freeway Green
-                case 2: return UIColor(shioriHex: "#1554A8") // Taiwan Expressway Blue
-                default: return UIColor(shioriHex: "#1B3A63") // General arterial deep slate-blue
+                case 1: return UIColor(shioriHex: "#0E854E") // Taiwan Freeway Green
+                case 2: return UIColor(shioriHex: "#175EC0") // Taiwan Expressway Blue
+                default: return UIColor(shioriHex: "#1E4273") // General arterial deep slate-blue
                 }
             }()
 
@@ -1906,24 +2167,24 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 cg.fill(rect)
 
                 // Crisp white highway signboard border
-                let insetRect = rect.insetBy(dx: 8, dy: 8)
-                let borderPath = UIBezierPath(roundedRect: insetRect, cornerRadius: 16)
+                let insetRect = rect.insetBy(dx: 10, dy: 10)
+                let borderPath = UIBezierPath(roundedRect: insetRect, cornerRadius: 20)
                 cg.setStrokeColor(UIColor.white.cgColor)
-                cg.setLineWidth(5.5)
+                cg.setLineWidth(7.5)
                 cg.addPath(borderPath.cgPath)
                 cg.strokePath()
 
                 // Maneuver direction arrow icon on left
-                let symConfig = UIImage.SymbolConfiguration(pointSize: 56, weight: .heavy)
+                let symConfig = UIImage.SymbolConfiguration(pointSize: 78, weight: .heavy)
                 if let sym = UIImage(systemName: payload.maneuver.sfSymbolName, withConfiguration: symConfig)?
                     .withTintColor(.white, renderingMode: .alwaysOriginal) {
                     let symSize = sym.size
-                    let maxDim: CGFloat = 76
+                    let maxDim: CGFloat = 112
                     let scale = min(1.0, maxDim / max(1, max(symSize.width, symSize.height)))
                     let drawW = symSize.width * scale
                     let drawH = symSize.height * scale
                     let iconRect = CGRect(
-                        x: 28 + (maxDim - drawW) * 0.5,
+                        x: 34 + (maxDim - drawW) * 0.5,
                         y: (size.height - drawH) * 0.5,
                         width: drawW,
                         height: drawH
@@ -1931,17 +2192,18 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                     sym.draw(in: iconRect)
                 }
 
-                // High-contrast destination / road text
+                // Sharp, enlarged destination / road text
                 let para = NSMutableParagraphStyle()
                 para.alignment = .left
                 para.lineBreakMode = .byTruncatingTail
-                let fontSize: CGFloat = titleText.count > 10 ? 38 : (titleText.count > 7 ? 44 : 52)
+                let fontSize: CGFloat = titleText.count > 12 ? 50 : (titleText.count > 8 ? 58 : (titleText.count > 5 ? 66 : 74))
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: UIFont.systemFont(ofSize: fontSize, weight: .heavy),
                     .foregroundColor: UIColor.white,
                     .paragraphStyle: para
                 ]
-                let textRect = CGRect(x: 118, y: (size.height - fontSize * 1.25) * 0.5, width: size.width - 138, height: fontSize * 1.35)
+                let textH = fontSize * 1.32
+                let textRect = CGRect(x: 162, y: (size.height - textH) * 0.5, width: size.width - 190, height: textH)
                 (titleText as NSString).draw(in: textRect, withAttributes: attrs)
             }
         }
