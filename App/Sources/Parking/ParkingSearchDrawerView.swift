@@ -125,7 +125,9 @@ public struct ParkingSearchDrawerView: View {
     public var body: some View {
         NavigationStack {
             GeometryReader { geo in
-                let isCompactHeight = (geo.size.height < 500 || verticalSizeClass == .compact)
+                // Use verticalSizeClass only (keyboard-height invariant) so portrait keyboard presentation
+                // never flips the structural layout branch and destroys focused TextField responders.
+                let isCompactHeight = (verticalSizeClass == .compact)
 
                 Group {
                     if isCompactHeight {
