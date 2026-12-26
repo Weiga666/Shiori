@@ -3067,20 +3067,34 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(SHJunction3DMath.resolvedSegmentZ(pointsCount: 3, localZ: [0.0, 3.2, 6.4], isElevated: true, isTunnel: false), [0.0, 3.2, 6.4])
     }
 
-    /// v3.5.1: Verifies static fork golden-angle camera (anchored at sFork - 34m, eyeZ = deckZ + 6.4m,
-    /// invariant to GPS userLocalPoint), overhead viaduct anti-clipping clamp, recommended-lane lateral alignment,
+    /// v3.5.2: Verifies `primaryForkPoint` origin-proximity targeting, elevated uphill-crest-clearing golden camera
+    /// (anchored at sFork - 30m, eyeZ = max(deckZ + 8.5, maxForkAheadZ + 5.2), lateral midpoint framing, invariant
+    /// to GPS userLocalPoint), overhead viaduct anti-clipping clamp, recommended-lane lateral alignment,
     /// building LOS culling/corridor fading, and safe bridge pier lower-road clearance.
     func testJunction3DCameraOverheadClampBuildingLOSAndPierSafety() {
+        // 0. primaryForkPoint must pick the fork apex closest to (0, 0) within <= 35m, ignoring distant pre-fork alleys
+        let mixedForks: [CGPoint] = [
+            CGPoint(x: 0, y: -48), // Distant pre-fork alley (> 35m) — must NOT win!
+            CGPoint(x: 2, y: -26), // Closer earlier alley (26.08m)
+            CGPoint(x: 1, y: 2)    // True maneuver fork apex near origin (2.24m) — MUST win!
+        ]
+        XCTAssertEqual(SHJunction3DMath.primaryForkPoint(in: mixedForks), CGPoint(x: 1, y: 2))
+        XCTAssertEqual(
+            SHJunction3DMath.primaryForkPoint(in: [CGPoint(x: 0, y: -42), CGPoint(x: 0, y: 50)]),
+            .zero
+        )
+        XCTAssertEqual(SHJunction3DMath.primaryForkPoint(in: []), .zero)
+
         let routePts: [CGPoint] = [
             CGPoint(x: 0, y: -60),
             CGPoint(x: 0, y: 0),
             CGPoint(x: 15, y: 60)
         ]
         let routeZ: [Float] = [0.0, 0.0, 0.0]
-        let forkPts: [CGPoint] = [CGPoint(x: 0, y: 0)]
+        let forkPts: [CGPoint] = [CGPoint(x: 0, y: -45), CGPoint(x: 0, y: 0)]
 
-        // 1. Open sky: static camera anchors at sCam = sFork - 34m (y = -34m), eyeZ = deckZ + 6.4m, lookAtZ = 1.4m
-        //    and MUST NOT drift regardless of userLocalPoint!
+        // 1. Open sky flat road: static camera anchors at sCam = sFork - 30m (y = -30m), eyeZ = deckZ + 8.5m,
+        //    lookAtZ = 0.6m, ignores distant pre-fork alley at y = -45m, and MUST NOT drift regardless of userLocalPoint!
         let openPoseNil = SHJunction3DMath.computeFirstPersonCameraPose(
             activeRoutePoints: routePts,
             activeRouteZ: routeZ,
@@ -3105,16 +3119,64 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(openPoseNil, openPoseFar)
         XCTAssertEqual(openPoseNil, openPoseNear)
         XCTAssertFalse(openPoseNil.wasOverheadClamped)
-        XCTAssertEqual(openPoseNil.eyeY, -34.0, accuracy: 0.2)
-        XCTAssertEqual(openPoseNil.eyeZ, 6.4, accuracy: 0.05)
-        XCTAssertEqual(openPoseNil.sceneEyeY, 6.4, accuracy: 0.05)
-        XCTAssertEqual(openPoseNil.sceneEyeZ, 34.0, accuracy: 0.2)
-        XCTAssertEqual(openPoseNil.lookAtZ, 1.4, accuracy: 0.05)
+        XCTAssertEqual(openPoseNil.eyeY, -30.0, accuracy: 0.2)
+        XCTAssertEqual(openPoseNil.eyeZ, 8.5, accuracy: 0.05)
+        XCTAssertEqual(openPoseNil.sceneEyeY, 8.5, accuracy: 0.05)
+        XCTAssertEqual(openPoseNil.sceneEyeZ, 30.0, accuracy: 0.2)
+        XCTAssertEqual(openPoseNil.lookAtZ, 0.6, accuracy: 0.05)
 
-        // 2. Low overhead viaduct deck at z = 5.0m directly above static camera (y = -34m, within 8m horizontal):
-        //    eyeZ must clamp to max(deckZ + 1.8, min(6.4, 5.0 - 1.5)) = 3.5m!
+        // 1B. Uphill expressway overpass ramp (e.g. Jingping Rd -> Expy 64 climbing to +6.5m within 45m past fork):
+        //     eyeZ MUST rise to >= maxForkAheadZ + 5.2 = 11.7m to overlook the uphill bridge crest!
+        let uphillPts: [CGPoint] = [
+            CGPoint(x: 0, y: -60),
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: -2, y: 40),
+            CGPoint(x: -4, y: 80)
+        ]
+        let uphillZ: [Float] = [0.0, 0.0, 6.5, 6.5]
+        let competingSurface = SHJunction3DSegmentElevationProfile(
+            points: [CGPoint(x: 0, y: 0), CGPoint(x: 9, y: 30), CGPoint(x: 12, y: 60)],
+            zValues: [0.0, 0.0, 0.0],
+            isElevated: false,
+            isOnActiveRoute: false,
+            isCompetingFork: true
+        )
+        let uphillPose = SHJunction3DMath.computeFirstPersonCameraPose(
+            activeRoutePoints: uphillPts,
+            activeRouteZ: uphillZ,
+            forkPoints: [CGPoint(x: 0, y: -45), CGPoint(x: 0, y: 0)],
+            userLocalPoint: nil,
+            overheadCandidates: [competingSurface]
+        )
+        XCTAssertFalse(uphillPose.wasOverheadClamped)
+        XCTAssertGreaterThanOrEqual(uphillPose.eyeZ, 6.5 + 5.2 - 0.05)
+        XCTAssertEqual(uphillPose.eyeZ, 11.7, accuracy: 0.05)
+        // Lateral midpoint framing must bias lookAtX positively toward the competing fork on the right (capped within ±5.5m)
+        XCTAssertGreaterThan(uphillPose.lookAtX, 0.5)
+        XCTAssertLessThanOrEqual(uphillPose.lookAtX, 5.5)
+
+        // 1C. Uphill overpass WITH a genuine overhead bridge at z = 9.0m directly above static camera (y = -30m):
+        //     overhead anti-clipping clamp MUST still protect camera -> max(0 + 1.8, min(11.7, 9.0 - 1.5)) = 7.5m!
+        let upperViaduct = SHJunction3DSegmentElevationProfile(
+            points: [CGPoint(x: -20, y: -30), CGPoint(x: 20, y: -30)],
+            zValues: [9.0, 9.0],
+            isElevated: true,
+            isOnActiveRoute: false
+        )
+        let uphillClamped = SHJunction3DMath.computeFirstPersonCameraPose(
+            activeRoutePoints: uphillPts,
+            activeRouteZ: uphillZ,
+            forkPoints: [CGPoint(x: 0, y: 0)],
+            userLocalPoint: nil,
+            overheadCandidates: [competingSurface, upperViaduct]
+        )
+        XCTAssertTrue(uphillClamped.wasOverheadClamped)
+        XCTAssertEqual(uphillClamped.eyeZ, 7.5, accuracy: 0.05)
+
+        // 2. Low overhead viaduct deck at z = 5.0m directly above flat static camera (y = -30m, within 8m horizontal):
+        //    eyeZ must clamp to max(deckZ + 1.8, min(8.5, 5.0 - 1.5)) = 3.5m!
         let overheadBridge = SHJunction3DSegmentElevationProfile(
-            points: [CGPoint(x: -20, y: -34), CGPoint(x: 20, y: -34)],
+            points: [CGPoint(x: -20, y: -30), CGPoint(x: 20, y: -30)],
             zValues: [5.0, 5.0],
             isElevated: true,
             isOnActiveRoute: false
