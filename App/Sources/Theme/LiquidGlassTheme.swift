@@ -999,7 +999,7 @@ private func normalizedGlassOpacityProgress(_ rawOpacity: Double) -> Double {
 
 /// Authentic iOS 26 Apple Maps smoked dark frosted glass for the Top Navigation Banner:
 /// high-contrast neutral charcoal glass with pure white foreground over both light & dark maps.
-/// Enforces a safe legibility floor so map traffic lights & enforcement icons never bleed through primary guidance text.
+/// Follows the user's `theme.glassOpacity` setting across the full frosted-glass range without an artificial floor.
 public struct SHAppleMapsTopBannerGlassModifier: ViewModifier {
     let theme: ThemeManager
     let cornerRadius: CGFloat
@@ -1012,8 +1012,8 @@ public struct SHAppleMapsTopBannerGlassModifier: ViewModifier {
         let t = normalizedGlassOpacityProgress(theme.glassOpacity)
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            // Safe legibility floor (0.56...0.92) prevents bright map icons from bleeding behind white turn guidance.
-            let tintAlpha = theme.isSunlightHighContrast ? 0.94 : (0.56 + t * 0.36)
+            // Follow the exact same user-controlled frosted glass curve as bottom sheet cards (`0.14...0.80`).
+            let tintAlpha = theme.isSunlightHighContrast ? 0.88 : (0.14 + t * 0.66)
             content
                 .environment(\.colorScheme, .dark)
                 .glassEffect(
@@ -1036,8 +1036,8 @@ public struct SHAppleMapsTopBannerGlassModifier: ViewModifier {
 
     @ViewBuilder
     private func fallbackTopSmoke(content: Content, shape: RoundedRectangle, smokeColor: Color, t: Double) -> some View {
-        let materialAlpha = theme.isSunlightHighContrast ? 1.0 : (0.62 + t * 0.38)
-        let smokeFillAlpha = theme.isSunlightHighContrast ? 0.95 : (0.58 + t * 0.36)
+        let materialAlpha = theme.isSunlightHighContrast ? 1.0 : (0.34 + t * 0.66)
+        let smokeFillAlpha = theme.isSunlightHighContrast ? 0.90 : (0.20 + t * 0.72)
         content
             .environment(\.colorScheme, .dark)
             .background {
