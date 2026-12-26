@@ -852,10 +852,10 @@ private struct EdgeActionIconRailView: View {
     let onToggleVoiceMute: ((Bool) -> Void)?
 
     @State private var isVehicleDrawerExpanded: Bool = false
-    @State private var hasNotifiedTouchDown: Bool = false
-    @State private var settingsLongPressTimestamp: TimeInterval = 0
-    @State private var vehicleLongPressTimestamp: TimeInterval = 0
-    @State private var compassLongPressTimestamp: TimeInterval = 0
+    @GestureState private var isTouchingRail: Bool = false
+    @State private var suppressNextSettingsTap: Bool = false
+    @State private var suppressNextVehicleTap: Bool = false
+    @State private var suppressNextCompassTap: Bool = false
 
     private var btnScale: CGFloat {
         let base: CGFloat = compactForLandscape ? 0.94 : 1.0
@@ -917,25 +917,31 @@ private struct EdgeActionIconRailView: View {
                 }
             }
         }
-        // v3.4.3 Fix: Absorb slight gap taps between orbs so they NEVER pass through to the map and collapse the rail,
-        // and fire `onHudInteraction()` on touch-down frame 0 to eliminate the 6.9s auto-hide race!
+        // v3.4.3 Fix: Absorb slight gap taps inside `.background` so foreground iOS 26 `.glassEffect(.interactive())`
+        // buttons never contend with parent tap gestures, and use `@GestureState` touch-down (cancel-safe) to
+        // cancel the 7s auto-hide timer immediately and reset long-press tap suppression on every fresh touch.
         .padding(4)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            onHudInteraction()
+        .background {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    onHudInteraction()
+                }
         }
         .simultaneousGesture(
             DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    if !hasNotifiedTouchDown {
-                        hasNotifiedTouchDown = true
-                        onHudInteraction()
-                    }
-                }
-                .onEnded { _ in
-                    hasNotifiedTouchDown = false
+                .updating($isTouchingRail) { _, state, _ in
+                    state = true
                 }
         )
+        .onChange(of: isTouchingRail) { _, touching in
+            if touching {
+                suppressNextSettingsTap = false
+                suppressNextVehicleTap = false
+                suppressNextCompassTap = false
+                onHudInteraction()
+            }
+        }
     }
 
     private var voiceMuteOrb: some View {
@@ -973,9 +979,8 @@ private struct EdgeActionIconRailView: View {
 
     private var settingsOrb: some View {
         Button {
-            let now = Date().timeIntervalSinceReferenceDate
-            if (now - settingsLongPressTimestamp) < 0.8 {
-                settingsLongPressTimestamp = 0
+            if suppressNextSettingsTap {
+                suppressNextSettingsTap = false
                 return
             }
             onHudInteraction()
@@ -1002,7 +1007,7 @@ private struct EdgeActionIconRailView: View {
         .buttonStyle(.plain)
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.65).onEnded { _ in
-                settingsLongPressTimestamp = Date().timeIntervalSinceReferenceDate
+                suppressNextSettingsTap = true
                 onHudInteraction()
                 collapseVehicleDrawerIfNeeded()
                 onLongPressSettings()
@@ -1039,9 +1044,8 @@ private struct EdgeActionIconRailView: View {
 
     private var vehicleOrbButton: some View {
         Button {
-            let now = Date().timeIntervalSinceReferenceDate
-            if (now - vehicleLongPressTimestamp) < 0.8 {
-                vehicleLongPressTimestamp = 0
+            if suppressNextVehicleTap {
+                suppressNextVehicleTap = false
                 return
             }
             onHudInteraction()
@@ -1060,7 +1064,7 @@ private struct EdgeActionIconRailView: View {
         .buttonStyle(.plain)
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.65).onEnded { _ in
-                vehicleLongPressTimestamp = Date().timeIntervalSinceReferenceDate
+                suppressNextVehicleTap = true
                 onHudInteraction()
                 collapseVehicleDrawerIfNeeded()
                 onLongPressVehicle()
@@ -1116,9 +1120,8 @@ private struct EdgeActionIconRailView: View {
 
     private var compassOrb: some View {
         Button {
-            let now = Date().timeIntervalSinceReferenceDate
-            if (now - compassLongPressTimestamp) < 0.8 {
-                compassLongPressTimestamp = 0
+            if suppressNextCompassTap {
+                suppressNextCompassTap = false
                 return
             }
             onHudInteraction()
@@ -1148,7 +1151,7 @@ private struct EdgeActionIconRailView: View {
         .buttonStyle(.plain)
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.65).onEnded { _ in
-                compassLongPressTimestamp = Date().timeIntervalSinceReferenceDate
+                suppressNextCompassTap = true
                 onHudInteraction()
                 collapseVehicleDrawerIfNeeded()
                 onLongPressCompass()
