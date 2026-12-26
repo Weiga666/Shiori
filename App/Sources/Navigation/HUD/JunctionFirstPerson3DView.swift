@@ -492,7 +492,13 @@ public enum SHJunction3DMath {
                 let bx = Float(seg.points[i + 1].x)
                 let by = Float(seg.points[i + 1].y)
                 let segLen = hypot(bx - ax, by - ay)
-                let steps = max(1, Int(ceil(segLen / 5.0)))
+                let steps: Int
+                if segLen.isFinite && segLen > 0.0 {
+                    let rawRatio = min(segLen / 5.0, 256.0)
+                    steps = rawRatio.isFinite ? min(256, max(1, Int(ceil(rawRatio)))) : 1
+                } else {
+                    steps = 1
+                }
                 for step in 0...steps {
                     let t = Float(step) / Float(steps)
                     let px = ax + (bx - ax) * t
@@ -1724,6 +1730,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                     forkPoints: geometry.forkPoints,
                     roadWidth: exitRoadWidth,
                     lateralOffsets: deckOffsets,
+                    deckWidths: deckWidths,
                     isDark: isDark
                 )
             }
@@ -1878,7 +1885,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             ) {
                 outlineGeom.materials = [outlineMat]
                 let oNode = SCNNode(geometry: outlineGeom)
-                oNode.renderingOrder = 4
+                oNode.renderingOrder = 5
                 root.addChildNode(oNode)
             }
 
@@ -1907,7 +1914,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             ) {
                 arrowGeom.materials = [whiteArrowMat]
                 let aNode = SCNNode(geometry: arrowGeom)
-                aNode.renderingOrder = 5
+                aNode.renderingOrder = 6
                 root.addChildNode(aNode)
             }
         }
@@ -1932,6 +1939,27 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             guard goreLen >= 6.5 else { return }
 
             let stations = 12
+            // Pre-scan max vertical separation across the entire gore span so the island uses ONE
+            // globally consistent C0-continuous elevation rule (zero vertical cliff on uphill ramps!)
+            var maxDz: Float = 0.0
+            for idx in 0...stations {
+                let d = (Float(idx) / Float(stations)) * goreLen
+                let actZ = SHJunction3DMath.samplePolyline3D(
+                    points: activePts,
+                    zValues: activeZ,
+                    cumulativeLengths: activeCum,
+                    atArcMeters: sFork + d
+                ).z
+                let compZ = SHJunction3DMath.samplePolyline3D(
+                    points: competing.points,
+                    zValues: competing.zValues,
+                    cumulativeLengths: compCum,
+                    atArcMeters: competing.startArc + d
+                ).z
+                maxDz = max(maxDz, Swift.abs(actZ - compZ))
+            }
+            let useLowerDeckElevation = (maxDz > 0.60)
+
             var edgeA: [(x: Float, y: Float, z: Float)] = []
             var edgeB: [(x: Float, y: Float, z: Float)] = []
             var stationD: [Float] = []
@@ -1976,12 +2004,9 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 let bX = aX + outX * targetGap
                 let bY = aY + outY * targetGap
 
-                let zBase: Float
-                if Swift.abs(actSample.z - compSample.z) <= 0.75 {
-                    zBase = max(actSample.z, compSample.z) + 0.145
-                } else {
-                    zBase = min(actSample.z, compSample.z) + 0.145
-                }
+                let zBase: Float = useLowerDeckElevation
+                    ? (min(actSample.z, compSample.z) + 0.145)
+                    : (max(actSample.z, compSample.z) + 0.145)
 
                 edgeA.append((aX, aY, zBase))
                 edgeB.append((bX, bY, zBase))
@@ -2079,6 +2104,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             forkPoints: [CGPoint],
             roadWidth: Float,
             lateralOffsets: [Float]? = nil,
+            deckWidths: [Float]? = nil,
             isDark: Bool
         ) {
             let cum = SHJunction3DMath.cumulativeArcLengths(routePts)
@@ -2102,9 +2128,12 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             let gx = sample.x + rx * latOff
             let gy = sample.y + ry * latOff
 
+            let actualRoadW: Float = deckWidths.map {
+                Self.interpolatedScalar($0, cumulativeLengths: cum, atArcMeters: desiredS)
+            } ?? roadWidth
             let boardW = CGFloat(min(max(roadWidth * 1.15, 8.6), 13.0))
             let boardH: CGFloat = 2.6
-            let spanW = CGFloat(max(Float(boardW) + 1.6, roadWidth + 2.6))
+            let spanW = CGFloat(max(Float(boardW) + 1.6, actualRoadW + 2.6))
             let clearanceY: Float = 5.8
             let beamY: Float = clearanceY + Float(boardH) * 0.5
 
@@ -2157,7 +2186,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             panel.materials = [frontMat, backMat, backMat, backMat, backMat, backMat]
             let panelNode = SCNNode(geometry: panel)
             panelNode.position = SCNVector3(0, beamY, 0.02)
-            panelNode.renderingOrder = 6
+            panelNode.renderingOrder = 7
             gantryNode.addChildNode(panelNode)
 
             root.addChildNode(gantryNode)
@@ -2265,7 +2294,13 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 let z0 = zValues[i]
                 let z1 = zValues[i + 1]
                 let segLen = Float(hypot(b.x - a.x, b.y - a.y))
-                let steps = max(1, Int(ceil(segLen / maxStepMeters)))
+                let steps: Int
+                if segLen.isFinite && segLen > 0.0 {
+                    let rawRatio = min(segLen / maxStepMeters, 256.0)
+                    steps = rawRatio.isFinite ? min(256, max(1, Int(ceil(rawRatio)))) : 1
+                } else {
+                    steps = 1
+                }
                 for step in 1...steps {
                     let t = Float(step) / Float(steps)
                     outPts.append(CGPoint(
