@@ -163,6 +163,8 @@ public enum SHJunction3DMath {
     }
 
     /// Infers realistic physical lane count when OSM `turn:lanes` metadata (`payload.laneCount == 0`) is absent.
+    /// Calibrated against Taiwan real `.snet` GPKG `width_level` distributions (e.g. Zhonghe/Wugu 2-lane ramps
+    /// with `widthLevel == 3` and `frc == 4` secondary arterials such as Muxin Rd Sec. 3).
     public static func inferredLaneCount(
         frc: UInt8,
         widthLevel: UInt8,
@@ -172,23 +174,30 @@ public enum SHJunction3DMath {
         let lvl = Int(widthLevel)
         var lanes: Int
         if isRamp {
-            lanes = lvl >= 4 ? 2 : 1
+            if lvl >= 5 {
+                lanes = 3
+            } else if lvl >= 3 {
+                lanes = 2
+            } else {
+                lanes = 1
+            }
         } else if frc == 0 {
             // Freeway mainline (3...4 lanes)
             lanes = lvl >= 4 ? 4 : 3
         } else if frc == 1 {
             // Expressway mainline (2...3 lanes)
             lanes = lvl >= 3 ? 3 : 2
-        } else if frc <= 3 {
-            // Urban arterial (1...3 lanes)
-            switch lvl {
-            case 1: lanes = 1
-            case 2, 3: lanes = 2
-            case 4...: lanes = 3
-            default: lanes = 2
+        } else if frc <= 4 {
+            // Urban & secondary arterial including frc == 4 (1...3 lanes)
+            if lvl <= 1 {
+                lanes = 1
+            } else if lvl >= 4 {
+                lanes = 3
+            } else {
+                lanes = 2
             }
         } else {
-            // Secondary / local street (1...2 lanes)
+            // Local street (1...2 lanes)
             lanes = lvl >= 4 ? 2 : 1
         }
 
@@ -197,6 +206,45 @@ public enum SHJunction3DMath {
             lanes = min(lanes, 2)
         }
         return max(1, min(6, lanes))
+    }
+
+    /// Computes dynamic ground-plane elevation (`SceneKit +Y`) so subterranean underpasses & tunnels
+    /// (`z < 0`, e.g. `-5.0m`) descend cleanly beneath surface cross-bridges without being sliced off
+    /// by an opaque ground plane. Returns `-0.25` whenever all finite roadway elevations are `>= 0`.
+    public static func groundPlaneElevation(
+        activeRouteZ: [Float],
+        segmentZLists: [[Float]]
+    ) -> Float {
+        var minFiniteZ: Float = .greatestFiniteMagnitude
+        for z in activeRouteZ where z.isFinite {
+            if z < minFiniteZ { minFiniteZ = z }
+        }
+        for zList in segmentZLists {
+            for z in zList where z.isFinite {
+                if z < minFiniteZ { minFiniteZ = z }
+            }
+        }
+        guard minFiniteZ < 0.0 else {
+            return -0.25
+        }
+        return min(-0.25, minFiniteZ - 2.0)
+    }
+
+    /// Applies multi-pass 3-point vertical smoothing (`0.25 * z[k-1] + 0.50 * z[k] + 0.25 * z[k+1]`)
+    /// to interior elevation samples (`1 ..< count - 1`) while keeping both endpoints fixed and
+    /// sanitizing non-finite values, eliminating sharp vertical kinks at underpass and ramp portals.
+    public static func smoothVerticalProfile(_ zValues: [Float], passes: Int = 3) -> [Float] {
+        guard !zValues.isEmpty else { return [] }
+        var curr = zValues.map { $0.isFinite ? $0 : 0.0 }
+        guard curr.count >= 3, passes > 0 else { return curr }
+        for _ in 0..<passes {
+            var next = curr
+            for k in 1..<(curr.count - 1) {
+                next[k] = 0.25 * curr[k - 1] + 0.50 * curr[k] + 0.25 * curr[k + 1]
+            }
+            curr = next
+        }
+        return curr
     }
 
     /// Resolves strict lane-count-conserving Y-fork widths and lateral alignment offsets (`lanes * 3.55m`).
@@ -1667,7 +1715,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             }
 
             let contextMat = SCNMaterial()
-            contextMat.diffuse.contents = isDark ? UIColor(shioriHex: "#283B57") : UIColor(shioriHex: "#B5C3D4")
+            contextMat.diffuse.contents = isDark ? UIColor(shioriHex: "#1E2F4A") : UIColor(shioriHex: "#C4D1E0")
             contextMat.lightingModel = .lambert
             contextMat.isDoubleSided = false
 
@@ -1736,43 +1784,247 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 : (inferredApproachLanes > 0 ? inferredApproachLanes : max(1, fallbackMaxActiveLanes > 0 ? fallbackMaxActiveLanes : 2))
             let approachRoadWidth = Float(approachLaneCount) * SHJunction3DMath.standardLaneWidthMeters
 
-            // Fillet active route corners (smooth C¹ circular arcs >= max(7.5, halfW + 2.5)) so 90° turns never fold or self-intersect
             let filletMinRadius = max(7.5, approachRoadWidth * 0.5 + 2.5)
-            let filletedRoute = hasActiveRoute
-                ? SHJunction3DMath.filletPolyline3D(
+
+            // Evaluate raw fork turn angle & forward competing candidate BEFORE filleting so real Y-forks
+            // use Fork-First Split (keeping approach strictly straight into sFork with an orthogonal seam).
+            let rawTurnAngleDeg: Float = hasActiveRoute
+                ? SHJunction3DMath.turnAngleDegreesAtFork(
+                    points: geometry.activeRoutePoints,
+                    cumulativeLengths: rawRouteCum,
+                    sFork: rawSFork
+                )
+                : 0.0
+            let isSharpTurn = rawTurnAngleDeg >= 50.0
+
+            var hasRawCompetingCandidate = false
+            if hasActiveRoute && !isSharpTurn {
+                let rawAppSample = SHJunction3DMath.samplePolyline3D(
+                    points: geometry.activeRoutePoints,
+                    zValues: rawRouteZ,
+                    cumulativeLengths: rawRouteCum,
+                    atArcMeters: max(0.0, rawSFork - 4.0)
+                )
+                let rawAppTx = rawAppSample.tx
+                let rawAppTy = rawAppSample.ty
+                for seg in geometry.segments where !seg.isOnActiveRoute && seg.isCompetingFork && seg.points.count >= 2 {
+                    var segPts = seg.points
+                    var segZ = SHJunction3DMath.resolvedZ(for: seg)
+                    if let first = segPts.first, let last = segPts.last {
+                        let dFirst = hypot(first.x - forkAnchor.x, first.y - forkAnchor.y)
+                        let dLast = hypot(last.x - forkAnchor.x, last.y - forkAnchor.y)
+                        if dLast + 2.0 < dFirst {
+                            segPts.reverse()
+                            segZ.reverse()
+                        }
+                    }
+                    let resampled = Self.resamplePolyline3D(points: segPts, zValues: segZ, maxStepMeters: 2.5)
+                    let compPts = resampled.points
+                    let compZ = resampled.zValues
+                    var minForkVertDist: Float = .greatestFiniteMagnitude
+                    var closestIdx = 0
+                    var maxProjS: Float = -1e6
+                    for (k, pt) in compPts.enumerated() {
+                        let dFork = Float(hypot(pt.x - forkAnchor.x, pt.y - forkAnchor.y))
+                        if dFork < minForkVertDist {
+                            minForkVertDist = dFork
+                            closestIdx = k
+                        }
+                        let s = SHJunction3DMath.projectPointOntoPolyline(
+                            pt,
+                            polyline: geometry.activeRoutePoints,
+                            cumulativeLengths: rawRouteCum
+                        ).arcMeters
+                        if s > maxProjS { maxProjS = s }
+                    }
+                    let compCum = SHJunction3DMath.cumulativeArcLengths(compPts)
+                    let startS = closestIdx < compCum.count ? compCum[closestIdx] : 0.0
+                    let probeS = min(compCum.last ?? startS, startS + 18.0)
+                    let pStart = SHJunction3DMath.samplePolyline3D(points: compPts, zValues: compZ, cumulativeLengths: compCum, atArcMeters: startS)
+                    let pProbe = SHJunction3DMath.samplePolyline3D(points: compPts, zValues: compZ, cumulativeLengths: compCum, atArcMeters: probeS)
+                    let ddx = pProbe.x - pStart.x
+                    let ddy = pProbe.y - pStart.y
+                    let dLen = hypot(ddx, ddy)
+                    let divAngleDeg: Float
+                    if dLen > 1.0 {
+                        let dot = min(1.0, max(-1.0, (ddx / dLen) * rawAppTx + (ddy / dLen) * rawAppTy))
+                        divAngleDeg = acos(dot) * 180.0 / .pi
+                    } else {
+                        divAngleDeg = 90.0
+                    }
+                    if minForkVertDist <= 22.0 && maxProjS >= rawSFork + 6.0 && divAngleDeg < 55.0 {
+                        hasRawCompetingCandidate = true
+                        break
+                    }
+                }
+            }
+
+            let buildWholeRouteFilletSplit: () -> (points: [CGPoint], zValues: [Float], cumulativeLengths: [Float], splitIndex: Int, sFork: Float) = {
+                let filletedRoute = SHJunction3DMath.filletPolyline3D(
                     points: geometry.activeRoutePoints,
                     zValues: rawRouteZ,
                     minRadius: filletMinRadius,
                     maxAngleStepDeg: 9.0
                 )
-                : (points: [CGPoint](), zValues: [Float]())
-
-            let filletedCum = hasActiveRoute ? SHJunction3DMath.cumulativeArcLengths(filletedRoute.points) : []
-            let filletedSFork: Float = hasActiveRoute
-                ? SHJunction3DMath.projectPointOntoPolyline(forkAnchor, polyline: filletedRoute.points, cumulativeLengths: filletedCum).arcMeters
-                : 0.0
-
-            let forkSplit = hasActiveRoute
-                ? Self.buildForkSplitPolyline3D(
+                let filletedCum = SHJunction3DMath.cumulativeArcLengths(filletedRoute.points)
+                let filletedSFork = SHJunction3DMath.projectPointOntoPolyline(
+                    forkAnchor,
+                    polyline: filletedRoute.points,
+                    cumulativeLengths: filletedCum
+                ).arcMeters
+                let forkSplit = Self.buildForkSplitPolyline3D(
                     points: filletedRoute.points,
                     zValues: filletedRoute.zValues,
                     splitArcMeters: filletedSFork,
                     maxStepMeters: 2.0
                 )
-                : (points: [CGPoint](), zValues: [Float](), cumulativeLengths: [Float](), splitIndex: 0)
+                let smoothedZ = SHJunction3DMath.smoothVerticalProfile(forkSplit.zValues)
+                let resolvedSFork = (forkSplit.splitIndex < forkSplit.cumulativeLengths.count)
+                    ? forkSplit.cumulativeLengths[forkSplit.splitIndex]
+                    : filletedSFork
+                return (forkSplit.points, smoothedZ, forkSplit.cumulativeLengths, forkSplit.splitIndex, resolvedSFork)
+            }
 
-            let fullPts = forkSplit.points
-            let fullZ = forkSplit.zValues
-            let fullCum = forkSplit.cumulativeLengths
-            let splitIdx = forkSplit.splitIndex
-            let sFork = (splitIdx < fullCum.count) ? fullCum[splitIdx] : filletedSFork
+            let fullPts: [CGPoint]
+            let fullZ: [Float]
+            let fullCum: [Float]
+            let splitIdx: Int
+            let sFork: Float
+
+            if !hasActiveRoute {
+                fullPts = []
+                fullZ = []
+                fullCum = []
+                splitIdx = 0
+                sFork = 0.0
+            } else if !isSharpTurn && hasRawCompetingCandidate {
+                // Fork-First Split: split raw route at rawSFork first, fillet approach & exit independently,
+                // and apply a 16.0m single-sided C¹ tangent launch on exit so the sFork cross-section stays
+                // strictly orthogonal to the straight approach.
+                let rawSplit = Self.buildForkSplitPolyline3D(
+                    points: geometry.activeRoutePoints,
+                    zValues: rawRouteZ,
+                    splitArcMeters: rawSFork,
+                    maxStepMeters: 2.0
+                )
+                let spIdx = rawSplit.splitIndex
+                if spIdx > 0 && spIdx < (rawSplit.points.count - 1) {
+                    let rawAppPts = Array(rawSplit.points[0...spIdx])
+                    let rawAppZ = Array(rawSplit.zValues[0...spIdx])
+                    let rawExPts = Array(rawSplit.points[spIdx..<rawSplit.points.count])
+                    let rawExZ = Array(rawSplit.zValues[spIdx..<rawSplit.zValues.count])
+
+                    let filletedApp = SHJunction3DMath.filletPolyline3D(
+                        points: rawAppPts,
+                        zValues: rawAppZ,
+                        minRadius: filletMinRadius,
+                        maxAngleStepDeg: 9.0
+                    )
+                    let resampledApp = Self.resamplePolyline3D(
+                        points: filletedApp.points,
+                        zValues: filletedApp.zValues,
+                        maxStepMeters: 2.0
+                    )
+
+                    let filletedEx = SHJunction3DMath.filletPolyline3D(
+                        points: rawExPts,
+                        zValues: rawExZ,
+                        minRadius: filletMinRadius,
+                        maxAngleStepDeg: 9.0
+                    )
+                    let resampledEx = Self.resamplePolyline3D(
+                        points: filletedEx.points,
+                        zValues: filletedEx.zValues,
+                        maxStepMeters: 2.0
+                    )
+
+                    let appPts = resampledApp.points
+                    let appZ = resampledApp.zValues
+                    let forkPt = appPts.last ?? rawSplit.points[spIdx]
+                    var atx: Float = 0.0
+                    var aty: Float = 1.0
+                    if appPts.count >= 2 {
+                        for k in stride(from: appPts.count - 2, through: 0, by: -1) {
+                            let dx = Float(forkPt.x - appPts[k].x)
+                            let dy = Float(forkPt.y - appPts[k].y)
+                            let len = hypot(dx, dy)
+                            if len > 1e-3 {
+                                atx = dx / len
+                                aty = dy / len
+                                break
+                            }
+                        }
+                    }
+
+                    var exPts = resampledEx.points
+                    let exZ = resampledEx.zValues
+                    let exCum = SHJunction3DMath.cumulativeArcLengths(exPts)
+                    for k in 0..<exPts.count {
+                        let d = exCum[k]
+                        guard d < 16.0 else { break }
+                        let u = min(1.0, max(0.0, d / 16.0))
+                        let w = u * u * (3.0 - 2.0 * u)
+                        let tanX = Float(forkPt.x) + atx * d
+                        let tanY = Float(forkPt.y) + aty * d
+                        let px = tanX + (Float(exPts[k].x) - tanX) * w
+                        let py = tanY + (Float(exPts[k].y) - tanY) * w
+                        exPts[k] = CGPoint(x: CGFloat(px), y: CGFloat(py))
+                    }
+
+                    if appPts.count >= 2 && exPts.count >= 2 {
+                        let mergedPts = appPts + Array(exPts.dropFirst())
+                        let mergedZ = appZ + Array(exZ.dropFirst())
+                        fullPts = mergedPts
+                        fullZ = SHJunction3DMath.smoothVerticalProfile(mergedZ)
+                        fullCum = SHJunction3DMath.cumulativeArcLengths(fullPts)
+                        splitIdx = appPts.count - 1
+                        sFork = (splitIdx < fullCum.count) ? fullCum[splitIdx] : rawSFork
+                    } else {
+                        let built = buildWholeRouteFilletSplit()
+                        fullPts = built.points
+                        fullZ = built.zValues
+                        fullCum = built.cumulativeLengths
+                        splitIdx = built.splitIndex
+                        sFork = built.sFork
+                    }
+                } else {
+                    let built = buildWholeRouteFilletSplit()
+                    fullPts = built.points
+                    fullZ = built.zValues
+                    fullCum = built.cumulativeLengths
+                    splitIdx = built.splitIndex
+                    sFork = built.sFork
+                }
+            } else {
+                let built = buildWholeRouteFilletSplit()
+                fullPts = built.points
+                fullZ = built.zValues
+                fullCum = built.cumulativeLengths
+                splitIdx = built.splitIndex
+                sFork = built.sFork
+            }
+
+            // Dynamically lower the ground plane beneath subterranean underpasses/tunnels so they are never clipped
+            let groundY = SHJunction3DMath.groundPlaneElevation(
+                activeRouteZ: fullZ.isEmpty ? rawRouteZ : fullZ,
+                segmentZLists: allProfiles.map(\.zValues)
+            )
+            groundNode?.position = SCNVector3(0, groundY, 0)
+
             let totalRouteLen = fullCum.last ?? 0.0
-            let fullNormals = fullPts.count >= 2 ? Self.computeMiteredNormals(fullPts) : []
+            var fullNormals = fullPts.count >= 2 ? Self.computeMiteredNormals(fullPts) : []
+            if splitIdx > 0 && splitIdx < fullNormals.count {
+                let adx = Float(fullPts[splitIdx].x - fullPts[splitIdx - 1].x)
+                let ady = Float(fullPts[splitIdx].y - fullPts[splitIdx - 1].y)
+                let aLen = hypot(adx, ady)
+                if aLen > 1e-4 {
+                    let atx = adx / aLen
+                    let aty = ady / aLen
+                    fullNormals[splitIdx] = (rx: aty, ry: -atx)
+                }
+            }
 
-            let mainTurnAngleDeg = fullPts.count >= 2
-                ? SHJunction3DMath.turnAngleDegreesAtFork(points: fullPts, cumulativeLengths: fullCum, sFork: sFork)
-                : 0.0
-            let isSharpTurn = mainTurnAngleDeg >= 50.0
+            let mainTurnAngleDeg = rawTurnAngleDeg
 
             let recLaneApproach = SHJunction3DMath.recommendedLaneLateralOffset(
                 laneCount: payload.laneCount,
@@ -2467,7 +2719,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             let filleted = SHJunction3DMath.filletPolyline3D(
                 points: trimmedPts,
                 zValues: trimmedZ,
-                minRadius: max(6.0, compW * 0.5 + 2.0),
+                minRadius: max(8.0, compW * 0.5 + 2.0),
                 maxAngleStepDeg: 9.0
             )
             let resampled = resamplePolyline3D(points: filleted.points, zValues: filleted.zValues, maxStepMeters: 2.0)
@@ -2495,7 +2747,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             let shiftY = compStartY - Float(basePts[0].y)
             let deltaZ0 = forkZ - baseZ[0]
 
-            // 3. C¹ blend over 0...20m from fork-section orthogonal tangent (forkTx, forkTy) into translated real OSM trajectory
+            // 3. C¹ blend over 0...22m from fork-section orthogonal tangent (forkTx, forkTy) into translated real OSM trajectory
             var blendedPts: [CGPoint] = []
             var blendedZ: [Float] = []
             var widths: [Float] = []
@@ -2510,7 +2762,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 let tanX = compStartX + forkTx * d
                 let tanY = compStartY + forkTy * d
 
-                let uBlend = min(1.0, max(0.0, d / 20.0))
+                let uBlend = min(1.0, max(0.0, d / 22.0))
                 let smoothBlend = uBlend * uBlend * (3.0 - 2.0 * uBlend)
                 var px = tanX + (shX - tanX) * smoothBlend
                 var py = tanY + (shY - tanY) * smoothBlend
@@ -2574,13 +2826,12 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 }
             }
 
-            // If real OSM already separates >= 2.2m at 34m, never push straight mainline (targetMinGap = 0, prevent negative overlap only).
-            // Otherwise apply smooth monotonic V-separation up to 2.6m over 36m.
-            let targetMinGap: Float = naturalGap34 >= 2.2 ? 0.0 : max(0.0, 2.6 - max(0.0, naturalGap34))
+            // Apply smooth monotonic V-separation up to 2.4m over 42m whenever natural OSM gap < 2.4m.
+            let targetMinGap: Float = max(0.0, 2.4 - max(0.0, naturalGap34))
 
             for k in 1..<blendedPts.count {
                 let d = blendedCum[k]
-                let uSep = min(1.0, max(0.0, d / 36.0))
+                let uSep = min(1.0, max(0.0, d / 42.0))
                 let smoothSep = uSep * uSep * (3.0 - 2.0 * uSep)
                 let tuckAllowance: Float = {
                     guard isOneLaneExpansion else { return 0.0 }
@@ -2596,6 +2847,24 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                         x: blendedPts[k].x + CGFloat(r.rx * compSide * push),
                         y: blendedPts[k].y + CGFloat(r.ry * compSide * push)
                     )
+                }
+            }
+
+            // 5. 2-pass 3-point XY smoothing on interior vertices k = 2 ..< count - 1
+            //    (strictly locking k = 0 and k = 1 so the sFork C¹ seam stays exact)
+            if blendedPts.count >= 4 {
+                for _ in 0..<2 {
+                    var nextPts = blendedPts
+                    for k in 2..<(blendedPts.count - 1) {
+                        let prev = blendedPts[k - 1]
+                        let curr = blendedPts[k]
+                        let next = blendedPts[k + 1]
+                        nextPts[k] = CGPoint(
+                            x: 0.25 * prev.x + 0.50 * curr.x + 0.25 * next.x,
+                            y: 0.25 * prev.y + 0.50 * curr.y + 0.25 * next.y
+                        )
+                    }
+                    blendedPts = nextPts
                 }
             }
 

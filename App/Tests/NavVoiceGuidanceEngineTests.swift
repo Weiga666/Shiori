@@ -3346,9 +3346,11 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertTrue(SHJunction3DMath.shouldDrawLaneDividers(payloadLaneCount: 1))
         XCTAssertTrue(SHJunction3DMath.shouldDrawLaneDividers(payloadLaneCount: 3))
 
-        // 1. inferredLaneCount across ramp, freeway, expressway, arterial, local & slowLane/turnBay clamps
+        // 1. inferredLaneCount across ramp, freeway, expressway, arterial (incl. frc=4), local & slowLane/turnBay clamps
         XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 0, widthLevel: 2, isRamp: true), 1)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 0, widthLevel: 3, isRamp: true), 2)
         XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 0, widthLevel: 4, isRamp: true), 2)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 0, widthLevel: 5, isRamp: true), 3)
         XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 0, widthLevel: 2, isRamp: false), 3)
         XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 0, widthLevel: 5, isRamp: false), 4)
         XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 1, widthLevel: 2, isRamp: false), 2)
@@ -3356,7 +3358,11 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 2, widthLevel: 1, isRamp: false), 1)
         XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 2, widthLevel: 3, isRamp: false), 2)
         XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 3, widthLevel: 4, isRamp: false), 3)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 4, widthLevel: 1, isRamp: false), 1)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 4, widthLevel: 3, isRamp: false), 2)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 4, widthLevel: 4, isRamp: false), 3)
         XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 5, widthLevel: 2, isRamp: false), 1)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 5, widthLevel: 3, isRamp: false), 1)
         XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 5, widthLevel: 4, isRamp: false), 2)
         // SlowLane (4) / LaneConnector (5) / TurnBay (7) capped at <= 2 lanes
         XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 0, widthLevel: 5, isRamp: false, roadForm: 4), 2)
@@ -3562,5 +3568,89 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(sharpPose.lookAtX, 6.3, accuracy: 0.1)
         XCTAssertEqual(sharpPose.lookAtY, 0.0, accuracy: 0.1)
         XCTAssertEqual(sharpPose.lookAtZ, 0.5, accuracy: 0.05)
+    }
+
+    /// v3.5.4: Verifies real-SNET lane-count calibration (Zhonghe/Wugu 2-lane ramps & Muzha frc=4 arterial),
+    /// dynamic subterranean ground-plane elevation (`groundPlaneElevation`), and 3-pass vertical profile smoothing
+    /// (`smoothVerticalProfile`) with endpoint preservation and non-finite guards.
+    func testV354RealSnetGroundPlaneAndVerticalProfileSmoothing() {
+        // 1. Real Taiwan .snet lane inference calibration
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 0, widthLevel: 3, isRamp: true), 2)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 0, widthLevel: 5, isRamp: true), 3)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 4, widthLevel: 3, isRamp: false), 2)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 4, widthLevel: 1, isRamp: false), 1)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 4, widthLevel: 4, isRamp: false), 3)
+
+        // 2. Dynamic ground plane elevation (underpass -5.0m -> -7.0m; surface/elevated -> -0.25m)
+        XCTAssertEqual(
+            SHJunction3DMath.groundPlaneElevation(
+                activeRouteZ: [0.0, -2.5, -5.0, -5.0],
+                segmentZLists: [[0.0, 0.0], [6.5, 6.5]]
+            ),
+            -7.0,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            SHJunction3DMath.groundPlaneElevation(
+                activeRouteZ: [0.0, 0.0, 0.0],
+                segmentZLists: [[0.0, -5.0], [0.0, 0.0]]
+            ),
+            -7.0,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            SHJunction3DMath.groundPlaneElevation(
+                activeRouteZ: [0.0, 0.0, 0.0],
+                segmentZLists: [[0.0, 0.0], [6.5, 6.5]]
+            ),
+            -0.25,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            SHJunction3DMath.groundPlaneElevation(
+                activeRouteZ: [Float.nan, 3.0],
+                segmentZLists: [[Float.infinity, -Float.infinity, 0.0]]
+            ),
+            -0.25,
+            accuracy: 0.001
+        )
+
+        // 3. smoothVerticalProfile: 1-pass exact check, 3-pass kink softening, linear invariance, non-finite safety
+        let singlePass = SHJunction3DMath.smoothVerticalProfile([0.0, 0.0, -4.0, -4.0], passes: 1)
+        XCTAssertEqual(singlePass.count, 4)
+        XCTAssertEqual(singlePass[0], 0.0, accuracy: 0.001)
+        XCTAssertEqual(singlePass[1], -1.0, accuracy: 0.001)
+        XCTAssertEqual(singlePass[2], -3.0, accuracy: 0.001)
+        XCTAssertEqual(singlePass[3], -4.0, accuracy: 0.001)
+
+        let rawUnderpassZ: [Float] = [0.0, 0.0, 0.0, -5.0, -5.0, -5.0]
+        let smoothedZ = SHJunction3DMath.smoothVerticalProfile(rawUnderpassZ)
+        XCTAssertEqual(smoothedZ.count, rawUnderpassZ.count)
+        XCTAssertEqual(smoothedZ.first ?? 99.0, 0.0, accuracy: 0.001)
+        XCTAssertEqual(smoothedZ.last ?? 99.0, -5.0, accuracy: 0.001)
+        var maxStepDelta: Float = 0.0
+        for i in 1..<smoothedZ.count {
+            XCTAssertLessThanOrEqual(smoothedZ[i], smoothedZ[i - 1] + 1e-4)
+            maxStepDelta = max(maxStepDelta, Swift.abs(smoothedZ[i] - smoothedZ[i - 1]))
+        }
+        XCTAssertLessThan(maxStepDelta, 2.6)
+
+        let linearZ: [Float] = [0.0, 1.0, 2.0, 3.0, 4.0]
+        let smoothedLinear = SHJunction3DMath.smoothVerticalProfile(linearZ)
+        for i in 0..<linearZ.count {
+            XCTAssertEqual(smoothedLinear[i], linearZ[i], accuracy: 0.001)
+        }
+
+        let dirtyZ: [Float] = [0.0, Float.nan, -4.0, Float.infinity, -4.0]
+        let safeSmoothed = SHJunction3DMath.smoothVerticalProfile(dirtyZ)
+        XCTAssertEqual(safeSmoothed.count, dirtyZ.count)
+        for z in safeSmoothed {
+            XCTAssertTrue(z.isFinite)
+        }
+        XCTAssertEqual(safeSmoothed.first ?? 99.0, 0.0, accuracy: 0.001)
+        XCTAssertEqual(safeSmoothed.last ?? 99.0, -4.0, accuracy: 0.001)
+
+        XCTAssertEqual(SHJunction3DMath.smoothVerticalProfile([]), [])
+        XCTAssertEqual(SHJunction3DMath.smoothVerticalProfile([0.0, -5.0]), [0.0, -5.0])
     }
 }
