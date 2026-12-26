@@ -318,6 +318,392 @@ JunctionLocalGeometry SnetRoadGraph::extractJunctionLocalGeometry(
         return 0;
     };
 
+    // v3.5.0 3D Topological Elevation & Smooth Ramp Reconstruction (zero .snet format changes):
+    // 1. Intrinsic link elevation by SnetRoadForm / flags
+    auto intrinsicZ = [](const SnetLink& cl) noexcept -> float {
+        const SnetRoadForm rf = cl.form();
+        if (rf == SnetRoadForm::Tunnel || rf == SnetRoadForm::Underpass ||
+            cl.isTunnel() || cl.isUnderpass() || cl.isTrueTunnel()) {
+            return -5.0f;
+        }
+        if (rf == SnetRoadForm::SmallBridge) {
+            return 2.0f;
+        }
+        if (rf == SnetRoadForm::ArterialViaduct || rf == SnetRoadForm::FreewayViaduct ||
+            rf == SnetRoadForm::ExpresswayViaduct || rf == SnetRoadForm::Overpass ||
+            rf == SnetRoadForm::Bridge || cl.isElevated()) {
+            return 6.5f;
+        }
+        return 0.0f;
+    };
+
+    auto smoothstep01 = [](float t) noexcept -> float {
+        const float u = std::clamp(t, 0.0f, 1.0f);
+        return u * u * (3.0f - 2.0f * u);
+    };
+
+    // 2. Mainline-priority direct node anchor:
+    //    Non-ramp links dominate ramp links at ramp-mainline joints (zero cliff step).
+    //    When a non-ramp surface road meets a non-ramp bridge/overpass/tunnel abutment,
+    //    lock the joint to 0.0f so approaches climb smoothly and single-link bridges arch cleanly.
+    auto tryDirectNodeAnchor = [&](uint32_t node_id, float& out_z) -> bool {
+        if (node_id >= nodes_.size()) return false;
+        const auto& nd = nodes_[node_id];
+        bool has_surf = false;
+        bool has_elev = false;
+        bool has_small_bridge = false;
+        bool has_tun = false;
+        for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+            const uint32_t lid = adj_edges_[ei].link_id;
+            if (lid >= links_.size()) continue;
+            const auto& lnk = links_[lid];
+            if (lnk.isRamp()) continue;
+            const float iz = intrinsicZ(lnk);
+            if (iz <= -4.0f) has_tun = true;
+            else if (iz >= 5.0f) has_elev = true;
+            else if (iz >= 1.5f) has_small_bridge = true;
+            else has_surf = true;
+        }
+        if (!has_surf && !has_elev && !has_small_bridge && !has_tun) return false;
+        if (has_surf) {
+            out_z = 0.0f;
+            return true;
+        }
+        if (has_elev && has_tun) {
+            out_z = 0.0f;
+            return true;
+        }
+        if (has_elev) {
+            out_z = 6.5f;
+            return true;
+        }
+        if (has_tun) {
+            out_z = -5.0f;
+            return true;
+        }
+        out_z = 2.0f;
+        return true;
+    };
+
+    // Memoized node elevation resolver with bounded ramp-chain BFS (<= 6 hops, <= 350m)
+    std::unordered_map<uint32_t, float> node_z_cache;
+    auto resolveNodeZ = [&](uint32_t node_id) -> float {
+        auto it = node_z_cache.find(node_id);
+        if (it != node_z_cache.end()) return it->second;
+
+        float direct_z = 0.0f;
+        if (tryDirectNodeAnchor(node_id, direct_z)) {
+            node_z_cache.emplace(node_id, direct_z);
+            return direct_z;
+        }
+        if (node_id >= nodes_.size()) {
+            node_z_cache.emplace(node_id, 0.0f);
+            return 0.0f;
+        }
+
+        // Ramp-only node: search outward along each incident ramp branch (bounded <= 6 hops / <= 350m)
+        constexpr int kMaxRampHops = 6;
+        constexpr float kMaxRampDistM = 350.0f;
+        const auto& root_nd = nodes_[node_id];
+
+        struct BranchAnchor {
+            float z;
+            float dist_m;
+        };
+        std::vector<BranchAnchor> branch_hits;
+        float fallback_z_sum = 0.0f;
+        int fallback_z_cnt = 0;
+
+        for (uint32_t rei = root_nd.adj_begin; rei < root_nd.adj_end; ++rei) {
+            const auto& red = adj_edges_[rei];
+            if (red.link_id >= links_.size()) continue;
+            const auto& rlnk = links_[red.link_id];
+            fallback_z_sum += intrinsicZ(rlnk);
+            ++fallback_z_cnt;
+            if (!rlnk.isRamp()) continue;
+
+            const float step0 = std::max(1.0f, static_cast<float>(rlnk.length_m));
+            if (step0 > kMaxRampDistM || red.to_node >= nodes_.size()) continue;
+
+            // Dijkstra-like shortest-distance BFS through this specific incident ramp branch
+            struct State {
+                float dist_m;
+                uint32_t node;
+                int hops;
+                bool operator>(const State& o) const noexcept { return dist_m > o.dist_m; }
+            };
+            std::priority_queue<State, std::vector<State>, std::greater<State>> pq;
+            std::unordered_map<uint32_t, float> best_dist;
+            best_dist.emplace(node_id, 0.0f);
+            best_dist.emplace(red.to_node, step0);
+            pq.push({step0, red.to_node, 1});
+
+            bool found_anchor = false;
+            float anchor_z = 0.0f;
+            float anchor_d = kMaxRampDistM;
+
+            while (!pq.empty()) {
+                const State st = pq.top();
+                pq.pop();
+                auto bd_it = best_dist.find(st.node);
+                if (bd_it != best_dist.end() && st.dist_m > bd_it->second + 1e-3f) continue;
+
+                float az = 0.0f;
+                if (tryDirectNodeAnchor(st.node, az)) {
+                    found_anchor = true;
+                    anchor_z = az;
+                    anchor_d = st.dist_m;
+                    break;
+                }
+                if (st.hops >= kMaxRampHops) continue;
+
+                const auto& cur_nd = nodes_[st.node];
+                for (uint32_t ei = cur_nd.adj_begin; ei < cur_nd.adj_end; ++ei) {
+                    const auto& ed = adj_edges_[ei];
+                    if (ed.link_id >= links_.size() || ed.to_node >= nodes_.size()) continue;
+                    const auto& nxt_lnk = links_[ed.link_id];
+                    if (!nxt_lnk.isRamp()) continue;
+                    const float ndist = st.dist_m + std::max(1.0f, static_cast<float>(nxt_lnk.length_m));
+                    if (ndist > kMaxRampDistM) continue;
+                    auto nit = best_dist.find(ed.to_node);
+                    if (nit == best_dist.end() || ndist < nit->second) {
+                        best_dist[ed.to_node] = ndist;
+                        pq.push({ndist, ed.to_node, st.hops + 1});
+                    }
+                }
+            }
+            if (found_anchor) {
+                branch_hits.push_back({anchor_z, anchor_d});
+            }
+        }
+
+        const float self_z = (fallback_z_cnt > 0) ? (fallback_z_sum / static_cast<float>(fallback_z_cnt)) : 0.0f;
+        float resolved = self_z;
+        if (branch_hits.size() >= 2) {
+            // Find min-elevation and max-elevation reached anchors (choosing closest distance for each)
+            float z_min = branch_hits[0].z;
+            float z_max = branch_hits[0].z;
+            for (const auto& bh : branch_hits) {
+                if (bh.z < z_min) z_min = bh.z;
+                if (bh.z > z_max) z_max = bh.z;
+            }
+            if (std::abs(z_max - z_min) < 1e-3f) {
+                resolved = z_min;
+            } else {
+                float d_min = kMaxRampDistM;
+                float d_max = kMaxRampDistM;
+                for (const auto& bh : branch_hits) {
+                    if (std::abs(bh.z - z_min) < 1e-3f && bh.dist_m < d_min) d_min = bh.dist_m;
+                    if (std::abs(bh.z - z_max) < 1e-3f && bh.dist_m < d_max) d_max = bh.dist_m;
+                }
+                const float denom = d_min + d_max;
+                const float t = (denom > 1e-3f) ? (d_min / denom) : 0.5f;
+                resolved = z_min + smoothstep01(t) * (z_max - z_min);
+            }
+        } else if (branch_hits.size() == 1) {
+            const auto& bh = branch_hits[0];
+            if (std::abs(self_z - bh.z) < 1e-3f) {
+                resolved = bh.z;
+            } else {
+                const float d_other = std::max(40.0f, kMaxRampDistM - bh.dist_m);
+                const float t = bh.dist_m / (bh.dist_m + d_other);
+                resolved = bh.z + smoothstep01(t) * (self_z - bh.z);
+            }
+        }
+        if (!std::isfinite(resolved)) resolved = 0.0f;
+        node_z_cache.emplace(node_id, resolved);
+        return resolved;
+    };
+
+    // Strict max-grade clamp (|dz/ds| <= 0.14) and NaN/Inf sanitizer
+    constexpr float kMaxGrade = 0.14f;
+    constexpr float kSafeGrade = 0.138f;
+    auto clampSlopeAndSanitize = [&](std::vector<float>& xy, std::vector<float>& zs) {
+        const size_t n = std::min(xy.size() / 2, zs.size());
+        xy.resize(n * 2);
+        zs.resize(n);
+        for (size_t k = 0; k < n; ++k) {
+            if (!std::isfinite(xy[k * 2])) xy[k * 2] = 0.0f;
+            if (!std::isfinite(xy[k * 2 + 1])) xy[k * 2 + 1] = 0.0f;
+            if (!std::isfinite(zs[k])) zs[k] = 0.0f;
+        }
+        for (size_t k = 1; k < n; ++k) {
+            const float dx = xy[k * 2] - xy[(k - 1) * 2];
+            const float dy = xy[k * 2 + 1] - xy[(k - 1) * 2 + 1];
+            const float ds = std::hypot(dx, dy);
+            if (ds < 1e-4f) {
+                zs[k] = zs[k - 1];
+            } else {
+                const float max_dz = (kMaxGrade - 0.001f) * ds;
+                const float dz = zs[k] - zs[k - 1];
+                if (dz > max_dz) zs[k] = zs[k - 1] + max_dz;
+                else if (dz < -max_dz) zs[k] = zs[k - 1] - max_dz;
+            }
+        }
+    };
+
+    // Shared local XY + Z builder used by BOTH active_route and segments so their elevations match 1:1 (0.00m mismatch)
+    struct LocalPoly3D {
+        std::vector<float> xy;
+        std::vector<float> z;
+    };
+    auto buildLocalPolyAndZ = [&](uint32_t gl, bool fwd_se, bool lift_unconnected_fw) -> LocalPoly3D {
+        LocalPoly3D res{};
+        if (gl >= links_.size()) return res;
+        const auto& cl = links_[gl];
+        auto poly = linkPolyline(gl);
+        if (poly.size() < 2) return res;
+
+        uint32_t start_nd = cl.u_node;
+        uint32_t end_nd = cl.v_node;
+        if (!fwd_se) {
+            std::reverse(poly.begin(), poly.end());
+            std::swap(start_nd, end_nd);
+        }
+
+        // Convert to heading-up local XY
+        std::vector<float> raw_xy;
+        raw_xy.reserve(poly.size() * 2);
+        std::vector<float> cum_s;
+        cum_s.reserve(poly.size());
+        float total_s = 0.0f;
+        for (size_t k = 0; k < poly.size(); ++k) {
+            const auto [lx, ly] = toLocal(poly[k].x, poly[k].y);
+            const float fx = std::isfinite(lx) ? lx : 0.0f;
+            const float fy = std::isfinite(ly) ? ly : 0.0f;
+            if (k > 0) {
+                total_s += std::hypot(fx - raw_xy[(k - 1) * 2], fy - raw_xy[(k - 1) * 2 + 1]);
+            }
+            raw_xy.push_back(fx);
+            raw_xy.push_back(fy);
+            cum_s.push_back(total_s);
+        }
+
+        // Unconnected National Freeway embankment vertical isolation (+5.5m)
+        if (lift_unconnected_fw) {
+            res.xy = std::move(raw_xy);
+            res.z.assign(poly.size(), 5.5f);
+            clampSlopeAndSanitize(res.xy, res.z);
+            return res;
+        }
+
+        const float z0 = resolveNodeZ(start_nd);
+        const float z1 = resolveNodeZ(end_nd);
+        const float iz = intrinsicZ(cl);
+
+        // Single-link overpass/bridge/underpass arch protection:
+        // If a single elevated (>= +2.0m) or underground (<= -2.0m) link has BOTH endpoints anchored at 0m surface,
+        // do NOT flatten it to 0m! Subdivide if < 5 pts and shape a smooth ramp-up -> plateau -> ramp-down arch.
+        const bool is_single_arch = (std::abs(iz) >= 1.5f) &&
+                                    (std::abs(z0) < 0.25f) && (std::abs(z1) < 0.25f) &&
+                                    (total_s >= 4.0f);
+        if (is_single_arch) {
+            // Ramp zone fraction r: default 20% ramp-up / 60% plateau / 20% ramp-down;
+            // widen up to 45% on medium-length bridges so peak height stays high while honoring <= 14% max slope.
+            const float r = std::clamp(std::abs(iz) / std::max(kSafeGrade * total_s, 1e-3f), 0.20f, 0.45f);
+            const float peak_mag = std::min(std::abs(iz), kSafeGrade * r * total_s);
+            const float peak_z = std::copysign(peak_mag, iz);
+
+            // Preserve original vertices AND ensure canonical arch control points {r, 0.5, 1-r} exist when < 5 pts
+            std::vector<float> fracs;
+            fracs.reserve(poly.size() + 3);
+            for (size_t k = 0; k < cum_s.size(); ++k) {
+                fracs.push_back(std::clamp(cum_s[k] / total_s, 0.0f, 1.0f));
+            }
+            if (fracs.size() < 5) {
+                const float targets[3] = {r, 0.5f, 1.0f - r};
+                for (float tf : targets) {
+                    bool exists = false;
+                    for (float ef : fracs) {
+                        if (std::abs(ef - tf) < 0.015f) {
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if (!exists) fracs.push_back(tf);
+                }
+                std::sort(fracs.begin(), fracs.end());
+            }
+
+            // Sample XY along arc length for every fraction
+            auto sampleXYAtFrac = [&](float frac) -> std::pair<float, float> {
+                const float target_s = std::clamp(frac, 0.0f, 1.0f) * total_s;
+                size_t seg_idx = 0;
+                while (seg_idx + 1 < cum_s.size() && cum_s[seg_idx + 1] < target_s) {
+                    ++seg_idx;
+                }
+                if (seg_idx + 1 >= cum_s.size()) {
+                    return {raw_xy[(cum_s.size() - 1) * 2], raw_xy[(cum_s.size() - 1) * 2 + 1]};
+                }
+                const float s_lo = cum_s[seg_idx];
+                const float s_hi = cum_s[seg_idx + 1];
+                const float span = s_hi - s_lo;
+                const float u = (span > 1e-5f) ? std::clamp((target_s - s_lo) / span, 0.0f, 1.0f) : 0.0f;
+                const float x = raw_xy[seg_idx * 2] + u * (raw_xy[(seg_idx + 1) * 2] - raw_xy[seg_idx * 2]);
+                const float y = raw_xy[seg_idx * 2 + 1] + u * (raw_xy[(seg_idx + 1) * 2 + 1] - raw_xy[seg_idx * 2 + 1]);
+                return {x, y};
+            };
+
+            // Blend smoothstep and linear ramp-up so max derivative never exceeds kSafeGrade
+            const float ramp_len = r * total_s;
+            const float smooth_alpha = (peak_mag > 1e-4f)
+                ? std::clamp(((kSafeGrade * ramp_len) / peak_mag - 1.0f) / 0.5f, 0.0f, 1.0f)
+                : 1.0f;
+            auto rampProfile = [&](float u) -> float {
+                const float uc = std::clamp(u, 0.0f, 1.0f);
+                return (1.0f - smooth_alpha) * uc + smooth_alpha * smoothstep01(uc);
+            };
+
+            res.xy.reserve(fracs.size() * 2);
+            res.z.reserve(fracs.size());
+            for (float f : fracs) {
+                const auto [sx, sy] = sampleXYAtFrac(f);
+                res.xy.push_back(sx);
+                res.xy.push_back(sy);
+                float h = 1.0f;
+                if (f < r) {
+                    h = rampProfile(f / r);
+                } else if (f > 1.0f - r) {
+                    h = rampProfile((1.0f - f) / r);
+                }
+                const float base_line = z0 + f * (z1 - z0);
+                res.z.push_back(base_line + h * peak_z);
+            }
+            clampSlopeAndSanitize(res.xy, res.z);
+            return res;
+        }
+
+        // Standard / ramp link elevation interpolation from z0 -> z1
+        res.xy = std::move(raw_xy);
+        res.z.resize(poly.size(), z0);
+        const float dz_abs = std::abs(z1 - z0);
+        if (dz_abs < 1e-4f || total_s < 1e-4f) {
+            const float z_const = 0.5f * (z0 + z1);
+            std::fill(res.z.begin(), res.z.end(), z_const);
+        } else if (dz_abs <= kSafeGrade * total_s) {
+            // Exact endpoint continuity (0.00m seam error) + smoothstep blended to respect <= 14% max grade
+            const float smooth_alpha = std::clamp(((kSafeGrade * total_s) / dz_abs - 1.0f) / 0.5f, 0.0f, 1.0f);
+            for (size_t k = 0; k < poly.size(); ++k) {
+                const float t = std::clamp(cum_s[k] / total_s, 0.0f, 1.0f);
+                const float w = (1.0f - smooth_alpha) * t + smooth_alpha * smoothstep01(t);
+                res.z[k] = z0 + w * (z1 - z0);
+            }
+        } else {
+            // Short anomalous link where physical distance cannot span |z1 - z0| at <= 14%:
+            // clamp symmetrically around midpoint so |dz/ds| <= 0.14 holds strictly without vertical spikes.
+            const float z_mid = 0.5f * (z0 + z1);
+            const float half_span = 0.5f * kSafeGrade * total_s;
+            const float zs_clamped = z_mid - std::copysign(half_span, z1 - z0);
+            const float ze_clamped = z_mid + std::copysign(half_span, z1 - z0);
+            for (size_t k = 0; k < poly.size(); ++k) {
+                const float t = std::clamp(cum_s[k] / total_s, 0.0f, 1.0f);
+                res.z[k] = zs_clamped + t * (ze_clamped - zs_clamped);
+            }
+        }
+        clampSlopeAndSanitize(res.xy, res.z);
+        return res;
+    };
+
     std::unordered_set<uint32_t> active_set;
     std::unordered_set<uint32_t> active_nodes;
     // Competing fork link_id -> true if its outward departure from the fork node is u->v (SE), false if v->u (ES)
@@ -387,12 +773,18 @@ JunctionLocalGeometry SnetRoadGraph::extractJunctionLocalGeometry(
             }
             if (!fwd) std::reverse(poly.begin(), poly.end());
 
+            const auto p3d = buildLocalPolyAndZ(gl, fwd, false);
+            if (p3d.z.size() < 2) continue;
             const int8_t rtier = verticalTier(cur);
             bool link_near_center = false;
-            for (size_t k = (out.active_route_xy.empty() ? 0 : 1); k < poly.size(); ++k) {
-                const auto [lx, ly] = toLocal(poly[k].x, poly[k].y);
+            const size_t npts = p3d.z.size();
+            for (size_t k = (out.active_route_xy.empty() ? 0 : 1); k < npts; ++k) {
+                const float lx = p3d.xy[k * 2];
+                const float ly = p3d.xy[k * 2 + 1];
+                const float lz = p3d.z[k];
                 out.active_route_xy.push_back(lx);
                 out.active_route_xy.push_back(ly);
+                out.active_route_z.push_back(lz);
                 if (std::abs(lx) <= radius_m * 1.15 && std::abs(ly) <= radius_m * 1.15) {
                     route_samples.push_back({lx, ly, rtier});
                     if (std::hypot(lx, ly) <= radius_m * 0.72) link_near_center = true;
@@ -477,6 +869,9 @@ JunctionLocalGeometry SnetRoadGraph::extractJunctionLocalGeometry(
                 }
             }
         }
+        if (!out.active_route_z.empty()) {
+            clampSlopeAndSanitize(out.active_route_xy, out.active_route_z);
+        }
     }
 
     const bool pure_elev_route = route_has_elev && !route_has_surf && !route_has_tun;
@@ -490,30 +885,30 @@ JunctionLocalGeometry SnetRoadGraph::extractJunctionLocalGeometry(
 
     for (uint32_t gl : nearby) {
         const auto& cl = links_[gl];
-        auto poly = linkPolyline(gl);
-        if (poly.size() < 2) continue;
-
         const bool on_route = (active_set.count(gl) > 0);
         auto fit = competing_fork_out_se.find(gl);
         const bool is_fork_branch = (fit != competing_fork_out_se.end());
         uint8_t ow_flags = static_cast<uint8_t>((cl.allowSE() ? 1u : 0u) | (cl.allowES() ? 2u : 0u));
 
-        // Orient competing fork branches so local_xy ALWAYS runs outward away from the fork apex!
+        // Orient competing fork branches so local_xy & local_z ALWAYS run outward away from the fork apex!
+        bool fwd_se = true;
         if (is_fork_branch && !fit->second) {
-            std::reverse(poly.begin(), poly.end());
+            fwd_se = false;
             ow_flags = static_cast<uint8_t>(((ow_flags & 1u) << 1) | ((ow_flags & 2u) >> 1));
         }
 
+        auto p3d = buildLocalPolyAndZ(gl, fwd_se, false);
+        if (p3d.z.size() < 2) continue;
+
         bool inside_any = false;
-        std::vector<float> xy;
-        xy.reserve(poly.size() * 2);
-        for (const auto& pt : poly) {
-            const auto [lx, ly] = toLocal(pt.x, pt.y);
+        const size_t seg_npts = p3d.z.size();
+        for (size_t k = 0; k < seg_npts; ++k) {
+            const float lx = p3d.xy[k * 2];
+            const float ly = p3d.xy[k * 2 + 1];
             if (std::abs(lx) <= radius_m * 1.25 && std::abs(ly) <= radius_m * 1.25) {
                 inside_any = true;
+                break;
             }
-            xy.push_back(lx);
-            xy.push_back(ly);
         }
         if (!inside_any) continue;
 
@@ -522,13 +917,17 @@ JunctionLocalGeometry SnetRoadGraph::extractJunctionLocalGeometry(
         // a surface street, including non-bridge embankment spans) is marked `is_other_vertical_layer` so the HUD
         // fades it cleanly into the background!
         bool other_layer = false;
+        bool lift_unconnected_fw_embankment = false;
+        const int8_t stier = verticalTier(cl);
         const bool touches_route_node = (active_nodes.count(cl.u_node) > 0 || active_nodes.count(cl.v_node) > 0);
         if (!on_route && !is_fork_branch) {
-            const int8_t stier = verticalTier(cl);
             if (!touches_route_node && !route_has_freeway_main && route_has_surface_non_fw &&
                 cl.frc == 0 && !cl.isRamp()) {
                 // Unconnected National Freeway passing over/under a surface street is always grade-separated!
                 other_layer = true;
+                if (!cl.isElevated() && !cl.isTunnel()) {
+                    lift_unconnected_fw_embankment = true;
+                }
             } else if (!touches_route_node && route_has_freeway_main && !route_has_surface_non_fw &&
                        cl.frc >= 2 && !cl.isRamp()) {
                 // Unconnected surface street passing under/over a National Freeway is always grade-separated!
@@ -542,13 +941,12 @@ JunctionLocalGeometry SnetRoadGraph::extractJunctionLocalGeometry(
             } else if (!touches_route_node && !route_samples.empty()) {
                 // Transitioning junction (e.g. surface -> ramp -> elevated): find closest point pair between
                 // this link's {start, mid, end} vertices and the active route samples for accurate overlap isolation.
-                const size_t npts = xy.size() / 2;
-                const size_t sample_idxs[3] = {0, npts / 2, npts > 0 ? npts - 1 : 0};
+                const size_t sample_idxs[3] = {0, seg_npts / 2, seg_npts > 0 ? seg_npts - 1 : 0};
                 float best_d2 = 1e18f;
                 int8_t nearest_tier = 0;
                 for (size_t s_i : sample_idxs) {
-                    const float sx = xy[s_i * 2];
-                    const float sy = xy[s_i * 2 + 1];
+                    const float sx = p3d.xy[s_i * 2];
+                    const float sy = p3d.xy[s_i * 2 + 1];
                     for (const auto& rs : route_samples) {
                         const float d2 = (sx - rs.x) * (sx - rs.x) + (sy - rs.y) * (sy - rs.y);
                         if (d2 < best_d2) {
@@ -567,6 +965,10 @@ JunctionLocalGeometry SnetRoadGraph::extractJunctionLocalGeometry(
             }
         }
 
+        if (lift_unconnected_fw_embankment) {
+            std::fill(p3d.z.begin(), p3d.z.end(), 5.5f);
+        }
+
         JunctionLocalSegment seg{};
         seg.link_id = gl;
         seg.frc = cl.frc;
@@ -579,7 +981,10 @@ JunctionLocalGeometry SnetRoadGraph::extractJunctionLocalGeometry(
         seg.is_competing_fork = is_fork_branch;
         seg.is_other_vertical_layer = other_layer;
         seg.road_name = roadName(cl.name_str_off);
-        seg.local_xy = std::move(xy);
+        seg.local_xy = std::move(p3d.xy);
+        seg.local_z = std::move(p3d.z);
+        seg.road_form = cl.road_form;
+        seg.base_tier = stier;
         out.segments.push_back(std::move(seg));
     }
     return out;

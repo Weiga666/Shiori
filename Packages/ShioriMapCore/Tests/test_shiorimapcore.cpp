@@ -694,6 +694,228 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Test 12: v3.5.0 3D Junction Elevation & Smooth Ramp Reconstruction
+    {
+        shiori::SnetRoadGraph rg;
+        ASSERT_TRUE(rg.open(pack_dir / "routing.snet"), "Test 12 SnetRoadGraph open failed");
+        shiori::RouteOptions car_opts{};
+        car_opts.vehicle = shiori::VehicleType::Car;
+        car_opts.use_offline_traffic = false;
+        const auto r_car = ctx.calculateRoute({121.564468, 25.033964}, {120.302558, 22.639762}, car_opts);
+        ASSERT_TRUE(r_car.success && r_car.link_ids.size() > 10, "Test 12 Taipei->Kaohsiung Car route failed");
+
+        auto verifyGeomInvariants = [](const shiori::JunctionLocalGeometry& geom, const char* tag) -> int {
+            ASSERT_TRUE(!geom.segments.empty(), "Test 12 expected non-empty junction segments");
+            ASSERT_TRUE(geom.active_route_z.size() * 2 == geom.active_route_xy.size(),
+                        "Test 12 active_route_z must be 1:1 with active_route_xy");
+            double max_route_slope = 0.0;
+            for (size_t k = 0; k < geom.active_route_z.size(); ++k) {
+                ASSERT_TRUE(std::isfinite(geom.active_route_xy[k * 2]) &&
+                            std::isfinite(geom.active_route_xy[k * 2 + 1]) &&
+                            std::isfinite(geom.active_route_z[k]),
+                            "Test 12 active_route has NaN/Inf");
+                if (k > 0) {
+                    const double ds = std::hypot(
+                        static_cast<double>(geom.active_route_xy[k * 2] - geom.active_route_xy[(k - 1) * 2]),
+                        static_cast<double>(geom.active_route_xy[k * 2 + 1] - geom.active_route_xy[(k - 1) * 2 + 1]));
+                    if (ds >= 0.05) {
+                        const double slope = std::abs(static_cast<double>(geom.active_route_z[k] - geom.active_route_z[k - 1])) / ds;
+                        max_route_slope = std::max(max_route_slope, slope);
+                        ASSERT_TRUE(slope <= 0.16, "Test 12 active_route slope exceeded 0.16");
+                    }
+                }
+            }
+            double max_seg_slope = 0.0;
+            for (const auto& seg : geom.segments) {
+                ASSERT_TRUE(seg.local_z.size() * 2 == seg.local_xy.size(),
+                            "Test 12 seg.local_z must be 1:1 with seg.local_xy");
+                ASSERT_TRUE(seg.base_tier >= -1 && seg.base_tier <= 1,
+                            "Test 12 seg.base_tier must be in [-1, +1]");
+                for (size_t k = 0; k < seg.local_z.size(); ++k) {
+                    ASSERT_TRUE(std::isfinite(seg.local_xy[k * 2]) &&
+                                std::isfinite(seg.local_xy[k * 2 + 1]) &&
+                                std::isfinite(seg.local_z[k]),
+                                "Test 12 segment vertex has NaN/Inf");
+                    if (k > 0) {
+                        const double ds = std::hypot(
+                            static_cast<double>(seg.local_xy[k * 2] - seg.local_xy[(k - 1) * 2]),
+                            static_cast<double>(seg.local_xy[k * 2 + 1] - seg.local_xy[(k - 1) * 2 + 1]));
+                        if (ds >= 0.05) {
+                            const double slope = std::abs(static_cast<double>(seg.local_z[k] - seg.local_z[k - 1])) / ds;
+                            max_seg_slope = std::max(max_seg_slope, slope);
+                            ASSERT_TRUE(slope <= 0.16, "Test 12 segment slope exceeded 0.16");
+                        }
+                    }
+                }
+            }
+            std::printf("[INFO] Test 12 (%s): segs=%zu route_pts=%zu max_seg_slope=%.4f max_route_slope=%.4f\n",
+                        tag, geom.segments.size(), geom.active_route_z.size(), max_seg_slope, max_route_slope);
+            return 0;
+        };
+
+        // 12a: Real ramp-to-elevated junction along Taipei -> Kaohsiung car route
+        size_t ramp_joint_idx = SIZE_MAX;
+        for (size_t i = 0; i + 1 < r_car.link_ids.size(); ++i) {
+            const auto& l0 = rg.link(r_car.link_ids[i]);
+            const auto& l1 = rg.link(r_car.link_ids[i + 1]);
+            if ((l0.isRamp() && !l1.isRamp() && l1.isElevated()) ||
+                (!l0.isRamp() && l0.isElevated() && l1.isRamp())) {
+                ramp_joint_idx = i;
+                break;
+            }
+        }
+        ASSERT_TRUE(ramp_joint_idx != SIZE_MAX, "Test 12a expected a ramp-to-elevated joint on Taipei->Kaohsiung route");
+        const uint32_t rj_l0 = r_car.link_ids[ramp_joint_idx];
+        const uint32_t rj_l1 = r_car.link_ids[ramp_joint_idx + 1];
+        const auto& lnk0 = rg.link(rj_l0);
+        const auto& lnk1 = rg.link(rj_l1);
+        const uint32_t shared_nd = (lnk0.v_node == lnk1.u_node || lnk0.v_node == lnk1.v_node) ? lnk0.v_node : lnk0.u_node;
+        const auto& snd = rg.node(shared_nd);
+        const shiori::Wgs84Coord joint_wgs = shiori::GeoProjection::twd97ToWgs84(snd.x, snd.y);
+        const auto jpoly0 = rg.linkPolyline(rj_l0);
+        const double joint_hdg = (jpoly0.size() >= 2)
+            ? shiori::GeoProjection::planarBearingDeg(jpoly0.front().x, jpoly0.front().y, jpoly0.back().x, jpoly0.back().y)
+            : 0.0;
+
+        const auto geom_ramp = rg.extractJunctionLocalGeometry(joint_wgs, joint_hdg, 180.0, r_car.link_ids, ramp_joint_idx);
+        if (verifyGeomInvariants(geom_ramp, "ramp_to_elevated") != 0) return 1;
+
+        // Verify ramp and adjacent elevated mainline share exact elevation at the shared junction node (zero discontinuity)
+        const shiori::JunctionLocalSegment* seg0 = nullptr;
+        const shiori::JunctionLocalSegment* seg1 = nullptr;
+        for (const auto& s : geom_ramp.segments) {
+            if (s.link_id == rj_l0) seg0 = &s;
+            if (s.link_id == rj_l1) seg1 = &s;
+        }
+        ASSERT_TRUE(seg0 != nullptr && seg1 != nullptr, "Test 12a expected both joint links in extracted segments");
+        ASSERT_TRUE(seg0->road_form == lnk0.road_form && seg1->road_form == lnk1.road_form,
+                    "Test 12a seg.road_form must mirror SnetLink::road_form");
+        const float z0_at_joint = (lnk0.v_node == shared_nd) ? seg0->local_z.back() : seg0->local_z.front();
+        const float z1_at_joint = (lnk1.u_node == shared_nd) ? seg1->local_z.front() : seg1->local_z.back();
+        const float joint_gap = std::abs(z0_at_joint - z1_at_joint);
+        std::printf("[PASS] Test 12a Ramp-Mainline Continuity: l0=%u(ramp=%d,z=%.2f) <-> l1=%u(elev=%d,z=%.2f) gap=%.4fm\n",
+                    rj_l0, lnk0.isRamp() ? 1 : 0, z0_at_joint, rj_l1, lnk1.isElevated() ? 1 : 0, z1_at_joint, joint_gap);
+        ASSERT_TRUE(joint_gap <= 0.05f, "Test 12a ramp-to-mainline junction must have zero vertical cliff step");
+        ASSERT_TRUE(z0_at_joint >= 5.5f && z1_at_joint >= 5.5f,
+                    "Test 12a elevated mainline + ramp joint must anchor near +6.5m");
+
+        // Verify active_route_z matches corresponding on-route segment vertices (0.00m mismatch)
+        float max_route_seg_diff = 0.0f;
+        for (size_t k = 0; k < seg0->local_z.size(); ++k) {
+            const float sx = seg0->local_xy[k * 2];
+            const float sy = seg0->local_xy[k * 2 + 1];
+            float best_d2 = 1e18f;
+            float best_dz = 0.0f;
+            for (size_t rk = 0; rk < geom_ramp.active_route_z.size(); ++rk) {
+                const float dx = geom_ramp.active_route_xy[rk * 2] - sx;
+                const float dy = geom_ramp.active_route_xy[rk * 2 + 1] - sy;
+                const float d2 = dx * dx + dy * dy;
+                if (d2 < best_d2) {
+                    best_d2 = d2;
+                    best_dz = std::abs(geom_ramp.active_route_z[rk] - seg0->local_z[k]);
+                }
+            }
+            if (best_d2 < 0.01f) {
+                max_route_seg_diff = std::max(max_route_seg_diff, best_dz);
+            }
+        }
+        ASSERT_TRUE(max_route_seg_diff <= 0.05f, "Test 12a active_route_z must match on-route seg.local_z");
+
+        // 12b: Single-link Bridge/Overpass arch protection (both endpoints anchored on 0m surface)
+        uint32_t single_bridge_gl = UINT32_MAX;
+        const auto adj_edges = rg.adjEdges();
+        auto nodeTouchesSurfaceNonRamp = [&](uint32_t nid) -> bool {
+            const auto& nd = rg.node(nid);
+            for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+                const auto& ed = adj_edges[ei];
+                const auto& l = rg.link(ed.link_id);
+                if (!l.isRamp() && !l.isElevated() && !l.isTunnel() &&
+                    !l.isUnderpass() && !l.isTrueTunnel() &&
+                    l.form() != shiori::SnetRoadForm::SmallBridge &&
+                    l.form() != shiori::SnetRoadForm::Bridge &&
+                    l.form() != shiori::SnetRoadForm::Overpass) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        for (uint32_t gl = 0; gl < rg.linkCount(); ++gl) {
+            const auto& l = rg.link(gl);
+            const auto rf = l.form();
+            if ((rf == shiori::SnetRoadForm::Bridge || rf == shiori::SnetRoadForm::Overpass) &&
+                !l.isRamp() && l.length_m >= 60u && l.length_m <= 240u &&
+                nodeTouchesSurfaceNonRamp(l.u_node) && nodeTouchesSurfaceNonRamp(l.v_node)) {
+                single_bridge_gl = gl;
+                break;
+            }
+        }
+        ASSERT_TRUE(single_bridge_gl != UINT32_MAX, "Test 12b expected a real single-link Bridge/Overpass with 0m surface ends");
+        const auto& br_lnk = rg.link(single_bridge_gl);
+        const auto br_poly = rg.linkPolyline(single_bridge_gl);
+        const double br_mx = 0.5 * (br_poly.front().x + br_poly.back().x);
+        const double br_my = 0.5 * (br_poly.front().y + br_poly.back().y);
+        const double br_hdg = shiori::GeoProjection::planarBearingDeg(br_poly.front().x, br_poly.front().y, br_poly.back().x, br_poly.back().y);
+        const shiori::Wgs84Coord br_center = shiori::GeoProjection::twd97ToWgs84(br_mx, br_my);
+        const std::vector<uint32_t> br_route = {single_bridge_gl};
+        const auto geom_bridge = rg.extractJunctionLocalGeometry(br_center, br_hdg, 200.0, br_route, 0);
+        if (verifyGeomInvariants(geom_bridge, "single_link_bridge_arch") != 0) return 1;
+
+        const shiori::JunctionLocalSegment* br_seg = nullptr;
+        for (const auto& s : geom_bridge.segments) {
+            if (s.link_id == single_bridge_gl) {
+                br_seg = &s;
+                break;
+            }
+        }
+        ASSERT_TRUE(br_seg != nullptr, "Test 12b expected bridge link in extracted segments");
+        ASSERT_TRUE(br_seg->local_z.size() >= 5, "Test 12b single-link bridge must have >= 5 vertices for arch shaping");
+        ASSERT_TRUE(std::abs(br_seg->local_z.front()) <= 0.1f && std::abs(br_seg->local_z.back()) <= 0.1f,
+                    "Test 12b single-link bridge ends must anchor smoothly at 0m surface");
+        const float br_max_z = *std::max_element(br_seg->local_z.begin(), br_seg->local_z.end());
+        const float route_max_z = *std::max_element(geom_bridge.active_route_z.begin(), geom_bridge.active_route_z.end());
+        std::printf("[PASS] Test 12b Single-Link Bridge Arch: gl=%u len=%um form=%u pts=%zu ends=(%.2f,%.2f) peak_z=%.2fm route_peak_z=%.2fm\n",
+                    single_bridge_gl, br_lnk.length_m, br_lnk.road_form, br_seg->local_z.size(),
+                    br_seg->local_z.front(), br_seg->local_z.back(), br_max_z, route_max_z);
+        ASSERT_TRUE(br_max_z > 2.5f, "Test 12b single-link bridge mid-span must arch > 2.5m (must NOT be flattened to 0m!)");
+        ASSERT_TRUE(std::abs(br_max_z - route_max_z) <= 0.05f,
+                    "Test 12b active_route_z must match single-link bridge arch peak");
+
+        // 12c: Multi-segment ramp transition (surface 0m -> ramp -> elevated +6.5m) on Taipei -> Kaohsiung route
+        {
+            size_t ramp_surf_to_elev_idx = SIZE_MAX;
+            for (size_t i = 0; i < r_car.link_ids.size(); ++i) {
+                if (!rg.link(r_car.link_ids[i]).isRamp()) continue;
+                bool has_surf_nearby = false;
+                bool has_elev_nearby = false;
+                const size_t lo = (i > 6) ? (i - 6) : 0;
+                const size_t hi = std::min(r_car.link_ids.size(), i + 7);
+                for (size_t j = lo; j < hi; ++j) {
+                    const auto& l = rg.link(r_car.link_ids[j]);
+                    if (!l.isRamp() && !l.isElevated() && !l.isTunnel()) has_surf_nearby = true;
+                    if (!l.isRamp() && l.isElevated()) has_elev_nearby = true;
+                }
+                if (has_surf_nearby && has_elev_nearby) {
+                    ramp_surf_to_elev_idx = i;
+                    break;
+                }
+            }
+            ASSERT_TRUE(ramp_surf_to_elev_idx != SIZE_MAX,
+                        "Test 12c expected a surface->ramp->elevated transition on Taipei->Kaohsiung route");
+            const auto rp = rg.linkPolyline(r_car.link_ids[ramp_surf_to_elev_idx]);
+            const shiori::Wgs84Coord r_ctr = shiori::GeoProjection::twd97ToWgs84(
+                0.5 * (rp.front().x + rp.back().x), 0.5 * (rp.front().y + rp.back().y));
+            const double r_hdg = shiori::GeoProjection::planarBearingDeg(rp.front().x, rp.front().y, rp.back().x, rp.back().y);
+            const auto geom_k = rg.extractJunctionLocalGeometry(r_ctr, r_hdg, 240.0, r_car.link_ids, ramp_surf_to_elev_idx);
+            if (verifyGeomInvariants(geom_k, "surface_ramp_elevated_chain") != 0) return 1;
+            const float r_min_z = *std::min_element(geom_k.active_route_z.begin(), geom_k.active_route_z.end());
+            const float r_max_z = *std::max_element(geom_k.active_route_z.begin(), geom_k.active_route_z.end());
+            std::printf("[PASS] Test 12c Surface-Ramp-Elevated Transition: link=%u route_z_range=[%.2f, %.2f]m across %zu pts\n",
+                        r_car.link_ids[ramp_surf_to_elev_idx], r_min_z, r_max_z, geom_k.active_route_z.size());
+            ASSERT_TRUE(r_min_z <= 0.5f && r_max_z >= 5.5f,
+                        "Test 12c ramp transition must smoothly span surface (0m) to elevated (+6.5m)");
+        }
+    }
+
     ctx.close();
     std::printf("=== ALL SHIORIMAPCORE V2 TESTS PASSED ===\n");
     return 0;
