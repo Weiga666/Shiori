@@ -1023,6 +1023,7 @@ public struct SHAppleMapsTopBannerGlassModifier: ViewModifier {
                 .overlay {
                     if theme.isSunlightHighContrast {
                         shape.strokeBorder(Color.white.opacity(0.76), lineWidth: 1.5)
+                            .allowsHitTesting(false)
                     }
                 }
         } else {
@@ -1058,6 +1059,7 @@ public struct SHAppleMapsTopBannerGlassModifier: ViewModifier {
                     ),
                     lineWidth: theme.isSunlightHighContrast ? 1.6 : 0.65
                 )
+                .allowsHitTesting(false)
             )
             .shadow(color: .black.opacity(0.16 + t * 0.14), radius: 16, x: 0, y: 7)
     }
@@ -1077,7 +1079,9 @@ public struct SHAppleMapsOrbGlassModifier: ViewModifier {
             let tintAlpha = highlightedTint != nil ? (0.20 + t * 0.24) : (0.08 + t * 0.58)
             content
                 .environment(\.colorScheme, isDark ? .dark : .light)
-                .glassEffect(.regular.tint(baseTint.opacity(tintAlpha)).interactive(), in: Circle())
+                // v3.4.5 Fix: Omit `.interactive()` on circular HUD orbs so iOS 26 glassEffect never competes with
+                // SwiftUI `Button` hit-testing; crisp press scaling is driven by `SHOrbPressButtonStyle` instead.
+                .glassEffect(.regular.tint(baseTint.opacity(tintAlpha)), in: Circle())
                 .overlay {
                     if theme.isSunlightHighContrast || highlightedTint != nil {
                         Circle().strokeBorder(
@@ -1085,6 +1089,7 @@ public struct SHAppleMapsOrbGlassModifier: ViewModifier {
                                 ?? Color.white.opacity(0.85),
                             lineWidth: theme.isSunlightHighContrast ? 1.6 : 0.9
                         )
+                        .allowsHitTesting(false)
                     }
                 }
         } else {
@@ -1118,6 +1123,7 @@ public struct SHAppleMapsOrbGlassModifier: ViewModifier {
                         ?? Color.white.opacity(isDark ? 0.22 : 0.72),
                     lineWidth: theme.isSunlightHighContrast ? 1.6 : 0.7
                 )
+                .allowsHitTesting(false)
             )
             .shadow(color: .black.opacity(isDark ? (0.16 + t * 0.16) : (0.08 + t * 0.10)), radius: 10, x: 0, y: 4)
     }
@@ -1142,6 +1148,7 @@ public struct SHAppleMapsSheetGlassModifier: ViewModifier {
                 .overlay {
                     if theme.isSunlightHighContrast {
                         shape.strokeBorder(Color.white.opacity(0.88), lineWidth: 1.6)
+                            .allowsHitTesting(false)
                     }
                 }
         } else {
@@ -1177,6 +1184,7 @@ public struct SHAppleMapsSheetGlassModifier: ViewModifier {
                     ),
                     lineWidth: theme.isSunlightHighContrast ? 1.8 : 0.65
                 )
+                .allowsHitTesting(false)
             )
             .shadow(color: .black.opacity(isDark ? (0.16 + t * 0.16) : (0.08 + t * 0.10)), radius: 14, x: 0, y: 6)
     }
@@ -1209,6 +1217,7 @@ public struct SHAppleMapsCapsuleGlassModifier: ViewModifier {
             .overlay {
                 if theme.isSunlightHighContrast {
                     shape.strokeBorder(Color.white.opacity(0.88), lineWidth: 1.6)
+                        .allowsHitTesting(false)
                 }
             }
         } else {
@@ -1244,6 +1253,7 @@ public struct SHAppleMapsCapsuleGlassModifier: ViewModifier {
                     ),
                     lineWidth: theme.isSunlightHighContrast ? 1.8 : 0.65
                 )
+                .allowsHitTesting(false)
             )
             .shadow(color: .black.opacity(isDark ? (0.14 + t * 0.14) : (0.08 + t * 0.10)), radius: 12, x: 0, y: 5)
     }
@@ -1277,6 +1287,7 @@ public struct SHLiquidGlassModifier: ViewModifier {
                 .overlay {
                     if theme.isSunlightHighContrast {
                         shape.strokeBorder(Color.white.opacity(0.88), lineWidth: 1.8)
+                            .allowsHitTesting(false)
                     }
                 }
         } else {
@@ -1318,8 +1329,33 @@ public struct SHLiquidGlassModifier: ViewModifier {
                     ),
                     lineWidth: theme.isSunlightHighContrast ? 1.8 : 0.65
                 )
+                .allowsHitTesting(false)
             )
             .shadow(color: .black.opacity(isDark ? (0.14 + t * 0.14) : (0.08 + t * 0.10)), radius: 12, x: 0, y: 5)
+    }
+}
+
+/// v3.4.5 Native Tactile Orb Press Style:
+/// Replaces `.glassEffect(...).interactive()` on HUD orb buttons with deterministic `configuration.isPressed`
+/// scaling + brightness feedback and a zero-DragGesture touch-down hook (`onPressDown`) for instant auto-hide renewal.
+@MainActor
+public struct SHOrbPressButtonStyle: ButtonStyle {
+    public let onPressDown: (@MainActor () -> Void)?
+
+    public init(onPressDown: (@MainActor () -> Void)? = nil) {
+        self.onPressDown = onPressDown
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 1.08 : 1.0)
+            .brightness(configuration.isPressed ? 0.05 : 0.0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.72), value: configuration.isPressed)
+            .onChange(of: configuration.isPressed) { wasPressed, isPressed in
+                if !wasPressed && isPressed {
+                    onPressDown?()
+                }
+            }
     }
 }
 

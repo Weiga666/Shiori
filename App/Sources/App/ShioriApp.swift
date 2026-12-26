@@ -307,6 +307,15 @@ public struct RootNavigationShellView: View {
         let address: String
     }
 
+    /// v3.4.5 Non-reactive reference box for HUD touch-down timestamps & auto-hide timer task so
+    /// orb press-down (`wakeHudControls` / `scheduleHudAutoHide`) NEVER triggers a `@State`-driven
+    /// `RootNavigationShellView.body` re-render mid-touch!
+    @MainActor
+    private final class HUDInteractionClock {
+        var lastTime: TimeInterval = 0
+        var autoHideTask: Task<Void, Never>?
+    }
+
     @State private var activeSheet: ActiveSheet?
     @State private var activeGlassDrawer: ActiveGlassDrawer?
     @State private var isEditingRouteStops: Bool = false
@@ -316,8 +325,7 @@ public struct RootNavigationShellView: View {
     @State private var isHudControlsVisible: Bool = true
     @State private var isBottomControlsExpanded: Bool = false
     @State private var isFooterWheelPickerExpanded: Bool = false
-    @State private var hudAutoHideTask: Task<Void, Never>?
-    @State private var lastHudInteractionTime: TimeInterval = 0
+    @State private var hudInteractionClock = HUDInteractionClock()
     @State private var showWindshieldHud: Bool = false
     @State private var parkedVehicleStore = SHParkedVehicleStore()
     @State private var dismissedMapNoticeBanner: Bool = false
@@ -563,7 +571,7 @@ public struct RootNavigationShellView: View {
                 if enabled {
                     scheduleHudAutoHide()
                 } else {
-                    hudAutoHideTask?.cancel()
+                    hudInteractionClock.autoHideTask?.cancel()
                     withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
                         isHudControlsVisible = true
                     }
@@ -571,14 +579,14 @@ public struct RootNavigationShellView: View {
             }
             .onChange(of: activeSheet?.id) { _, newSheet in
                 if newSheet != nil {
-                    hudAutoHideTask?.cancel()
+                    hudInteractionClock.autoHideTask?.cancel()
                 } else {
                     scheduleHudAutoHide()
                 }
             }
             .onChange(of: activeGlassDrawer?.id) { _, newDrawer in
                 if newDrawer != nil {
-                    hudAutoHideTask?.cancel()
+                    hudInteractionClock.autoHideTask?.cancel()
                 } else {
                     scheduleHudAutoHide()
                 }
@@ -1265,7 +1273,7 @@ public struct RootNavigationShellView: View {
     }
 
     private func wakeHudControls() {
-        lastHudInteractionTime = Date().timeIntervalSinceReferenceDate
+        hudInteractionClock.lastTime = Date().timeIntervalSinceReferenceDate
         if !isHudControlsVisible {
             withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
                 isHudControlsVisible = true
@@ -1276,7 +1284,7 @@ public struct RootNavigationShellView: View {
 
     private func openLiveRouteStopsEditor() {
         guard nav.destinationCoordinate != nil else { return }
-        hudAutoHideTask?.cancel()
+        hudInteractionClock.autoHideTask?.cancel()
         isFollowingMapCamera = false
         isBottomControlsExpanded = false
         isFooterWheelPickerExpanded = false
@@ -1307,9 +1315,9 @@ public struct RootNavigationShellView: View {
     }
 
     private func toggleOrWakeHudControlsFromMapTap() {
-        // v3.4.3 Guard: Ignore map taps arriving within 350ms of any HUD orb/rail touch-down
+        // v3.4.3 + v3.4.5 Guard: Ignore map taps arriving within 350ms of any HUD orb/rail touch-down
         // so a bumpy-ride finger slip on the right orb rail NEVER accidentally retracts the HUD!
-        guard (Date().timeIntervalSinceReferenceDate - lastHudInteractionTime) >= 0.35 else { return }
+        guard (Date().timeIntervalSinceReferenceDate - hudInteractionClock.lastTime) >= 0.35 else { return }
         if music.isExpanded {
             withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                 music.isExpanded = false
@@ -1330,14 +1338,14 @@ public struct RootNavigationShellView: View {
                 if nextExpanded {
                     scheduleHudAutoHide()
                 } else {
-                    hudAutoHideTask?.cancel()
+                    hudInteractionClock.autoHideTask?.cancel()
                 }
             }
             return
         }
         guard theme.autoHideHudControls else { return }
         if isHudControlsVisible {
-            hudAutoHideTask?.cancel()
+            hudInteractionClock.autoHideTask?.cancel()
             withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
                 isHudControlsVisible = false
             }
@@ -1347,7 +1355,7 @@ public struct RootNavigationShellView: View {
     }
 
     private func scheduleHudAutoHide() {
-        hudAutoHideTask?.cancel()
+        hudInteractionClock.autoHideTask?.cancel()
         guard theme.autoHideHudControls,
               activeSheet == nil,
               activeGlassDrawer == nil,
@@ -1356,7 +1364,7 @@ public struct RootNavigationShellView: View {
               nav.driveMode != .routePreview else {
             return
         }
-        hudAutoHideTask = Task { @MainActor in
+        hudInteractionClock.autoHideTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(7.0))
             guard !Task.isCancelled,
                   theme.autoHideHudControls,
