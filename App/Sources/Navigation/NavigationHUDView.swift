@@ -834,14 +834,19 @@ private struct RecenterCameraButtonView: View {
                 isFollowingMapCamera = true
             }
         } label: {
-            Label(theme.tr("回到目前位置", "Recenter"), systemImage: "location.fill")
-                .font((compact ? Font.footnote : Font.subheadline).weight(.semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .padding(.horizontal, (compact ? 12 : 16) * btnScale)
-                .frame(minHeight: SHLayout.minTouchTarget * (compact ? 1.0 : btnScale))
-                .shAppleMapsCapsuleGlass(theme, interactive: false)
-                .contentShape(Rectangle())
+            HStack(spacing: 6) {
+                Image(systemName: "location.fill")
+                Text(theme.tr("回到目前位置", "Recenter"))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .font((compact ? Font.footnote : Font.subheadline).weight(.semibold))
+            .foregroundStyle(.primary)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, (compact ? 12 : 16) * btnScale)
+            .frame(minHeight: SHLayout.minTouchTarget * (compact ? 1.0 : btnScale))
+            .shAppleMapsCapsuleGlass(theme, interactive: false)
+            .contentShape(Rectangle())
         }
         .buttonStyle(SHOrbPressButtonStyle(onPressDown: onHudInteraction))
     }
