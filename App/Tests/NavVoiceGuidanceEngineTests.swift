@@ -3435,6 +3435,20 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(noFork.exitLanes, 3)
         XCTAssertEqual(noFork.exitCenterOffset, 0.0, accuracy: 0.001)
 
+        // Case E: 1-lane approach 1 -> 1+1 smooth flush edge expansion (outer edge == +appW/2, zero protruding shoulder)
+        let oneLaneFork = SHJunction3DMath.resolveForkLaneLayout(
+            approachLaneCount: 1,
+            recommendedLaneMask: 0,
+            hasForwardCompetingFork: true,
+            competingSide: 1.0,
+            competingInferredLanes: 1,
+            activePostForkIsRamp: false
+        )
+        XCTAssertFalse(oneLaneFork.isSplit)
+        XCTAssertEqual(oneLaneFork.exitLanes, 1)
+        XCTAssertEqual(oneLaneFork.exitWidth, 3.55, accuracy: 0.01)
+        XCTAssertEqual(oneLaneFork.competingStartOffset, 3.55 * 0.5 - 0.15, accuracy: 0.001)
+
         // 3. filletPolyline3D on a sharp 90° right turn (including a collinear OSM stub vertex before the corner)
         let rawTurnPts: [CGPoint] = [
             CGPoint(x: 0, y: -50),
@@ -3476,6 +3490,51 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
                 let distToCenter = Float(hypot(p.x - 9.0, p.y + 9.0))
                 XCTAssertEqual(distToCenter, minR, accuracy: 0.05)
             }
+        }
+
+        // 3B. filletPolyline3D edge cases: non-finite filtering, 2-point short polyline, and consecutive close S-bends
+        let dirtyPts: [CGPoint] = [
+            CGPoint(x: 0, y: -40),
+            CGPoint(x: CGFloat.nan, y: -10),
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: CGFloat.infinity, y: 5),
+            CGPoint(x: 40, y: 0)
+        ]
+        let dirtyZ: [Float] = [0.0, Float.nan, 0.0, Float.infinity, 1.0]
+        let cleaned = SHJunction3DMath.filletPolyline3D(points: dirtyPts, zValues: dirtyZ, minRadius: 8.0, maxAngleStepDeg: 9.0)
+        XCTAssertEqual(cleaned.points.count, cleaned.zValues.count)
+        XCTAssertGreaterThanOrEqual(cleaned.points.count, 10)
+        for pt in cleaned.points {
+            XCTAssertTrue(pt.x.isFinite && pt.y.isFinite)
+        }
+        for z in cleaned.zValues {
+            XCTAssertTrue(z.isFinite)
+        }
+
+        let shortTwoPts = [CGPoint(x: 0, y: -10), CGPoint(x: 0, y: 10)]
+        let shortOut = SHJunction3DMath.filletPolyline3D(points: shortTwoPts, zValues: [0.0, 2.0], minRadius: 8.0)
+        XCTAssertEqual(shortOut.points, shortTwoPts)
+        XCTAssertEqual(shortOut.zValues, [0.0, 2.0])
+
+        // Double consecutive close 90° bends (12m shared middle segment < 2 * 9m -> safely clamped to 0.45 * 12m = 5.4m each)
+        let chicanePts: [CGPoint] = [
+            CGPoint(x: 0, y: -30),
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: 12, y: 0),
+            CGPoint(x: 12, y: 30)
+        ]
+        let chicaneOut = SHJunction3DMath.filletPolyline3D(
+            points: chicanePts,
+            zValues: [0.0, 0.0, 0.0, 0.0],
+            minRadius: 9.0,
+            maxAngleStepDeg: 9.0
+        )
+        XCTAssertEqual(chicaneOut.points.count, chicaneOut.zValues.count)
+        XCTAssertGreaterThanOrEqual(chicaneOut.points.count, 18)
+        // Must remain strictly monotonic in +X and +Y along the S-chicane (zero overlap / fold-back!)
+        for i in 1..<chicaneOut.points.count {
+            XCTAssertGreaterThanOrEqual(chicaneOut.points[i].x, chicaneOut.points[i - 1].x - 1e-4)
+            XCTAssertGreaterThanOrEqual(chicaneOut.points[i].y, chicaneOut.points[i - 1].y - 1e-4)
         }
 
         // 4. turnAngleDegreesAtFork & 90° sharp-turn camera framing

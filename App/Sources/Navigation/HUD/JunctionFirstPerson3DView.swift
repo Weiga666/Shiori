@@ -238,7 +238,7 @@ public enum SHJunction3DMath {
                 exitWidth: appW,
                 competingWidth: compW,
                 exitCenterOffset: 0.0,
-                competingStartOffset: compSideSign * (appW * 0.5 + 0.15)
+                competingStartOffset: compSideSign * (appW * 0.5 - 0.15)
             )
         }
 
@@ -297,28 +297,43 @@ public enum SHJunction3DMath {
         maxAngleStepDeg: Float = 9.0
     ) -> (points: [CGPoint], zValues: [Float]) {
         guard !points.isEmpty else { return ([], []) }
-        let safeZ = (zValues.count == points.count)
+        let rawZ = (zValues.count == points.count)
             ? zValues.map { $0.isFinite ? $0 : 0.0 }
             : Array(repeating: Float(0.0), count: points.count)
-        guard points.count >= 3, minRadius.isFinite, minRadius > 0.1 else {
-            return (points, safeZ)
+
+        // 0. Filter out non-finite coordinates before any geometry calculations
+        var finitePts: [CGPoint] = []
+        var finiteZ: [Float] = []
+        finitePts.reserveCapacity(points.count)
+        finiteZ.reserveCapacity(points.count)
+        for i in 0..<points.count {
+            let pt = points[i]
+            if pt.x.isFinite && pt.y.isFinite {
+                finitePts.append(pt)
+                finiteZ.append(rawZ[i])
+            }
+        }
+        guard !finitePts.isEmpty else { return ([], []) }
+        guard finitePts.count >= 3, minRadius.isFinite, minRadius > 0.1 else {
+            return (finitePts, finiteZ)
         }
 
         // 1. Remove near-coincident duplicate vertices (< 0.05m)
-        var dedupPts: [CGPoint] = [points[0]]
-        var dedupZ: [Float] = [safeZ[0]]
-        dedupPts.reserveCapacity(points.count)
-        dedupZ.reserveCapacity(points.count)
-        for i in 1..<points.count {
+        var dedupPts: [CGPoint] = [finitePts[0]]
+        var dedupZ: [Float] = [finiteZ[0]]
+        dedupPts.reserveCapacity(finitePts.count)
+        dedupZ.reserveCapacity(finitePts.count)
+        for i in 1..<finitePts.count {
             let prev = dedupPts[dedupPts.count - 1]
-            let dist = Float(hypot(points[i].x - prev.x, points[i].y - prev.y))
-            if dist >= 0.05 || i == points.count - 1 {
+            let dist = Float(hypot(finitePts[i].x - prev.x, finitePts[i].y - prev.y))
+            guard dist.isFinite else { continue }
+            if dist >= 0.05 || i == finitePts.count - 1 {
                 if dist < 0.05 && dedupPts.count > 1 {
-                    dedupPts[dedupPts.count - 1] = points[i]
-                    dedupZ[dedupZ.count - 1] = safeZ[i]
+                    dedupPts[dedupPts.count - 1] = finitePts[i]
+                    dedupZ[dedupZ.count - 1] = finiteZ[i]
                 } else if dist >= 0.05 {
-                    dedupPts.append(points[i])
-                    dedupZ.append(safeZ[i])
+                    dedupPts.append(finitePts[i])
+                    dedupZ.append(finiteZ[i])
                 }
             }
         }
@@ -340,7 +355,7 @@ public enum SHJunction3DMath {
             let v1x = Float(next.x - curr.x), v1y = Float(next.y - curr.y)
             let l0 = hypot(v0x, v0y)
             let l1 = hypot(v1x, v1y)
-            if l0 > 1e-4 && l1 > 1e-4 {
+            if l0.isFinite && l1.isFinite && l0 > 1e-4 && l1 > 1e-4 {
                 let dot = min(1.0, max(-1.0, (v0x * v1x + v0y * v1y) / (l0 * l1)))
                 let turn = acos(dot)
                 let t = l0 / (l0 + l1)
@@ -381,7 +396,7 @@ public enum SHJunction3DMath {
             let v1y = Float(pNext.y - pCurr.y)
             let len0 = hypot(v0x, v0y)
             let len1 = hypot(v1x, v1y)
-            guard len0 > 1e-3, len1 > 1e-3 else {
+            guard len0.isFinite, len1.isFinite, len0 > 1e-3, len1 > 1e-3 else {
                 outPts.append(pCurr)
                 outZ.append(zCurr)
                 continue
@@ -1894,13 +1909,14 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 return lhs.divergenceAngleDeg < rhs.divergenceAngleDeg
             }
             let primaryCompeting = forwardCompetingCandidates.first
+            let canSplitDeck = splitIdx > 0 && splitIdx < (fullPts.count - 1)
 
             // 2. Resolve strict lane-conserving Y-fork layout (all widths == lanes * 3.55m)
             let hasKnownLaneData = SHJunction3DMath.shouldDrawLaneDividers(payloadLaneCount: payload.laneCount)
             let layout = SHJunction3DMath.resolveForkLaneLayout(
                 approachLaneCount: approachLaneCount,
                 recommendedLaneMask: hasKnownLaneData ? payload.recommendedLaneMask : 0,
-                hasForwardCompetingFork: primaryCompeting != nil,
+                hasForwardCompetingFork: canSplitDeck && primaryCompeting != nil,
                 competingSide: primaryCompeting?.sideSign ?? 1.0,
                 competingInferredLanes: primaryCompeting?.inferredLanes ?? 1,
                 activePostForkIsRamp: activePostForkIsRamp
@@ -1952,23 +1968,54 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 }
             }
 
-            // 3B. Render seamless C¹ competing fork(s) at zOffset = 0.12 (identical deck elevation & asphalt palette)
+            // 3B. Render seamless C¹ competing fork(s) at zOffset = 0.12 ONLY when active deck splits at sFork;
+            //     otherwise keep competing branches flat at zOffset = 0.00 so they never co-planar-overlap full-width activeDeck.
             var renderedCompetingSides: Set<Int> = []
             for (candIdx, cand) in forwardCompetingCandidates.enumerated() {
                 let sideKey = cand.sideSign >= 0 ? 1 : -1
-                if renderedCompetingSides.contains(sideKey) {
-                    // Additional overlapping candidate on the same side -> render cleanly as context
+                if !canSplitDeck || renderedCompetingSides.contains(sideKey) {
+                    let fallbackW = Float(cand.inferredLanes) * SHJunction3DMath.standardLaneWidthMeters
                     if let topGeom = Self.makeRibbonGeometry(
                         points: cand.points,
                         zValues: cand.zValues,
                         zOffset: 0.00,
-                        width: Float(cand.inferredLanes) * SHJunction3DMath.standardLaneWidthMeters,
+                        width: fallbackW,
                         uvRepeatMeters: 16.0
                     ) {
                         topGeom.materials = [contextMat]
                         let node = SCNNode(geometry: topGeom)
                         node.renderingOrder = 0
                         roadRoot.addChildNode(node)
+                    }
+                    if cand.isElevated {
+                        if let slabGeom = Self.makeDeckSideSkirtGeometry(
+                            points: cand.points,
+                            zValues: cand.zValues,
+                            zOffset: 0.00,
+                            width: fallbackW,
+                            thickness: 0.65
+                        ) {
+                            slabGeom.materials = [girderMat]
+                            roadRoot.addChildNode(SCNNode(geometry: slabGeom))
+                        }
+                        if let shadowGeom = Self.makeElevatedShadowRibbonGeometry(
+                            points: cand.points,
+                            zValues: cand.zValues,
+                            yHeight: -0.15,
+                            width: fallbackW * 1.06
+                        ) {
+                            shadowGeom.materials = [shadowMat]
+                            let sNode = SCNNode(geometry: shadowGeom)
+                            sNode.renderingOrder = -5
+                            roadRoot.addChildNode(sNode)
+                        }
+                        addSafeBridgePiers(
+                            to: roadRoot,
+                            points: cand.points,
+                            zValues: cand.zValues,
+                            allProfiles: allProfiles,
+                            pierMat: pierMat
+                        )
                     }
                     continue
                 }
@@ -1981,7 +2028,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 if isPrimary && layout.isSplit {
                     compStartLat = layout.competingStartOffset
                 } else {
-                    compStartLat = cand.sideSign * (layout.approachWidth * 0.5 + 0.15)
+                    compStartLat = cand.sideSign * (layout.approachWidth * 0.5 - 0.15)
                 }
 
                 if let built = Self.buildSeamlessCompetingFork(
@@ -2009,14 +2056,21 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                         isDark: isDark,
                         routeGlowHex: routeGlowHex
                     )
+                    // Pin k = 0 cross-section normal identically to fullNormals[splitIdx] so compDeck meets appDeck/exDeck flush even on curved viaducts
+                    var compNormals = Self.computeMiteredNormals(built.points)
+                    if !compNormals.isEmpty && splitIdx < fullNormals.count {
+                        compNormals[0] = fullNormals[splitIdx]
+                    }
+                    let compZOffset: Float = isOneLaneExpansion ? 0.118 : 0.12
                     if let compDeck = Self.makeRibbonGeometry(
                         points: built.points,
                         zValues: built.zValues,
-                        zOffset: 0.12,
+                        zOffset: compZOffset,
                         width: built.nominalWidth,
                         uvRepeatMeters: 18.0,
                         uvVOffsetMeters: sFork,
-                        widths: built.widths
+                        widths: built.widths,
+                        normalsOverride: compNormals
                     ) {
                         compDeck.materials = [compMat]
                         let cNode = SCNNode(geometry: compDeck)
@@ -2117,9 +2171,12 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                     routeGlowHex: routeGlowHex
                 )
 
-                let exitMask: UInt8 = effectiveApproachRecMask != 0
-                    ? UInt8((1 << min(6, layout.exitLanes)) - 1)
-                    : 0
+                let exitMask: UInt8 = {
+                    guard effectiveApproachRecMask != 0 else { return 0 }
+                    return layout.isSplit
+                        ? UInt8((1 << min(6, layout.exitLanes)) - 1)
+                        : effectiveApproachRecMask
+                }()
                 let exitMat = cachedAsphaltMaterial(
                     laneCount: layout.exitLanes,
                     recommendedLaneMask: exitMask,
@@ -2129,7 +2186,6 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                     routeGlowHex: routeGlowHex
                 )
 
-                let canSplitDeck = splitIdx > 0 && splitIdx < (fullPts.count - 1)
                 if canSplitDeck {
                     let appPts = Array(fullPts[0...splitIdx])
                     let appZ = Array(fullZ[0...splitIdx])
@@ -2423,11 +2479,15 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             }
 
             // 2. Anchor exact start point at sFork (`forkPos + R_fork * compStartLat`)
+            //    and derive unit forward tangent strictly orthogonal to rFork so curved forks have zero seam/Z-fighting
             let forkPos = activePts[splitIdx]
             let forkZ = activeZ[splitIdx]
             let rFork: (rx: Float, ry: Float) = splitIdx < activeNormals.count
                 ? activeNormals[splitIdx]
                 : (appTangent.ty, -appTangent.tx)
+            let rForkLen = max(1e-4, hypot(rFork.rx, rFork.ry))
+            let forkTx = -rFork.ry / rForkLen
+            let forkTy = rFork.rx / rForkLen
             let compStartX = Float(forkPos.x) + rFork.rx * compStartLat
             let compStartY = Float(forkPos.y) + rFork.ry * compStartLat
 
@@ -2435,7 +2495,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             let shiftY = compStartY - Float(basePts[0].y)
             let deltaZ0 = forkZ - baseZ[0]
 
-            // 3. C¹ blend over 0...20m from approach straight tangent T_app into translated real OSM trajectory
+            // 3. C¹ blend over 0...20m from fork-section orthogonal tangent (forkTx, forkTy) into translated real OSM trajectory
             var blendedPts: [CGPoint] = []
             var blendedZ: [Float] = []
             var widths: [Float] = []
@@ -2447,8 +2507,8 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 let d = baseCum[k]
                 let shX = Float(basePts[k].x) + shiftX
                 let shY = Float(basePts[k].y) + shiftY
-                let tanX = compStartX + appTangent.tx * d
-                let tanY = compStartY + appTangent.ty * d
+                let tanX = compStartX + forkTx * d
+                let tanY = compStartY + forkTy * d
 
                 let uBlend = min(1.0, max(0.0, d / 20.0))
                 let smoothBlend = uBlend * uBlend * (3.0 - 2.0 * uBlend)
@@ -2461,10 +2521,10 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
 
                 let wK: Float
                 if isOneLaneExpansion {
-                    let uExp = min(1.0, max(0.0, d / 8.0))
+                    let uExp = min(1.0, max(0.0, d / 12.0))
                     let smoothExp = uExp * uExp * (3.0 - 2.0 * uExp)
-                    wK = 0.3 + (compW - 0.3) * smoothExp
-                    let extraOut = (wK - 0.3) * 0.5
+                    wK = 0.30 + (compW - 0.30) * smoothExp
+                    let extraOut = (wK - 0.30) * 0.5
                     px += rFork.rx * compSide * extraOut
                     py += rFork.ry * compSide * extraOut
                 } else {
@@ -2522,7 +2582,13 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 let d = blendedCum[k]
                 let uSep = min(1.0, max(0.0, d / 36.0))
                 let smoothSep = uSep * uSep * (3.0 - 2.0 * uSep)
-                let antiOverlapPush = max(0.0, -clearGaps[k])
+                let tuckAllowance: Float = {
+                    guard isOneLaneExpansion else { return 0.0 }
+                    let uExp = min(1.0, max(0.0, d / 12.0))
+                    let smoothExp = uExp * uExp * (3.0 - 2.0 * uExp)
+                    return 0.30 * (1.0 - smoothExp)
+                }()
+                let antiOverlapPush = max(0.0, -(clearGaps[k] + tuckAllowance))
                 let push = antiOverlapPush + targetMinGap * smoothSep
                 if push > 1e-4 {
                     let r = actRights[k]
