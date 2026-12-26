@@ -1652,20 +1652,20 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 let nRight = SHJunction3DMath.localToSceneKit(x: r0.rx, y: r0.ry, z: 0)
                 let nLeft = SHJunction3DMath.localToSceneKit(x: -r0.rx, y: -r0.ry, z: 0)
 
-                // Left girder outer wall
+                // Left girder outer wall (CCW outward normal -X)
                 appendQuad(
-                    SCNVector3(l1Top.x, l1Top.y, l1Top.z),
                     SCNVector3(l0Top.x, l0Top.y, l0Top.z),
-                    SCNVector3(l0Bot.x, l0Bot.y, l0Bot.z),
+                    SCNVector3(l1Top.x, l1Top.y, l1Top.z),
                     SCNVector3(l1Bot.x, l1Bot.y, l1Bot.z),
+                    SCNVector3(l0Bot.x, l0Bot.y, l0Bot.z),
                     normal: SCNVector3(nLeft.x, nLeft.y, nLeft.z)
                 )
-                // Right girder outer wall
+                // Right girder outer wall (CCW outward normal +X)
                 appendQuad(
-                    SCNVector3(r0Top.x, r0Top.y, r0Top.z),
                     SCNVector3(r1Top.x, r1Top.y, r1Top.z),
-                    SCNVector3(r1Bot.x, r1Bot.y, r1Bot.z),
+                    SCNVector3(r0Top.x, r0Top.y, r0Top.z),
                     SCNVector3(r0Bot.x, r0Bot.y, r0Bot.z),
+                    SCNVector3(r1Bot.x, r1Bot.y, r1Bot.z),
                     normal: SCNVector3(nRight.x, nRight.y, nRight.z)
                 )
                 // Underside soffit (visible when driving below viaduct)
@@ -1734,12 +1734,12 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                             SCNVector3(in1T.x, in1T.y, in1T.z),
                             normal: SCNVector3(0, 1, 0)
                         )
-                        // Inward facing wall (visible to driver)
+                        // Right guardrail inward-facing wall (facing driver, CCW normal -X)
                         appendQuad(
-                            SCNVector3(in1T.x, in1T.y, in1T.z),
                             SCNVector3(in0T.x, in0T.y, in0T.z),
-                            SCNVector3(in0B.x, in0B.y, in0B.z),
+                            SCNVector3(in1T.x, in1T.y, in1T.z),
                             SCNVector3(in1B.x, in1B.y, in1B.z),
+                            SCNVector3(in0B.x, in0B.y, in0B.z),
                             normal: SCNVector3(inwardNormal.x, inwardNormal.y, inwardNormal.z)
                         )
                     } else {
@@ -1750,11 +1750,12 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                             SCNVector3(out1T.x, out1T.y, out1T.z),
                             normal: SCNVector3(0, 1, 0)
                         )
+                        // Left guardrail inward-facing wall (facing driver, CCW normal +X)
                         appendQuad(
-                            SCNVector3(in0T.x, in0T.y, in0T.z),
                             SCNVector3(in1T.x, in1T.y, in1T.z),
-                            SCNVector3(in1B.x, in1B.y, in1B.z),
+                            SCNVector3(in0T.x, in0T.y, in0T.z),
                             SCNVector3(in0B.x, in0B.y, in0B.z),
+                            SCNVector3(in1B.x, in1B.y, in1B.z),
                             normal: SCNVector3(inwardNormal.x, inwardNormal.y, inwardNormal.z)
                         )
                     }
@@ -1886,7 +1887,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 switch payload.signpostBoardStyle {
                 case 1: return UIColor(shioriHex: "#0D7A47") // Taiwan Freeway Green
                 case 2: return UIColor(shioriHex: "#1554A8") // Taiwan Expressway Blue
-                default: return UIColor(shioriHex: "#0D7A47")
+                default: return UIColor(shioriHex: "#1B3A63") // General arterial deep slate-blue
                 }
             }()
 

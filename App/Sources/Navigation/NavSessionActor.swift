@@ -194,6 +194,7 @@ public final class NavSessionController {
     public internal(set) var routeWeatherSamples: [SHRouteWeatherSample] = []
 
     var loadedJunctionImageName: String?
+    var loadedJunctionFallbackMode: SHJunctionFallbackMode?
     var dismissedJunctionImageName: String?
     var activeRouteToken: UInt64 = 0
     var cumulativeRemainingMeters: [Double] = []
@@ -2851,8 +2852,15 @@ public final class NavSessionController {
             }
             if let picked = candidateJunction, picked.key != dismissedJunctionImageName {
                 activeJunctionFallbackDistanceMeters = picked.distToFork
-                if loadedJunctionImageName != picked.key {
+                let needsLocalGeometry = (themeManager.junctionFallbackMode == .topDownTactical ||
+                                          themeManager.junctionFallbackMode == .firstPerson3D)
+                let needsGeometryUpgrade = (activeJunctionImage == nil &&
+                                            needsLocalGeometry &&
+                                            activeJunctionFallback?.geometry == nil &&
+                                            loadedJunctionFallbackMode != themeManager.junctionFallbackMode)
+                if loadedJunctionImageName != picked.key || needsGeometryUpgrade {
                     loadedJunctionImageName = picked.key
+                    loadedJunctionFallbackMode = themeManager.junctionFallbackMode
                     let imgData = picked.key.hasPrefix("tactical_")
                         ? nil
                         : await routingClient.junctionAssetData(named: picked.key)
@@ -2887,8 +2895,6 @@ public final class NavSessionController {
                                 }
                                 return currentHeading
                             }()
-                            let needsLocalGeometry = (themeManager.junctionFallbackMode == .topDownTactical ||
-                                                      themeManager.junctionFallbackMode == .firstPerson3D)
                             let queryRadiusMeters: Double = (themeManager.junctionFallbackMode == .firstPerson3D)
                                 ? (picked.step.roadFRC <= 1 ? 140.0 : 95.0)
                                 : (picked.step.roadFRC <= 1 ? 84.0 : 56.0)

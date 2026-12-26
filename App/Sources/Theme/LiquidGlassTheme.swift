@@ -1335,9 +1335,9 @@ public struct SHLiquidGlassModifier: ViewModifier {
 /// scaling + brightness feedback and a zero-DragGesture touch-down hook (`onPressDown`) for instant auto-hide renewal.
 @MainActor
 public struct SHOrbPressButtonStyle: ButtonStyle {
-    public let onPressDown: (@MainActor () -> Void)?
+    public let onPressDown: (() -> Void)?
 
-    public init(onPressDown: (@MainActor () -> Void)? = nil) {
+    public init(onPressDown: (() -> Void)? = nil) {
         self.onPressDown = onPressDown
     }
 
