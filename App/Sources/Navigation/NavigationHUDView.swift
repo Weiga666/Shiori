@@ -314,8 +314,12 @@ public struct NavigationHUDView: View {
                                         .frame(maxWidth: .infinity, alignment: .bottomLeading)
                                     }
                                     if !isFollowingMapCamera {
-                                        RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
-                                            .frame(maxWidth: .infinity, alignment: .center)
+                                        RecenterCameraButtonView(
+                                            theme: theme,
+                                            isFollowingMapCamera: $isFollowingMapCamera,
+                                            onHudInteraction: onHudInteraction
+                                        )
+                                        .frame(maxWidth: .infinity, alignment: .center)
                                     }
                                 }
                                 .frame(maxWidth: .infinity)
@@ -368,8 +372,12 @@ public struct NavigationHUDView: View {
                             }
 
                             if !isFollowingMapCamera {
-                                RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
-                                    .frame(maxWidth: .infinity, alignment: .bottom)
+                                RecenterCameraButtonView(
+                                    theme: theme,
+                                    isFollowingMapCamera: $isFollowingMapCamera,
+                                    onHudInteraction: onHudInteraction
+                                )
+                                .frame(maxWidth: .infinity, alignment: .bottom)
                             }
                         }
                         .frame(maxWidth: cardMaxW)
@@ -611,7 +619,8 @@ public struct NavigationHUDView: View {
                 RecenterCameraButtonView(
                     theme: theme,
                     isFollowingMapCamera: $isFollowingMapCamera,
-                    compact: true
+                    compact: true,
+                    onHudInteraction: onHudInteraction
                 )
                 .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 .frame(maxWidth: .infinity, alignment: .bottom)
@@ -733,6 +742,7 @@ private struct Last500mDestinationParkingOrbButton: View {
             .overlay(
                 Capsule()
                     .strokeBorder(isParkingLayerVisible ? Color.blue.opacity(0.65) : Color.clear, lineWidth: 1.4)
+                    .allowsHitTesting(false)
             )
             .contentShape(Capsule())
             .onTapGesture(perform: onTap)
@@ -809,6 +819,7 @@ private struct RecenterCameraButtonView: View {
     let theme: ThemeManager
     @Binding var isFollowingMapCamera: Bool
     var compact: Bool = false
+    var onHudInteraction: (() -> Void)? = nil
 
     private var btnScale: CGFloat {
         compact ? min(1.06, max(0.90, theme.effectiveUiScale)) : theme.effectiveUiScale
@@ -816,6 +827,8 @@ private struct RecenterCameraButtonView: View {
 
     var body: some View {
         Button {
+            onHudInteraction?()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             withAnimation(.spring(duration: 0.35)) {
                 isFollowingMapCamera = true
             }
@@ -826,9 +839,10 @@ private struct RecenterCameraButtonView: View {
                 .lineLimit(1)
                 .padding(.horizontal, (compact ? 12 : 16) * btnScale)
                 .frame(minHeight: SHLayout.minTouchTarget * (compact ? 1.0 : btnScale))
-                .shAppleMapsCapsuleGlass(theme, interactive: true)
+                .shAppleMapsCapsuleGlass(theme, interactive: false)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SHOrbPressButtonStyle(onPressDown: onHudInteraction))
     }
 }
 
@@ -1090,9 +1104,10 @@ private struct EdgeActionIconRailView: View {
                     }
                     .padding(.horizontal, 14)
                     .frame(minHeight: max(SHLayout.minTouchTarget, 44 * btnScale))
-                    .shAppleMapsCapsuleGlass(theme, interactive: true)
+                    .shAppleMapsCapsuleGlass(theme, interactive: false)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(SHOrbPressButtonStyle(onPressDown: onHudInteraction))
                 .accessibilityLabel(theme.tr(
                     "切換至 \(mode.displayName) 模式",
                     "Switch to \(mode.localizedName(.english)) mode",

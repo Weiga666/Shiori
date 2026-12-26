@@ -58,6 +58,7 @@ struct HUDMusicCollapsedOrbButton: View {
                             music.isAnyAudioPlaying ? activeAppAccent.opacity(0.65) : Color.clear,
                             lineWidth: 1.5
                         )
+                        .allowsHitTesting(false)
                 )
 
                 if music.isAnyAudioPlaying || music.isNavigationDuckingAudio {
@@ -71,11 +72,12 @@ struct HUDMusicCollapsedOrbButton: View {
                         )
                         .overlay(Circle().strokeBorder(.white.opacity(0.9), lineWidth: 1.0))
                         .offset(x: 1, y: 1)
+                        .allowsHitTesting(false)
                 }
             }
-            .contentShape(Circle())
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SHOrbPressButtonStyle(onPressDown: onUserInteraction))
         .accessibilityLabel(theme.tr(
             "音樂控制：\(music.isControllingAppleMusic ? "Apple Music" : music.preferredApp.displayName)",
             "Music Control: \(music.isControllingAppleMusic ? "Apple Music" : music.preferredApp.displayName)",

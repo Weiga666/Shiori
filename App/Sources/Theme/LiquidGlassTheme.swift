@@ -1203,23 +1203,18 @@ public struct SHAppleMapsCapsuleGlassModifier: ViewModifier {
         if #available(iOS 26.0, *) {
             let tintBase = isDark ? Color(white: 0.10) : Color.white
             let tintAlpha = theme.isSunlightHighContrast ? 0.88 : (0.14 + t * 0.66)
-            Group {
-                if interactive {
-                    content
-                        .environment(\.colorScheme, isDark ? .dark : .light)
-                        .glassEffect(.regular.tint(tintBase.opacity(tintAlpha)).interactive(), in: shape)
-                } else {
-                    content
-                        .environment(\.colorScheme, isDark ? .dark : .light)
-                        .glassEffect(.regular.tint(tintBase.opacity(tintAlpha)), in: shape)
+            // v3.4.6 Fix: Omit `.interactive()` on capsule glass surfaces so iOS 26/27 glassEffect never steals
+            // taps from `Button` (`RecenterCameraButtonView`, vehicle drawer options, music/parking/DEV pills)
+            // or inner controls; interactive press feedback is driven deterministically by `SHOrbPressButtonStyle`.
+            content
+                .environment(\.colorScheme, isDark ? .dark : .light)
+                .glassEffect(.regular.tint(tintBase.opacity(tintAlpha)), in: shape)
+                .overlay {
+                    if theme.isSunlightHighContrast {
+                        shape.strokeBorder(Color.white.opacity(0.88), lineWidth: 1.6)
+                            .allowsHitTesting(false)
+                    }
                 }
-            }
-            .overlay {
-                if theme.isSunlightHighContrast {
-                    shape.strokeBorder(Color.white.opacity(0.88), lineWidth: 1.6)
-                        .allowsHitTesting(false)
-                }
-            }
         } else {
             fallbackCapsule(content: content, shape: shape, isDark: isDark, t: t)
         }
