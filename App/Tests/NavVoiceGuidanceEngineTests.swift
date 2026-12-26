@@ -1042,6 +1042,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             displayName: "AirPods Pro",
             category: .bluetooth,
             voiceVolume: 0.75,
+            mediaVoiceVolume: 0.60,
+            phoneCallVoiceVolume: 0.25,
             voiceBoostLevel: .ultra,
             bluetoothLeadInSilenceMs: 260,
             duckOtherAppsDuringSpeech: true,
@@ -1062,6 +1064,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertNotNil(encoded)
         let decoded = SHAudioDeviceVoiceProfile.decodeMapFromJSONString(encoded ?? "")
         XCTAssertEqual(decoded["bt:airpods pro"]?.voiceVolume, 0.75)
+        XCTAssertEqual(decoded["bt:airpods pro"]?.mediaVoiceVolume, 0.60)
+        XCTAssertEqual(decoded["bt:airpods pro"]?.phoneCallVoiceVolume, 0.25)
         XCTAssertEqual(decoded["bt:airpods pro"]?.voiceLanguage, .japanese)
         XCTAssertEqual(decoded["bt:airpods pro"]?.voicevoxSelectionKey, "0.vvm|3")
 
@@ -1081,6 +1085,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         mgr.syncActiveAudioOutputDeviceProfile(forceApplyIfSaved: false, outputsOverride: [(portType: .builtInSpeaker, portName: "Speaker")])
         mgr.voiceLanguage = .traditionalChinese
         mgr.voiceVolume = 1.0
+        mgr.mediaVoiceVolume = 0.80
+        mgr.phoneCallVoiceVolume = 0.20
         mgr.voiceBoostLevel = .off
         mgr.bluetoothLeadInSilenceMs = 0
 
@@ -1088,6 +1094,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         mgr.syncActiveAudioOutputDeviceProfile(forceApplyIfSaved: false, outputsOverride: [(portType: .bluetoothA2DP, portName: "AirPods Pro")])
         mgr.voiceLanguage = .japanese
         mgr.voiceVolume = 0.65
+        mgr.mediaVoiceVolume = 0.45
+        mgr.phoneCallVoiceVolume = 0.0
         mgr.voiceBoostLevel = .ultra
         mgr.bluetoothLeadInSilenceMs = 240
 
@@ -1096,6 +1104,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(mgr.currentAudioDeviceProfileKey, SHAudioRouteResolver.builtInSpeakerProfileKey)
         XCTAssertEqual(mgr.voiceLanguage, .traditionalChinese)
         XCTAssertEqual(mgr.voiceVolume, 1.0, accuracy: 0.001)
+        XCTAssertEqual(mgr.mediaVoiceVolume, 0.80, accuracy: 0.001)
+        XCTAssertEqual(mgr.phoneCallVoiceVolume, 0.20, accuracy: 0.001)
         XCTAssertEqual(mgr.voiceBoostLevel, .off)
         XCTAssertEqual(mgr.bluetoothLeadInSilenceMs, 0)
 
@@ -1104,6 +1114,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(mgr.currentAudioDeviceProfileKey, "bt:airpods pro")
         XCTAssertEqual(mgr.voiceLanguage, .japanese)
         XCTAssertEqual(mgr.voiceVolume, 0.65, accuracy: 0.001)
+        XCTAssertEqual(mgr.mediaVoiceVolume, 0.45, accuracy: 0.001)
+        XCTAssertEqual(mgr.phoneCallVoiceVolume, 0.0, accuracy: 0.001)
         XCTAssertEqual(mgr.voiceBoostLevel, .ultra)
         XCTAssertEqual(mgr.bluetoothLeadInSilenceMs, 240)
     }
@@ -1760,52 +1772,291 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             isCommunicationChannel: false
         ), .ultra)
 
-        // 3. Soft-ducked phone call attenuates by -16 dB (~0.1585); chimeOnly mutes speech but allows -16 dB chime; muted = 0
-        let softCallVol = SHVoiceLoudnessPolicy.effectivePlayerVolume(
-            baseVolume: 1.0,
-            hasActivePhoneCall: true,
-            phoneCallBehavior: .softDucked,
-            isCommunicationChannel: true,
-            isSafetyChime: false
+        // 3. Independent 3-mode volumes: Call uses linear volume on -16 dBFS audio; Navigation & Media use pow(v, 2.2)
+        let callVol20 = SHVoiceLoudnessPolicy.effectivePlayerVolume(
+            context: .phoneCall,
+            navigationVolume: 1.0,
+            mediaVolume: 0.80,
+            phoneCallVolume: 0.20,
+            isCommunicationChannel: true
         )
-        XCTAssertEqual(softCallVol, 0.1585, accuracy: 0.002)
+        XCTAssertEqual(callVol20, 0.20, accuracy: 0.001)
 
-        let chimeSpeechVol = SHVoiceLoudnessPolicy.effectivePlayerVolume(
-            baseVolume: 1.0,
-            hasActivePhoneCall: true,
-            phoneCallBehavior: .chimeOnly,
-            isCommunicationChannel: true,
-            isSafetyChime: false
+        let callVol100 = SHVoiceLoudnessPolicy.effectivePlayerVolume(
+            context: .phoneCall,
+            navigationVolume: 0.0,
+            mediaVolume: 0.0,
+            phoneCallVolume: 1.0,
+            isCommunicationChannel: true
         )
-        XCTAssertEqual(chimeSpeechVol, 0.0, accuracy: 0.0001)
-
-        let chimeToneVol = SHVoiceLoudnessPolicy.effectivePlayerVolume(
-            baseVolume: 1.0,
-            hasActivePhoneCall: true,
-            phoneCallBehavior: .chimeOnly,
-            isCommunicationChannel: true,
-            isSafetyChime: true
-        )
-        XCTAssertEqual(chimeToneVol, 0.1585, accuracy: 0.002)
+        XCTAssertEqual(callVol100, 1.0, accuracy: 0.001)
 
         let mutedCallVol = SHVoiceLoudnessPolicy.effectivePlayerVolume(
-            baseVolume: 1.0,
-            hasActivePhoneCall: true,
-            phoneCallBehavior: .muted,
-            isCommunicationChannel: true,
-            isSafetyChime: true
+            context: .phoneCall,
+            navigationVolume: 1.0,
+            mediaVolume: 1.0,
+            phoneCallVolume: 0.0,
+            isCommunicationChannel: true
         )
         XCTAssertEqual(mutedCallVol, 0.0, accuracy: 0.0001)
 
         // 4. HFP / Receiver outside phone call applies equal-loudness trim (~0.422, -7.5 dB) on top of boost bypass
         let hfpVol = SHVoiceLoudnessPolicy.effectivePlayerVolume(
-            baseVolume: 1.0,
-            hasActivePhoneCall: false,
-            phoneCallBehavior: .softDucked,
-            isCommunicationChannel: true,
-            isSafetyChime: false
+            context: .navigation,
+            navigationVolume: 1.0,
+            mediaVolume: 0.80,
+            phoneCallVolume: 0.0,
+            isCommunicationChannel: true
         )
         XCTAssertEqual(hfpVol, 0.422, accuracy: 0.005)
+    }
+
+    // MARK: - v3.4.3: Three-Mode Independent Navigation Voice Volume, Priority, Migration & Negative Safety Guards
+
+    @MainActor
+    func testV343ThreeModeVoiceVolumePolicyMigrationAndSafetyGuards() {
+        // --- Positive Cases ---
+
+        // 1. Strict priority matrix: CallKit (.phoneCall) > Media (.media) > Quiet (.navigation)
+        XCTAssertEqual(SHVoiceLoudnessPolicy.resolveVolumeContext(hasActivePhoneCall: true, isMediaPlaying: true), .phoneCall)
+        XCTAssertEqual(SHVoiceLoudnessPolicy.resolveVolumeContext(hasActivePhoneCall: true, isMediaPlaying: false), .phoneCall)
+        XCTAssertEqual(SHVoiceLoudnessPolicy.resolveVolumeContext(hasActivePhoneCall: false, isMediaPlaying: true), .media)
+        XCTAssertEqual(SHVoiceLoudnessPolicy.resolveVolumeContext(hasActivePhoneCall: false, isMediaPlaying: false), .navigation)
+
+        // 2. Three sliders compute independently (NEVER multiply) & 0% / 0.004 mute threshold returns exact 0.0
+        XCTAssertEqual(
+            SHVoiceLoudnessPolicy.effectivePlayerVolume(
+                context: .navigation, navigationVolume: 0.50, mediaVolume: 0.20, phoneCallVolume: 0.10, isCommunicationChannel: false
+            ),
+            Float(pow(0.50, 2.2)),
+            accuracy: 0.002
+        )
+        XCTAssertEqual(
+            SHVoiceLoudnessPolicy.effectivePlayerVolume(
+                context: .media, navigationVolume: 0.20, mediaVolume: 0.80, phoneCallVolume: 0.0, isCommunicationChannel: false
+            ),
+            Float(pow(0.80, 2.2)),
+            accuracy: 0.002
+        )
+        XCTAssertEqual(
+            SHVoiceLoudnessPolicy.effectivePlayerVolume(
+                context: .phoneCall, navigationVolume: 0.10, mediaVolume: 0.10, phoneCallVolume: 0.35, isCommunicationChannel: true
+            ),
+            0.35,
+            accuracy: 0.001
+        )
+        // Minimum non-zero audible floor (0.015) across all 3 contexts
+        XCTAssertEqual(
+            SHVoiceLoudnessPolicy.effectivePlayerVolume(
+                context: .navigation, navigationVolume: 0.05, mediaVolume: 0.80, phoneCallVolume: 0.20, isCommunicationChannel: false
+            ),
+            0.015,
+            accuracy: 0.0005
+        )
+        XCTAssertEqual(
+            SHVoiceLoudnessPolicy.effectivePlayerVolume(
+                context: .phoneCall, navigationVolume: 1.0, mediaVolume: 0.80, phoneCallVolume: 0.01, isCommunicationChannel: true
+            ),
+            0.015,
+            accuracy: 0.0005
+        )
+        // 0.0 and 0.004 (below 0.005 muteThreshold) MUST return exact 0.0 and isAudible == false
+        for silentVal in [0.0, 0.004, 0.005] {
+            XCTAssertEqual(
+                SHVoiceLoudnessPolicy.effectivePlayerVolume(
+                    context: .navigation, navigationVolume: silentVal, mediaVolume: 1.0, phoneCallVolume: 1.0, isCommunicationChannel: false
+                ),
+                0.0,
+                accuracy: 0.0001
+            )
+            XCTAssertEqual(
+                SHVoiceLoudnessPolicy.effectivePlayerVolume(
+                    context: .media, navigationVolume: 1.0, mediaVolume: silentVal, phoneCallVolume: 1.0, isCommunicationChannel: false
+                ),
+                0.0,
+                accuracy: 0.0001
+            )
+            XCTAssertEqual(
+                SHVoiceLoudnessPolicy.effectivePlayerVolume(
+                    context: .phoneCall, navigationVolume: 1.0, mediaVolume: 1.0, phoneCallVolume: silentVal, isCommunicationChannel: true
+                ),
+                0.0,
+                accuracy: 0.0001
+            )
+            XCTAssertFalse(SHVoiceLoudnessPolicy.isAudible(for: .navigation, navigationVolume: silentVal, mediaVolume: 1.0, phoneCallVolume: 1.0))
+            XCTAssertFalse(SHVoiceLoudnessPolicy.isAudible(for: .media, navigationVolume: 1.0, mediaVolume: silentVal, phoneCallVolume: 1.0))
+            XCTAssertFalse(SHVoiceLoudnessPolicy.isAudible(for: .phoneCall, navigationVolume: 1.0, mediaVolume: 1.0, phoneCallVolume: silentVal))
+        }
+
+        // 3. Pure legacy migration helpers
+        // Media volume: brand-new user -> 0.80; upgrading user -> inherits legacy voiceVolume; explicit saved -> honored
+        XCTAssertEqual(
+            SHVoiceLoudnessPolicy.resolveMediaVoiceVolume(savedMediaVolume: nil, fallbackNavigationVolume: 1.0, hasSavedLegacyNavigationVolume: false),
+            0.80,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            SHVoiceLoudnessPolicy.resolveMediaVoiceVolume(savedMediaVolume: nil, fallbackNavigationVolume: 0.65, hasSavedLegacyNavigationVolume: true),
+            0.65,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            SHVoiceLoudnessPolicy.resolveMediaVoiceVolume(savedMediaVolume: 0.40, fallbackNavigationVolume: 1.0, hasSavedLegacyNavigationVolume: true),
+            0.40,
+            accuracy: 0.0001
+        )
+        // Phone call volume: legacy .muted / false -> 0.0; .softDucked / .chimeOnly / true / fresh -> 0.20; explicit saved overrides legacy
+        XCTAssertEqual(
+            SHVoiceLoudnessPolicy.resolvePhoneCallVoiceVolume(savedCallVolume: nil, legacyBehavior: .muted, legacyPlayDuringCall: true),
+            0.0,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            SHVoiceLoudnessPolicy.resolvePhoneCallVoiceVolume(savedCallVolume: nil, legacyBehavior: nil, legacyPlayDuringCall: false),
+            0.0,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            SHVoiceLoudnessPolicy.resolvePhoneCallVoiceVolume(savedCallVolume: nil, legacyBehavior: .softDucked, legacyPlayDuringCall: true),
+            0.20,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            SHVoiceLoudnessPolicy.resolvePhoneCallVoiceVolume(savedCallVolume: nil, legacyBehavior: .chimeOnly, legacyPlayDuringCall: true),
+            0.20,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            SHVoiceLoudnessPolicy.resolvePhoneCallVoiceVolume(savedCallVolume: nil, legacyBehavior: nil, legacyPlayDuringCall: nil),
+            0.20,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            SHVoiceLoudnessPolicy.resolvePhoneCallVoiceVolume(savedCallVolume: 0.45, legacyBehavior: .muted, legacyPlayDuringCall: false),
+            0.45,
+            accuracy: 0.0001
+        )
+
+        // 4. Legacy v3.4.2 SHAudioDeviceVoiceProfile JSON (missing mediaVoiceVolume & phoneCallVoiceVolume) decodes cleanly!
+        let legacyProfileJSON = """
+        {
+          "bt:cardo packtalk": {
+            "profileKey": "bt:cardo packtalk",
+            "displayName": "Cardo PACKTALK",
+            "category": "bluetooth",
+            "voiceVolume": 0.70,
+            "voiceBoostLevel": 2,
+            "bluetoothLeadInSilenceMs": 220,
+            "duckOtherAppsDuringSpeech": true,
+            "interruptSpokenAudioDuringSpeech": true,
+            "playVoiceDuringPhoneCall": false,
+            "phoneCallVoiceBehavior": "muted",
+            "promptPlayAsPhoneCallOnBluetooth": false,
+            "useMediaSessionForPrompts": false,
+            "useMediaSessionOnlyOnFreeDrive": true,
+            "voiceLanguage": "zh-TW",
+            "japanesePackFallbackMode": "systemTTS",
+            "enableEasterEggVoices": true,
+            "voicevoxSelectionKey": "",
+            "voicevoxCharacterName": "",
+            "voicevoxStyleName": "",
+            "updatedAt": "2026-12-20T10:00:00Z"
+          }
+        }
+        """
+        let decodedLegacy = SHAudioDeviceVoiceProfile.decodeMapFromJSONString(legacyProfileJSON)
+        XCTAssertEqual(decodedLegacy.count, 1)
+        let cardoProfile = decodedLegacy["bt:cardo packtalk"]
+        XCTAssertNotNil(cardoProfile)
+        XCTAssertEqual(cardoProfile?.voiceVolume ?? -1, 0.70, accuracy: 0.001)
+        XCTAssertNil(cardoProfile?.mediaVoiceVolume)
+        XCTAssertNil(cardoProfile?.phoneCallVoiceVolume)
+        let migratedMedia = SHVoiceLoudnessPolicy.resolveMediaVoiceVolume(
+            savedMediaVolume: cardoProfile?.mediaVoiceVolume,
+            fallbackNavigationVolume: cardoProfile?.voiceVolume ?? 1.0,
+            hasSavedLegacyNavigationVolume: true
+        )
+        let migratedCall = SHVoiceLoudnessPolicy.resolvePhoneCallVoiceVolume(
+            savedCallVolume: cardoProfile?.phoneCallVoiceVolume,
+            legacyBehavior: cardoProfile?.phoneCallVoiceBehavior,
+            legacyPlayDuringCall: cardoProfile?.playVoiceDuringPhoneCall
+        )
+        XCTAssertEqual(migratedMedia, 0.70, accuracy: 0.001)
+        XCTAssertEqual(migratedCall, 0.0, accuracy: 0.001)
+
+        // --- Negative / Safety Cases ---
+
+        // 5. Navigation 0% MUST NOT silence Media 80%
+        XCTAssertFalse(SHVoiceLoudnessPolicy.isAudible(for: .navigation, navigationVolume: 0.0, mediaVolume: 0.80, phoneCallVolume: 0.20))
+        XCTAssertTrue(SHVoiceLoudnessPolicy.isAudible(for: .media, navigationVolume: 0.0, mediaVolume: 0.80, phoneCallVolume: 0.20))
+        XCTAssertEqual(
+            SHVoiceLoudnessPolicy.effectivePlayerVolume(
+                context: .media, navigationVolume: 0.0, mediaVolume: 0.80, phoneCallVolume: 0.20, isCommunicationChannel: false
+            ),
+            Float(pow(0.80, 2.2)),
+            accuracy: 0.002
+        )
+
+        // 6. Phone Call 0% MUST NOT affect non-call Speaker OR non-call HFP (-7.5 dB = 0.422), and HFP is NEVER misclassified as .phoneCall
+        let nonCallHfpContext = SHVoiceLoudnessPolicy.resolveVolumeContext(hasActivePhoneCall: false, isMediaPlaying: false)
+        XCTAssertEqual(nonCallHfpContext, .navigation)
+        XCTAssertEqual(
+            SHVoiceLoudnessPolicy.effectivePlayerVolume(
+                context: nonCallHfpContext, navigationVolume: 1.0, mediaVolume: 0.80, phoneCallVolume: 0.0, isCommunicationChannel: false
+            ),
+            1.0,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            SHVoiceLoudnessPolicy.effectivePlayerVolume(
+                context: nonCallHfpContext, navigationVolume: 1.0, mediaVolume: 0.80, phoneCallVolume: 0.0, isCommunicationChannel: true
+            ),
+            0.422,
+            accuracy: 0.005
+        )
+
+        // 7. Phone Call 100% STILL enforces effectiveBoostLevel == .off (anti-ear-blast -16 dBFS protection!)
+        XCTAssertEqual(
+            SHVoiceLoudnessPolicy.effectiveBoostLevel(
+                requested: .ultra,
+                hasActivePhoneCall: true,
+                isCommunicationChannel: true
+            ),
+            .off
+        )
+
+        // 8. Master HUD mute (`isMuted == true`) overrides ALL sliders even at 100%, and setting any slider to 0% NEVER mutates `isMuted`
+        let mgr = AudioPromptManager()
+        let savedNav = mgr.voiceVolume
+        let savedMed = mgr.mediaVoiceVolume
+        let savedCall = mgr.phoneCallVoiceVolume
+        let savedMuted = mgr.isMuted
+        defer {
+            mgr.voiceVolume = savedNav
+            mgr.mediaVoiceVolume = savedMed
+            mgr.phoneCallVoiceVolume = savedCall
+            mgr.isMuted = savedMuted
+        }
+        mgr.isMuted = false
+        mgr.voiceVolume = 0.0
+        mgr.mediaVoiceVolume = 0.0
+        mgr.phoneCallVoiceVolume = 0.0
+        XCTAssertFalse(mgr.isMuted, "Dragging any volume slider to 0% must NEVER mutate master isMuted!")
+        XCTAssertFalse(mgr.isAudioAllowed(for: .navigation))
+        XCTAssertFalse(mgr.isAudioAllowed(for: .media))
+        XCTAssertFalse(mgr.isAudioAllowed(for: .phoneCall))
+
+        mgr.voiceVolume = 1.0
+        mgr.mediaVoiceVolume = 1.0
+        mgr.phoneCallVoiceVolume = 1.0
+        XCTAssertTrue(mgr.isAudioAllowed(for: .navigation))
+        XCTAssertTrue(mgr.isAudioAllowed(for: .media))
+        XCTAssertTrue(mgr.isAudioAllowed(for: .phoneCall))
+
+        mgr.isMuted = true
+        XCTAssertFalse(mgr.isAudioAllowed(for: .navigation))
+        XCTAssertFalse(mgr.isAudioAllowed(for: .media))
+        XCTAssertFalse(mgr.isAudioAllowed(for: .phoneCall))
     }
 
     // MARK: - Req #2 & #3 (v3.2.0): Contract A App Update & Contract B Feedback Report
