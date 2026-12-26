@@ -2774,4 +2774,200 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         )
         XCTAssertEqual(genuineUTurn ?? -1, 200.0, accuracy: 0.01)
     }
+
+    // MARK: - v3.4.4: Sustained Same-Name Parallel Carriageway Off-Route Detection & Guards
+
+    func testV344SustainedSameNameParallelOffRouteDetectionAndGuards() {
+        // Positive 1 (Real Zhonghe case: 環河東路五段 L1238213 vs L554971, 10.3m apart, same name, 41 km/h):
+        XCTAssertTrue(
+            NavSessionController.isSustainedParallelOffRouteCandidate(
+                speedKmh: 41.0,
+                horizontalAccuracyMeters: 8.0,
+                snapDistanceMeters: 2.0,
+                snapIsRamp: false,
+                snapIsTunnel: false,
+                snapIsWrongWay: false,
+                curLegIsTunnel: false,
+                routeContainsSnapLink: false,
+                effectiveOffRouteDist: 10.3,
+                rawGPSOffRouteDist: 10.3
+            )
+        )
+        XCTAssertTrue(
+            NavSessionController.shouldTriggerSustainedParallelOffRoute(
+                consecutiveSamples: 4,
+                accumulatedTravelMeters: 45.0
+            )
+        )
+
+        // Positive 2 (Boundary: across two consecutive off-route links totaling 4 ticks & 35m):
+        XCTAssertTrue(
+            NavSessionController.shouldTriggerSustainedParallelOffRoute(
+                consecutiveSamples: 4,
+                accumulatedTravelMeters: 35.0
+            )
+        )
+
+        // Negative 1 (Urban canyon poor GPS accuracy: acc = 25m > 20m):
+        XCTAssertFalse(
+            NavSessionController.isSustainedParallelOffRouteCandidate(
+                speedKmh: 41.0,
+                horizontalAccuracyMeters: 25.0,
+                snapDistanceMeters: 2.0,
+                snapIsRamp: false,
+                snapIsTunnel: false,
+                snapIsWrongWay: false,
+                curLegIsTunnel: false,
+                routeContainsSnapLink: false,
+                effectiveOffRouteDist: 10.3,
+                rawGPSOffRouteDist: 10.3
+            )
+        )
+
+        // Negative 2 (Ambiguous mid-carriageway drift: snapDist=5.5, rawGPSOffRoute=8.5, margin=3.0 < 4.0):
+        XCTAssertFalse(
+            NavSessionController.isSustainedParallelOffRouteCandidate(
+                speedKmh: 35.0,
+                horizontalAccuracyMeters: 8.0,
+                snapDistanceMeters: 5.5,
+                snapIsRamp: false,
+                snapIsTunnel: false,
+                snapIsWrongWay: false,
+                curLegIsTunnel: false,
+                routeContainsSnapLink: false,
+                effectiveOffRouteDist: 8.5,
+                rawGPSOffRouteDist: 8.5
+            )
+        )
+
+        // Negative 3 (Lateral separation < 8m OR snap distance > 7.5m):
+        XCTAssertFalse(
+            NavSessionController.isSustainedParallelOffRouteCandidate(
+                speedKmh: 40.0,
+                horizontalAccuracyMeters: 8.0,
+                snapDistanceMeters: 2.0,
+                snapIsRamp: false,
+                snapIsTunnel: false,
+                snapIsWrongWay: false,
+                curLegIsTunnel: false,
+                routeContainsSnapLink: false,
+                effectiveOffRouteDist: 7.4,
+                rawGPSOffRouteDist: 7.4
+            )
+        )
+        XCTAssertFalse(
+            NavSessionController.isSustainedParallelOffRouteCandidate(
+                speedKmh: 40.0,
+                horizontalAccuracyMeters: 8.0,
+                snapDistanceMeters: 8.0,
+                snapIsRamp: false,
+                snapIsTunnel: false,
+                snapIsWrongWay: false,
+                curLegIsTunnel: false,
+                routeContainsSnapLink: false,
+                effectiveOffRouteDist: 13.0,
+                rawGPSOffRouteDist: 13.0
+            )
+        )
+
+        // Negative 4 (Brief multipath spike or short turn-pocket merge: < 4 ticks OR < 35m travel):
+        XCTAssertFalse(
+            NavSessionController.shouldTriggerSustainedParallelOffRoute(
+                consecutiveSamples: 3,
+                accumulatedTravelMeters: 40.0
+            )
+        )
+        XCTAssertFalse(
+            NavSessionController.shouldTriggerSustainedParallelOffRoute(
+                consecutiveSamples: 4,
+                accumulatedTravelMeters: 28.0
+            )
+        )
+
+        // Negative 5 (Slow red-light creep 5 km/h, ramp, tunnel, wrong-way, curLeg tunnel, or on active route link):
+        XCTAssertFalse(
+            NavSessionController.isSustainedParallelOffRouteCandidate(
+                speedKmh: 5.0,
+                horizontalAccuracyMeters: 6.0,
+                snapDistanceMeters: 1.5,
+                snapIsRamp: false,
+                snapIsTunnel: false,
+                snapIsWrongWay: false,
+                curLegIsTunnel: false,
+                routeContainsSnapLink: false,
+                effectiveOffRouteDist: 10.5,
+                rawGPSOffRouteDist: 10.5
+            )
+        )
+        XCTAssertFalse(
+            NavSessionController.isSustainedParallelOffRouteCandidate(
+                speedKmh: 45.0,
+                horizontalAccuracyMeters: 6.0,
+                snapDistanceMeters: 1.5,
+                snapIsRamp: true,
+                snapIsTunnel: false,
+                snapIsWrongWay: false,
+                curLegIsTunnel: false,
+                routeContainsSnapLink: false,
+                effectiveOffRouteDist: 10.5,
+                rawGPSOffRouteDist: 10.5
+            )
+        )
+        XCTAssertFalse(
+            NavSessionController.isSustainedParallelOffRouteCandidate(
+                speedKmh: 45.0,
+                horizontalAccuracyMeters: 6.0,
+                snapDistanceMeters: 1.5,
+                snapIsRamp: false,
+                snapIsTunnel: true,
+                snapIsWrongWay: false,
+                curLegIsTunnel: false,
+                routeContainsSnapLink: false,
+                effectiveOffRouteDist: 10.5,
+                rawGPSOffRouteDist: 10.5
+            )
+        )
+        XCTAssertFalse(
+            NavSessionController.isSustainedParallelOffRouteCandidate(
+                speedKmh: 45.0,
+                horizontalAccuracyMeters: 6.0,
+                snapDistanceMeters: 1.5,
+                snapIsRamp: false,
+                snapIsTunnel: false,
+                snapIsWrongWay: true,
+                curLegIsTunnel: false,
+                routeContainsSnapLink: false,
+                effectiveOffRouteDist: 10.5,
+                rawGPSOffRouteDist: 10.5
+            )
+        )
+        XCTAssertFalse(
+            NavSessionController.isSustainedParallelOffRouteCandidate(
+                speedKmh: 45.0,
+                horizontalAccuracyMeters: 6.0,
+                snapDistanceMeters: 1.5,
+                snapIsRamp: false,
+                snapIsTunnel: false,
+                snapIsWrongWay: false,
+                curLegIsTunnel: true,
+                routeContainsSnapLink: false,
+                effectiveOffRouteDist: 10.5,
+                rawGPSOffRouteDist: 10.5
+            )
+        )
+        XCTAssertFalse(
+            NavSessionController.isSustainedParallelOffRouteCandidate(
+                speedKmh: 45.0,
+                horizontalAccuracyMeters: 6.0,
+                snapDistanceMeters: 1.5,
+                snapIsRamp: false,
+                snapIsTunnel: false,
+                snapIsWrongWay: false,
+                curLegIsTunnel: false,
+                routeContainsSnapLink: true,
+                effectiveOffRouteDist: 10.5,
+                rawGPSOffRouteDist: 10.5
+            )
+        )
+    }
 }
