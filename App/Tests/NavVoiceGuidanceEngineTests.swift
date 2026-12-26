@@ -3067,7 +3067,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(SHJunction3DMath.resolvedSegmentZ(pointsCount: 3, localZ: [0.0, 3.2, 6.4], isElevated: true, isTunnel: false), [0.0, 3.2, 6.4])
     }
 
-    /// v3.5.0: Verifies first-person camera eye height, overhead viaduct anti-clipping clamp,
+    /// v3.5.1: Verifies static fork golden-angle camera (anchored at sFork - 34m, eyeZ = deckZ + 6.4m,
+    /// invariant to GPS userLocalPoint), overhead viaduct anti-clipping clamp, recommended-lane lateral alignment,
     /// building LOS culling/corridor fading, and safe bridge pier lower-road clearance.
     func testJunction3DCameraOverheadClampBuildingLOSAndPierSafety() {
         let routePts: [CGPoint] = [
@@ -3078,26 +3079,43 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         let routeZ: [Float] = [0.0, 0.0, 0.0]
         let forkPts: [CGPoint] = [CGPoint(x: 0, y: 0)]
 
-        // 1. Open sky: camera sits at s_cam = s_user - 6m with eyeZ = deckZ + 3.2m
-        let openPose = SHJunction3DMath.computeFirstPersonCameraPose(
+        // 1. Open sky: static camera anchors at sCam = sFork - 34m (y = -34m), eyeZ = deckZ + 6.4m, lookAtZ = 1.4m
+        //    and MUST NOT drift regardless of userLocalPoint!
+        let openPoseNil = SHJunction3DMath.computeFirstPersonCameraPose(
             activeRoutePoints: routePts,
             activeRouteZ: routeZ,
             forkPoints: forkPts,
-            userLocalPoint: CGPoint(x: 0, y: -20),
+            userLocalPoint: nil,
             overheadCandidates: []
         )
-        XCTAssertFalse(openPose.wasOverheadClamped)
-        XCTAssertEqual(openPose.eyeY, -26.0, accuracy: 0.2)
-        XCTAssertEqual(openPose.eyeZ, 3.2, accuracy: 0.05)
-        XCTAssertEqual(openPose.sceneEyeY, 3.2, accuracy: 0.05)
-        XCTAssertEqual(openPose.sceneEyeZ, 26.0, accuracy: 0.2)
-        XCTAssertEqual(openPose.lookAtZ, 1.6, accuracy: 0.05)
+        let openPoseFar = SHJunction3DMath.computeFirstPersonCameraPose(
+            activeRoutePoints: routePts,
+            activeRouteZ: routeZ,
+            forkPoints: forkPts,
+            userLocalPoint: CGPoint(x: 0, y: -55),
+            overheadCandidates: []
+        )
+        let openPoseNear = SHJunction3DMath.computeFirstPersonCameraPose(
+            activeRoutePoints: routePts,
+            activeRouteZ: routeZ,
+            forkPoints: forkPts,
+            userLocalPoint: CGPoint(x: 3, y: -5),
+            overheadCandidates: []
+        )
+        XCTAssertEqual(openPoseNil, openPoseFar)
+        XCTAssertEqual(openPoseNil, openPoseNear)
+        XCTAssertFalse(openPoseNil.wasOverheadClamped)
+        XCTAssertEqual(openPoseNil.eyeY, -34.0, accuracy: 0.2)
+        XCTAssertEqual(openPoseNil.eyeZ, 6.4, accuracy: 0.05)
+        XCTAssertEqual(openPoseNil.sceneEyeY, 6.4, accuracy: 0.05)
+        XCTAssertEqual(openPoseNil.sceneEyeZ, 34.0, accuracy: 0.2)
+        XCTAssertEqual(openPoseNil.lookAtZ, 1.4, accuracy: 0.05)
 
-        // 2. Low overhead viaduct deck at z = 4.0m directly above camera (within 8m horizontal):
-        // eyeZ must clamp to max(deckZ + 1.8, min(3.2, 4.0 - 1.5)) = 2.5m!
+        // 2. Low overhead viaduct deck at z = 5.0m directly above static camera (y = -34m, within 8m horizontal):
+        //    eyeZ must clamp to max(deckZ + 1.8, min(6.4, 5.0 - 1.5)) = 3.5m!
         let overheadBridge = SHJunction3DSegmentElevationProfile(
-            points: [CGPoint(x: -20, y: -25), CGPoint(x: 20, y: -25)],
-            zValues: [4.0, 4.0],
+            points: [CGPoint(x: -20, y: -34), CGPoint(x: 20, y: -34)],
+            zValues: [5.0, 5.0],
             isElevated: true,
             isOnActiveRoute: false
         )
@@ -3105,13 +3123,54 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             activeRoutePoints: routePts,
             activeRouteZ: routeZ,
             forkPoints: forkPts,
-            userLocalPoint: CGPoint(x: 0, y: -20),
+            userLocalPoint: CGPoint(x: 0, y: -10),
             overheadCandidates: [overheadBridge]
         )
         XCTAssertTrue(clampedPose.wasOverheadClamped)
-        XCTAssertEqual(clampedPose.eyeZ, 2.5, accuracy: 0.05)
+        XCTAssertEqual(clampedPose.eyeZ, 3.5, accuracy: 0.05)
 
-        // 3. Building LOS guard: < 6m from route -> culled; in camera->fork ±12m corridor -> faded(0.10); else visible
+        // 3. Recommended-lane lateral offset & ribbon width alignment
+        let leftTwoOfThree = SHJunction3DMath.recommendedLaneLateralOffset(
+            laneCount: 3,
+            recommendedLaneMask: 0b011,
+            roadWidth: 12.0
+        )
+        XCTAssertEqual(leftTwoOfThree.centerOffset, -2.0, accuracy: 0.01) // -roadWidth / 6
+        XCTAssertEqual(leftTwoOfThree.ribbonWidth, 5.6, accuracy: 0.01)   // 2 lanes * 4m * 0.70
+
+        let rightmostOneOfThree = SHJunction3DMath.recommendedLaneLateralOffset(
+            laneCount: 3,
+            recommendedLaneMask: 0b100,
+            roadWidth: 12.0
+        )
+        XCTAssertEqual(rightmostOneOfThree.centerOffset, 4.0, accuracy: 0.01) // +roadWidth / 3
+        XCTAssertEqual(rightmostOneOfThree.ribbonWidth, 2.8, accuracy: 0.01)  // 1 lane * 4m * 0.70
+
+        let allThree = SHJunction3DMath.recommendedLaneLateralOffset(
+            laneCount: 3,
+            recommendedLaneMask: 0b111,
+            roadWidth: 12.0
+        )
+        XCTAssertEqual(allThree.centerOffset, 0.0, accuracy: 0.01)
+        XCTAssertEqual(allThree.ribbonWidth, 8.4, accuracy: 0.01)
+
+        let zeroLanes = SHJunction3DMath.recommendedLaneLateralOffset(
+            laneCount: 0,
+            recommendedLaneMask: 0b001,
+            roadWidth: 10.0
+        )
+        XCTAssertEqual(zeroLanes.centerOffset, 0.0, accuracy: 0.01)
+        XCTAssertEqual(zeroLanes.ribbonWidth, 4.8, accuracy: 0.01)
+
+        let emptyMask = SHJunction3DMath.recommendedLaneLateralOffset(
+            laneCount: 3,
+            recommendedLaneMask: 0,
+            roadWidth: 10.0
+        )
+        XCTAssertEqual(emptyMask.centerOffset, 0.0, accuracy: 0.01)
+        XCTAssertEqual(emptyMask.ribbonWidth, 4.8, accuracy: 0.01)
+
+        // 4. Building LOS guard: < 6m from route -> culled; in camera->fork ±12m corridor -> faded(0.10); else visible
         let onRoadBld = SHJunctionLocalBuilding(
             footprint: [CGPoint(x: 3, y: -12), CGPoint(x: 9, y: -12), CGPoint(x: 9, y: -6), CGPoint(x: 3, y: -6)],
             heightMeters: 18,
@@ -3121,7 +3180,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             SHJunction3DMath.evaluateBuildingVisibility(
                 building: onRoadBld,
                 activeRoutePoints: routePts,
-                cameraLocalXY: CGPoint(x: 0, y: -26),
+                cameraLocalXY: CGPoint(x: 0, y: -34),
                 forkLocalXY: CGPoint(x: 0, y: 0),
                 isDark: true
             ),
@@ -3137,7 +3196,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             SHJunction3DMath.evaluateBuildingVisibility(
                 building: corridorBld,
                 activeRoutePoints: routePts,
-                cameraLocalXY: CGPoint(x: 0, y: -26),
+                cameraLocalXY: CGPoint(x: 0, y: -34),
                 forkLocalXY: CGPoint(x: 0, y: 0),
                 isDark: true
             ),
@@ -3153,24 +3212,24 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             SHJunction3DMath.evaluateBuildingVisibility(
                 building: sideBld,
                 activeRoutePoints: routePts,
-                cameraLocalXY: CGPoint(x: 0, y: -26),
+                cameraLocalXY: CGPoint(x: 0, y: -34),
                 forkLocalXY: CGPoint(x: 0, y: 0),
                 isDark: true
             ),
-            .visible(alpha: 0.42)
+            .visible(alpha: 0.62)
         )
         XCTAssertEqual(
             SHJunction3DMath.evaluateBuildingVisibility(
                 building: sideBld,
                 activeRoutePoints: routePts,
-                cameraLocalXY: CGPoint(x: 0, y: -26),
+                cameraLocalXY: CGPoint(x: 0, y: -34),
                 forkLocalXY: CGPoint(x: 0, y: 0),
                 isDark: false
             ),
             .visible(alpha: 0.36)
         )
 
-        // 4. Bridge pier safety: reject if lower road within 4.5m or deckZ < 3.2m; accept when clear
+        // 5. Bridge pier safety: reject if lower road within 4.5m or deckZ < 3.2m; accept when clear
         let surfaceRoad = SHJunction3DSegmentElevationProfile(
             points: [CGPoint(x: -30, y: 0), CGPoint(x: 30, y: 0)],
             zValues: [0.0, 0.0],
@@ -3180,5 +3239,37 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertFalse(SHJunction3DMath.isBridgePierSafe(atXY: CGPoint(x: 0, y: 2.0), deckZ: 6.5, allSegments: [surfaceRoad]))
         XCTAssertFalse(SHJunction3DMath.isBridgePierSafe(atXY: CGPoint(x: 0, y: 20.0), deckZ: 2.8, allSegments: [surfaceRoad]))
         XCTAssertTrue(SHJunction3DMath.isBridgePierSafe(atXY: CGPoint(x: 0, y: 20.0), deckZ: 6.5, allSegments: [surfaceRoad]))
+    }
+
+    /// v3.5.1: Verifies one-time v350DefaultFirstPerson3D migration from legacy `topDownTactical` to `.firstPerson3D`
+    /// while respecting manual rollback to 2D and preserving explicit non-default modes.
+    @MainActor
+    func testV351JunctionFallbackModeOneTimeMigration() {
+        let suiteName = "shiori.test.v351.migration.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Failed to allocate isolated UserDefaults suite")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // 1. Legacy user on old default "topDownTactical" -> upgraded once to .firstPerson3D
+        defaults.set(SHJunctionFallbackMode.topDownTactical.rawValue, forKey: "shiori.alert.junctionFallbackMode")
+        XCTAssertEqual(ThemeManager.resolveMigratedJunctionFallbackMode(defaults: defaults), .firstPerson3D)
+        XCTAssertTrue(defaults.bool(forKey: "shiori.migration.v350DefaultFirstPerson3D"))
+        XCTAssertEqual(defaults.string(forKey: "shiori.alert.junctionFallbackMode"), SHJunctionFallbackMode.firstPerson3D.rawValue)
+
+        // 2. User manually switches back to 2D -> permanently respected on next launch
+        defaults.set(SHJunctionFallbackMode.topDownTactical.rawValue, forKey: "shiori.alert.junctionFallbackMode")
+        XCTAssertEqual(ThemeManager.resolveMigratedJunctionFallbackMode(defaults: defaults), .topDownTactical)
+
+        // 3. Existing user who explicitly selected .signboardAndLaneCard or .customImagesOnly -> untouched
+        for preserved in [SHJunctionFallbackMode.signboardAndLaneCard, .customImagesOnly] {
+            let freshSuite = "shiori.test.v351.preserved.\(UUID().uuidString)"
+            guard let fresh = UserDefaults(suiteName: freshSuite) else { continue }
+            defer { fresh.removePersistentDomain(forName: freshSuite) }
+            fresh.set(preserved.rawValue, forKey: "shiori.alert.junctionFallbackMode")
+            XCTAssertEqual(ThemeManager.resolveMigratedJunctionFallbackMode(defaults: fresh), preserved)
+            XCTAssertTrue(fresh.bool(forKey: "shiori.migration.v350DefaultFirstPerson3D"))
+        }
     }
 }
