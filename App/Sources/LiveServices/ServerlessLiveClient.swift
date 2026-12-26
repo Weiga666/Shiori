@@ -57,7 +57,12 @@ public struct SHRouteWeatherSample: Sendable, Equatable {
         let rain = bestIdx < hourlyRainProbabilities.count ? hourlyRainProbabilities[bestIdx] : 0
         let wcode = bestIdx < hourlyWeatherCodes.count ? hourlyWeatherCodes[bestIdx] : 0
         let wind = bestIdx < hourlyWindKmh.count ? hourlyWindKmh[bestIdx] : 0.0
-        let (label, symbol) = ServerlessLiveClient.decodeWmoWeatherCode(wcode)
+        let isDaytime = ServerlessLiveClient.isSolarDaytime(
+            at: targetDate,
+            latitude: latitude,
+            longitude: longitude
+        )
+        let (label, symbol) = ServerlessLiveClient.decodeWmoWeatherCode(wcode, isDaytime: isDaytime)
         return SHDestinationWeatherSummary(
             arrivalDate: targetDate,
             temperatureCelsius: temp,
@@ -222,10 +227,46 @@ public struct ServerlessLiveClient: Sendable {
         let hourly: Hourly
     }
 
-    static func decodeWmoWeatherCode(_ code: Int) -> (String, String) {
+    /// Pure astronomical NOAA solar elevation check (100% timezone-independent, accurate to ±1 min).
+    /// Returns `true` when the sun is above the standard refraction horizon (`elevation > -0.833°`) at `(latitude, longitude)` for `date`.
+    public static func isSolarDaytime(at date: Date, latitude: Double, longitude: Double) -> Bool {
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let doy = Double(utcCal.ordinality(of: .day, in: .year, for: date) ?? 172)
+        let comps = utcCal.dateComponents([.hour, .minute, .second], from: date)
+        let utcMinutes = Double(comps.hour ?? 0) * 60.0
+            + Double(comps.minute ?? 0)
+            + Double(comps.second ?? 0) / 60.0
+
+        let gamma = 2.0 * Double.pi / 365.0 * (doy - 1.0 + (utcMinutes / 60.0 - 12.0) / 24.0)
+        let eqTime = 229.18 * (
+            0.000075
+            + 0.001868 * Foundation.cos(gamma)
+            - 0.032077 * Foundation.sin(gamma)
+            - 0.014615 * Foundation.cos(2.0 * gamma)
+            - 0.040849 * Foundation.sin(2.0 * gamma)
+        )
+        let decl = 0.006918
+            - 0.399912 * Foundation.cos(gamma)
+            + 0.070257 * Foundation.sin(gamma)
+            - 0.006758 * Foundation.cos(2.0 * gamma)
+            + 0.000907 * Foundation.sin(2.0 * gamma)
+            - 0.002697 * Foundation.cos(3.0 * gamma)
+            + 0.001480 * Foundation.sin(3.0 * gamma)
+
+        let trueSolarTime = utcMinutes + eqTime + 4.0 * longitude
+        let hourAngleRad = ((trueSolarTime / 4.0) - 180.0) * Double.pi / 180.0
+        let latRad = latitude * Double.pi / 180.0
+
+        let sinElevation = Foundation.sin(latRad) * Foundation.sin(decl)
+            + Foundation.cos(latRad) * Foundation.cos(decl) * Foundation.cos(hourAngleRad)
+        return sinElevation > Foundation.cos(90.833 * Double.pi / 180.0)
+    }
+
+    static func decodeWmoWeatherCode(_ code: Int, isDaytime: Bool = true) -> (String, String) {
         switch code {
-        case 0: return ("晴朗", "sun.max.fill")
-        case 1, 2: return ("晴時多雲", "cloud.sun.fill")
+        case 0: return isDaytime ? ("晴朗", "sun.max.fill") : ("晴朗", "moon.stars.fill")
+        case 1, 2: return isDaytime ? ("晴時多雲", "cloud.sun.fill") : ("多雲", "cloud.moon.fill")
         case 3: return ("陰天", "cloud.fill")
         case 45, 48: return ("濃霧", "cloud.fog.fill")
         case 51, 53, 55: return ("毛毛雨", "cloud.drizzle.fill")

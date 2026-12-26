@@ -1165,6 +1165,50 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(nearDest?.sfSymbolName, "cloud.rain.fill")
     }
 
+    /// Verifies weather symbols & labels adapt to astronomical day/night (no sun icon after sunset or before sunrise).
+    func testWeatherIconSwitchesBetweenDaySunAndNightMoonBySolarElevation() {
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let noonTaipei = utcCal.date(from: DateComponents(year: 2026, month: 12, day: 26, hour: 4, minute: 0))!   // 12:00 TST
+        let preSunset = utcCal.date(from: DateComponents(year: 2026, month: 12, day: 26, hour: 9, minute: 5))!    // 17:05 TST
+        let postSunset = utcCal.date(from: DateComponents(year: 2026, month: 12, day: 26, hour: 9, minute: 25))!  // 17:25 TST
+        let nightTaipei = utcCal.date(from: DateComponents(year: 2026, month: 12, day: 26, hour: 12, minute: 55))! // 20:55 TST
+
+        XCTAssertTrue(ServerlessLiveClient.isSolarDaytime(at: noonTaipei, latitude: 25.033, longitude: 121.565))
+        XCTAssertTrue(ServerlessLiveClient.isSolarDaytime(at: preSunset, latitude: 25.033, longitude: 121.565))
+        XCTAssertFalse(ServerlessLiveClient.isSolarDaytime(at: postSunset, latitude: 25.033, longitude: 121.565))
+        XCTAssertFalse(ServerlessLiveClient.isSolarDaytime(at: nightTaipei, latitude: 25.033, longitude: 121.565))
+
+        let sample = SHRouteWeatherSample(
+            latitude: 25.033,
+            longitude: 121.565,
+            hourlyDates: [noonTaipei, nightTaipei],
+            hourlyTemperaturesC: [22.0, 17.0],
+            hourlyRainProbabilities: [0, 0],
+            hourlyWeatherCodes: [0, 1],
+            hourlyWindKmh: [6.0, 8.0]
+        )
+
+        let daySum = sample.summary(at: noonTaipei)
+        XCTAssertEqual(daySum?.sfSymbolName, "sun.max.fill")
+        XCTAssertEqual(daySum?.conditionText, "晴朗")
+
+        let nightSum = sample.summary(at: nightTaipei)
+        XCTAssertEqual(nightSum?.sfSymbolName, "cloud.moon.fill")
+        XCTAssertEqual(nightSum?.conditionText, "多雲")
+
+        let clearNightSample = SHRouteWeatherSample(
+            latitude: 25.033,
+            longitude: 121.565,
+            hourlyDates: [nightTaipei],
+            hourlyTemperaturesC: [16.0],
+            hourlyRainProbabilities: [0],
+            hourlyWeatherCodes: [0],
+            hourlyWindKmh: [5.0]
+        )
+        XCTAssertEqual(clearNightSample.summary(at: nightTaipei)?.sfSymbolName, "moon.stars.fill")
+    }
+
     /// Bug #137 (v1.0.65): Verifies ALL routing preferences (`avoidNarrowAlleys`, `fewerTrafficLights`,
     /// `avoidTolls`, `useOfflineTraffic`, `unlockBigBikeFreeway`) persist across launches and vehicle changes.
     @MainActor

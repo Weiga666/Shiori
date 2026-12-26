@@ -723,6 +723,12 @@ private struct TopStepCompactWeatherBadgeView: View {
         if badge.sfSymbolName == "cloud.sun.fill" {
             return Color(red: 1.0, green: 0.88, blue: 0.54)
         }
+        if badge.sfSymbolName == "moon.stars.fill" {
+            return Color(red: 0.78, green: 0.88, blue: 1.0)
+        }
+        if badge.sfSymbolName == "cloud.moon.fill" {
+            return Color(red: 0.74, green: 0.84, blue: 0.98)
+        }
         return Color.white.opacity(0.84)
     }
 
