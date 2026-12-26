@@ -59,11 +59,10 @@ public struct CctvPlayerSheet: View {
     public var body: some View {
         NavigationStack {
             GeometryReader { geo in
-                let isLandscape = SHLayout.isLandscape(
-                    viewport: geo.size,
-                    verticalSizeClass: verticalSizeClass,
-                    horizontalSizeClass: horizontalSizeClass
-                )
+                // Keyboard-invariant landscape check: on portrait iPhone (horizontalSizeClass == .compact),
+                // keyboard shrinkage never flips isLandscape to true or tears down focused TextFields.
+                let isLandscape = (verticalSizeClass == .compact)
+                    || (horizontalSizeClass == .regular && geo.size.width > geo.size.height)
                 let compactPortrait = geo.size.height < 560
 
                 Group {
@@ -116,7 +115,7 @@ public struct CctvPlayerSheet: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.top, 4)
-                    } else if (isLandscape && geo.size.width < 540) || geo.size.height < 520 {
+                    } else if verticalSizeClass == .compact || (isLandscape && geo.size.width < 540) {
                         // Compact-height / narrow landscape side drawer (~340-390pt):
                         // Unified ScrollViewReader + ScrollView + LazyVStack so the entire drawer scrolls smoothly
                         // and tapping any station auto-scrolls smoothly back to the live video player!
