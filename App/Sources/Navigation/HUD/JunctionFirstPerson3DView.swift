@@ -688,15 +688,35 @@ public struct JunctionFirstPerson3DView: View {
 
 #if canImport(SceneKit) && canImport(UIKit)
 private final class StaticJunctionSCNView: SCNView {
+    var onNeedsStaticRedraw: (() -> Void)?
     private var lastLaidOutSize: CGSize = .zero
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard UIApplication.shared.applicationState == .active else { return }
-        if bounds.size != lastLaidOutSize, bounds.width > 1, bounds.height > 1 {
-            lastLaidOutSize = bounds.size
-            setNeedsDisplay()
+        guard window != nil,
+              UIApplication.shared.applicationState == .active,
+              bounds.width > 1,
+              bounds.height > 1 else {
+            return
         }
+        let dw = Swift.abs(bounds.width - lastLaidOutSize.width)
+        let dh = Swift.abs(bounds.height - lastLaidOutSize.height)
+        if dw > 0.5 || dh > 0.5 {
+            lastLaidOutSize = bounds.size
+            onNeedsStaticRedraw?()
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil,
+              UIApplication.shared.applicationState == .active,
+              bounds.width > 1,
+              bounds.height > 1 else {
+            return
+        }
+        lastLaidOutSize = bounds.size
+        onNeedsStaticRedraw?()
     }
 }
 
@@ -755,7 +775,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject {
+    final class Coordinator: NSObject, SCNSceneRendererDelegate {
         private weak var scnViewRef: SCNView?
         private var scene: SCNScene?
         private var roadRootNode: SCNNode?
@@ -768,8 +788,8 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
         private var lastRoadSignature: String?
         private var lastIsDark: Bool?
         private var lastBuildings: [SHJunctionLocalBuilding] = []
-        private var lastSyncedBoundsSize: CGSize = .zero
         private var isPausedForLifecycle: Bool = false
+        private var pendingStaticRenderFrames: Int = 0
 
         private var cachedSignboardImage: UIImage?
         private var cachedSignboardKey: String?
@@ -786,6 +806,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
 
         func attach(scnView: SCNView) {
             scnViewRef = scnView
+            pendingStaticRenderFrames = 0
             let newScene = SCNScene()
             scene = newScene
 
@@ -837,8 +858,16 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
 
             scnView.scene = newScene
             scnView.pointOfView = camNode
+            scnView.delegate = self
             scnView.rendersContinuously = false
             scnView.isPlaying = false
+
+            if let staticView = scnView as? StaticJunctionSCNView {
+                staticView.onNeedsStaticRedraw = { [weak self, weak staticView] in
+                    guard let self, let staticView else { return }
+                    self.requestStaticFrameRender(on: staticView, frames: 2)
+                }
+            }
 
             installLifecycleObservers()
             if UIApplication.shared.applicationState == .active {
@@ -847,6 +876,40 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             } else {
                 isPausedForLifecycle = true
                 newScene.isPaused = true
+            }
+        }
+
+        /// Deterministic 2-frame Metal render pulse: guarantees CAMetalLayer commits & presents
+        /// the updated static frame on initial attach, resize, or foreground resume, then drops
+        /// immediately back to `rendersContinuously = false` (0% ongoing GPU/CPU load).
+        private func requestStaticFrameRender(on scnView: SCNView, frames: Int = 2) {
+            guard UIApplication.shared.applicationState == .active,
+                  !isPausedForLifecycle,
+                  scnView.window != nil,
+                  scnView.bounds.width > 1,
+                  scnView.bounds.height > 1 else {
+                return
+            }
+            pendingStaticRenderFrames = max(pendingStaticRenderFrames, frames)
+            scnView.scene?.isPaused = false
+            scnView.rendersContinuously = true
+            SCNTransaction.flush()
+        }
+
+        nonisolated func renderer(_ renderer: any SCNSceneRenderer, didRenderScene scene: SCNScene, atTime time: TimeInterval) {
+            Task { @MainActor [weak self] in
+                self?.handleStaticFrameRendered()
+            }
+        }
+
+        private func handleStaticFrameRendered() {
+            pendingStaticRenderFrames = max(0, pendingStaticRenderFrames - 1)
+            if pendingStaticRenderFrames == 0
+                || isPausedForLifecycle
+                || UIApplication.shared.applicationState != .active {
+                pendingStaticRenderFrames = 0
+                scnViewRef?.rendersContinuously = false
+                scnViewRef?.isPlaying = false
             }
         }
 
@@ -892,8 +955,9 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
 
         private func pauseForBackground() {
             isPausedForLifecycle = true
-            scnViewRef?.isPlaying = false
+            pendingStaticRenderFrames = 0
             scnViewRef?.rendersContinuously = false
+            scnViewRef?.isPlaying = false
             scene?.isPaused = true
         }
 
@@ -905,21 +969,25 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 return
             }
             isPausedForLifecycle = false
-            scene?.isPaused = false
-            scnViewRef?.isPlaying = false
-            scnViewRef?.rendersContinuously = false
-            scnViewRef?.setNeedsDisplay()
+            if let scnView = scnViewRef {
+                requestStaticFrameRender(on: scnView, frames: 2)
+            }
         }
 
         func teardown(scnView: SCNView) {
             removeLifecycleObservers()
             isPausedForLifecycle = true
-            scnView.isPlaying = false
+            pendingStaticRenderFrames = 0
+            if let staticView = scnView as? StaticJunctionSCNView {
+                staticView.onNeedsStaticRedraw = nil
+            }
             scnView.rendersContinuously = false
+            scnView.isPlaying = false
             scnView.delegate = nil
             if let root = scene?.rootNode {
                 Self.purgeSubtree(root)
             }
+            scnView.scene?.isPaused = true
             scene?.isPaused = true
             scene?.background.contents = nil
             scnView.scene = nil
@@ -944,7 +1012,6 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             lastBuildings = []
             lastRoadSignature = nil
             lastIsDark = nil
-            lastSyncedBoundsSize = .zero
         }
 
         func sync(
@@ -957,6 +1024,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
         ) {
             // Strict P0 Metal safety: never mutate or draw while app is backgrounded/inactive
             guard UIApplication.shared.applicationState == .active, !isPausedForLifecycle else {
+                pendingStaticRenderFrames = 0
                 scnView.isPlaying = false
                 scnView.rendersContinuously = false
                 scene?.isPaused = true
@@ -970,11 +1038,9 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             let needsAtmosphereRebuild = (lastIsDark != isDark)
             let needsRoadRebuild = (lastRoadSignature != roadSignature)
             let needsBuildingsRebuild = needsRoadRebuild || (lastBuildings != buildings)
-            let currentSize = scnView.bounds.size
-            let needsResizeRedraw = (currentSize != lastSyncedBoundsSize && currentSize.width > 1 && currentSize.height > 1)
 
             // Zero-cost static early-out: nothing structural changed -> 0% GPU work!
-            guard needsAtmosphereRebuild || needsRoadRebuild || needsBuildingsRebuild || needsResizeRedraw else {
+            guard needsAtmosphereRebuild || needsRoadRebuild || needsBuildingsRebuild else {
                 return
             }
 
@@ -1009,13 +1075,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 )
             }
 
-            if currentSize.width > 1 && currentSize.height > 1 {
-                lastSyncedBoundsSize = currentSize
-            }
-            scene.isPaused = false
-            scnView.rendersContinuously = false
-            scnView.isPlaying = false
-            scnView.setNeedsDisplay()
+            requestStaticFrameRender(on: scnView, frames: 2)
         }
 
         // MARK: - Atmosphere & Fog
