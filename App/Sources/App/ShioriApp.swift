@@ -168,10 +168,12 @@ private struct ShioriMapCanvasContainerView: View {
             uiScale: theme.effectiveUiScale
         )
         let musicScale = min(1.22, max(0.92, theme.effectiveUiScale))
-        // v3.4.2: Slimmed music bar (~52pt external single-row capsule, ~88-96pt Apple Music 2-row card)
-        // no longer needs the old 164pt puck lift; landscape music lives in the left sidebar so central map needs 0 lift.
+        // v3.4.6 Calibration: Because MapLibre `contentInset.bottom` lifts camera center by `0.5 * inset`,
+        // expanding the slimmed music bar (~52pt external capsule / ~94pt Apple Music 2-row card) requires
+        // ~2x its height in bottom inset (`116pt` / `188pt`) to hold a constant ~31–37pt gap above the card!
+        // Landscape music lives in the left sidebar so central map needs 0 lift.
         let musicLift: CGFloat = (music.isExpanded && !isPlaceActionCardVisible)
-            ? (music.isControllingAppleMusic ? 104.0 : 62.0) * musicScale
+            ? (music.isControllingAppleMusic ? 188.0 : 116.0) * musicScale
             : 0.0
         let bottomOcclusion = baseOcclusion + musicLift + (isFooterWheelPickerExpanded ? 165.0 : 0.0)
         ShioriMapLibreView(

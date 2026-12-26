@@ -2318,16 +2318,16 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             isMusicExpanded: true
         )
 
-        XCTAssertEqual(cruiseCollapsed, 76.0, accuracy: 0.1)
-        XCTAssertEqual(navCollapsed, 116.0, accuracy: 0.1)
-        XCTAssertEqual(navExpanded, 260.0, accuracy: 0.1)
-        XCTAssertEqual(navMusicExpanded, 280.0, accuracy: 0.1)
-        XCTAssertEqual(navBothExpanded, 424.0, accuracy: 0.1)
-        XCTAssertGreaterThan(navExpanded, navCollapsed + 130.0)
-        XCTAssertGreaterThan(navMusicExpanded, navCollapsed + 150.0)
+        XCTAssertEqual(cruiseCollapsed, 0.0, accuracy: 0.1)
+        XCTAssertEqual(navCollapsed, 84.0, accuracy: 0.1)
+        XCTAssertEqual(navExpanded, 212.0, accuracy: 0.1)
+        XCTAssertEqual(navMusicExpanded, 200.0, accuracy: 0.1)
+        XCTAssertEqual(navBothExpanded, 328.0, accuracy: 0.1)
+        XCTAssertGreaterThan(navExpanded, navCollapsed + 120.0)
+        XCTAssertGreaterThan(navMusicExpanded, navCollapsed + 110.0)
 
         #if canImport(UIKit)
-        // Adaptive inset clamps cleanly at 48% of viewport height when both are expanded so puck never hits top banner
+        // Adaptive inset clamps cleanly at 52% of viewport height when both are expanded so puck never hits top banner
         let inset = ShioriMapLibreView.adaptiveContentInset(
             viewportSize: CGSize(width: 393, height: 852),
             safeAreaInsets: UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0),
@@ -2337,9 +2337,9 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             isMusicExpanded: true,
             uiScale: 1.0
         )
-        XCTAssertLessThanOrEqual(inset.bottom, 852.0 * 0.48 + 0.1)
-        XCTAssertLessThanOrEqual(inset.top + inset.bottom, 852.0 * 0.68 + 0.1)
-        XCTAssertGreaterThan(inset.bottom, 350.0)
+        XCTAssertLessThanOrEqual(inset.bottom, 852.0 * 0.52 + 0.1)
+        XCTAssertLessThanOrEqual(inset.top + inset.bottom, 852.0 * 0.72 + 0.1)
+        XCTAssertGreaterThan(inset.bottom, 340.0)
         #endif
     }
 

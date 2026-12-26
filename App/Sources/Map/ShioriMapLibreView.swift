@@ -240,9 +240,10 @@ public struct ShioriMapLibreView: View {
         return (across, zoom, pitch)
     }
 
-    /// v3.3.1: Pure calculation of portrait bottom HUD occlusion clearance (above `safeAreaInsets.bottom`)
-    /// so the vehicle puck dynamically lifts above `BottomNavigationControlBarView`, expanded bottom controls,
-    /// expanded Music Mini-Player, and Active-Nav Place Action Card — never obscured!
+    /// v3.3.1 + v3.4.6 Calibration: Pure calculation of portrait bottom HUD occlusion inset (above `safeAreaInsets.bottom`).
+    /// Remember MapLibre shifts the camera center upward by `0.5 * bottomInset`, so expanding a bottom card by `+Δ pt`
+    /// requires `~2×Δ pt` of additional inset to keep the puck hovering cleanly `~30–45 pt` above the card (never clipped
+    /// and never floating ~115–210 pt too high in the middle of the screen!).
     nonisolated public static func portraitBottomHudClearance(
         isActiveNavigation: Bool,
         isBottomControlsExpanded: Bool,
@@ -253,17 +254,17 @@ public struct ShioriMapLibreView: View {
         let scale = min(1.22, max(0.92, uiScale))
         var clearance: CGFloat
         if isPlaceActionCardVisible {
-            clearance = 196.0 * scale
+            clearance = 204.0 * scale
         } else if isActiveNavigation {
-            clearance = 116.0 * scale
+            clearance = 84.0 * scale
             if isBottomControlsExpanded {
-                clearance += 144.0 * scale
+                clearance += 128.0 * scale
             }
         } else {
-            clearance = 76.0 * scale
+            clearance = 0.0
         }
         if isMusicExpanded && !isPlaceActionCardVisible {
-            clearance += 164.0 * scale
+            clearance += 116.0 * scale
         }
         return clearance
     }
@@ -309,11 +310,11 @@ public struct ShioriMapLibreView: View {
         )
         let effectiveBottomHud = bottomHudOcclusionHeight > 1.0 ? bottomHudOcclusionHeight : fallbackBottom
         let rawBottom = safeAreaInsets.bottom + effectiveBottomHud
-        let clampedBottom = min(viewportSize.height * 0.48, max(0.0, rawBottom))
+        let clampedBottom = min(viewportSize.height * 0.52, max(0.0, rawBottom))
 
-        let rawTop: CGFloat = safeAreaInsets.top + (isActiveNavigation ? 88.0 : 20.0)
-        // Guarantee at least 32% of screen height remains open between top banner and bottom cards
-        let maxTopAllowed = max(safeAreaInsets.top, viewportSize.height * 0.68 - clampedBottom)
+        let rawTop: CGFloat = safeAreaInsets.top + (isActiveNavigation ? 96.0 : 40.0)
+        // Guarantee at least 28% of screen height remains open between top banner and bottom cards
+        let maxTopAllowed = max(safeAreaInsets.top, viewportSize.height * 0.72 - clampedBottom)
         let clampedTop = min(rawTop, maxTopAllowed)
         return UIEdgeInsets(top: clampedTop, left: 0, bottom: clampedBottom, right: 0)
     }
@@ -728,11 +729,9 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             lastAppliedCamHeading = .nan
         }
 
-        // Mod 7m1 + v3.3.1 Fix: Shifts camera look-at target gently forward along travel heading.
-        // Because `syncAdaptiveContentInset` now dynamically lifts Portrait `contentInset.bottom` above
-        // BottomNavigationControlBarView / expanded controls / expanded Music Card, Portrait uses a calmer
-        // offsetFactor (`0.14` immersive / `0.10` standard) so the puck stays cleanly centered-low inside
-        // the unobstructed viewport and NEVER gets clipped by expanding bottom capsules!
+        // Mod 7m1 + v3.4.6 Calibration: Shifts camera look-at target forward along travel heading so the
+        // vehicle puck sits in the classic lower-third (~73% from top in portrait nav, ~75% in cruise)
+        // with ~30–45pt breathing room above collapsed/expanded bottom capsules and maximum road ahead!
         static func forwardOffsetCameraCenter(
             from coord: CLLocationCoordinate2D,
             acrossDistance: CLLocationDistance,
@@ -744,7 +743,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             if isLandscape {
                 offsetFactor = immersive3D ? 0.11 : 0.07
             } else {
-                offsetFactor = immersive3D ? 0.14 : 0.10
+                offsetFactor = immersive3D ? 0.20 : 0.15
             }
             let offsetMeters = acrossDistance * offsetFactor
             let rad = headingDegrees * .pi / 180.0
