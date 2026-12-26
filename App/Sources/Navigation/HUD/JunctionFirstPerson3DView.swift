@@ -112,12 +112,401 @@ public struct SHJunction3DSegmentElevationProfile: Sendable, Equatable {
     }
 }
 
+/// Resolved lane-conserving Y-fork layout (all widths strictly `lanes * 3.55m`).
+public struct SHJunctionForkLaneLayout: Sendable, Equatable {
+    public let approachLanes: Int
+    public let exitLanes: Int
+    public let competingLanes: Int
+    public let isSplit: Bool
+    public let approachWidth: Float
+    public let exitWidth: Float
+    public let competingWidth: Float
+    public let exitCenterOffset: Float
+    public let competingStartOffset: Float
+
+    public init(
+        approachLanes: Int,
+        exitLanes: Int,
+        competingLanes: Int,
+        isSplit: Bool,
+        approachWidth: Float,
+        exitWidth: Float,
+        competingWidth: Float,
+        exitCenterOffset: Float,
+        competingStartOffset: Float
+    ) {
+        self.approachLanes = approachLanes
+        self.exitLanes = exitLanes
+        self.competingLanes = competingLanes
+        self.isSplit = isSplit
+        self.approachWidth = approachWidth
+        self.exitWidth = exitWidth
+        self.competingWidth = competingWidth
+        self.exitCenterOffset = exitCenterOffset
+        self.competingStartOffset = competingStartOffset
+    }
+}
+
 // MARK: - Pure Logic Layer (100% Unit-Testable Without SceneKit Runtime)
 
 public enum SHJunction3DMath {
+    public static let standardLaneWidthMeters: Float = 3.55
     public static let defaultCameraFovDegrees: CGFloat = 54.0
     public static let defaultCameraZNear: Double = 0.8
     public static let defaultCameraZFar: Double = 260.0
+
+    /// Returns `true` only when real OSM lane metadata (`payload.laneCount > 0`) is present;
+    /// when `false`, pavement textures render clean uniform asphalt + crisp outer white edges
+    /// without guessing internal dashed lane dividers or pavement arrows.
+    public static func shouldDrawLaneDividers(payloadLaneCount: UInt8) -> Bool {
+        payloadLaneCount > 0
+    }
+
+    /// Infers realistic physical lane count when OSM `turn:lanes` metadata (`payload.laneCount == 0`) is absent.
+    public static func inferredLaneCount(
+        frc: UInt8,
+        widthLevel: UInt8,
+        isRamp: Bool,
+        roadForm: UInt8 = 0
+    ) -> Int {
+        let lvl = Int(widthLevel)
+        var lanes: Int
+        if isRamp {
+            lanes = lvl >= 4 ? 2 : 1
+        } else if frc == 0 {
+            // Freeway mainline (3...4 lanes)
+            lanes = lvl >= 4 ? 4 : 3
+        } else if frc == 1 {
+            // Expressway mainline (2...3 lanes)
+            lanes = lvl >= 3 ? 3 : 2
+        } else if frc <= 3 {
+            // Urban arterial (1...3 lanes)
+            switch lvl {
+            case 1: lanes = 1
+            case 2, 3: lanes = 2
+            case 4...: lanes = 3
+            default: lanes = 2
+            }
+        } else {
+            // Secondary / local street (1...2 lanes)
+            lanes = lvl >= 4 ? 2 : 1
+        }
+
+        // SlowLane (4) / LaneConnector (5) / TurnBay (7) capped at 2 lanes
+        if !isRamp && (roadForm == 4 || roadForm == 5 || roadForm == 7) {
+            lanes = min(lanes, 2)
+        }
+        return max(1, min(6, lanes))
+    }
+
+    /// Resolves strict lane-count-conserving Y-fork widths and lateral alignment offsets (`lanes * 3.55m`).
+    public static func resolveForkLaneLayout(
+        approachLaneCount: Int,
+        recommendedLaneMask: UInt8,
+        hasForwardCompetingFork: Bool,
+        competingSide: Float,
+        competingInferredLanes: Int,
+        activePostForkIsRamp: Bool
+    ) -> SHJunctionForkLaneLayout {
+        let appLanes = max(1, min(6, approachLaneCount))
+        let compInferred = max(1, min(6, competingInferredLanes))
+        let compSideSign: Float = competingSide >= 0.0 ? 1.0 : -1.0
+        let appW = Float(appLanes) * standardLaneWidthMeters
+
+        guard hasForwardCompetingFork else {
+            return SHJunctionForkLaneLayout(
+                approachLanes: appLanes,
+                exitLanes: appLanes,
+                competingLanes: compInferred,
+                isSplit: false,
+                approachWidth: appW,
+                exitWidth: appW,
+                competingWidth: Float(compInferred) * standardLaneWidthMeters,
+                exitCenterOffset: 0.0,
+                competingStartOffset: 0.0
+            )
+        }
+
+        if appLanes == 1 {
+            let compW = Float(compInferred) * standardLaneWidthMeters
+            return SHJunctionForkLaneLayout(
+                approachLanes: 1,
+                exitLanes: 1,
+                competingLanes: compInferred,
+                isSplit: false,
+                approachWidth: appW,
+                exitWidth: appW,
+                competingWidth: compW,
+                exitCenterOffset: 0.0,
+                competingStartOffset: compSideSign * (appW * 0.5 - 0.15)
+            )
+        }
+
+        // Count explicit recommended lanes within 0..<appLanes
+        var recCount = 0
+        if recommendedLaneMask != 0 {
+            for idx in 0..<appLanes {
+                if (Int(recommendedLaneMask) & (1 << idx)) != 0 {
+                    recCount += 1
+                }
+            }
+        }
+
+        let exitLanes: Int
+        let compLanes: Int
+        if recCount > 0 && recCount < appLanes {
+            exitLanes = recCount
+            compLanes = appLanes - exitLanes
+        } else if activePostForkIsRamp {
+            // Prefer giving ramp 1 lane (compLanes = appLanes - 1) unless competing road is naturally narrower
+            let preferredRampExit = min(1, appLanes - 1)
+            let desiredComp = appLanes - preferredRampExit
+            compLanes = min(desiredComp, compInferred)
+            exitLanes = appLanes - compLanes
+        } else {
+            compLanes = min(appLanes - 1, max(1, compInferred))
+            exitLanes = appLanes - compLanes
+        }
+
+        let exitW = Float(exitLanes) * standardLaneWidthMeters
+        let compW = Float(compLanes) * standardLaneWidthMeters
+        let exitLat = -compSideSign * (appW * 0.5 - exitW * 0.5)
+        let innerEdgeLat = exitLat + compSideSign * (exitW * 0.5)
+        let compStartLat = innerEdgeLat + compSideSign * (compW * 0.5)
+
+        return SHJunctionForkLaneLayout(
+            approachLanes: appLanes,
+            exitLanes: exitLanes,
+            competingLanes: compLanes,
+            isSplit: true,
+            approachWidth: appW,
+            exitWidth: exitW,
+            competingWidth: compW,
+            exitCenterOffset: exitLat,
+            competingStartOffset: compStartLat
+        )
+    }
+
+    /// Replaces sharp polyline corners (`turnRad >= 3°`, including 90°/120° urban turns) with smooth C¹ circular
+    /// fillets of radius >= `minRadius` (clamped safely to `0.45 * min(len0, len1)` so adjacent fillets never overlap),
+    /// interpolating elevation `zValues` smoothly along each arc.
+    public static func filletPolyline3D(
+        points: [CGPoint],
+        zValues: [Float],
+        minRadius: Float,
+        maxAngleStepDeg: Float = 9.0
+    ) -> (points: [CGPoint], zValues: [Float]) {
+        guard !points.isEmpty else { return ([], []) }
+        let rawZ = (zValues.count == points.count)
+            ? zValues.map { $0.isFinite ? $0 : 0.0 }
+            : Array(repeating: Float(0.0), count: points.count)
+
+        // 0. Filter out non-finite coordinates before any geometry calculations
+        var finitePts: [CGPoint] = []
+        var finiteZ: [Float] = []
+        finitePts.reserveCapacity(points.count)
+        finiteZ.reserveCapacity(points.count)
+        for i in 0..<points.count {
+            let pt = points[i]
+            if pt.x.isFinite && pt.y.isFinite {
+                finitePts.append(pt)
+                finiteZ.append(rawZ[i])
+            }
+        }
+        guard !finitePts.isEmpty else { return ([], []) }
+        guard finitePts.count >= 3, minRadius.isFinite, minRadius > 0.1 else {
+            return (finitePts, finiteZ)
+        }
+
+        // 1. Remove near-coincident duplicate vertices (< 0.05m)
+        var dedupPts: [CGPoint] = [finitePts[0]]
+        var dedupZ: [Float] = [finiteZ[0]]
+        dedupPts.reserveCapacity(finitePts.count)
+        dedupZ.reserveCapacity(finitePts.count)
+        for i in 1..<finitePts.count {
+            let prev = dedupPts[dedupPts.count - 1]
+            let dist = Float(hypot(finitePts[i].x - prev.x, finitePts[i].y - prev.y))
+            guard dist.isFinite else { continue }
+            if dist >= 0.05 || i == finitePts.count - 1 {
+                if dist < 0.05 && dedupPts.count > 1 {
+                    dedupPts[dedupPts.count - 1] = finitePts[i]
+                    dedupZ[dedupZ.count - 1] = finiteZ[i]
+                } else if dist >= 0.05 {
+                    dedupPts.append(finitePts[i])
+                    dedupZ.append(finiteZ[i])
+                }
+            }
+        }
+        guard dedupPts.count >= 3 else { return (dedupPts, dedupZ) }
+
+        // 2. Collapse redundant collinear OSM stub vertices (< 1.5° bend & < 0.05m Z deviation)
+        //    so short 2m approach stubs before a 90° intersection never starve the fillet radius
+        var cleanPts: [CGPoint] = [dedupPts[0]]
+        var cleanZ: [Float] = [dedupZ[0]]
+        cleanPts.reserveCapacity(dedupPts.count)
+        cleanZ.reserveCapacity(dedupPts.count)
+        let collinearRad: Float = 1.5 * .pi / 180.0
+        for i in 1..<(dedupPts.count - 1) {
+            let prev = cleanPts[cleanPts.count - 1]
+            let prevZ = cleanZ[cleanZ.count - 1]
+            let curr = dedupPts[i]
+            let next = dedupPts[i + 1]
+            let v0x = Float(curr.x - prev.x), v0y = Float(curr.y - prev.y)
+            let v1x = Float(next.x - curr.x), v1y = Float(next.y - curr.y)
+            let l0 = hypot(v0x, v0y)
+            let l1 = hypot(v1x, v1y)
+            if l0.isFinite && l1.isFinite && l0 > 1e-4 && l1 > 1e-4 {
+                let dot = min(1.0, max(-1.0, (v0x * v1x + v0y * v1y) / (l0 * l1)))
+                let turn = acos(dot)
+                let t = l0 / (l0 + l1)
+                let lerpZ = prevZ + (dedupZ[i + 1] - prevZ) * t
+                if turn < collinearRad && Swift.abs(dedupZ[i] - lerpZ) < 0.05 {
+                    continue
+                }
+            }
+            cleanPts.append(curr)
+            cleanZ.append(dedupZ[i])
+        }
+        cleanPts.append(dedupPts[dedupPts.count - 1])
+        cleanZ.append(dedupZ[dedupZ.count - 1])
+        guard cleanPts.count >= 3 else { return (cleanPts, cleanZ) }
+
+        // 3. Fillet every interior vertex with turnRad >= 3°
+        let minTurnRad: Float = 3.0 * .pi / 180.0
+        let maxHalfTurnRad: Float = 78.0 * .pi / 180.0
+        let safeStepDeg: Float = (maxAngleStepDeg.isFinite && maxAngleStepDeg >= 1.0) ? maxAngleStepDeg : 9.0
+        let stepRad: Float = safeStepDeg * .pi / 180.0
+
+        var outPts: [CGPoint] = [cleanPts[0]]
+        var outZ: [Float] = [cleanZ[0]]
+        outPts.reserveCapacity(cleanPts.count * 3)
+        outZ.reserveCapacity(cleanPts.count * 3)
+
+        for i in 1..<(cleanPts.count - 1) {
+            let pPrev = cleanPts[i - 1]
+            let pCurr = cleanPts[i]
+            let pNext = cleanPts[i + 1]
+            let zPrev = cleanZ[i - 1]
+            let zCurr = cleanZ[i]
+            let zNext = cleanZ[i + 1]
+
+            let v0x = Float(pCurr.x - pPrev.x)
+            let v0y = Float(pCurr.y - pPrev.y)
+            let v1x = Float(pNext.x - pCurr.x)
+            let v1y = Float(pNext.y - pCurr.y)
+            let len0 = hypot(v0x, v0y)
+            let len1 = hypot(v1x, v1y)
+            guard len0.isFinite, len1.isFinite, len0 > 1e-3, len1 > 1e-3 else {
+                outPts.append(pCurr)
+                outZ.append(zCurr)
+                continue
+            }
+
+            let u0x = v0x / len0, u0y = v0y / len0
+            let u1x = v1x / len1, u1y = v1y / len1
+            let dot = min(1.0, max(-1.0, u0x * u1x + u0y * u1y))
+            let turnRad = acos(dot)
+            guard turnRad >= minTurnRad else {
+                outPts.append(pCurr)
+                outZ.append(zCurr)
+                continue
+            }
+
+            let clampedHalfTurn = min(turnRad * 0.5, maxHalfTurnRad)
+            let idealD = minRadius * tan(clampedHalfTurn)
+            let d = min(idealD, 0.45 * min(len0, len1))
+            guard d.isFinite, d > 0.05 else {
+                outPts.append(pCurr)
+                outZ.append(zCurr)
+                continue
+            }
+
+            let ax = Float(pCurr.x) - u0x * d
+            let ay = Float(pCurr.y) - u0y * d
+            let za = zCurr - (zCurr - zPrev) * (d / len0)
+
+            let bx = Float(pCurr.x) + u1x * d
+            let by = Float(pCurr.y) + u1y * d
+            let zb = zCurr + (zNext - zCurr) * (d / len1)
+
+            let steps = max(2, min(24, Int(ceil(turnRad / stepRad))))
+            let cross = u0x * u1y - u0y * u1x
+            let tanHalf = tan(turnRad * 0.5)
+
+            if turnRad <= 170.0 * .pi / 180.0 && Swift.abs(cross) > 1e-4 && tanHalf > 1e-4 {
+                // Exact constant-curvature circular fillet
+                let rEff = d / tanHalf
+                let turnSign: Float = cross >= 0.0 ? 1.0 : -1.0
+                let inNx = -u0y * turnSign
+                let inNy = u0x * turnSign
+                let cx = ax + inNx * rEff
+                let cy = ay + inNy * rEff
+                let theta0 = atan2(ay - cy, ax - cx)
+                let sweep = turnSign * turnRad
+
+                for s in 0...steps {
+                    let t = Float(s) / Float(steps)
+                    let angle = theta0 + sweep * t
+                    let px = cx + rEff * cos(angle)
+                    let py = cy + rEff * sin(angle)
+                    let pz = za + (zb - za) * t
+                    let pt = CGPoint(x: CGFloat(px), y: CGFloat(py))
+                    let last = outPts[outPts.count - 1]
+                    if hypot(pt.x - last.x, pt.y - last.y) >= 0.02 {
+                        outPts.append(pt)
+                        outZ.append(pz)
+                    }
+                }
+            } else {
+                // Hairpin fallback: smooth quadratic Bezier
+                let ctrlX = Float(pCurr.x)
+                let ctrlY = Float(pCurr.y)
+                for s in 0...steps {
+                    let t = Float(s) / Float(steps)
+                    let omt = 1.0 - t
+                    let px = omt * omt * ax + 2.0 * omt * t * ctrlX + t * t * bx
+                    let py = omt * omt * ay + 2.0 * omt * t * ctrlY + t * t * by
+                    let pz = za + (zb - za) * t
+                    let pt = CGPoint(x: CGFloat(px), y: CGFloat(py))
+                    let last = outPts[outPts.count - 1]
+                    if hypot(pt.x - last.x, pt.y - last.y) >= 0.02 {
+                        outPts.append(pt)
+                        outZ.append(pz)
+                    }
+                }
+            }
+        }
+
+        let finalPt = cleanPts[cleanPts.count - 1]
+        let finalZ = cleanZ[cleanZ.count - 1]
+        if let last = outPts.last, hypot(finalPt.x - last.x, finalPt.y - last.y) >= 0.02 {
+            outPts.append(finalPt)
+            outZ.append(finalZ)
+        } else if !outPts.isEmpty {
+            outPts[outPts.count - 1] = finalPt
+            outZ[outZ.count - 1] = finalZ
+        }
+        return (outPts, outZ)
+    }
+
+    /// Computes turn angle in degrees between the approach tangent (`sFork - 12m`) and exit tangent (`sFork + 16m`).
+    public static func turnAngleDegreesAtFork(
+        points: [CGPoint],
+        cumulativeLengths: [Float],
+        sFork: Float
+    ) -> Float {
+        guard points.count >= 2, cumulativeLengths.count == points.count,
+              let totalLen = cumulativeLengths.last, totalLen > 1.0 else {
+            return 0.0
+        }
+        let dummyZ = Array(repeating: Float(0.0), count: points.count)
+        let sIn = max(0.0, sFork - 12.0)
+        let sOut = min(totalLen, sFork + 16.0)
+        let inSample = samplePolyline3D(points: points, zValues: dummyZ, cumulativeLengths: cumulativeLengths, atArcMeters: sIn)
+        let outSample = samplePolyline3D(points: points, zValues: dummyZ, cumulativeLengths: cumulativeLengths, atArcMeters: sOut)
+        let dot = min(1.0, max(-1.0, inSample.tx * outSample.tx + inSample.ty * outSample.ty))
+        return acos(dot) * 180.0 / .pi
+    }
 
     /// Computes lateral offset (meters; negative = left, positive = right) and width
     /// for the 3D guidance ribbon so it aligns directly over the recommended lane(s).
@@ -455,70 +844,93 @@ public enum SHJunction3DMath {
             }
         }
 
-        // Golden elevated static viewpoint: 30m ahead of primary fork looking 22m past the fork
+        // Golden elevated static viewpoint: 30m ahead of primary fork
         let sCam = max(0.0, sFork - 30.0)
-        let sLook = min(totalLen, sFork + 22.0)
-
         let camSample = samplePolyline3D(points: activeRoutePoints, zValues: safeRouteZ, cumulativeLengths: cumLen, atArcMeters: sCam)
-        var lookSample = samplePolyline3D(points: activeRoutePoints, zValues: safeRouteZ, cumulativeLengths: cumLen, atArcMeters: sLook)
 
-        // Prevent degenerate eye == lookAt near the very end of the clipped route
-        if hypot(lookSample.x - camSample.x, lookSample.y - camSample.y) < 1.5 {
-            lookSample = (
-                x: camSample.x + camSample.tx * 16.0,
-                y: camSample.y + camSample.ty * 16.0,
-                z: camSample.z,
-                tx: camSample.tx,
-                ty: camSample.ty
-            )
-        }
+        let turnAngleDeg = turnAngleDegreesAtFork(points: activeRoutePoints, cumulativeLengths: cumLen, sFork: sFork)
+        let isSharpTurn = turnAngleDeg >= 50.0
 
-        // Lateral midpoint framing: gently bias lookAt toward midpoint between active exit and competing fork (±5.5m)
-        var finalLookX = lookSample.x
-        var finalLookY = lookSample.y
-        let rightX = forkSample.ty
-        let rightY = -forkSample.tx
-        let lookLat = (lookSample.x - forkSample.x) * rightX + (lookSample.y - forkSample.y) * rightY
-        var compLatSum: Float = 0.0
-        var compLatCount: Int = 0
+        var finalLookX: Float
+        var finalLookY: Float
+        var lookZ: Float
 
-        for seg in overheadCandidates where seg.isCompetingFork && !seg.isOnActiveRoute && seg.points.count >= 2 {
-            // Only consider competing forks starting reasonably near the primary fork apex
-            let nearForkDist = minDistanceToPolyline2D(forkAnchor, polyline: seg.points)
-            guard nearForkDist <= 28.0 else { continue }
-            for i in 0..<(seg.points.count - 1) {
-                let ax = Float(seg.points[i].x)
-                let ay = Float(seg.points[i].y)
-                let bx = Float(seg.points[i + 1].x)
-                let by = Float(seg.points[i + 1].y)
-                let segLen = hypot(bx - ax, by - ay)
-                let steps: Int
-                if segLen.isFinite && segLen > 0.0 {
-                    let rawRatio = min(segLen / 5.0, 256.0)
-                    steps = rawRatio.isFinite ? min(256, max(1, Int(ceil(rawRatio)))) : 1
-                } else {
-                    steps = 1
-                }
-                for step in 0...steps {
-                    let t = Float(step) / Float(steps)
-                    let px = ax + (bx - ax) * t
-                    let py = ay + (by - ay) * t
-                    let dx = px - forkSample.x
-                    let dy = py - forkSample.y
-                    let along = dx * forkSample.tx + dy * forkSample.ty
-                    if along >= 4.0 && along <= 36.0 && hypot(dx, dy) <= 48.0 {
-                        let lat = dx * rightX + dy * rightY
-                        compLatSum += lat
-                        compLatCount += 1
+        if isSharpTurn {
+            // 90° urban turn framing: aim between fork apex and +14m exit so approach, filleted corner & crossroad sit in golden frame
+            let sExit14 = min(totalLen, sFork + 14.0)
+            let exit14 = samplePolyline3D(points: activeRoutePoints, zValues: safeRouteZ, cumulativeLengths: cumLen, atArcMeters: sExit14)
+            finalLookX = 0.55 * forkSample.x + 0.45 * exit14.x
+            finalLookY = 0.55 * forkSample.y + 0.45 * exit14.y
+            lookZ = forkSample.z + 0.5
+
+            if hypot(finalLookX - camSample.x, finalLookY - camSample.y) < 1.5 {
+                finalLookX = camSample.x + camSample.tx * 16.0
+                finalLookY = camSample.y + camSample.ty * 16.0
+            }
+        } else {
+            let sLook = min(totalLen, sFork + 22.0)
+            var lookSample = samplePolyline3D(points: activeRoutePoints, zValues: safeRouteZ, cumulativeLengths: cumLen, atArcMeters: sLook)
+
+            // Prevent degenerate eye == lookAt near the very end of the clipped route
+            if hypot(lookSample.x - camSample.x, lookSample.y - camSample.y) < 1.5 {
+                lookSample = (
+                    x: camSample.x + camSample.tx * 16.0,
+                    y: camSample.y + camSample.ty * 16.0,
+                    z: camSample.z,
+                    tx: camSample.tx,
+                    ty: camSample.ty
+                )
+            }
+
+            // Lateral midpoint framing: gently bias lookAt toward midpoint between active exit and competing fork (±5.5m)
+            finalLookX = lookSample.x
+            finalLookY = lookSample.y
+            lookZ = lookSample.z + 0.6
+
+            let rightX = forkSample.ty
+            let rightY = -forkSample.tx
+            let lookLat = (lookSample.x - forkSample.x) * rightX + (lookSample.y - forkSample.y) * rightY
+            var compLatSum: Float = 0.0
+            var compLatCount: Int = 0
+
+            for seg in overheadCandidates where seg.isCompetingFork && !seg.isOnActiveRoute && seg.points.count >= 2 {
+                // Only consider competing forks starting reasonably near the primary fork apex
+                let nearForkDist = minDistanceToPolyline2D(forkAnchor, polyline: seg.points)
+                guard nearForkDist <= 28.0 else { continue }
+                for i in 0..<(seg.points.count - 1) {
+                    let ax = Float(seg.points[i].x)
+                    let ay = Float(seg.points[i].y)
+                    let bx = Float(seg.points[i + 1].x)
+                    let by = Float(seg.points[i + 1].y)
+                    let segLen = hypot(bx - ax, by - ay)
+                    let steps: Int
+                    if segLen.isFinite && segLen > 0.0 {
+                        let rawRatio = min(segLen / 5.0, 256.0)
+                        steps = rawRatio.isFinite ? min(256, max(1, Int(ceil(rawRatio)))) : 1
+                    } else {
+                        steps = 1
+                    }
+                    for step in 0...steps {
+                        let t = Float(step) / Float(steps)
+                        let px = ax + (bx - ax) * t
+                        let py = ay + (by - ay) * t
+                        let dx = px - forkSample.x
+                        let dy = py - forkSample.y
+                        let along = dx * forkSample.tx + dy * forkSample.ty
+                        if along >= 4.0 && along <= 36.0 && hypot(dx, dy) <= 48.0 {
+                            let lat = dx * rightX + dy * rightY
+                            compLatSum += lat
+                            compLatCount += 1
+                        }
                     }
                 }
             }
-        }
-        if compLatCount > 0 {
-            let avgCompLat = compLatSum / Float(compLatCount)
-            let midShift = min(5.5, max(-5.5, (avgCompLat - lookLat) * 0.5))
-            finalLookX = lookSample.x + rightX * midShift
-            finalLookY = lookSample.y + rightY * midShift
+            if compLatCount > 0 {
+                let avgCompLat = compLatSum / Float(compLatCount)
+                let midShift = min(5.5, max(-5.5, (avgCompLat - lookLat) * 0.5))
+                finalLookX = lookSample.x + rightX * midShift
+                finalLookY = lookSample.y + rightY * midShift
+            }
         }
 
         let deckZ = camSample.z
@@ -545,7 +957,6 @@ public enum SHJunction3DMath {
             eyeZ = clamped
         }
 
-        let lookZ = lookSample.z + 0.6
         let sceneEye = localToSceneKit(x: camSample.x, y: camSample.y, z: eyeZ)
         let sceneLook = localToSceneKit(x: finalLookX, y: finalLookY, z: lookZ)
         let headingRad = atan2(camSample.tx, camSample.ty)
@@ -719,8 +1130,8 @@ public enum SHJunction3DMath {
 // MARK: - SwiftUI Entrypoint
 
 /// Real-time SceneKit 3D first-person junction renderer with Metal background safety,
-/// incremental node updates (zero per-tick mesh allocation), overhead gantry signboards,
-/// safe bridge piers, and semi-transparent OSM buildings.
+/// incremental node updates (zero per-tick mesh allocation), lane-conserving C¹ Y-fork splits,
+/// filleted 90° turns, safe bridge piers, and semi-transparent OSM buildings.
 public struct JunctionFirstPerson3DView: View {
     public let payload: SHJunctionFallbackPayload
     public let geometry: SHJunctionLocalGeometry
@@ -872,14 +1283,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
         private var isPausedForLifecycle: Bool = false
         private var pendingStaticRenderFrames: Int = 0
 
-        private var cachedSignboardImage: UIImage?
-        private var cachedSignboardKey: String?
-        private var cachedMultiLaneAsphaltImage: UIImage?
-        private var cachedMultiLaneAsphaltKey: String?
-        private var cachedExitAsphaltImage: UIImage?
-        private var cachedExitAsphaltKey: String?
-        private var cachedCompetingRoadImage: UIImage?
-        private var cachedCompetingRoadDark: Bool?
+        private var cachedAsphaltTextures: [String: UIImage] = [:]
         private var cachedSkyImage: UIImage?
         private var cachedSkyDark: Bool?
 
@@ -1080,14 +1484,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             ambientLightNode = nil
             directionalLightNode = nil
             scnViewRef = nil
-            cachedSignboardImage = nil
-            cachedSignboardKey = nil
-            cachedMultiLaneAsphaltImage = nil
-            cachedMultiLaneAsphaltKey = nil
-            cachedExitAsphaltImage = nil
-            cachedExitAsphaltKey = nil
-            cachedCompetingRoadImage = nil
-            cachedCompetingRoadDark = nil
+            cachedAsphaltTextures.removeAll()
             cachedSkyImage = nil
             cachedSkyDark = nil
             lastBuildings = []
@@ -1114,7 +1511,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             guard let scene else { return }
 
             let arrowSig = payload.laneArrowMasks.map(String.init).joined(separator: ",")
-            let roadSignature = "\(payload.junctionKey)|\(isDark)|\(routeGlowHex)|\(payload.laneCount)|\(payload.recommendedLaneMask)|\(arrowSig)|\(payload.signpostBoardStyle)|\(payload.signpostText ?? "")|\(payload.roadName)|\(payload.maneuver.sfSymbolName)"
+            let roadSignature = "\(payload.junctionKey)|\(isDark)|\(routeGlowHex)|\(payload.laneCount)|\(payload.recommendedLaneMask)|\(arrowSig)|\(payload.maneuver.sfSymbolName)"
 
             let needsAtmosphereRebuild = (lastIsDark != isDark)
             let needsRoadRebuild = (lastRoadSignature != roadSignature)
@@ -1201,14 +1598,53 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             prop.wrapT = repeatT ? .repeat : .clamp
         }
 
-        // MARK: - Road Network, Fork-Split Multi-Lane Pavement, Gore Island, Vector Chevrons, Piers & Gantry Rebuild
+        // MARK: - Road Network, Lane-Strict C¹ Y-Fork Pavement, Vector Chevrons & Piers Rebuild
 
-        private struct PreparedCompetingFork {
+        private struct ForwardCompetingCandidate {
             let points: [CGPoint]
             let zValues: [Float]
-            let width: Float
+            let inferredLanes: Int
             let sideSign: Float
-            let startArc: Float
+            let minForkVertDist: Float
+            let divergenceAngleDeg: Float
+            let isElevated: Bool
+        }
+
+        private func cachedAsphaltMaterial(
+            laneCount: Int,
+            recommendedLaneMask: UInt8,
+            laneArrowMasks: [UInt16],
+            showLaneDividers: Bool,
+            isDark: Bool,
+            routeGlowHex: String
+        ) -> SCNMaterial {
+            let clampedLanes = max(1, min(6, laneCount))
+            let arrowKey = showLaneDividers ? laneArrowMasks.map(String.init).joined(separator: ",") : ""
+            let key = "\(clampedLanes)|\(recommendedLaneMask)|\(arrowKey)|\(showLaneDividers)|\(isDark)|\(routeGlowHex)"
+            let image: UIImage
+            if let existing = cachedAsphaltTextures[key] {
+                image = existing
+            } else {
+                if cachedAsphaltTextures.count >= 16 {
+                    cachedAsphaltTextures.removeAll()
+                }
+                let created = Self.makeMultiLaneAsphaltTexture(
+                    laneCount: clampedLanes,
+                    recommendedLaneMask: recommendedLaneMask,
+                    laneArrowMasks: showLaneDividers ? laneArrowMasks : [],
+                    showLaneDividers: showLaneDividers,
+                    isDark: isDark,
+                    routeAccentHex: routeGlowHex
+                )
+                cachedAsphaltTextures[key] = created
+                image = created
+            }
+            let mat = SCNMaterial()
+            mat.diffuse.contents = image
+            Self.configureCrispTextureSampler(mat.diffuse, repeatT: true)
+            mat.lightingModel = .lambert
+            mat.isDoubleSided = false
+            return mat
         }
 
         private func rebuildRoadScene(
@@ -1235,16 +1671,6 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             contextMat.lightingModel = .lambert
             contextMat.isDoubleSided = false
 
-            if cachedCompetingRoadDark != isDark || cachedCompetingRoadImage == nil {
-                cachedCompetingRoadDark = isDark
-                cachedCompetingRoadImage = Self.makeCompetingRoadTexture(isDark: isDark)
-            }
-            let competingMat = SCNMaterial()
-            competingMat.diffuse.contents = cachedCompetingRoadImage
-            Self.configureCrispTextureSampler(competingMat.diffuse, repeatT: true)
-            competingMat.lightingModel = .lambert
-            competingMat.isDoubleSided = false
-
             let girderMat = SCNMaterial()
             girderMat.diffuse.contents = isDark ? UIColor(shioriHex: "#2E405C") : UIColor(shioriHex: "#9AA7B6")
             girderMat.lightingModel = .lambert
@@ -1262,53 +1688,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             pierMat.diffuse.contents = isDark ? UIColor(shioriHex: "#3E5270") : UIColor(shioriHex: "#A6B2C0")
             pierMat.lightingModel = .lambert
 
-            // 0. Pre-scan active route segments to resolve physical approach width and elevation flag
-            var activeRoadWidth: Float = 9.0
-            var activeHasElevated: Bool = false
-            for seg in geometry.segments where seg.isOnActiveRoute && seg.points.count >= 2 {
-                let zVals = SHJunction3DMath.resolvedZ(for: seg)
-                let widthM = SHJunction3DMath.roadWidthMeters(
-                    frc: seg.frc,
-                    widthLevel: seg.widthDecimeters,
-                    isRamp: seg.isRamp,
-                    roadForm: seg.roadForm
-                )
-                activeRoadWidth = max(activeRoadWidth, widthM)
-                if seg.isElevated || seg.baseTier > 0 || (zVals.max() ?? 0.0) >= 1.5 {
-                    activeHasElevated = true
-                }
-            }
-
-            // Expand mainline deck width to honor true physical lane count (3.55m/lane)
-            let effectiveLaneCount = max(1, min(6, Int(payload.laneCount)))
-            if payload.laneCount > 0 {
-                activeRoadWidth = max(activeRoadWidth, Float(effectiveLaneCount) * 3.55)
-            }
-
-            var recLaneCount = 0
-            if payload.laneCount > 0 && payload.recommendedLaneMask != 0 {
-                for idx in 0..<effectiveLaneCount {
-                    if (Int(payload.recommendedLaneMask) & (1 << idx)) != 0 {
-                        recLaneCount += 1
-                    }
-                }
-            }
-            let shouldNarrowExit = payload.laneCount > 0
-                && payload.recommendedLaneMask != 0
-                && recLaneCount > 0
-                && recLaneCount < effectiveLaneCount
-            let exitRoadWidth: Float = shouldNarrowExit
-                ? max(6.2, Float(recLaneCount) * 3.55)
-                : activeRoadWidth
-            let recLane = SHJunction3DMath.recommendedLaneLateralOffset(
-                laneCount: payload.laneCount,
-                recommendedLaneMask: payload.recommendedLaneMask,
-                roadWidth: activeRoadWidth
-            )
-
             let forkAnchor = SHJunction3DMath.primaryForkPoint(in: geometry.forkPoints)
-
-            // Pre-build resampled active route polyline with an exact split vertex at sFork
             let hasActiveRoute = geometry.activeRoutePoints.count >= 2
             let rawRouteZ = hasActiveRoute ? SHJunction3DMath.resolvedActiveRouteZ(for: geometry) : []
             let rawRouteCum = hasActiveRoute ? SHJunction3DMath.cumulativeArcLengths(geometry.activeRoutePoints) : []
@@ -1316,11 +1696,67 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 ? SHJunction3DMath.projectPointOntoPolyline(forkAnchor, polyline: geometry.activeRoutePoints, cumulativeLengths: rawRouteCum).arcMeters
                 : 0.0
 
-            let forkSplit = hasActiveRoute
-                ? Self.buildForkSplitPolyline3D(
+            // 0. Scan active route segments to infer approach lane count (when payload.laneCount == 0),
+            //    post-fork ramp status, and elevated deck presence.
+            var inferredApproachLanes: Int = 0
+            var fallbackMaxActiveLanes: Int = 0
+            var activeHasElevated: Bool = false
+            var activePostForkIsRamp: Bool = false
+
+            for seg in geometry.segments where seg.isOnActiveRoute && seg.points.count >= 2 {
+                let zVals = SHJunction3DMath.resolvedZ(for: seg)
+                let segLanes = SHJunction3DMath.inferredLaneCount(
+                    frc: seg.frc,
+                    widthLevel: seg.widthDecimeters,
+                    isRamp: seg.isRamp,
+                    roadForm: seg.roadForm
+                )
+                fallbackMaxActiveLanes = max(fallbackMaxActiveLanes, segLanes)
+                if seg.isElevated || seg.baseTier > 0 || (zVals.max() ?? 0.0) >= 1.5 {
+                    activeHasElevated = true
+                }
+                if hasActiveRoute {
+                    let s0 = SHJunction3DMath.projectPointOntoPolyline(seg.points.first!, polyline: geometry.activeRoutePoints, cumulativeLengths: rawRouteCum).arcMeters
+                    let s1 = SHJunction3DMath.projectPointOntoPolyline(seg.points.last!, polyline: geometry.activeRoutePoints, cumulativeLengths: rawRouteCum).arcMeters
+                    let minS = min(s0, s1)
+                    let maxS = max(s0, s1)
+                    if minS < rawSFork - 1.0 {
+                        inferredApproachLanes = max(inferredApproachLanes, segLanes)
+                    }
+                    if maxS > rawSFork + 2.0 && seg.isRamp {
+                        activePostForkIsRamp = true
+                    }
+                } else if seg.isRamp {
+                    activePostForkIsRamp = true
+                }
+            }
+
+            let approachLaneCount: Int = payload.laneCount > 0
+                ? max(1, min(6, Int(payload.laneCount)))
+                : (inferredApproachLanes > 0 ? inferredApproachLanes : max(1, fallbackMaxActiveLanes > 0 ? fallbackMaxActiveLanes : 2))
+            let approachRoadWidth = Float(approachLaneCount) * SHJunction3DMath.standardLaneWidthMeters
+
+            // Fillet active route corners (smooth C¹ circular arcs >= max(7.5, halfW + 2.5)) so 90° turns never fold or self-intersect
+            let filletMinRadius = max(7.5, approachRoadWidth * 0.5 + 2.5)
+            let filletedRoute = hasActiveRoute
+                ? SHJunction3DMath.filletPolyline3D(
                     points: geometry.activeRoutePoints,
                     zValues: rawRouteZ,
-                    splitArcMeters: rawSFork,
+                    minRadius: filletMinRadius,
+                    maxAngleStepDeg: 9.0
+                )
+                : (points: [CGPoint](), zValues: [Float]())
+
+            let filletedCum = hasActiveRoute ? SHJunction3DMath.cumulativeArcLengths(filletedRoute.points) : []
+            let filletedSFork: Float = hasActiveRoute
+                ? SHJunction3DMath.projectPointOntoPolyline(forkAnchor, polyline: filletedRoute.points, cumulativeLengths: filletedCum).arcMeters
+                : 0.0
+
+            let forkSplit = hasActiveRoute
+                ? Self.buildForkSplitPolyline3D(
+                    points: filletedRoute.points,
+                    zValues: filletedRoute.zValues,
+                    splitArcMeters: filletedSFork,
                     maxStepMeters: 2.0
                 )
                 : (points: [CGPoint](), zValues: [Float](), cumulativeLengths: [Float](), splitIndex: 0)
@@ -1329,48 +1765,51 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             let fullZ = forkSplit.zValues
             let fullCum = forkSplit.cumulativeLengths
             let splitIdx = forkSplit.splitIndex
-            let sFork = (splitIdx < fullCum.count) ? fullCum[splitIdx] : rawSFork
+            let sFork = (splitIdx < fullCum.count) ? fullCum[splitIdx] : filletedSFork
             let totalRouteLen = fullCum.last ?? 0.0
             let fullNormals = fullPts.count >= 2 ? Self.computeMiteredNormals(fullPts) : []
 
-            // Per-vertex width & lateral center offset along the active route:
-            // - Approach (0 ... sFork): full N-lane width centered at 0
-            // - Exit (sFork ... end): smoothly narrows over 10m to exitRoadWidth and shifts to recommended lane side
-            var deckWidths: [Float] = []
-            var deckOffsets: [Float] = []
-            if !fullPts.isEmpty {
-                deckWidths.reserveCapacity(fullPts.count)
-                deckOffsets.reserveCapacity(fullPts.count)
-                for i in 0..<fullPts.count {
-                    let arcS = fullCum[i]
-                    if !shouldNarrowExit || arcS <= sFork {
-                        deckWidths.append(activeRoadWidth)
-                        deckOffsets.append(0.0)
-                    } else {
-                        let t = min(1.0, max(0.0, (arcS - sFork) / 10.0))
-                        let smooth = t * t * (3.0 - 2.0 * t)
-                        deckWidths.append(activeRoadWidth + (exitRoadWidth - activeRoadWidth) * smooth)
-                        deckOffsets.append(recLane.centerOffset * smooth)
-                    }
-                }
-            }
+            let mainTurnAngleDeg = fullPts.count >= 2
+                ? SHJunction3DMath.turnAngleDegreesAtFork(points: fullPts, cumulativeLengths: fullCum, sFork: sFork)
+                : 0.0
+            let isSharpTurn = mainTurnAngleDeg >= 50.0
 
-            // 1. Context & high-contrast competing road ribbons (strict Z offsets: +0.00 context, +0.06 competing)
-            var preparedCompetingForks: [PreparedCompetingFork] = []
+            let recLaneApproach = SHJunction3DMath.recommendedLaneLateralOffset(
+                laneCount: payload.laneCount,
+                recommendedLaneMask: payload.recommendedLaneMask,
+                roadWidth: approachRoadWidth
+            )
+
+            // 1. Pre-classify non-active segments: separate true forward Y-fork competing branches (< 55° & !isSharpTurn)
+            //    from cross-streets / opposite-direction context roads (rendered flat at zOffset = 0.00).
+            let appTangentSample = fullPts.count >= 2
+                ? SHJunction3DMath.samplePolyline3D(
+                    points: fullPts,
+                    zValues: fullZ,
+                    cumulativeLengths: fullCum,
+                    atArcMeters: max(0.0, sFork - 4.0)
+                )
+                : (x: Float(0), y: Float(0), z: Float(0), tx: Float(0), ty: Float(1))
+            let appTx = appTangentSample.tx
+            let appTy = appTangentSample.ty
+
+            var forwardCompetingCandidates: [ForwardCompetingCandidate] = []
+            var contextSegments: [(points: [CGPoint], zValues: [Float], width: Float, isElevated: Bool)] = []
 
             for seg in geometry.segments where !seg.isOnActiveRoute && seg.points.count >= 2 {
                 var segPts = seg.points
                 var segZ = SHJunction3DMath.resolvedZ(for: seg)
-                let widthM = SHJunction3DMath.roadWidthMeters(
+                let segLanes = SHJunction3DMath.inferredLaneCount(
                     frc: seg.frc,
                     widthLevel: seg.widthDecimeters,
                     isRamp: seg.isRamp,
                     roadForm: seg.roadForm
                 )
+                let segWidth = Float(segLanes) * SHJunction3DMath.standardLaneWidthMeters
                 let segIsElevated = seg.isElevated || seg.baseTier > 0 || (segZ.max() ?? 0.0) >= 1.5
 
-                if seg.isCompetingFork && fullPts.count >= 2 {
-                    // Orient competing branch outward away from the primary fork apex so arrows & separation align
+                if !isSharpTurn && seg.isCompetingFork && fullPts.count >= 2 {
+                    // Orient competing branch outward away from primary fork apex
                     if let first = segPts.first, let last = segPts.last {
                         let dFirst = hypot(first.x - forkAnchor.x, first.y - forkAnchor.y)
                         let dLast = hypot(last.x - forkAnchor.x, last.y - forkAnchor.y)
@@ -1380,139 +1819,139 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                         }
                     }
 
-                    let resampled = Self.resamplePolyline3D(points: segPts, zValues: segZ, maxStepMeters: 3.0)
-                    var compPts = resampled.points
+                    let resampled = Self.resamplePolyline3D(points: segPts, zValues: segZ, maxStepMeters: 2.5)
+                    let compPts = resampled.points
                     let compZ = resampled.zValues
 
-                    // Project competing vertices onto active exit centerline to evaluate lateral proximity
-                    var projSList: [Float] = []
-                    var rightVecs: [(rx: Float, ry: Float)] = []
-                    projSList.reserveCapacity(compPts.count)
-                    rightVecs.reserveCapacity(compPts.count)
-
+                    var minForkVertDist: Float = .greatestFiniteMagnitude
+                    var closestIdx: Int = 0
+                    var maxProjS: Float = -1e6
                     var signedLatSum: Float = 0.0
                     var signedLatCount: Int = 0
-                    var minAheadSep: Float = .greatestFiniteMagnitude
-                    var maxProjS: Float = -1e6
-                    var minForkVertDist: Float = .greatestFiniteMagnitude
-                    var closestForkVertIdx: Int = 0
 
                     for (k, pt) in compPts.enumerated() {
                         let dFork = Float(hypot(pt.x - forkAnchor.x, pt.y - forkAnchor.y))
                         if dFork < minForkVertDist {
                             minForkVertDist = dFork
-                            closestForkVertIdx = k
+                            closestIdx = k
                         }
                         let proj = SHJunction3DMath.projectPointOntoPolyline(pt, polyline: fullPts, cumulativeLengths: fullCum)
                         let s = proj.arcMeters
-                        let actSample = SHJunction3DMath.samplePolyline3D(
-                            points: fullPts,
-                            zValues: fullZ,
-                            cumulativeLengths: fullCum,
-                            atArcMeters: s
-                        )
-                        let rx = actSample.ty
-                        let ry = -actSample.tx
-                        let actLatOff = Self.interpolatedScalar(deckOffsets, cumulativeLengths: fullCum, atArcMeters: s)
-                        let actCx = actSample.x + rx * actLatOff
-                        let actCy = actSample.y + ry * actLatOff
-                        let signedLat = (Float(pt.x) - actCx) * rx + (Float(pt.y) - actCy) * ry
-
-                        projSList.append(s)
-                        rightVecs.append((rx, ry))
-
                         if s > maxProjS { maxProjS = s }
                         if s >= sFork + 3.0 && s <= sFork + 30.0 {
+                            let actSample = SHJunction3DMath.samplePolyline3D(
+                                points: fullPts,
+                                zValues: fullZ,
+                                cumulativeLengths: fullCum,
+                                atArcMeters: s
+                            )
+                            let rx = actSample.ty
+                            let ry = -actSample.tx
+                            let signedLat = (Float(pt.x) - actSample.x) * rx + (Float(pt.y) - actSample.y) * ry
                             signedLatSum += signedLat
                             signedLatCount += 1
-                            let absSep = Swift.abs(signedLat)
-                            if absSep < minAheadSep {
-                                minAheadSep = absSep
-                            }
                         }
                     }
 
-                    let isForwardDiverging = (minForkVertDist <= 22.0) && (maxProjS >= sFork + 6.0)
-                    let compSide: Float = {
-                        if signedLatCount > 0 {
-                            let avgLat = signedLatSum / Float(signedLatCount)
-                            if Swift.abs(avgLat) >= 0.25 {
-                                return avgLat >= 0.0 ? 1.0 : -1.0
-                            }
-                        }
-                        // Fallback to the non-recommended side of the active approach
-                        if Swift.abs(recLane.centerOffset) > 0.1 {
-                            return recLane.centerOffset <= 0.0 ? 1.0 : -1.0
-                        }
-                        return 1.0
-                    }()
-
-                    // Gentle visual separation (0m -> 2.4m) if competing branch hugs too closely within 30m after fork
-                    let sepThreshold = (exitRoadWidth + widthM) * 0.45
-                    if isForwardDiverging && minAheadSep < sepThreshold {
-                        for k in 0..<compPts.count {
-                            let dAfterFork = projSList[k] - sFork
-                            guard dAfterFork > 0.0 else { continue }
-                            let t = min(1.0, max(0.0, dAfterFork / 18.0))
-                            let smooth = t * t * (3.0 - 2.0 * t)
-                            let shift = 2.4 * smooth
-                            let r = rightVecs[k]
-                            compPts[k] = CGPoint(
-                                x: compPts[k].x + CGFloat(r.rx * compSide * shift),
-                                y: compPts[k].y + CGFloat(r.ry * compSide * shift)
-                            )
-                        }
+                    // Measure divergence angle of competing branch past fork against approach tangent T_app
+                    let compCum = SHJunction3DMath.cumulativeArcLengths(compPts)
+                    let startS = closestIdx < compCum.count ? compCum[closestIdx] : 0.0
+                    let probeS = min(compCum.last ?? startS, startS + 18.0)
+                    let pStart = SHJunction3DMath.samplePolyline3D(points: compPts, zValues: compZ, cumulativeLengths: compCum, atArcMeters: startS)
+                    let pProbe = SHJunction3DMath.samplePolyline3D(points: compPts, zValues: compZ, cumulativeLengths: compCum, atArcMeters: probeS)
+                    let ddx = pProbe.x - pStart.x
+                    let ddy = pProbe.y - pStart.y
+                    let dLen = hypot(ddx, ddy)
+                    let divAngleDeg: Float
+                    if dLen > 1.0 {
+                        let dot = min(1.0, max(-1.0, (ddx / dLen) * appTx + (ddy / dLen) * appTy))
+                        divAngleDeg = acos(dot) * 180.0 / .pi
+                    } else {
+                        divAngleDeg = 90.0
                     }
 
-                    segPts = compPts
-                    segZ = compZ
-
-                    if isForwardDiverging {
-                        let compCum = SHJunction3DMath.cumulativeArcLengths(compPts)
-                        let startArc = closestForkVertIdx < compCum.count ? compCum[closestForkVertIdx] : 0.0
-                        preparedCompetingForks.append(
-                            PreparedCompetingFork(
+                    if minForkVertDist <= 22.0 && maxProjS >= sFork + 6.0 && divAngleDeg < 55.0 {
+                        let compSide: Float = {
+                            if signedLatCount > 0 {
+                                let avgLat = signedLatSum / Float(signedLatCount)
+                                if Swift.abs(avgLat) >= 0.25 {
+                                    return avgLat >= 0.0 ? 1.0 : -1.0
+                                }
+                            }
+                            if Swift.abs(recLaneApproach.centerOffset) > 0.1 {
+                                return recLaneApproach.centerOffset <= 0.0 ? 1.0 : -1.0
+                            }
+                            return 1.0
+                        }()
+                        forwardCompetingCandidates.append(
+                            ForwardCompetingCandidate(
                                 points: compPts,
                                 zValues: compZ,
-                                width: widthM,
+                                inferredLanes: segLanes,
                                 sideSign: compSide,
-                                startArc: startArc
+                                minForkVertDist: minForkVertDist,
+                                divergenceAngleDeg: divAngleDeg,
+                                isElevated: segIsElevated
                             )
                         )
+                        continue
                     }
                 }
 
-                let zOffset: Float = seg.isCompetingFork ? 0.06 : 0.00
-                let mat = seg.isCompetingFork ? competingMat : contextMat
+                contextSegments.append((segPts, segZ, segWidth, segIsElevated))
+            }
+
+            // Pick primary forward-diverging competing fork (closest to primary fork apex, tie-break smallest angle)
+            forwardCompetingCandidates.sort { lhs, rhs in
+                if Swift.abs(lhs.minForkVertDist - rhs.minForkVertDist) > 1.0 {
+                    return lhs.minForkVertDist < rhs.minForkVertDist
+                }
+                return lhs.divergenceAngleDeg < rhs.divergenceAngleDeg
+            }
+            let primaryCompeting = forwardCompetingCandidates.first
+            let canSplitDeck = splitIdx > 0 && splitIdx < (fullPts.count - 1)
+
+            // 2. Resolve strict lane-conserving Y-fork layout (all widths == lanes * 3.55m)
+            let hasKnownLaneData = SHJunction3DMath.shouldDrawLaneDividers(payloadLaneCount: payload.laneCount)
+            let layout = SHJunction3DMath.resolveForkLaneLayout(
+                approachLaneCount: approachLaneCount,
+                recommendedLaneMask: hasKnownLaneData ? payload.recommendedLaneMask : 0,
+                hasForwardCompetingFork: canSplitDeck && primaryCompeting != nil,
+                competingSide: primaryCompeting?.sideSign ?? 1.0,
+                competingInferredLanes: primaryCompeting?.inferredLanes ?? 1,
+                activePostForkIsRamp: activePostForkIsRamp
+            )
+
+            // 3A. Render flat context / cross-street roads (zOffset = 0.00, renderingOrder = 0)
+            for item in contextSegments {
                 if let topGeom = Self.makeRibbonGeometry(
-                    points: segPts,
-                    zValues: segZ,
-                    zOffset: zOffset,
-                    width: widthM,
+                    points: item.points,
+                    zValues: item.zValues,
+                    zOffset: 0.00,
+                    width: item.width,
                     uvRepeatMeters: 16.0
                 ) {
-                    topGeom.materials = [mat]
+                    topGeom.materials = [contextMat]
                     let node = SCNNode(geometry: topGeom)
-                    node.renderingOrder = seg.isCompetingFork ? 1 : 0
+                    node.renderingOrder = 0
                     roadRoot.addChildNode(node)
                 }
-
-                if segIsElevated {
+                if item.isElevated {
                     if let slabGeom = Self.makeDeckSideSkirtGeometry(
-                        points: segPts,
-                        zValues: segZ,
-                        zOffset: zOffset,
-                        width: widthM,
+                        points: item.points,
+                        zValues: item.zValues,
+                        zOffset: 0.00,
+                        width: item.width,
                         thickness: 0.65
                     ) {
                         slabGeom.materials = [girderMat]
                         roadRoot.addChildNode(SCNNode(geometry: slabGeom))
                     }
                     if let shadowGeom = Self.makeElevatedShadowRibbonGeometry(
-                        points: segPts,
-                        zValues: segZ,
+                        points: item.points,
+                        zValues: item.zValues,
                         yHeight: -0.15,
-                        width: widthM * 1.06
+                        width: item.width * 1.06
                     ) {
                         shadowGeom.materials = [shadowMat]
                         let sNode = SCNNode(geometry: shadowGeom)
@@ -1521,192 +1960,435 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                     }
                     addSafeBridgePiers(
                         to: roadRoot,
-                        points: segPts,
-                        zValues: segZ,
+                        points: item.points,
+                        zValues: item.zValues,
                         allProfiles: allProfiles,
                         pierMat: pierMat
                     )
                 }
             }
 
-            // 2. Fork-Split Multi-Lane Active Route Pavement (`localZ + 0.12m`), conditional elevated slab & guardrails
+            // 3B. Render seamless C¹ competing fork(s) at zOffset = 0.12 ONLY when active deck splits at sFork;
+            //     otherwise keep competing branches flat at zOffset = 0.00 so they never co-planar-overlap full-width activeDeck.
+            var renderedCompetingSides: Set<Int> = []
+            for (candIdx, cand) in forwardCompetingCandidates.enumerated() {
+                let sideKey = cand.sideSign >= 0 ? 1 : -1
+                if !canSplitDeck || renderedCompetingSides.contains(sideKey) {
+                    let fallbackW = Float(cand.inferredLanes) * SHJunction3DMath.standardLaneWidthMeters
+                    if let topGeom = Self.makeRibbonGeometry(
+                        points: cand.points,
+                        zValues: cand.zValues,
+                        zOffset: 0.00,
+                        width: fallbackW,
+                        uvRepeatMeters: 16.0
+                    ) {
+                        topGeom.materials = [contextMat]
+                        let node = SCNNode(geometry: topGeom)
+                        node.renderingOrder = 0
+                        roadRoot.addChildNode(node)
+                    }
+                    if cand.isElevated {
+                        if let slabGeom = Self.makeDeckSideSkirtGeometry(
+                            points: cand.points,
+                            zValues: cand.zValues,
+                            zOffset: 0.00,
+                            width: fallbackW,
+                            thickness: 0.65
+                        ) {
+                            slabGeom.materials = [girderMat]
+                            roadRoot.addChildNode(SCNNode(geometry: slabGeom))
+                        }
+                        if let shadowGeom = Self.makeElevatedShadowRibbonGeometry(
+                            points: cand.points,
+                            zValues: cand.zValues,
+                            yHeight: -0.15,
+                            width: fallbackW * 1.06
+                        ) {
+                            shadowGeom.materials = [shadowMat]
+                            let sNode = SCNNode(geometry: shadowGeom)
+                            sNode.renderingOrder = -5
+                            roadRoot.addChildNode(sNode)
+                        }
+                        addSafeBridgePiers(
+                            to: roadRoot,
+                            points: cand.points,
+                            zValues: cand.zValues,
+                            allProfiles: allProfiles,
+                            pierMat: pierMat
+                        )
+                    }
+                    continue
+                }
+                renderedCompetingSides.insert(sideKey)
+
+                let isPrimary = (candIdx == 0)
+                let compLanes = isPrimary ? layout.competingLanes : cand.inferredLanes
+                let isOneLaneExpansion = isPrimary ? (layout.approachLanes == 1) : true
+                let compStartLat: Float
+                if isPrimary && layout.isSplit {
+                    compStartLat = layout.competingStartOffset
+                } else {
+                    compStartLat = cand.sideSign * (layout.approachWidth * 0.5 - 0.15)
+                }
+
+                if let built = Self.buildSeamlessCompetingFork(
+                    rawPoints: cand.points,
+                    rawZ: cand.zValues,
+                    activePts: fullPts,
+                    activeZ: fullZ,
+                    activeCum: fullCum,
+                    activeNormals: fullNormals,
+                    splitIdx: splitIdx,
+                    sFork: sFork,
+                    appTangent: (tx: appTx, ty: appTy),
+                    compSide: cand.sideSign,
+                    compLanes: compLanes,
+                    compStartLat: compStartLat,
+                    exitCenterOffset: layout.exitCenterOffset,
+                    exitWidth: layout.exitWidth,
+                    isOneLaneExpansion: isOneLaneExpansion
+                ) {
+                    let compMat = cachedAsphaltMaterial(
+                        laneCount: compLanes,
+                        recommendedLaneMask: 0,
+                        laneArrowMasks: [],
+                        showLaneDividers: hasKnownLaneData,
+                        isDark: isDark,
+                        routeGlowHex: routeGlowHex
+                    )
+                    // Pin k = 0 cross-section normal identically to fullNormals[splitIdx] so compDeck meets appDeck/exDeck flush even on curved viaducts
+                    var compNormals = Self.computeMiteredNormals(built.points)
+                    if !compNormals.isEmpty && splitIdx < fullNormals.count {
+                        compNormals[0] = fullNormals[splitIdx]
+                    }
+                    let compZOffset: Float = isOneLaneExpansion ? 0.118 : 0.12
+                    if let compDeck = Self.makeRibbonGeometry(
+                        points: built.points,
+                        zValues: built.zValues,
+                        zOffset: compZOffset,
+                        width: built.nominalWidth,
+                        uvRepeatMeters: 18.0,
+                        uvVOffsetMeters: sFork,
+                        widths: built.widths,
+                        normalsOverride: compNormals
+                    ) {
+                        compDeck.materials = [compMat]
+                        let cNode = SCNNode(geometry: compDeck)
+                        cNode.renderingOrder = 2
+                        roadRoot.addChildNode(cNode)
+                    }
+
+                    let compElevated = cand.isElevated || (built.zValues.max() ?? 0.0) >= 1.5
+                    if compElevated {
+                        if let slabGeom = Self.makeDeckSideSkirtGeometry(
+                            points: built.points,
+                            zValues: built.zValues,
+                            zOffset: 0.12,
+                            width: built.nominalWidth,
+                            thickness: 0.65,
+                            widths: built.widths
+                        ) {
+                            slabGeom.materials = [girderMat]
+                            roadRoot.addChildNode(SCNNode(geometry: slabGeom))
+                        }
+                        if let railGeom = Self.makeDualGuardrailGeometry(
+                            points: built.points,
+                            zValues: built.zValues,
+                            zOffset: 0.12,
+                            roadWidth: built.nominalWidth,
+                            railHeight: 0.70,
+                            railWidth: 0.24,
+                            widths: built.widths,
+                            skipSideSign: -cand.sideSign,
+                            skipWithinStartMeters: 4.0
+                        ) {
+                            railGeom.materials = [guardrailMat]
+                            roadRoot.addChildNode(SCNNode(geometry: railGeom))
+                        }
+                        if let shadowGeom = Self.makeElevatedShadowRibbonGeometry(
+                            points: built.points,
+                            zValues: built.zValues,
+                            yHeight: -0.15,
+                            width: built.nominalWidth * 1.06,
+                            widths: built.widths.map { $0 * 1.06 }
+                        ) {
+                            shadowGeom.materials = [shadowMat]
+                            let sNode = SCNNode(geometry: shadowGeom)
+                            sNode.renderingOrder = -5
+                            roadRoot.addChildNode(sNode)
+                        }
+                        addSafeBridgePiers(
+                            to: roadRoot,
+                            points: built.points,
+                            zValues: built.zValues,
+                            allProfiles: allProfiles,
+                            pierMat: pierMat
+                        )
+                    }
+                } else {
+                    // Degenerate/short fallback -> clean flat context road
+                    let fallbackW = Float(compLanes) * SHJunction3DMath.standardLaneWidthMeters
+                    if let topGeom = Self.makeRibbonGeometry(
+                        points: cand.points,
+                        zValues: cand.zValues,
+                        zOffset: 0.00,
+                        width: fallbackW,
+                        uvRepeatMeters: 16.0
+                    ) {
+                        topGeom.materials = [contextMat]
+                        let node = SCNNode(geometry: topGeom)
+                        node.renderingOrder = 0
+                        roadRoot.addChildNode(node)
+                    }
+                }
+            }
+
+            // 4. Active Route Pavement (`localZ + 0.12m`), zero 10m narrowing distortion, unified asphalt base
             if fullPts.count >= 2 {
                 let routeElevated = activeHasElevated || (fullZ.max() ?? 0.0) >= 1.5
 
-                let approachLaneCount = payload.laneCount > 0
-                    ? effectiveLaneCount
-                    : (activeRoadWidth >= 7.0 ? 2 : 1)
-                let arrowKeyPart = payload.laneArrowMasks.map(String.init).joined(separator: ",")
-                let asphaltKey = "\(approachLaneCount)|\(payload.recommendedLaneMask)|\(arrowKeyPart)|\(isDark)|\(routeGlowHex)"
-                if cachedMultiLaneAsphaltKey != asphaltKey || cachedMultiLaneAsphaltImage == nil {
-                    cachedMultiLaneAsphaltKey = asphaltKey
-                    cachedMultiLaneAsphaltImage = Self.makeMultiLaneAsphaltTexture(
-                        laneCount: approachLaneCount,
-                        recommendedLaneMask: payload.recommendedLaneMask,
-                        laneArrowMasks: payload.laneArrowMasks,
-                        isDark: isDark,
-                        routeAccentHex: routeGlowHex
-                    )
-                }
-                let asphaltMat = SCNMaterial()
-                asphaltMat.diffuse.contents = cachedMultiLaneAsphaltImage
-                Self.configureCrispTextureSampler(asphaltMat.diffuse, repeatT: true)
-                asphaltMat.lightingModel = .lambert
-                asphaltMat.isDoubleSided = false
+                let effectiveApproachRecMask: UInt8 = {
+                    guard hasKnownLaneData && payload.recommendedLaneMask != 0 else { return 0 }
+                    if layout.isSplit {
+                        var recBits = 0
+                        for idx in 0..<layout.approachLanes {
+                            if (Int(payload.recommendedLaneMask) & (1 << idx)) != 0 {
+                                recBits += 1
+                            }
+                        }
+                        // Only paint lane floor glow on a split fork when the mask cleanly partitions exit vs competing lanes
+                        return (recBits > 0 && recBits < layout.approachLanes) ? payload.recommendedLaneMask : 0
+                    }
+                    return payload.recommendedLaneMask
+                }()
 
-                // Clean exit-branch asphalt texture (matching narrowed exit lane count, zero stale pre-fork turn arrows)
-                let exitLaneCount = shouldNarrowExit ? max(1, recLaneCount) : approachLaneCount
-                let exitMask: UInt8 = UInt8((1 << min(6, exitLaneCount)) - 1)
-                let exitAsphaltKey = "exit|\(exitLaneCount)|\(exitMask)|\(isDark)|\(routeGlowHex)"
-                if cachedExitAsphaltKey != exitAsphaltKey || cachedExitAsphaltImage == nil {
-                    cachedExitAsphaltKey = exitAsphaltKey
-                    cachedExitAsphaltImage = Self.makeMultiLaneAsphaltTexture(
-                        laneCount: exitLaneCount,
-                        recommendedLaneMask: exitMask,
-                        laneArrowMasks: [],
-                        isDark: isDark,
-                        routeAccentHex: routeGlowHex
-                    )
-                }
-                let exitAsphaltMat = SCNMaterial()
-                exitAsphaltMat.diffuse.contents = cachedExitAsphaltImage
-                Self.configureCrispTextureSampler(exitAsphaltMat.diffuse, repeatT: true)
-                exitAsphaltMat.lightingModel = .lambert
-                exitAsphaltMat.isDoubleSided = false
+                let approachMat = cachedAsphaltMaterial(
+                    laneCount: layout.approachLanes,
+                    recommendedLaneMask: effectiveApproachRecMask,
+                    laneArrowMasks: hasKnownLaneData ? payload.laneArrowMasks : [],
+                    showLaneDividers: hasKnownLaneData,
+                    isDark: isDark,
+                    routeGlowHex: routeGlowHex
+                )
 
-                let canSplitDeck = splitIdx > 0 && splitIdx < (fullPts.count - 1)
+                let exitMask: UInt8 = {
+                    guard effectiveApproachRecMask != 0 else { return 0 }
+                    return layout.isSplit
+                        ? UInt8((1 << min(6, layout.exitLanes)) - 1)
+                        : effectiveApproachRecMask
+                }()
+                let exitMat = cachedAsphaltMaterial(
+                    laneCount: layout.exitLanes,
+                    recommendedLaneMask: exitMask,
+                    laneArrowMasks: [],
+                    showLaneDividers: hasKnownLaneData,
+                    isDark: isDark,
+                    routeGlowHex: routeGlowHex
+                )
+
                 if canSplitDeck {
-                    // Approach deck (0 ... sFork): full N-lane width with lane arrows
                     let appPts = Array(fullPts[0...splitIdx])
                     let appZ = Array(fullZ[0...splitIdx])
-                    let appW = Array(deckWidths[0...splitIdx])
-                    let appOff = Array(deckOffsets[0...splitIdx])
                     let appNorms = Array(fullNormals[0...splitIdx])
+                    let appOff = Array(repeating: Float(0.0), count: appPts.count)
+                    let appW = Array(repeating: layout.approachWidth, count: appPts.count)
+
                     if let appDeck = Self.makeRibbonGeometry(
                         points: appPts,
                         zValues: appZ,
                         zOffset: 0.12,
-                        width: activeRoadWidth,
+                        width: layout.approachWidth,
                         uvRepeatMeters: 18.0,
+                        uvVOffsetMeters: 0.0,
                         lateralOffsets: appOff,
                         widths: appW,
                         normalsOverride: appNorms
                     ) {
-                        appDeck.materials = [asphaltMat]
+                        appDeck.materials = [approachMat]
                         let deckNode = SCNNode(geometry: appDeck)
                         deckNode.renderingOrder = 2
                         roadRoot.addChildNode(deckNode)
                     }
 
-                    // Exit deck (sFork ... end): smoothly narrowed exit width & clean exit lane lines
                     let exPts = Array(fullPts[splitIdx..<fullPts.count])
                     let exZ = Array(fullZ[splitIdx..<fullZ.count])
-                    let exW = Array(deckWidths[splitIdx..<deckWidths.count])
-                    let exOff = Array(deckOffsets[splitIdx..<deckOffsets.count])
                     let exNorms = Array(fullNormals[splitIdx..<fullNormals.count])
+                    let exOff = Array(repeating: layout.exitCenterOffset, count: exPts.count)
+                    let exW = Array(repeating: layout.exitWidth, count: exPts.count)
+
                     if let exDeck = Self.makeRibbonGeometry(
                         points: exPts,
                         zValues: exZ,
                         zOffset: 0.12,
-                        width: exitRoadWidth,
+                        width: layout.exitWidth,
                         uvRepeatMeters: 18.0,
+                        uvVOffsetMeters: sFork,
                         lateralOffsets: exOff,
                         widths: exW,
                         normalsOverride: exNorms
                     ) {
-                        exDeck.materials = [exitAsphaltMat]
+                        exDeck.materials = [exitMat]
                         let exNode = SCNNode(geometry: exDeck)
                         exNode.renderingOrder = 2
                         roadRoot.addChildNode(exNode)
+                    }
+
+                    if routeElevated {
+                        // Elevated approach structures
+                        if let slabGeom = Self.makeDeckSideSkirtGeometry(
+                            points: appPts,
+                            zValues: appZ,
+                            zOffset: 0.12,
+                            width: layout.approachWidth,
+                            thickness: 0.65,
+                            lateralOffsets: appOff,
+                            widths: appW
+                        ) {
+                            slabGeom.materials = [girderMat]
+                            roadRoot.addChildNode(SCNNode(geometry: slabGeom))
+                        }
+                        if let railGeom = Self.makeDualGuardrailGeometry(
+                            points: appPts,
+                            zValues: appZ,
+                            zOffset: 0.12,
+                            roadWidth: layout.approachWidth,
+                            railHeight: 0.70,
+                            railWidth: 0.24,
+                            lateralOffsets: appOff,
+                            widths: appW
+                        ) {
+                            railGeom.materials = [guardrailMat]
+                            roadRoot.addChildNode(SCNNode(geometry: railGeom))
+                        }
+                        if let shadowGeom = Self.makeElevatedShadowRibbonGeometry(
+                            points: appPts,
+                            zValues: appZ,
+                            yHeight: -0.15,
+                            width: layout.approachWidth * 1.08,
+                            lateralOffsets: appOff,
+                            widths: appW.map { $0 * 1.08 }
+                        ) {
+                            shadowGeom.materials = [shadowMat]
+                            let sNode = SCNNode(geometry: shadowGeom)
+                            sNode.renderingOrder = -5
+                            roadRoot.addChildNode(sNode)
+                        }
+
+                        // Elevated exit structures (skip Y-fork inner guardrail for first 4.0m!)
+                        if let slabGeom = Self.makeDeckSideSkirtGeometry(
+                            points: exPts,
+                            zValues: exZ,
+                            zOffset: 0.12,
+                            width: layout.exitWidth,
+                            thickness: 0.65,
+                            lateralOffsets: exOff,
+                            widths: exW
+                        ) {
+                            slabGeom.materials = [girderMat]
+                            roadRoot.addChildNode(SCNNode(geometry: slabGeom))
+                        }
+                        if let railGeom = Self.makeDualGuardrailGeometry(
+                            points: exPts,
+                            zValues: exZ,
+                            zOffset: 0.12,
+                            roadWidth: layout.exitWidth,
+                            railHeight: 0.70,
+                            railWidth: 0.24,
+                            lateralOffsets: exOff,
+                            widths: exW,
+                            skipSideSign: primaryCompeting?.sideSign,
+                            skipWithinStartMeters: primaryCompeting != nil ? 4.0 : 0.0
+                        ) {
+                            railGeom.materials = [guardrailMat]
+                            roadRoot.addChildNode(SCNNode(geometry: railGeom))
+                        }
+                        if let shadowGeom = Self.makeElevatedShadowRibbonGeometry(
+                            points: exPts,
+                            zValues: exZ,
+                            yHeight: -0.15,
+                            width: layout.exitWidth * 1.08,
+                            lateralOffsets: exOff,
+                            widths: exW.map { $0 * 1.08 }
+                        ) {
+                            shadowGeom.materials = [shadowMat]
+                            let sNode = SCNNode(geometry: shadowGeom)
+                            sNode.renderingOrder = -5
+                            roadRoot.addChildNode(sNode)
+                        }
+
+                        var pierOffsets: [Float] = []
+                        pierOffsets.reserveCapacity(fullPts.count)
+                        for i in 0..<fullPts.count {
+                            pierOffsets.append(i < splitIdx ? 0.0 : layout.exitCenterOffset)
+                        }
+                        addSafeBridgePiers(
+                            to: roadRoot,
+                            points: fullPts,
+                            zValues: fullZ,
+                            allProfiles: allProfiles,
+                            pierMat: pierMat,
+                            lateralOffsets: pierOffsets
+                        )
                     }
                 } else {
                     if let activeDeck = Self.makeRibbonGeometry(
                         points: fullPts,
                         zValues: fullZ,
                         zOffset: 0.12,
-                        width: activeRoadWidth,
+                        width: layout.approachWidth,
                         uvRepeatMeters: 18.0,
-                        lateralOffsets: deckOffsets,
-                        widths: deckWidths,
+                        uvVOffsetMeters: 0.0,
                         normalsOverride: fullNormals
                     ) {
-                        activeDeck.materials = [asphaltMat]
+                        activeDeck.materials = [approachMat]
                         let deckNode = SCNNode(geometry: activeDeck)
                         deckNode.renderingOrder = 2
                         roadRoot.addChildNode(deckNode)
                     }
+                    if routeElevated {
+                        if let slabGeom = Self.makeDeckSideSkirtGeometry(
+                            points: fullPts,
+                            zValues: fullZ,
+                            zOffset: 0.12,
+                            width: layout.approachWidth,
+                            thickness: 0.65
+                        ) {
+                            slabGeom.materials = [girderMat]
+                            roadRoot.addChildNode(SCNNode(geometry: slabGeom))
+                        }
+                        if let railGeom = Self.makeDualGuardrailGeometry(
+                            points: fullPts,
+                            zValues: fullZ,
+                            zOffset: 0.12,
+                            roadWidth: layout.approachWidth,
+                            railHeight: 0.70,
+                            railWidth: 0.24
+                        ) {
+                            railGeom.materials = [guardrailMat]
+                            roadRoot.addChildNode(SCNNode(geometry: railGeom))
+                        }
+                        if let shadowGeom = Self.makeElevatedShadowRibbonGeometry(
+                            points: fullPts,
+                            zValues: fullZ,
+                            yHeight: -0.15,
+                            width: layout.approachWidth * 1.08
+                        ) {
+                            shadowGeom.materials = [shadowMat]
+                            let sNode = SCNNode(geometry: shadowGeom)
+                            sNode.renderingOrder = -5
+                            roadRoot.addChildNode(sNode)
+                        }
+                        addSafeBridgePiers(
+                            to: roadRoot,
+                            points: fullPts,
+                            zValues: fullZ,
+                            allProfiles: allProfiles,
+                            pierMat: pierMat
+                        )
+                    }
                 }
 
-                // 2B. Crisp V-Shaped White Gore Zebra Island between active exit inner edge & competing fork(s)
-                var renderedSides: Set<Int> = []
-                for comp in preparedCompetingForks {
-                    let sideKey = comp.sideSign >= 0 ? 1 : -1
-                    guard !renderedSides.contains(sideKey) else { continue }
-                    renderedSides.insert(sideKey)
-                    addGoreZebraIsland(
-                        to: roadRoot,
-                        activePts: fullPts,
-                        activeZ: fullZ,
-                        activeCum: fullCum,
-                        deckWidths: deckWidths,
-                        deckOffsets: deckOffsets,
-                        sFork: sFork,
-                        competing: comp,
-                        isDark: isDark
-                    )
-                }
-
-                // 2C. Conditional elevated side girders, guardrails, ground shadows & piers (ONLY where z >= 1.5m!)
-                if routeElevated {
-                    if let slabGeom = Self.makeDeckSideSkirtGeometry(
-                        points: fullPts,
-                        zValues: fullZ,
-                        zOffset: 0.12,
-                        width: activeRoadWidth,
-                        thickness: 0.65,
-                        lateralOffsets: deckOffsets,
-                        widths: deckWidths
-                    ) {
-                        slabGeom.materials = [girderMat]
-                        roadRoot.addChildNode(SCNNode(geometry: slabGeom))
-                    }
-                    if let railGeom = Self.makeDualGuardrailGeometry(
-                        points: fullPts,
-                        zValues: fullZ,
-                        zOffset: 0.12,
-                        roadWidth: activeRoadWidth,
-                        railHeight: 0.70,
-                        railWidth: 0.24,
-                        lateralOffsets: deckOffsets,
-                        widths: deckWidths
-                    ) {
-                        railGeom.materials = [guardrailMat]
-                        roadRoot.addChildNode(SCNNode(geometry: railGeom))
-                    }
-                    if let shadowGeom = Self.makeElevatedShadowRibbonGeometry(
-                        points: fullPts,
-                        zValues: fullZ,
-                        yHeight: -0.15,
-                        width: activeRoadWidth * 1.08,
-                        lateralOffsets: deckOffsets,
-                        widths: deckWidths.map { $0 * 1.08 }
-                    ) {
-                        shadowGeom.materials = [shadowMat]
-                        let sNode = SCNNode(geometry: shadowGeom)
-                        sNode.renderingOrder = -5
-                        roadRoot.addChildNode(sNode)
-                    }
-                    addSafeBridgePiers(
-                        to: roadRoot,
-                        points: fullPts,
-                        zValues: fullZ,
-                        allProfiles: allProfiles,
-                        pierMat: pierMat,
-                        lateralOffsets: deckOffsets
-                    )
-                }
-
-                // 3. Razor-Sharp Pure-3D Vector Guidance Band (`+0.18m`) + Crisp 3D Vector Chevrons & Terminal Arrow (`+0.24m`)
+                // 5. Razor-Sharp Pure-3D Vector Guidance Band (`+0.18m`) + Rigid Local-Frame 3D Chevrons & Terminal Arrow (`+0.245m`)
                 addPure3DVectorGuidance(
                     to: roadRoot,
                     fullPts: fullPts,
@@ -1714,26 +2396,210 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                     fullCum: fullCum,
                     sFork: sFork,
                     totalRouteLen: totalRouteLen,
-                    recLane: recLane,
-                    exitRoadWidth: exitRoadWidth,
-                    shouldNarrowExit: shouldNarrowExit,
+                    mainTurnAngleDeg: mainTurnAngleDeg,
+                    layout: layout,
+                    hasExplicitLaneMask: payload.laneCount > 0 && payload.recommendedLaneMask != 0,
+                    recLaneApproach: recLaneApproach,
                     isDark: isDark,
                     routeGlowHex: routeGlowHex
                 )
-
-                // 4. Prominent 3D Overhead Gantry Signboard at sFork + 4.0m (clearanceY = 5.8m, unobstructed gore view)
-                addOverheadGantrySignboard(
-                    to: roadRoot,
-                    payload: payload,
-                    routePts: fullPts,
-                    routeZ: fullZ,
-                    forkPoints: geometry.forkPoints,
-                    roadWidth: exitRoadWidth,
-                    lateralOffsets: deckOffsets,
-                    deckWidths: deckWidths,
-                    isDark: isDark
-                )
             }
+        }
+
+        /// Builds a C¹ tangent-continuous competing fork anchored seamlessly at `sFork` with zero step/gap,
+        /// preserving straight highway mainlines and applying smooth monotonic V-separation only when parallel (`naturalGap34 < 2.2m`).
+        private static func buildSeamlessCompetingFork(
+            rawPoints: [CGPoint],
+            rawZ: [Float],
+            activePts: [CGPoint],
+            activeZ: [Float],
+            activeCum: [Float],
+            activeNormals: [(rx: Float, ry: Float)],
+            splitIdx: Int,
+            sFork: Float,
+            appTangent: (tx: Float, ty: Float),
+            compSide: Float,
+            compLanes: Int,
+            compStartLat: Float,
+            exitCenterOffset: Float,
+            exitWidth: Float,
+            isOneLaneExpansion: Bool
+        ) -> (points: [CGPoint], zValues: [Float], widths: [Float], nominalWidth: Float)? {
+            guard rawPoints.count >= 2, rawZ.count == rawPoints.count,
+                  activePts.count >= 2, splitIdx < activePts.count else {
+                return nil
+            }
+
+            // 1. Trim away any portion behind sFork (s < sFork) so competing branch never stabs back into approach
+            var projS: [Float] = []
+            projS.reserveCapacity(rawPoints.count)
+            for pt in rawPoints {
+                projS.append(SHJunction3DMath.projectPointOntoPolyline(pt, polyline: activePts, cumulativeLengths: activeCum).arcMeters)
+            }
+
+            var trimmedPts: [CGPoint] = []
+            var trimmedZ: [Float] = []
+            var crossedFork = false
+            for i in 0..<rawPoints.count {
+                if !crossedFork {
+                    if projS[i] >= sFork {
+                        if i > 0 && projS[i - 1] < sFork {
+                            let denom = projS[i] - projS[i - 1]
+                            let t: Float = denom > 1e-4 ? min(1.0, max(0.0, (sFork - projS[i - 1]) / denom)) : 0.0
+                            let px = rawPoints[i - 1].x + (rawPoints[i].x - rawPoints[i - 1].x) * CGFloat(t)
+                            let py = rawPoints[i - 1].y + (rawPoints[i].y - rawPoints[i - 1].y) * CGFloat(t)
+                            let pz = rawZ[i - 1] + (rawZ[i] - rawZ[i - 1]) * t
+                            trimmedPts.append(CGPoint(x: px, y: py))
+                            trimmedZ.append(pz)
+                        }
+                        trimmedPts.append(rawPoints[i])
+                        trimmedZ.append(rawZ[i])
+                        crossedFork = true
+                    }
+                } else {
+                    trimmedPts.append(rawPoints[i])
+                    trimmedZ.append(rawZ[i])
+                }
+            }
+            guard trimmedPts.count >= 2 else { return nil }
+
+            let compW = Float(max(1, min(6, compLanes))) * SHJunction3DMath.standardLaneWidthMeters
+            let filleted = SHJunction3DMath.filletPolyline3D(
+                points: trimmedPts,
+                zValues: trimmedZ,
+                minRadius: max(6.0, compW * 0.5 + 2.0),
+                maxAngleStepDeg: 9.0
+            )
+            let resampled = resamplePolyline3D(points: filleted.points, zValues: filleted.zValues, maxStepMeters: 2.0)
+            let basePts = resampled.points
+            let baseZ = resampled.zValues
+            let baseCum = SHJunction3DMath.cumulativeArcLengths(basePts)
+            guard basePts.count >= 2, let branchLen = baseCum.last, branchLen >= 4.0 else {
+                return nil
+            }
+
+            // 2. Anchor exact start point at sFork (`forkPos + R_fork * compStartLat`)
+            //    and derive unit forward tangent strictly orthogonal to rFork so curved forks have zero seam/Z-fighting
+            let forkPos = activePts[splitIdx]
+            let forkZ = activeZ[splitIdx]
+            let rFork: (rx: Float, ry: Float) = splitIdx < activeNormals.count
+                ? activeNormals[splitIdx]
+                : (appTangent.ty, -appTangent.tx)
+            let rForkLen = max(1e-4, hypot(rFork.rx, rFork.ry))
+            let forkTx = -rFork.ry / rForkLen
+            let forkTy = rFork.rx / rForkLen
+            let compStartX = Float(forkPos.x) + rFork.rx * compStartLat
+            let compStartY = Float(forkPos.y) + rFork.ry * compStartLat
+
+            let shiftX = compStartX - Float(basePts[0].x)
+            let shiftY = compStartY - Float(basePts[0].y)
+            let deltaZ0 = forkZ - baseZ[0]
+
+            // 3. C¹ blend over 0...20m from fork-section orthogonal tangent (forkTx, forkTy) into translated real OSM trajectory
+            var blendedPts: [CGPoint] = []
+            var blendedZ: [Float] = []
+            var widths: [Float] = []
+            blendedPts.reserveCapacity(basePts.count)
+            blendedZ.reserveCapacity(basePts.count)
+            widths.reserveCapacity(basePts.count)
+
+            for k in 0..<basePts.count {
+                let d = baseCum[k]
+                let shX = Float(basePts[k].x) + shiftX
+                let shY = Float(basePts[k].y) + shiftY
+                let tanX = compStartX + forkTx * d
+                let tanY = compStartY + forkTy * d
+
+                let uBlend = min(1.0, max(0.0, d / 20.0))
+                let smoothBlend = uBlend * uBlend * (3.0 - 2.0 * uBlend)
+                var px = tanX + (shX - tanX) * smoothBlend
+                var py = tanY + (shY - tanY) * smoothBlend
+
+                let uZ = min(1.0, max(0.0, d / 16.0))
+                let smoothZ = uZ * uZ * (3.0 - 2.0 * uZ)
+                let pz = baseZ[k] + deltaZ0 * (1.0 - smoothZ)
+
+                let wK: Float
+                if isOneLaneExpansion {
+                    let uExp = min(1.0, max(0.0, d / 12.0))
+                    let smoothExp = uExp * uExp * (3.0 - 2.0 * uExp)
+                    wK = 0.30 + (compW - 0.30) * smoothExp
+                    let extraOut = (wK - 0.30) * 0.5
+                    px += rFork.rx * compSide * extraOut
+                    py += rFork.ry * compSide * extraOut
+                } else {
+                    wK = compW
+                }
+
+                blendedPts.append(CGPoint(x: CGFloat(px), y: CGFloat(py)))
+                blendedZ.append(pz)
+                widths.append(wK)
+            }
+
+            // 4. Measure clear edge-to-edge gap against active exit at each vertex & pre-check naturalGap34 at d_probe
+            let blendedCum = SHJunction3DMath.cumulativeArcLengths(blendedPts)
+            let blendedLen = blendedCum.last ?? branchLen
+            let dProbe = min(blendedLen, 34.0)
+
+            var clearGaps: [Float] = []
+            var actRights: [(rx: Float, ry: Float)] = []
+            clearGaps.reserveCapacity(blendedPts.count)
+            actRights.reserveCapacity(blendedPts.count)
+
+            var naturalGap34: Float = 0.0
+            var bestProbeDelta: Float = .greatestFiniteMagnitude
+
+            for k in 0..<blendedPts.count {
+                let pt = blendedPts[k]
+                let proj = SHJunction3DMath.projectPointOntoPolyline(pt, polyline: activePts, cumulativeLengths: activeCum)
+                let actSample = SHJunction3DMath.samplePolyline3D(
+                    points: activePts,
+                    zValues: activeZ,
+                    cumulativeLengths: activeCum,
+                    atArcMeters: proj.arcMeters
+                )
+                let rx = actSample.ty
+                let ry = -actSample.tx
+                let actCx = actSample.x + rx * exitCenterOffset
+                let actCy = actSample.y + ry * exitCenterOffset
+                let signedDist = ((Float(pt.x) - actCx) * rx + (Float(pt.y) - actCy) * ry) * compSide
+                let clearGap = signedDist - (exitWidth * 0.5 + widths[k] * 0.5)
+                clearGaps.append(clearGap)
+                actRights.append((rx, ry))
+
+                let probeDelta = Swift.abs(blendedCum[k] - dProbe)
+                if probeDelta < bestProbeDelta {
+                    bestProbeDelta = probeDelta
+                    naturalGap34 = clearGap
+                }
+            }
+
+            // If real OSM already separates >= 2.2m at 34m, never push straight mainline (targetMinGap = 0, prevent negative overlap only).
+            // Otherwise apply smooth monotonic V-separation up to 2.6m over 36m.
+            let targetMinGap: Float = naturalGap34 >= 2.2 ? 0.0 : max(0.0, 2.6 - max(0.0, naturalGap34))
+
+            for k in 1..<blendedPts.count {
+                let d = blendedCum[k]
+                let uSep = min(1.0, max(0.0, d / 36.0))
+                let smoothSep = uSep * uSep * (3.0 - 2.0 * uSep)
+                let tuckAllowance: Float = {
+                    guard isOneLaneExpansion else { return 0.0 }
+                    let uExp = min(1.0, max(0.0, d / 12.0))
+                    let smoothExp = uExp * uExp * (3.0 - 2.0 * uExp)
+                    return 0.30 * (1.0 - smoothExp)
+                }()
+                let antiOverlapPush = max(0.0, -(clearGaps[k] + tuckAllowance))
+                let push = antiOverlapPush + targetMinGap * smoothSep
+                if push > 1e-4 {
+                    let r = actRights[k]
+                    blendedPts[k] = CGPoint(
+                        x: blendedPts[k].x + CGFloat(r.rx * compSide * push),
+                        y: blendedPts[k].y + CGFloat(r.ry * compSide * push)
+                    )
+                }
+            }
+
+            return (blendedPts, blendedZ, widths, compW)
         }
 
         private func addPure3DVectorGuidance(
@@ -1743,33 +2609,50 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             fullCum: [Float],
             sFork: Float,
             totalRouteLen: Float,
-            recLane: (centerOffset: Float, ribbonWidth: Float),
-            exitRoadWidth: Float,
-            shouldNarrowExit: Bool,
+            mainTurnAngleDeg: Float,
+            layout: SHJunctionForkLaneLayout,
+            hasExplicitLaneMask: Bool,
+            recLaneApproach: (centerOffset: Float, ribbonWidth: Float),
             isDark: Bool,
             routeGlowHex: String
         ) {
             guard fullPts.count >= 2, totalRouteLen >= 6.0 else { return }
 
+            let isSharpTurn = mainTurnAngleDeg >= 50.0
             let guideLatAt: (Float) -> Float = { arcS in
-                guard Swift.abs(recLane.centerOffset) > 1e-3 else { return 0.0 }
-                if shouldNarrowExit {
-                    // Approach recommended lanes & narrowed exit deck share the same lateral center!
-                    return recLane.centerOffset
+                if layout.isSplit {
+                    if hasExplicitLaneMask && Swift.abs(recLaneApproach.centerOffset - layout.exitCenterOffset) > 0.05 {
+                        if arcS >= sFork {
+                            return layout.exitCenterOffset
+                        }
+                        let transStart = max(0.0, sFork - 12.0)
+                        if arcS <= transStart {
+                            return recLaneApproach.centerOffset
+                        }
+                        let t = min(1.0, max(0.0, (arcS - transStart) / max(1.0, sFork - transStart)))
+                        let smooth = t * t * (3.0 - 2.0 * t)
+                        return recLaneApproach.centerOffset + (layout.exitCenterOffset - recLaneApproach.centerOffset) * smooth
+                    }
+                    return layout.exitCenterOffset
                 }
+                guard hasExplicitLaneMask, Swift.abs(recLaneApproach.centerOffset) > 1e-3 else { return 0.0 }
                 if arcS <= sFork {
-                    return recLane.centerOffset
+                    return recLaneApproach.centerOffset
                 }
                 let t = min(1.0, max(0.0, (arcS - sFork) / 20.0))
                 let smooth = t * t * (3.0 - 2.0 * t)
-                return recLane.centerOffset * (1.0 - smooth)
+                return recLaneApproach.centerOffset * (1.0 - smooth)
             }
 
-            let baseBandW = min(max(recLane.ribbonWidth, 2.2), max(2.4, exitRoadWidth * 0.72))
+            let targetRibbonW = layout.isSplit
+                ? (layout.exitWidth * 0.70)
+                : recLaneApproach.ribbonWidth
+            let baseBandW = min(max(targetRibbonW, 2.2), max(2.4, layout.exitWidth * 0.72))
 
             // Prominent terminal 3D vector arrow placed clearly on the exit branch within the camera's focal zone
             let sArrowMax = max(4.0, totalRouteLen - 4.2)
-            let sArrowTarget = min(sArrowMax, max(min(sArrowMax, sFork + 8.0), sFork + 28.0))
+            let desiredAfterFork: Float = isSharpTurn ? 16.0 : 28.0
+            let sArrowTarget = min(sArrowMax, max(min(sArrowMax, sFork + 8.0), sFork + desiredAfterFork))
             let bandEndS = max(4.0, min(totalRouteLen, sArrowTarget))
 
             // Build trimmed guidance ribbon polyline (0 ... bandEndS)
@@ -1849,16 +2732,22 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 }
             }
 
-            // 2. Pure 3D Vector Chevrons every 9.0m + Giant Terminal Solid 3D Vector Arrow (width ~4.2m, length ~6.5m)
+            // 2. Band-width-adaptive Pure 3D Rigid-Frame Vector Chevrons + Terminal Solid 3D Arrow
             let sCamApprox = max(0.0, sFork - 30.0)
             var chevronCenters: [Float] = []
             var sChev = max(3.5, sCamApprox + 5.5)
-            while sChev <= sArrowTarget - 6.5 {
+            while sChev <= sArrowTarget - 6.0 {
                 chevronCenters.append(sChev)
                 sChev += 9.0
             }
 
-            let chevWidth = min(max(baseBandW * 0.78, 2.3), 3.6)
+            let chevW = min(baseBandW * 0.78, 3.2)
+            let chevL = min(2.45, max(1.55, chevW * 0.80))
+            let chevArm = max(0.55, min(0.80, chevW * 0.30))
+            let headW = min(max(baseBandW * 1.12, 3.0), 4.2)
+            let headL = min(3.8, headW * 0.92)
+            let stemW = min(max(baseBandW * 0.56, 1.35), 1.92)
+            let stemL = min(2.35, max(1.55, headL * 0.62))
 
             // Crisp dark-navy contrast border underlay (localZ + 0.225m) so white 3D arrows pop in both light & dark modes
             let outlineMat = SCNMaterial()
@@ -1873,14 +2762,14 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 cumulativeLengths: fullCum,
                 lateralOffsetAtArc: guideLatAt,
                 chevronArcPositions: chevronCenters,
-                chevronWidth: chevWidth + 0.34,
-                chevronLength: 3.15,
-                chevronArmWidth: 1.08,
+                chevronWidth: chevW + 0.30,
+                chevronLength: chevL + 0.26,
+                chevronArmWidth: chevArm + 0.20,
                 terminalArrowArc: sArrowTarget,
-                terminalHeadWidth: 4.56,
-                terminalHeadLength: 4.30,
-                terminalStemWidth: 2.26,
-                terminalStemLength: 2.65,
+                terminalHeadWidth: headW + 0.34,
+                terminalHeadLength: headL + 0.28,
+                terminalStemWidth: stemW + 0.30,
+                terminalStemLength: stemL + 0.16,
                 zOffset: 0.225
             ) {
                 outlineGeom.materials = [outlineMat]
@@ -1902,149 +2791,20 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 cumulativeLengths: fullCum,
                 lateralOffsetAtArc: guideLatAt,
                 chevronArcPositions: chevronCenters,
-                chevronWidth: chevWidth,
-                chevronLength: 2.85,
-                chevronArmWidth: 0.84,
+                chevronWidth: chevW,
+                chevronLength: chevL,
+                chevronArmWidth: chevArm,
                 terminalArrowArc: sArrowTarget,
-                terminalHeadWidth: 4.20,
-                terminalHeadLength: 4.00,
-                terminalStemWidth: 1.92,
-                terminalStemLength: 2.50,
+                terminalHeadWidth: headW,
+                terminalHeadLength: headL,
+                terminalStemWidth: stemW,
+                terminalStemLength: stemL,
                 zOffset: 0.245
             ) {
                 arrowGeom.materials = [whiteArrowMat]
                 let aNode = SCNNode(geometry: arrowGeom)
                 aNode.renderingOrder = 6
                 root.addChildNode(aNode)
-            }
-        }
-
-        private func addGoreZebraIsland(
-            to root: SCNNode,
-            activePts: [CGPoint],
-            activeZ: [Float],
-            activeCum: [Float],
-            deckWidths: [Float],
-            deckOffsets: [Float],
-            sFork: Float,
-            competing: PreparedCompetingFork,
-            isDark: Bool
-        ) {
-            let totalActive = activeCum.last ?? 0.0
-            let compCum = SHJunction3DMath.cumulativeArcLengths(competing.points)
-            let totalComp = compCum.last ?? 0.0
-            let availActive = totalActive - sFork
-            let availComp = totalComp - competing.startArc
-            let goreLen = min(22.0, min(availActive, availComp))
-            guard goreLen >= 6.5 else { return }
-
-            let stations = 12
-            // Pre-scan max vertical separation across the entire gore span so the island uses ONE
-            // globally consistent C0-continuous elevation rule (zero vertical cliff on uphill ramps!)
-            var maxDz: Float = 0.0
-            for idx in 0...stations {
-                let d = (Float(idx) / Float(stations)) * goreLen
-                let actZ = SHJunction3DMath.samplePolyline3D(
-                    points: activePts,
-                    zValues: activeZ,
-                    cumulativeLengths: activeCum,
-                    atArcMeters: sFork + d
-                ).z
-                let compZ = SHJunction3DMath.samplePolyline3D(
-                    points: competing.points,
-                    zValues: competing.zValues,
-                    cumulativeLengths: compCum,
-                    atArcMeters: competing.startArc + d
-                ).z
-                maxDz = max(maxDz, Swift.abs(actZ - compZ))
-            }
-            let useLowerDeckElevation = (maxDz > 0.60)
-
-            var edgeA: [(x: Float, y: Float, z: Float)] = []
-            var edgeB: [(x: Float, y: Float, z: Float)] = []
-            var stationD: [Float] = []
-            edgeA.reserveCapacity(stations + 1)
-            edgeB.reserveCapacity(stations + 1)
-            stationD.reserveCapacity(stations + 1)
-
-            for idx in 0...stations {
-                let u = Float(idx) / Float(stations)
-                let d = u * goreLen
-                let sAct = sFork + d
-                let actSample = SHJunction3DMath.samplePolyline3D(
-                    points: activePts,
-                    zValues: activeZ,
-                    cumulativeLengths: activeCum,
-                    atArcMeters: sAct
-                )
-                let actLat = Self.interpolatedScalar(deckOffsets, cumulativeLengths: activeCum, atArcMeters: sAct)
-                let actW = Self.interpolatedScalar(deckWidths, cumulativeLengths: activeCum, atArcMeters: sAct)
-                let actRx = actSample.ty
-                let actRy = -actSample.tx
-                let outX = competing.sideSign * actRx
-                let outY = competing.sideSign * actRy
-
-                let aX = actSample.x + actRx * (actLat + competing.sideSign * actW * 0.5)
-                let aY = actSample.y + actRy * (actLat + competing.sideSign * actW * 0.5)
-
-                let sComp = competing.startArc + d
-                let compSample = SHJunction3DMath.samplePolyline3D(
-                    points: competing.points,
-                    zValues: competing.zValues,
-                    cumulativeLengths: compCum,
-                    atArcMeters: sComp
-                )
-                let compRx = compSample.ty
-                let compRy = -compSample.tx
-                let cInnerX = compSample.x + compRx * (-competing.sideSign * competing.width * 0.5)
-                let cInnerY = compSample.y + compRy * (-competing.sideSign * competing.width * 0.5)
-
-                let rawGap = (cInnerX - aX) * outX + (cInnerY - aY) * outY
-                let targetGap = min(6.2, max(rawGap, 0.22 + 2.8 * u))
-                let bX = aX + outX * targetGap
-                let bY = aY + outY * targetGap
-
-                let zBase: Float = useLowerDeckElevation
-                    ? (min(actSample.z, compSample.z) + 0.145)
-                    : (max(actSample.z, compSample.z) + 0.145)
-
-                edgeA.append((aX, aY, zBase))
-                edgeB.append((bX, bY, zBase))
-                stationD.append(d)
-            }
-
-            // 1. Dark asphalt/slate V-wedge base so white zebra stripes pop crisply
-            let baseMat = SCNMaterial()
-            baseMat.diffuse.contents = (isDark ? UIColor(shioriHex: "#1B2C44") : UIColor(shioriHex: "#627894")).withAlphaComponent(0.92)
-            baseMat.lightingModel = .constant
-            baseMat.writesToDepthBuffer = false
-            baseMat.isDoubleSided = false
-
-            if let baseGeom = Self.makeGoreBaseGeometry(edgeA: edgeA, edgeB: edgeB, zDelta: -0.004) {
-                baseGeom.materials = [baseMat]
-                let baseNode = SCNNode(geometry: baseGeom)
-                baseNode.renderingOrder = 2
-                root.addChildNode(baseNode)
-            }
-
-            // 2. Razor-sharp pure-white 3D vector V-outline + diagonal zebra hatch bars
-            let stripeMat = SCNMaterial()
-            stripeMat.diffuse.contents = UIColor.white.withAlphaComponent(0.97)
-            stripeMat.lightingModel = .constant
-            stripeMat.writesToDepthBuffer = false
-            stripeMat.isDoubleSided = false
-
-            if let zebraGeom = Self.makeGoreWhiteZebraGeometry(
-                edgeA: edgeA,
-                edgeB: edgeB,
-                stationD: stationD,
-                goreLen: goreLen,
-                zDelta: 0.010
-            ) {
-                zebraGeom.materials = [stripeMat]
-                let zebraNode = SCNNode(geometry: zebraGeom)
-                zebraNode.renderingOrder = 3
-                root.addChildNode(zebraNode)
             }
         }
 
@@ -2094,102 +2854,6 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 }
                 s += 24.0
             }
-        }
-
-        private func addOverheadGantrySignboard(
-            to root: SCNNode,
-            payload: SHJunctionFallbackPayload,
-            routePts: [CGPoint],
-            routeZ: [Float],
-            forkPoints: [CGPoint],
-            roadWidth: Float,
-            lateralOffsets: [Float]? = nil,
-            deckWidths: [Float]? = nil,
-            isDark: Bool
-        ) {
-            let cum = SHJunction3DMath.cumulativeArcLengths(routePts)
-            guard let totalLen = cum.last, totalLen >= 18.0 else { return }
-            let forkAnchor = SHJunction3DMath.primaryForkPoint(in: forkPoints)
-            let sFork = SHJunction3DMath.projectPointOntoPolyline(forkAnchor, polyline: routePts, cumulativeLengths: cum).arcMeters
-
-            // Place gantry at sFork + 4.0m (~34m ahead of static camera, directly above exit without blocking V-gore)
-            let desiredS = min(totalLen - 4.0, max(6.0, sFork + 4.0))
-            let sample = SHJunction3DMath.samplePolyline3D(
-                points: routePts,
-                zValues: routeZ,
-                cumulativeLengths: cum,
-                atArcMeters: desiredS
-            )
-            let latOff: Float = lateralOffsets.map {
-                Self.interpolatedScalar($0, cumulativeLengths: cum, atArcMeters: desiredS)
-            } ?? 0.0
-            let rx = sample.ty
-            let ry = -sample.tx
-            let gx = sample.x + rx * latOff
-            let gy = sample.y + ry * latOff
-
-            let actualRoadW: Float = deckWidths.map {
-                Self.interpolatedScalar($0, cumulativeLengths: cum, atArcMeters: desiredS)
-            } ?? roadWidth
-            let boardW = CGFloat(min(max(roadWidth * 1.15, 8.6), 13.0))
-            let boardH: CGFloat = 2.6
-            let spanW = CGFloat(max(Float(boardW) + 1.6, actualRoadW + 2.6))
-            let clearanceY: Float = 5.8
-            let beamY: Float = clearanceY + Float(boardH) * 0.5
-
-            let gantryNode = SCNNode()
-            let basePos = SHJunction3DMath.localToSceneKit(x: gx, y: gy, z: sample.z)
-            gantryNode.position = SCNVector3(basePos.x, basePos.y, basePos.z)
-            // Face approaching driver cleanly: local +Z aligns with (-tx, 0, +ty)
-            gantryNode.eulerAngles = SCNVector3(0, atan2(-sample.tx, sample.ty), 0)
-
-            let steelMat = SCNMaterial()
-            steelMat.diffuse.contents = isDark ? UIColor(shioriHex: "#6D83A1") : UIColor(shioriHex: "#8C9AA8")
-            steelMat.lightingModel = .lambert
-
-            let pillarH = CGFloat(beamY + 0.9)
-            for sideSign: Float in [-1.0, 1.0] {
-                let pillar = SCNCylinder(radius: 0.22, height: pillarH)
-                pillar.radialSegmentCount = 8
-                pillar.materials = [steelMat]
-                let pNode = SCNNode(geometry: pillar)
-                pNode.position = SCNVector3(sideSign * Float(spanW) * 0.5, Float(pillarH) * 0.5 - 0.5, 0)
-                gantryNode.addChildNode(pNode)
-            }
-
-            let crossBeam = SCNBox(width: spanW + 0.4, height: 0.30, length: 0.30, chamferRadius: 0.04)
-            crossBeam.materials = [steelMat]
-            let beamNode = SCNNode(geometry: crossBeam)
-            beamNode.position = SCNVector3(0, beamY, -0.15)
-            gantryNode.addChildNode(beamNode)
-
-            let signKey = "\(payload.junctionKey)_\(payload.signpostBoardStyle)_\(payload.signpostText ?? payload.roadName)_\(payload.maneuver.sfSymbolName)"
-            if cachedSignboardKey != signKey || cachedSignboardImage == nil {
-                cachedSignboardKey = signKey
-                cachedSignboardImage = Self.makeGantrySignboardTexture(payload: payload)
-            }
-
-            let frontMat = SCNMaterial()
-            frontMat.diffuse.contents = cachedSignboardImage
-            Self.configureCrispTextureSampler(frontMat.diffuse, repeatT: false)
-            frontMat.emission.contents = cachedSignboardImage
-            Self.configureCrispTextureSampler(frontMat.emission, repeatT: false)
-            frontMat.emission.intensity = isDark ? 0.65 : 0.28
-            frontMat.lightingModel = .constant
-
-            let backMat = SCNMaterial()
-            backMat.diffuse.contents = isDark ? UIColor(shioriHex: "#314563") : UIColor(shioriHex: "#6D7B8A")
-            backMat.lightingModel = .lambert
-
-            let panel = SCNBox(width: boardW, height: boardH, length: 0.18, chamferRadius: 0.09)
-            // SCNBox face order: [+Z front, +X right, -Z back, -X left, +Y top, -Y bottom]
-            panel.materials = [frontMat, backMat, backMat, backMat, backMat, backMat]
-            let panelNode = SCNNode(geometry: panel)
-            panelNode.position = SCNVector3(0, beamY, 0.02)
-            panelNode.renderingOrder = 7
-            gantryNode.addChildNode(panelNode)
-
-            root.addChildNode(gantryNode)
         }
 
         // MARK: - Semi-Transparent 3D OSM Buildings Rebuild
@@ -2344,8 +3008,8 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                     } else {
                         let ux = mx / mLen
                         let uy = my / mLen
-                        let dot = max(0.55, ux * n1.0 + uy * n1.1)
-                        let miter = min(1.65, 1.0 / dot)
+                        let dot = max(0.85, ux * n1.0 + uy * n1.1)
+                        let miter = min(1.18, 1.0 / dot)
                         out.append((ux * miter, uy * miter))
                     }
                 }
@@ -2463,6 +3127,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             zOffset: Float,
             width: Float,
             uvRepeatMeters: Float,
+            uvVOffsetMeters: Float = 0.0,
             lateralOffsets: [Float]? = nil,
             widths: [Float]? = nil,
             normalsOverride: [(rx: Float, ry: Float)]? = nil
@@ -2504,7 +3169,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 normals.append(SCNVector3(0, 1, 0))
                 normals.append(SCNVector3(0, 1, 0))
 
-                let vCoord = CGFloat(cum[i] / max(1.0, uvRepeatMeters))
+                let vCoord = CGFloat((uvVOffsetMeters + cum[i]) / max(1.0, uvRepeatMeters))
                 texCoords.append(CGPoint(x: 0.0, y: vCoord))
                 texCoords.append(CGPoint(x: 1.0, y: vCoord))
             }
@@ -2672,13 +3337,18 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             railHeight: Float,
             railWidth: Float,
             lateralOffsets: [Float]? = nil,
-            widths: [Float]? = nil
+            widths: [Float]? = nil,
+            skipSideSign: Float? = nil,
+            skipWithinStartMeters: Float = 0.0
         ) -> SCNGeometry? {
             let n = points.count
             guard n >= 2, zValues.count == n else { return nil }
             let normals2D = computeMiteredNormals(points)
             let useOffsets = (lateralOffsets?.count == n)
             let useWidths = (widths?.count == n)
+            let cum: [Float] = (skipSideSign != nil && skipWithinStartMeters > 0.0)
+                ? SHJunction3DMath.cumulativeArcLengths(points)
+                : []
 
             var vertices: [SCNVector3] = []
             var normals: [SCNVector3] = []
@@ -2695,6 +3365,14 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 for i in 0..<(n - 1) {
                     // Never build concrete guardrail walls at flat ground-level approach or surface fork!
                     guard max(zValues[i], zValues[i + 1]) >= 1.5 else { continue }
+                    // Skip Y-fork inner guardrail for the first `skipWithinStartMeters` (e.g. 4.0m) past sFork
+                    if let skipSide = skipSideSign,
+                       skipWithinStartMeters > 0.0,
+                       skipSide * sideSign > 0.0,
+                       i < cum.count,
+                       cum[i] < skipWithinStartMeters {
+                        continue
+                    }
                     let lat0: Float = useOffsets ? lateralOffsets![i] : 0.0
                     let lat1: Float = useOffsets ? lateralOffsets![i + 1] : 0.0
                     let halfW0: Float = (useWidths ? widths![i] : roadWidth) * 0.5
@@ -2766,7 +3444,8 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
         }
 
         /// Builds razor-sharp pure-3D vector polygon geometry for repeated V-chevrons and a prominent
-        /// solid terminal exit arrowhead hugging the curved 3D roadway surface (zero bitmap blur, guaranteed CCW +Y up).
+        /// solid terminal exit arrowhead using a rigid local tangent frame `(cx, cy, tx, ty, rx, ry)` per symbol
+        /// (zero bowtie distortion across 90° bends, elevation `z` still sampled along the roadway slope).
         private static func makeCrisp3DChevronMesh(
             points: [CGPoint],
             zValues: [Float],
@@ -2791,38 +3470,72 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             var normals: [SCNVector3] = []
             var indices: [UInt32] = []
 
-            func evalCurvePoint(arcS: Float, lateralU: Float) -> (x: Float, y: Float, z: Float) {
-                let clampedS = min(max(arcS, 0.0), totalLen)
-                let sample = SHJunction3DMath.samplePolyline3D(
+            func localRigidFrame(atArc sCenter: Float) -> (cx: Float, cy: Float, tx: Float, ty: Float, rx: Float, ry: Float, s: Float) {
+                let clampedS = min(max(sCenter, 0.0), totalLen)
+                let centerSample = SHJunction3DMath.samplePolyline3D(
                     points: points,
                     zValues: zValues,
                     cumulativeLengths: cumulativeLengths,
                     atArcMeters: clampedS
                 )
-                let rx = sample.ty
-                let ry = -sample.tx
-                let baseLat = lateralOffsetAtArc(clampedS)
-                let totalLat = baseLat + lateralU
-                return (
-                    x: sample.x + rx * totalLat,
-                    y: sample.y + ry * totalLat,
-                    z: sample.z + zOffset
+                let sBack = max(0.0, clampedS - 1.5)
+                let sFwd = min(totalLen, clampedS + 1.5)
+                let pBack = SHJunction3DMath.samplePolyline3D(
+                    points: points,
+                    zValues: zValues,
+                    cumulativeLengths: cumulativeLengths,
+                    atArcMeters: sBack
                 )
+                let pFwd = SHJunction3DMath.samplePolyline3D(
+                    points: points,
+                    zValues: zValues,
+                    cumulativeLengths: cumulativeLengths,
+                    atArcMeters: sFwd
+                )
+                let dx = pFwd.x - pBack.x
+                let dy = pFwd.y - pBack.y
+                let dLen = hypot(dx, dy)
+                let tx: Float = dLen > 1e-3 ? dx / dLen : centerSample.tx
+                let ty: Float = dLen > 1e-3 ? dy / dLen : centerSample.ty
+                let rx = ty
+                let ry = -tx
+                let baseLat = lateralOffsetAtArc(clampedS)
+                let cx = centerSample.x + rx * baseLat
+                let cy = centerSample.y + ry * baseLat
+                return (cx, cy, tx, ty, rx, ry, clampedS)
             }
 
-            // 1. Thick V-shaped pure-3D vector chevrons along the guidance corridor
+            func evalRigidPoint(
+                frame: (cx: Float, cy: Float, tx: Float, ty: Float, rx: Float, ry: Float, s: Float),
+                fwd: Float,
+                lat: Float
+            ) -> (x: Float, y: Float, z: Float) {
+                let px = frame.cx + frame.tx * fwd + frame.rx * lat
+                let py = frame.cy + frame.ty * fwd + frame.ry * lat
+                let zS = min(max(frame.s + fwd, 0.0), totalLen)
+                let pz = SHJunction3DMath.samplePolyline3D(
+                    points: points,
+                    zValues: zValues,
+                    cumulativeLengths: cumulativeLengths,
+                    atArcMeters: zS
+                ).z + zOffset
+                return (x: px, y: py, z: pz)
+            }
+
+            // 1. Crisp V-shaped pure-3D vector chevrons in rigid local tangent frames
             let halfW = chevronWidth * 0.5
             let halfL = chevronLength * 0.5
             let armW = min(halfW * 0.82, chevronArmWidth)
             let tipThick = min(chevronLength * 0.62, chevronArmWidth * 1.25)
 
             for sCenter in chevronArcPositions {
-                let tip = evalCurvePoint(arcS: sCenter + halfL, lateralU: 0.0)
-                let innerApex = evalCurvePoint(arcS: sCenter + halfL - tipThick, lateralU: 0.0)
-                let leftOuter = evalCurvePoint(arcS: sCenter - halfL, lateralU: -halfW)
-                let leftInner = evalCurvePoint(arcS: sCenter - halfL, lateralU: -halfW + armW)
-                let rightInner = evalCurvePoint(arcS: sCenter - halfL, lateralU: halfW - armW)
-                let rightOuter = evalCurvePoint(arcS: sCenter - halfL, lateralU: halfW)
+                let f = localRigidFrame(atArc: sCenter)
+                let tip = evalRigidPoint(frame: f, fwd: halfL, lat: 0.0)
+                let innerApex = evalRigidPoint(frame: f, fwd: halfL - tipThick, lat: 0.0)
+                let leftOuter = evalRigidPoint(frame: f, fwd: -halfL, lat: -halfW)
+                let leftInner = evalRigidPoint(frame: f, fwd: -halfL, lat: -halfW + armW)
+                let rightInner = evalRigidPoint(frame: f, fwd: -halfL, lat: halfW - armW)
+                let rightOuter = evalRigidPoint(frame: f, fwd: -halfL, lat: halfW)
 
                 // Left arm (2 triangles)
                 appendUpwardCCWTriangle(tip, leftOuter, leftInner, vertices: &vertices, normals: &normals, indices: &indices)
@@ -2832,147 +3545,24 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 appendUpwardCCWTriangle(tip, rightInner, rightOuter, vertices: &vertices, normals: &normals, indices: &indices)
             }
 
-            // 2. Large prominent solid 3D vector terminal exit arrow (~4.2m wide x ~6.5m long)
+            // 2. Prominent solid 3D vector terminal exit arrow in a single rigid local tangent frame
+            let termFrame = localRigidFrame(atArc: terminalArrowArc)
             let headHalfW = terminalHeadWidth * 0.5
             let stemHalfW = terminalStemWidth * 0.5
-            let arrowTip = evalCurvePoint(arcS: terminalArrowArc + terminalHeadLength, lateralU: 0.0)
-            let headLeft = evalCurvePoint(arcS: terminalArrowArc, lateralU: -headHalfW)
-            let headRight = evalCurvePoint(arcS: terminalArrowArc, lateralU: headHalfW)
+            let arrowTip = evalRigidPoint(frame: termFrame, fwd: terminalHeadLength, lat: 0.0)
+            let headLeft = evalRigidPoint(frame: termFrame, fwd: 0.0, lat: -headHalfW)
+            let headRight = evalRigidPoint(frame: termFrame, fwd: 0.0, lat: headHalfW)
 
-            let stemTopL = evalCurvePoint(arcS: terminalArrowArc + 0.15, lateralU: -stemHalfW)
-            let stemTopR = evalCurvePoint(arcS: terminalArrowArc + 0.15, lateralU: stemHalfW)
-            let stemBotL = evalCurvePoint(arcS: terminalArrowArc - terminalStemLength, lateralU: -stemHalfW)
-            let stemBotR = evalCurvePoint(arcS: terminalArrowArc - terminalStemLength, lateralU: stemHalfW)
+            let stemTopL = evalRigidPoint(frame: termFrame, fwd: 0.15, lat: -stemHalfW)
+            let stemTopR = evalRigidPoint(frame: termFrame, fwd: 0.15, lat: stemHalfW)
+            let stemBotL = evalRigidPoint(frame: termFrame, fwd: -terminalStemLength, lat: -stemHalfW)
+            let stemBotR = evalRigidPoint(frame: termFrame, fwd: -terminalStemLength, lat: stemHalfW)
 
             // Arrowhead triangle
             appendUpwardCCWTriangle(arrowTip, headLeft, headRight, vertices: &vertices, normals: &normals, indices: &indices)
             // Arrow stem quad (2 triangles)
             appendUpwardCCWTriangle(stemTopL, stemBotL, stemBotR, vertices: &vertices, normals: &normals, indices: &indices)
             appendUpwardCCWTriangle(stemTopL, stemBotR, stemTopR, vertices: &vertices, normals: &normals, indices: &indices)
-
-            guard !vertices.isEmpty else { return nil }
-            let vSrc = SCNGeometrySource(vertices: vertices)
-            let nSrc = SCNGeometrySource(normals: normals)
-            let elem = SCNGeometryElement(indices: indices, primitiveType: .triangles)
-            return SCNGeometry(sources: [vSrc, nSrc], elements: [elem])
-        }
-
-        private static func makeGoreBaseGeometry(
-            edgeA: [(x: Float, y: Float, z: Float)],
-            edgeB: [(x: Float, y: Float, z: Float)],
-            zDelta: Float
-        ) -> SCNGeometry? {
-            let n = min(edgeA.count, edgeB.count)
-            guard n >= 2 else { return nil }
-            var vertices: [SCNVector3] = []
-            var normals: [SCNVector3] = []
-            var indices: [UInt32] = []
-
-            for i in 0..<(n - 1) {
-                let a0 = (x: edgeA[i].x, y: edgeA[i].y, z: edgeA[i].z + zDelta)
-                let b0 = (x: edgeB[i].x, y: edgeB[i].y, z: edgeB[i].z + zDelta)
-                let a1 = (x: edgeA[i + 1].x, y: edgeA[i + 1].y, z: edgeA[i + 1].z + zDelta)
-                let b1 = (x: edgeB[i + 1].x, y: edgeB[i + 1].y, z: edgeB[i + 1].z + zDelta)
-                appendUpwardCCWTriangle(a0, b0, a1, vertices: &vertices, normals: &normals, indices: &indices)
-                appendUpwardCCWTriangle(b0, b1, a1, vertices: &vertices, normals: &normals, indices: &indices)
-            }
-
-            guard !vertices.isEmpty else { return nil }
-            let vSrc = SCNGeometrySource(vertices: vertices)
-            let nSrc = SCNGeometrySource(normals: normals)
-            let elem = SCNGeometryElement(indices: indices, primitiveType: .triangles)
-            return SCNGeometry(sources: [vSrc, nSrc], elements: [elem])
-        }
-
-        private static func makeGoreWhiteZebraGeometry(
-            edgeA: [(x: Float, y: Float, z: Float)],
-            edgeB: [(x: Float, y: Float, z: Float)],
-            stationD: [Float],
-            goreLen: Float,
-            zDelta: Float
-        ) -> SCNGeometry? {
-            let n = min(edgeA.count, edgeB.count)
-            guard n >= 2, stationD.count == n, goreLen > 2.0 else { return nil }
-
-            var vertices: [SCNVector3] = []
-            var normals: [SCNVector3] = []
-            var indices: [UInt32] = []
-
-            func sampleEdge(_ edge: [(x: Float, y: Float, z: Float)], atD d: Float) -> (x: Float, y: Float, z: Float) {
-                let clampedD = min(max(d, 0.0), goreLen)
-                let u = clampedD / goreLen
-                let fIdx = u * Float(n - 1)
-                let i0 = min(n - 2, max(0, Int(floor(fIdx))))
-                let t = fIdx - Float(i0)
-                let p0 = edge[i0]
-                let p1 = edge[i0 + 1]
-                return (
-                    x: p0.x + (p1.x - p0.x) * t,
-                    y: p0.y + (p1.y - p0.y) * t,
-                    z: p0.z + (p1.z - p0.z) * t + zDelta
-                )
-            }
-
-            func lerpPt(_ a: (x: Float, y: Float, z: Float), _ b: (x: Float, y: Float, z: Float), t: Float) -> (x: Float, y: Float, z: Float) {
-                (
-                    x: a.x + (b.x - a.x) * t,
-                    y: a.y + (b.y - a.y) * t,
-                    z: a.z + (b.z - a.z) * t
-                )
-            }
-
-            // 1. Crisp white V-border rails along both inner edges of the gore triangle (0.24m wide)
-            let borderW: Float = 0.24
-            for i in 0..<(n - 1) {
-                let a0 = (x: edgeA[i].x, y: edgeA[i].y, z: edgeA[i].z + zDelta)
-                let b0 = (x: edgeB[i].x, y: edgeB[i].y, z: edgeB[i].z + zDelta)
-                let a1 = (x: edgeA[i + 1].x, y: edgeA[i + 1].y, z: edgeA[i + 1].z + zDelta)
-                let b1 = (x: edgeB[i + 1].x, y: edgeB[i + 1].y, z: edgeB[i + 1].z + zDelta)
-
-                let span0 = max(0.25, hypot(b0.x - a0.x, b0.y - a0.y))
-                let span1 = max(0.25, hypot(b1.x - a1.x, b1.y - a1.y))
-                let f0 = min(0.45, borderW / span0)
-                let f1 = min(0.45, borderW / span1)
-
-                // Edge A white rail
-                let a0In = lerpPt(a0, b0, t: f0)
-                let a1In = lerpPt(a1, b1, t: f1)
-                appendUpwardCCWTriangle(a0, a0In, a1, vertices: &vertices, normals: &normals, indices: &indices)
-                appendUpwardCCWTriangle(a0In, a1In, a1, vertices: &vertices, normals: &normals, indices: &indices)
-
-                // Edge B white rail
-                let b0In = lerpPt(b0, a0, t: f0)
-                let b1In = lerpPt(b1, a1, t: f1)
-                appendUpwardCCWTriangle(b0In, b0, b1In, vertices: &vertices, normals: &normals, indices: &indices)
-                appendUpwardCCWTriangle(b0, b1, b1In, vertices: &vertices, normals: &normals, indices: &indices)
-            }
-
-            // 2. Bold diagonal white zebra hatch stripes spaced every 1.65m inside the V-wedge
-            let stripeThickness: Float = 0.44
-            let stripeSpacing: Float = 1.65
-            let diagonalSkew: Float = 0.85
-            var dCursor: Float = 2.0
-            while dCursor <= goreLen - 0.6 {
-                let dA0 = dCursor
-                let dA1 = min(goreLen, dCursor + stripeThickness)
-                let dB0 = max(0.4, dCursor - diagonalSkew)
-                let dB1 = min(goreLen, dB0 + stripeThickness)
-
-                let pA0 = sampleEdge(edgeA, atD: dA0)
-                let pA1 = sampleEdge(edgeA, atD: dA1)
-                let pB0 = sampleEdge(edgeB, atD: dB0)
-                let pB1 = sampleEdge(edgeB, atD: dB1)
-
-                // Slightly inset ends so stripes meet the V-border rails cleanly
-                let s0 = lerpPt(pA0, pB0, t: 0.08)
-                let s1 = lerpPt(pA1, pB1, t: 0.08)
-                let e0 = lerpPt(pA0, pB0, t: 0.92)
-                let e1 = lerpPt(pA1, pB1, t: 0.92)
-
-                appendUpwardCCWTriangle(s0, e0, s1, vertices: &vertices, normals: &normals, indices: &indices)
-                appendUpwardCCWTriangle(e0, e1, s1, vertices: &vertices, normals: &normals, indices: &indices)
-                dCursor += stripeSpacing
-            }
 
             guard !vertices.isEmpty else { return nil }
             let vSrc = SCNGeometrySource(vertices: vertices)
@@ -3009,47 +3599,15 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             }
         }
 
-        private static func makeCompetingRoadTexture(isDark: Bool) -> UIImage {
-            let size = CGSize(width: 512, height: 512)
-            let renderer = makePixelExactRenderer(size: size, opaque: true)
-            return renderer.image { ctx in
-                let cg = ctx.cgContext
-                let bg = isDark ? UIColor(shioriHex: "#506C94") : UIColor(shioriHex: "#98AFCB")
-                cg.setFillColor(bg.cgColor)
-                cg.fill(CGRect(origin: .zero, size: size))
-
-                // Crisp white outer lane borders so competing branches clearly read as alternative roadways
-                cg.setFillColor(UIColor.white.withAlphaComponent(isDark ? 0.86 : 0.94).cgColor)
-                cg.fill(CGRect(x: 12, y: 0, width: 16, height: size.height))
-                cg.fill(CGRect(x: size.width - 28, y: 0, width: 16, height: size.height))
-
-                // Clean center dashed divider
-                cg.setFillColor(UIColor.white.withAlphaComponent(isDark ? 0.44 : 0.60).cgColor)
-                cg.fill(CGRect(x: size.width * 0.5 - 5.0, y: 36, width: 10.0, height: 170))
-                cg.fill(CGRect(x: size.width * 0.5 - 5.0, y: 292, width: 10.0, height: 170))
-
-                // Subtle muted forward direction arrows (pointing toward +V / +Y) clearly subordinate to active route
-                let mutedArrow = isDark
-                    ? UIColor(shioriHex: "#B8CBE0").withAlphaComponent(0.42)
-                    : UIColor(shioriHex: "#516680").withAlphaComponent(0.38)
-                for cx in [size.width * 0.27, size.width * 0.73] {
-                    drawPavementLaneArrow(
-                        in: cg,
-                        mask: 0x02,
-                        centerX: cx,
-                        centerY: size.height * 0.50,
-                        laneWidth: size.width * 0.44,
-                        textureHeight: size.height,
-                        color: mutedArrow
-                    )
-                }
-            }
-        }
-
+        /// Unified 1024×1024 multi-lane asphalt texture shared identically by approach, exit, and competing branches:
+        /// - Identical asphalt base (`#2C3F5A` dark / `#4E5F76` light) for zero color discontinuity across `sFork`
+        /// - Fixed physical edge-line width (`0.18m` -> `edgePx = max(10, round(1024 * (0.18 / (lanes * 3.55))))`)
+        /// - Exact `(N - 1)` white dashed lane dividers when `showLaneDividers == true` (0 dividers for 1-lane roads or when `payload.laneCount == 0`)
         private static func makeMultiLaneAsphaltTexture(
             laneCount: Int,
             recommendedLaneMask: UInt8,
             laneArrowMasks: [UInt16],
+            showLaneDividers: Bool = true,
             isDark: Bool,
             routeAccentHex: String
         ) -> UIImage {
@@ -3058,23 +3616,32 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             let renderer = makePixelExactRenderer(size: size, opaque: true)
             let accent = UIColor(shioriHex: routeAccentHex)
 
+            let physicalRoadW = Float(clampedLanes) * SHJunction3DMath.standardLaneWidthMeters
+            let edgePx = max(10.0, round(size.width * CGFloat(0.18 / physicalRoadW)))
+            let edgeMarginPx = max(4.0, round(size.width * CGFloat(0.08 / physicalRoadW)))
+            let divPx = max(8.0, round(size.width * CGFloat(0.14 / physicalRoadW)))
+            let laneW = size.width / CGFloat(clampedLanes)
+
             return renderer.image { ctx in
                 let cg = ctx.cgContext
-                let bg = isDark ? UIColor(shioriHex: "#2B3D58") : UIColor(shioriHex: "#4E5F76")
+                let bg = isDark ? UIColor(shioriHex: "#2C3F5A") : UIColor(shioriHex: "#4E5F76")
                 cg.setFillColor(bg.cgColor)
                 cg.fill(CGRect(origin: .zero, size: size))
 
-                let edgeInset: CGFloat = 36.0
-                let innerW = size.width - edgeInset * 2.0
-                let laneW = innerW / CGFloat(clampedLanes)
-
-                // 1. Recommended-lane exclusive cyan-blue glowing floor band
+                // 1. Recommended-lane exclusive cyan-blue glowing floor band (omitted for competing branches where mask == 0)
                 if recommendedLaneMask != 0 {
                     for laneIdx in 0..<clampedLanes {
                         let isRec = (Int(recommendedLaneMask) & (1 << laneIdx)) != 0
                         guard isRec else { continue }
-                        let lx = edgeInset + CGFloat(laneIdx) * laneW
-                        let bandRect = CGRect(x: lx + 6.0, y: 0, width: max(8.0, laneW - 12.0), height: size.height)
+                        let lx = CGFloat(laneIdx) * laneW
+                        let leftPad: CGFloat = laneIdx == 0 ? (edgeMarginPx + edgePx + 4.0) : 6.0
+                        let rightPad: CGFloat = laneIdx == (clampedLanes - 1) ? (edgeMarginPx + edgePx + 4.0) : 6.0
+                        let bandRect = CGRect(
+                            x: lx + leftPad,
+                            y: 0,
+                            width: max(8.0, laneW - leftPad - rightPad),
+                            height: size.height
+                        )
                         let edgeAlpha: CGFloat = isDark ? 0.24 : 0.22
                         let midAlpha: CGFloat = isDark ? 0.44 : 0.38
                         let gradColors = [
@@ -3097,27 +3664,27 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                     }
                 }
 
-                // 2. Solid white outer road edge lines (4x sharper at 1024x1024)
+                // 2. Solid white outer road edge lines at fixed physical width (millimeter-aligned across sFork!)
                 cg.setFillColor(UIColor.white.withAlphaComponent(isDark ? 0.92 : 0.96).cgColor)
-                cg.fill(CGRect(x: 16, y: 0, width: 20, height: size.height))
-                cg.fill(CGRect(x: size.width - 36, y: 0, width: 20, height: size.height))
+                cg.fill(CGRect(x: edgeMarginPx, y: 0, width: edgePx, height: size.height))
+                cg.fill(CGRect(x: size.width - edgeMarginPx - edgePx, y: 0, width: edgePx, height: size.height))
 
-                // 3. True N-lane white dashed dividers (N-1 dividers for N lanes)
-                if clampedLanes > 1 {
-                    cg.setFillColor(UIColor.white.withAlphaComponent(isDark ? 0.82 : 0.90).cgColor)
-                    let divW: CGFloat = 13.0
+                // 3. Exact (N - 1) white dashed lane dividers at exact physical lane boundaries
+                //    (NEVER drawn for 1-lane roads OR when showLaneDividers == false / payload.laneCount == 0!)
+                if showLaneDividers && clampedLanes > 1 {
+                    cg.setFillColor(UIColor.white.withAlphaComponent(isDark ? 0.84 : 0.92).cgColor)
                     let dashH: CGFloat = 304.0
                     for divIdx in 1..<clampedLanes {
-                        let cx = edgeInset + CGFloat(divIdx) * laneW
-                        cg.fill(CGRect(x: cx - divW * 0.5, y: 68.0, width: divW, height: dashH))
-                        cg.fill(CGRect(x: cx - divW * 0.5, y: 580.0, width: divW, height: dashH))
+                        let cx = CGFloat(divIdx) * laneW
+                        cg.fill(CGRect(x: cx - divPx * 0.5, y: 68.0, width: divPx, height: dashH))
+                        cg.fill(CGRect(x: cx - divPx * 0.5, y: 580.0, width: divPx, height: dashH))
                     }
                 }
 
                 // 4. Crisp 1024x1024 pavement lane arrow markings (bitmask matches SnetRoadGraph / SHLaneArrowSymbolView:
                 //    0x02|0x40 = straight, 0x08 = right, 0x20 = left, 0x80 = U-turn).
                 //    In SceneKit, UIImage y=height corresponds to +V (forward along the route).
-                if !laneArrowMasks.isEmpty {
+                if showLaneDividers && !laneArrowMasks.isEmpty {
                     for laneIdx in 0..<clampedLanes {
                         let mask: UInt16 = laneIdx < laneArrowMasks.count ? laneArrowMasks[laneIdx] : 0
                         guard mask != 0 else { continue }
@@ -3125,7 +3692,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                         let arrowColor: UIColor = isRec
                             ? UIColor.white.withAlphaComponent(0.96)
                             : UIColor.white.withAlphaComponent(isDark ? 0.44 : 0.52)
-                        let cx = edgeInset + (CGFloat(laneIdx) + 0.5) * laneW
+                        let cx = (CGFloat(laneIdx) + 0.5) * laneW
                         drawPavementLaneArrow(
                             in: cg,
                             mask: mask,
@@ -3250,73 +3817,6 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             }
 
             cg.restoreGState()
-        }
-
-        private static func makeGantrySignboardTexture(payload: SHJunctionFallbackPayload) -> UIImage {
-            let size = CGSize(width: 1024, height: 300)
-            let renderer = makePixelExactRenderer(size: size, opaque: true)
-            let bgColor: UIColor = {
-                switch payload.signpostBoardStyle {
-                case 1: return UIColor(shioriHex: "#0E854E") // Taiwan Freeway Green
-                case 2: return UIColor(shioriHex: "#175EC0") // Taiwan Expressway Blue
-                default: return UIColor(shioriHex: "#1E4273") // General arterial deep slate-blue
-                }
-            }()
-
-            let titleText: String = {
-                if let sp = payload.signpostText?.trimmingCharacters(in: .whitespacesAndNewlines), !sp.isEmpty {
-                    return sp
-                }
-                let rn = payload.roadName.trimmingCharacters(in: .whitespacesAndNewlines)
-                return rn.isEmpty ? "前方出口" : rn
-            }()
-
-            return renderer.image { ctx in
-                let cg = ctx.cgContext
-                let rect = CGRect(origin: .zero, size: size)
-                cg.setFillColor(bgColor.cgColor)
-                cg.fill(rect)
-
-                // Crisp white highway signboard border
-                let insetRect = rect.insetBy(dx: 14, dy: 14)
-                let borderPath = UIBezierPath(roundedRect: insetRect, cornerRadius: 26)
-                cg.setStrokeColor(UIColor.white.cgColor)
-                cg.setLineWidth(10.0)
-                cg.addPath(borderPath.cgPath)
-                cg.strokePath()
-
-                // Maneuver direction arrow icon on left
-                let symConfig = UIImage.SymbolConfiguration(pointSize: 104, weight: .heavy)
-                if let sym = UIImage(systemName: payload.maneuver.sfSymbolName, withConfiguration: symConfig)?
-                    .withTintColor(.white, renderingMode: .alwaysOriginal) {
-                    let symSize = sym.size
-                    let maxDim: CGFloat = 150
-                    let scale = min(1.0, maxDim / max(1, max(symSize.width, symSize.height)))
-                    let drawW = symSize.width * scale
-                    let drawH = symSize.height * scale
-                    let iconRect = CGRect(
-                        x: 44 + (maxDim - drawW) * 0.5,
-                        y: (size.height - drawH) * 0.5,
-                        width: drawW,
-                        height: drawH
-                    )
-                    sym.draw(in: iconRect)
-                }
-
-                // Sharp, enlarged destination / road text at 1024x300
-                let para = NSMutableParagraphStyle()
-                para.alignment = .left
-                para.lineBreakMode = .byTruncatingTail
-                let fontSize: CGFloat = titleText.count > 12 ? 66 : (titleText.count > 8 ? 78 : (titleText.count > 5 ? 88 : 98))
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.systemFont(ofSize: fontSize, weight: .heavy),
-                    .foregroundColor: UIColor.white,
-                    .paragraphStyle: para
-                ]
-                let textH = fontSize * 1.32
-                let textRect = CGRect(x: 216, y: (size.height - textH) * 0.5, width: size.width - 252, height: textH)
-                (titleText as NSString).draw(in: textRect, withAttributes: attrs)
-            }
         }
 
         // MARK: - Deterministic GPU Resource Cleanup
