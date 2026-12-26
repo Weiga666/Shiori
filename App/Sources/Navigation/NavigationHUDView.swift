@@ -852,7 +852,6 @@ private struct EdgeActionIconRailView: View {
     let onToggleVoiceMute: ((Bool) -> Void)?
 
     @State private var isVehicleDrawerExpanded: Bool = false
-    @GestureState private var isTouchingRail: Bool = false
     @State private var suppressNextSettingsTap: Bool = false
     @State private var suppressNextVehicleTap: Bool = false
     @State private var suppressNextCompassTap: Bool = false
@@ -917,9 +916,9 @@ private struct EdgeActionIconRailView: View {
                 }
             }
         }
-        // v3.4.3 Fix: Absorb slight gap taps inside `.background` so foreground iOS 26 `.glassEffect(.interactive())`
-        // buttons never contend with parent tap gestures, and use `@GestureState` touch-down (cancel-safe) to
-        // cancel the 7s auto-hide timer immediately and reset long-press tap suppression on every fresh touch.
+        // v3.4.5 Fix: Absorb slight gap taps inside `.background` so they never fall through to the map,
+        // while touch-down auto-hide renewal & long-press flag reset run natively via `SHOrbPressButtonStyle`
+        // (zero competing outer `DragGesture`!).
         .padding(4)
         .background {
             Color.clear
@@ -928,20 +927,13 @@ private struct EdgeActionIconRailView: View {
                     onHudInteraction()
                 }
         }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 0)
-                .updating($isTouchingRail) { _, state, _ in
-                    state = true
-                }
-        )
-        .onChange(of: isTouchingRail) { _, touching in
-            if touching {
-                suppressNextSettingsTap = false
-                suppressNextVehicleTap = false
-                suppressNextCompassTap = false
-                onHudInteraction()
-            }
-        }
+    }
+
+    private func handleOrbPressDown() {
+        if suppressNextSettingsTap { suppressNextSettingsTap = false }
+        if suppressNextVehicleTap { suppressNextVehicleTap = false }
+        if suppressNextCompassTap { suppressNextCompassTap = false }
+        onHudInteraction()
     }
 
     private var voiceMuteOrb: some View {
@@ -970,7 +962,7 @@ private struct EdgeActionIconRailView: View {
                 .shAppleMapsOrbGlass(theme, highlightedTint: muted ? .red : nil)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SHOrbPressButtonStyle(onPressDown: handleOrbPressDown))
         .animation(.spring(response: 0.28, dampingFraction: 0.82), value: muted)
         .accessibilityLabel(muted
             ? theme.tr("語音已靜音（點擊開啟語音播報）", "Voice muted (tap to unmute)", "音声ミュート中（タップで解除）")
@@ -1004,7 +996,7 @@ private struct EdgeActionIconRailView: View {
             .shAppleMapsOrbGlass(theme, highlightedTint: nav.isDeveloperDebugMode ? .orange : nil)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SHOrbPressButtonStyle(onPressDown: handleOrbPressDown))
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.65).onEnded { _ in
                 suppressNextSettingsTap = true
@@ -1061,7 +1053,7 @@ private struct EdgeActionIconRailView: View {
                 .shAppleMapsOrbGlass(theme, highlightedTint: isVehicleDrawerExpanded ? .blue : nil)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SHOrbPressButtonStyle(onPressDown: handleOrbPressDown))
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.65).onEnded { _ in
                 suppressNextVehicleTap = true
@@ -1148,7 +1140,7 @@ private struct EdgeActionIconRailView: View {
             .shAppleMapsOrbGlass(theme)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SHOrbPressButtonStyle(onPressDown: handleOrbPressDown))
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.65).onEnded { _ in
                 suppressNextCompassTap = true
@@ -1184,7 +1176,7 @@ private struct EdgeActionIconRailView: View {
                 .shAppleMapsOrbGlass(theme)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SHOrbPressButtonStyle(onPressDown: handleOrbPressDown))
         .accessibilityLabel(label)
     }
 }
