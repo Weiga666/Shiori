@@ -3334,4 +3334,174 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             XCTAssertTrue(fresh.bool(forKey: "shiori.migration.v350DefaultFirstPerson3D"))
         }
     }
+
+    /// v3.5.3: Verifies strict lane-count inference (`inferredLaneCount`), lane-conserving Y-fork layout
+    /// (`resolveForkLaneLayout` for 3→2+1, 2→1+1, 4→1+3), smooth C¹ 90° corner filleting (`filletPolyline3D`),
+    /// and 90° sharp-turn camera framing (`turnAngleDegreesAtFork` & `computeFirstPersonCameraPose`).
+    func testV353Junction3DLaneConservationFilletAnd90DegFraming() {
+        XCTAssertEqual(SHJunction3DMath.standardLaneWidthMeters, 3.55, accuracy: 0.001)
+
+        // 0. Lane-divider rendering policy: draw internal dashed dividers ONLY when real OSM lane metadata exists
+        XCTAssertFalse(SHJunction3DMath.shouldDrawLaneDividers(payloadLaneCount: 0))
+        XCTAssertTrue(SHJunction3DMath.shouldDrawLaneDividers(payloadLaneCount: 1))
+        XCTAssertTrue(SHJunction3DMath.shouldDrawLaneDividers(payloadLaneCount: 3))
+
+        // 1. inferredLaneCount across ramp, freeway, expressway, arterial, local & slowLane/turnBay clamps
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 0, widthLevel: 2, isRamp: true), 1)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 0, widthLevel: 4, isRamp: true), 2)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 0, widthLevel: 2, isRamp: false), 3)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 0, widthLevel: 5, isRamp: false), 4)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 1, widthLevel: 2, isRamp: false), 2)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 1, widthLevel: 4, isRamp: false), 3)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 2, widthLevel: 1, isRamp: false), 1)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 2, widthLevel: 3, isRamp: false), 2)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 3, widthLevel: 4, isRamp: false), 3)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 5, widthLevel: 2, isRamp: false), 1)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 5, widthLevel: 4, isRamp: false), 2)
+        // SlowLane (4) / LaneConnector (5) / TurnBay (7) capped at <= 2 lanes
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 0, widthLevel: 5, isRamp: false, roadForm: 4), 2)
+        XCTAssertEqual(SHJunction3DMath.inferredLaneCount(frc: 2, widthLevel: 5, isRamp: false, roadForm: 7), 2)
+
+        // 2. resolveForkLaneLayout: strict lane-count conservation & flush edge alignment
+        // Case A: 3 -> 2 + 1 (explicit mask 0b011 left 2 lanes, competing fork on right)
+        let split3 = SHJunction3DMath.resolveForkLaneLayout(
+            approachLaneCount: 3,
+            recommendedLaneMask: 0b011,
+            hasForwardCompetingFork: true,
+            competingSide: 1.0,
+            competingInferredLanes: 1,
+            activePostForkIsRamp: false
+        )
+        XCTAssertTrue(split3.isSplit)
+        XCTAssertEqual(split3.exitLanes, 2)
+        XCTAssertEqual(split3.competingLanes, 1)
+        XCTAssertEqual(split3.exitLanes + split3.competingLanes, 3)
+        XCTAssertEqual(split3.approachWidth, 10.65, accuracy: 0.01)
+        XCTAssertEqual(split3.exitWidth, 7.10, accuracy: 0.01)
+        XCTAssertEqual(split3.competingWidth, 3.55, accuracy: 0.01)
+        // Outer edges flush with approach [-5.325, +5.325], inner edges touch exactly at +1.775
+        XCTAssertEqual(split3.exitCenterOffset - split3.exitWidth * 0.5, -split3.approachWidth * 0.5, accuracy: 0.001)
+        XCTAssertEqual(split3.exitCenterOffset + split3.exitWidth * 0.5, split3.competingStartOffset - split3.competingWidth * 0.5, accuracy: 0.001)
+        XCTAssertEqual(split3.competingStartOffset + split3.competingWidth * 0.5, split3.approachWidth * 0.5, accuracy: 0.001)
+
+        // Case B: 2 -> 1 + 1 (missing turn:lanes mask == 0, e.g. Xianghe Rd -> Zhong'an Bridge)
+        let split2 = SHJunction3DMath.resolveForkLaneLayout(
+            approachLaneCount: 2,
+            recommendedLaneMask: 0,
+            hasForwardCompetingFork: true,
+            competingSide: 1.0,
+            competingInferredLanes: 2,
+            activePostForkIsRamp: true
+        )
+        XCTAssertTrue(split2.isSplit)
+        XCTAssertEqual(split2.exitLanes, 1)
+        XCTAssertEqual(split2.competingLanes, 1)
+        XCTAssertEqual(split2.exitLanes + split2.competingLanes, 2)
+        // Strict 1-lane physical width == 3.55m (NEVER inflated to 6.2m!)
+        XCTAssertEqual(split2.exitWidth, 3.55, accuracy: 0.01)
+        XCTAssertEqual(split2.competingWidth, 3.55, accuracy: 0.01)
+        XCTAssertEqual(split2.exitCenterOffset, -1.775, accuracy: 0.001)
+        XCTAssertEqual(split2.competingStartOffset, 1.775, accuracy: 0.001)
+
+        // Case C: 4 -> 1 + 3 (freeway right exit ramp, competing 3-lane mainline on left)
+        let split4 = SHJunction3DMath.resolveForkLaneLayout(
+            approachLaneCount: 4,
+            recommendedLaneMask: 0,
+            hasForwardCompetingFork: true,
+            competingSide: -1.0,
+            competingInferredLanes: 3,
+            activePostForkIsRamp: true
+        )
+        XCTAssertTrue(split4.isSplit)
+        XCTAssertEqual(split4.exitLanes, 1)
+        XCTAssertEqual(split4.competingLanes, 3)
+        XCTAssertEqual(split4.exitLanes + split4.competingLanes, 4)
+        XCTAssertEqual(split4.approachWidth, 14.20, accuracy: 0.01)
+        XCTAssertEqual(split4.exitWidth, 3.55, accuracy: 0.01)
+        XCTAssertEqual(split4.competingWidth, 10.65, accuracy: 0.01)
+        XCTAssertEqual(split4.exitCenterOffset + split4.exitWidth * 0.5, split4.approachWidth * 0.5, accuracy: 0.001)
+        XCTAssertEqual(split4.competingStartOffset - split4.competingWidth * 0.5, -split4.approachWidth * 0.5, accuracy: 0.001)
+
+        // Case D: No competing fork -> stays unsplit
+        let noFork = SHJunction3DMath.resolveForkLaneLayout(
+            approachLaneCount: 3,
+            recommendedLaneMask: 0b001,
+            hasForwardCompetingFork: false,
+            competingSide: 1.0,
+            competingInferredLanes: 1,
+            activePostForkIsRamp: false
+        )
+        XCTAssertFalse(noFork.isSplit)
+        XCTAssertEqual(noFork.exitLanes, 3)
+        XCTAssertEqual(noFork.exitCenterOffset, 0.0, accuracy: 0.001)
+
+        // 3. filletPolyline3D on a sharp 90° right turn (including a collinear OSM stub vertex before the corner)
+        let rawTurnPts: [CGPoint] = [
+            CGPoint(x: 0, y: -50),
+            CGPoint(x: 0, y: -2),
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: 50, y: 0)
+        ]
+        let rawTurnZ: [Float] = [0.0, 0.0, 0.0, 2.0]
+        let minR: Float = 9.0
+        let filleted = SHJunction3DMath.filletPolyline3D(
+            points: rawTurnPts,
+            zValues: rawTurnZ,
+            minRadius: minR,
+            maxAngleStepDeg: 9.0
+        )
+        XCTAssertEqual(filleted.points.count, filleted.zValues.count)
+        XCTAssertGreaterThanOrEqual(filleted.points.count, 10)
+        // Must smoothly round inside the quadrant around center (9, -9) without ever hitting sharp apex (0, 0)
+        let apexDist = SHJunction3DMath.minDistanceToPolyline2D(.zero, polyline: filleted.points)
+        XCTAssertGreaterThan(apexDist, 3.0) // R * (sqrt(2) - 1) ≈ 3.73m
+        // Every consecutive segment turn angle must be gentle (<= 11°) and strictly forward (zero fold-back)
+        for i in 1..<(filleted.points.count - 1) {
+            let a = filleted.points[i - 1]
+            let b = filleted.points[i]
+            let c = filleted.points[i + 1]
+            let v0x = Float(b.x - a.x), v0y = Float(b.y - a.y)
+            let v1x = Float(c.x - b.x), v1y = Float(c.y - b.y)
+            let l0 = hypot(v0x, v0y), l1 = hypot(v1x, v1y)
+            XCTAssertGreaterThan(l0, 0.01)
+            XCTAssertGreaterThan(l1, 0.01)
+            let dot = min(1.0, max(-1.0, (v0x * v1x + v0y * v1y) / (l0 * l1)))
+            let segAngleDeg = acos(dot) * 180.0 / .pi
+            XCTAssertLessThanOrEqual(segAngleDeg, 10.5)
+        }
+        // Inner offset curve at halfWidth = 5.325m (< minR = 9.0m) must remain monotonically progressive (zero self-intersection)
+        for i in 1..<(filleted.points.count - 1) {
+            let p = filleted.points[i]
+            if p.x > 0.01 && p.y < -0.01 {
+                let distToCenter = Float(hypot(p.x - 9.0, p.y + 9.0))
+                XCTAssertEqual(distToCenter, minR, accuracy: 0.05)
+            }
+        }
+
+        // 4. turnAngleDegreesAtFork & 90° sharp-turn camera framing
+        let lTurnPts: [CGPoint] = [
+            CGPoint(x: 0, y: -60),
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: 60, y: 0)
+        ]
+        let lTurnZ: [Float] = [0.0, 0.0, 0.0]
+        let lTurnCum = SHJunction3DMath.cumulativeArcLengths(lTurnPts)
+        let angleDeg = SHJunction3DMath.turnAngleDegreesAtFork(points: lTurnPts, cumulativeLengths: lTurnCum, sFork: 60.0)
+        XCTAssertEqual(angleDeg, 90.0, accuracy: 0.1)
+
+        let sharpPose = SHJunction3DMath.computeFirstPersonCameraPose(
+            activeRoutePoints: lTurnPts,
+            activeRouteZ: lTurnZ,
+            forkPoints: [CGPoint(x: 0, y: 0)],
+            userLocalPoint: nil,
+            overheadCandidates: []
+        )
+        // lookAt = 0.55 * (0, 0) + 0.45 * (14, 0) = (6.3, 0.0), lookAtZ = forkZ + 0.5 = 0.5
+        XCTAssertEqual(sharpPose.eyeX, 0.0, accuracy: 0.05)
+        XCTAssertEqual(sharpPose.eyeY, -30.0, accuracy: 0.1)
+        XCTAssertEqual(sharpPose.eyeZ, 8.5, accuracy: 0.05)
+        XCTAssertEqual(sharpPose.lookAtX, 6.3, accuracy: 0.1)
+        XCTAssertEqual(sharpPose.lookAtY, 0.0, accuracy: 0.1)
+        XCTAssertEqual(sharpPose.lookAtZ, 0.5, accuracy: 0.05)
+    }
 }
