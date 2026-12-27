@@ -4392,4 +4392,515 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(downhillLabels[0].text, "新生地下道")
         assertLabelsRespectHudAndMargins(downhillLabels, size: viewSize, isLandscape: false, hasBottomLeftBadge: true, laneCount: 2)
     }
+
+    /// v3.5.6: Verifies clean surface urban intersection box classification, anti-bloat sizing,
+    /// T-junction closed-side curb striping, oblique parallelogram anti-piercing geometry,
+    /// strict exclusion of Y-forks/viaducts/roundabouts/isolated curves, 3% local slope plane accuracy,
+    /// and short-route / non-finite safety.
+    func testV356CleanUrbanIntersectionBoxClassificationAndGeometry() {
+        let laneW = SHJunction3DMath.standardLaneWidthMeters
+        let forkOrigin = CGPoint(x: 0, y: 0)
+
+        // 1. Positive 1: Surface 90° 4-way urban intersection (modeled on 06_zhongxiao_fuxing_90deg:
+        //    4-lane approach turning into 3-lane exit + west cross leg + north straight leg + 13m parallel opposite road)
+        let app4W = Float(4) * laneW
+        let ex3W = Float(3) * laneW
+        let zfRoutePts: [CGPoint] = [CGPoint(x: 0, y: -60), CGPoint(x: 0, y: 0), CGPoint(x: 60, y: 0)]
+        let zfActiveApp = SHJunctionLocalSegment(
+            id: 101, frc: 2, widthDecimeters: 5, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "忠孝東路四段", points: [CGPoint(x: 0, y: -60), CGPoint(x: 0, y: 0)], localZ: [0, 0]
+        )
+        let zfActiveEx = SHJunctionLocalSegment(
+            id: 102, frc: 2, widthDecimeters: 4, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "復興南路一段", points: [CGPoint(x: 0, y: 0), CGPoint(x: 60, y: 0)], localZ: [0, 0]
+        )
+        let zfWestLeg = SHJunctionLocalSegment(
+            id: 103, frc: 2, widthDecimeters: 4, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "復興南路一段", points: [CGPoint(x: 0, y: 0), CGPoint(x: -60, y: 0)], localZ: [0, 0]
+        )
+        let zfNorthLeg = SHJunctionLocalSegment(
+            id: 104, frc: 2, widthDecimeters: 5, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "忠孝東路四段", points: [CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 60)], localZ: [0, 0]
+        )
+        let zfParallelOpposite = SHJunctionLocalSegment(
+            id: 105, frc: 2, widthDecimeters: 4, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "忠孝東路對向", points: [CGPoint(x: -13, y: 60), CGPoint(x: -13, y: -60)], localZ: [0, 0]
+        )
+        let zfGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90,
+            approachHeadingDegrees: 0,
+            segments: [zfActiveApp, zfActiveEx, zfWestLeg, zfNorthLeg, zfParallelOpposite],
+            activeRoutePoints: zfRoutePts,
+            forkPoints: [forkOrigin],
+            activeRouteZ: [0, 0, 0]
+        )
+        XCTAssertTrue(
+            SHJunction3DMath.shouldUseCleanIntersectionBox(
+                geometry: zfGeom,
+                hasForwardCompetingFork: false,
+                approachWidth: app4W,
+                exitWidth: ex3W,
+                filletMinRadius: max(7.5, app4W * 0.5 + 2.5)
+            )
+        )
+        let zfBox = SHJunction3DMath.computeCleanIntersectionBox(
+            geometry: zfGeom,
+            hasForwardCompetingFork: false,
+            approachWidth: app4W,
+            exitWidth: ex3W,
+            filletMinRadius: max(7.5, app4W * 0.5 + 2.5),
+            safeApproachCenter: 1.5 * laneW,
+            guidanceBandWidth: 1.60
+        )
+        XCTAssertNotNil(zfBox)
+        if let box = zfBox {
+            XCTAssertLessThan(box.sBoxIn, 60.0)
+            XCTAssertGreaterThan(box.sBoxOut, 60.0)
+            // Must NOT be bloated by 13m-offset parallel opposite carriageway
+            XCTAssertLessThanOrEqual(box.boxHalfLeft, app4W * 0.5 + 0.05)
+            XCTAssertLessThanOrEqual(box.boxHalfRight, app4W * 0.5 + 0.05)
+            XCTAssertGreaterThanOrEqual(box.boxHalfBack, 3.8 - 0.01)
+            XCTAssertLessThanOrEqual(box.boxHalfBack, 12.5 + 0.01)
+            // All 4 sides open -> zero closed curb segments
+            XCTAssertTrue(box.openBack && box.openFront && box.openRight && box.openLeft)
+            XCTAssertTrue(box.closedEdgeSegments.isEmpty)
+            XCTAssertFalse(box.isObliqueParallelogram)
+            // UV alignment: v(sBoxIn) = (sBoxIn + approachUVVOffsetMeters) / 18.0 must land on an exact integer
+            let vAtStopLine = (box.sBoxIn + box.approachUVVOffsetMeters) / SHJunction3DMath.asphaltTextureRepeatMeters
+            XCTAssertEqual(vAtStopLine, round(vAtStopLine), accuracy: 1e-4)
+            XCTAssertEqual(box.cornerXY.count, 4)
+            XCTAssertEqual(box.cornerZ.count, 4)
+            XCTAssertEqual(box.cornerDeckZ.count, 4)
+        }
+
+        // 2. Positive 2: Straight-through surface 90° crossroad (!isSharpTurn, frc == 2, no competing fork)
+        let straightRoutePts: [CGPoint] = [CGPoint(x: 0, y: -60), CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 60)]
+        let straightActive = SHJunctionLocalSegment(
+            id: 201, frc: 2, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "仁愛路四段", points: [CGPoint(x: 0, y: -60), CGPoint(x: 0, y: 60)], localZ: [0, 0]
+        )
+        let straightCross = SHJunctionLocalSegment(
+            id: 202, frc: 3, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "敦化南路一段", points: [CGPoint(x: -50, y: 0), CGPoint(x: 50, y: 0)], localZ: [0, 0]
+        )
+        let straightGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90,
+            approachHeadingDegrees: 0,
+            segments: [straightActive, straightCross],
+            activeRoutePoints: straightRoutePts,
+            forkPoints: [forkOrigin],
+            activeRouteZ: [0, 0, 0]
+        )
+        let straightBox = SHJunction3DMath.computeCleanIntersectionBox(
+            geometry: straightGeom,
+            hasForwardCompetingFork: false,
+            approachWidth: Float(2) * laneW,
+            exitWidth: Float(2) * laneW,
+            filletMinRadius: 7.5
+        )
+        XCTAssertNotNil(straightBox)
+        XCTAssertTrue(straightBox?.openFront == true && straightBox?.openBack == true)
+        XCTAssertTrue(straightBox?.closedEdgeSegments.isEmpty == true)
+
+        // Straight-through where cross segment is a ramp -> must NOT enable clean box
+        let straightRampCross = SHJunctionLocalSegment(
+            id: 203, frc: 3, widthDecimeters: 2, isElevated: false, isRamp: true, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "匝道橫交", points: [CGPoint(x: -50, y: 0), CGPoint(x: 50, y: 0)], localZ: [0, 0]
+        )
+        let straightRampGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90,
+            approachHeadingDegrees: 0,
+            segments: [straightActive, straightRampCross],
+            activeRoutePoints: straightRoutePts,
+            forkPoints: [forkOrigin],
+            activeRouteZ: [0, 0, 0]
+        )
+        XCTAssertNil(
+            SHJunction3DMath.computeCleanIntersectionBox(
+                geometry: straightRampGeom,
+                hasForwardCompetingFork: false,
+                approachWidth: Float(2) * laneW,
+                exitWidth: Float(2) * laneW,
+                filletMinRadius: 7.5
+            )
+        )
+
+        // 3. Positive 3: Surface T-junction (north side closed, no straight continuation)
+        let road2W = Float(2) * laneW
+        let tApp = SHJunctionLocalSegment(
+            id: 301, frc: 3, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "延吉街", points: [CGPoint(x: 0, y: -60), CGPoint(x: 0, y: 0)], localZ: [0, 0]
+        )
+        let tEx = SHJunctionLocalSegment(
+            id: 302, frc: 2, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "市民大道", points: [CGPoint(x: 0, y: 0), CGPoint(x: 60, y: 0)], localZ: [0, 0]
+        )
+        let tWest = SHJunctionLocalSegment(
+            id: 303, frc: 2, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "市民大道", points: [CGPoint(x: 0, y: 0), CGPoint(x: -60, y: 0)], localZ: [0, 0]
+        )
+        let tGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90,
+            approachHeadingDegrees: 0,
+            segments: [tApp, tEx, tWest],
+            activeRoutePoints: zfRoutePts,
+            forkPoints: [forkOrigin],
+            activeRouteZ: [0, 0, 0]
+        )
+        let tBox = SHJunction3DMath.computeCleanIntersectionBox(
+            geometry: tGeom,
+            hasForwardCompetingFork: false,
+            approachWidth: road2W,
+            exitWidth: road2W,
+            filletMinRadius: 7.5
+        )
+        XCTAssertNotNil(tBox)
+        if let box = tBox {
+            XCTAssertTrue(box.openBack)
+            XCTAssertFalse(box.openFront)
+            XCTAssertTrue(box.openRight)
+            XCTAssertTrue(box.openLeft)
+            XCTAssertEqual(box.closedEdgeSegments.count, 1)
+            // Closed north side sits strictly flush to perpendicular 2-lane cross-street outer edge (3.55m, 0 extra padding)
+            XCTAssertEqual(box.boxHalfFront, laneW, accuracy: 0.01)
+            if let closedEdge = box.closedEdgeSegments.first {
+                XCTAssertEqual(Double(closedEdge.start.y), Double(laneW), accuracy: 0.01)
+                XCTAssertEqual(Double(closedEdge.end.y), Double(laneW), accuracy: 0.01)
+                XCTAssertGreaterThan(closedEdge.outwardNormal.y, 0.99)
+            }
+        }
+
+        // 4. Positive 4: 60° oblique asymmetric intersection (4-lane approach turning into 2-lane oblique exit)
+        let cos60 = CGFloat(0.5)
+        let sin60 = CGFloat(sqrt(3.0) * 0.5)
+        let obRoutePts: [CGPoint] = [
+            CGPoint(x: 0, y: -60),
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: 60 * sin60, y: 60 * cos60)
+        ]
+        let obApp = SHJunctionLocalSegment(
+            id: 401, frc: 2, widthDecimeters: 5, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "和平東路", points: [CGPoint(x: 0, y: -60), CGPoint(x: 0, y: 0)], localZ: [0, 0]
+        )
+        let obEx = SHJunctionLocalSegment(
+            id: 402, frc: 3, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "斜交支線", points: [CGPoint(x: 0, y: 0), CGPoint(x: 60 * sin60, y: 60 * cos60)], localZ: [0, 0]
+        )
+        let obOppCross = SHJunctionLocalSegment(
+            id: 403, frc: 3, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "斜交支線", points: [CGPoint(x: 0, y: 0), CGPoint(x: -60 * sin60, y: -60 * cos60)], localZ: [0, 0]
+        )
+        let obNorth = SHJunctionLocalSegment(
+            id: 404, frc: 2, widthDecimeters: 5, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "和平東路", points: [CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 60)], localZ: [0, 0]
+        )
+        let obGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90,
+            approachHeadingDegrees: 0,
+            segments: [obApp, obEx, obOppCross, obNorth],
+            activeRoutePoints: obRoutePts,
+            forkPoints: [forkOrigin],
+            activeRouteZ: [0, 0, 0]
+        )
+        let obBox = SHJunction3DMath.computeCleanIntersectionBox(
+            geometry: obGeom,
+            hasForwardCompetingFork: false,
+            approachWidth: app4W,
+            exitWidth: road2W,
+            filletMinRadius: max(7.5, app4W * 0.5 + 2.5)
+        )
+        XCTAssertNotNil(obBox)
+        if let box = obBox {
+            XCTAssertTrue(box.isObliqueParallelogram)
+            XCTAssertEqual(box.cornerXY.count, 4)
+            for idx in 0..<4 {
+                XCTAssertTrue(box.cornerXY[idx].x.isFinite && box.cornerXY[idx].y.isFinite)
+                XCTAssertTrue(box.cornerZ[idx].isFinite && box.cornerDeckZ[idx].isFinite)
+            }
+            // Anti-piercing invariant: both back corners stay strictly behind forkAnchor (y < 0),
+            // and both front corners stay strictly ahead (y > 0) despite wide 4-lane approach!
+            XCTAssertLessThan(box.cornerXY[0].y, 0.0)
+            XCTAssertLessThan(box.cornerXY[1].y, 0.0)
+            XCTAssertGreaterThan(box.cornerXY[2].y, 0.0)
+            XCTAssertGreaterThan(box.cornerXY[3].y, 0.0)
+            XCTAssertLessThan(box.sBoxIn, 60.0)
+            XCTAssertGreaterThan(box.sBoxOut, 60.0)
+        }
+
+        // 5. Negative 1: Isolated 90°/180° curve / hairpin ramp with NO cross legs (both isRamp=true & isRamp=false, z=0)
+        let isolatedRampSeg = SHJunctionLocalSegment(
+            id: 501, frc: 2, widthDecimeters: 2, isElevated: false, isRamp: true, isTunnel: false,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "單獨彎道匝道", points: zfRoutePts, localZ: [0, 0, 0]
+        )
+        let isolatedRampGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90, approachHeadingDegrees: 0,
+            segments: [isolatedRampSeg], activeRoutePoints: zfRoutePts, forkPoints: [forkOrigin], activeRouteZ: [0, 0, 0]
+        )
+        XCTAssertNil(
+            SHJunction3DMath.computeCleanIntersectionBox(
+                geometry: isolatedRampGeom, hasForwardCompetingFork: false,
+                approachWidth: road2W, exitWidth: road2W, filletMinRadius: 7.5
+            )
+        )
+
+        let isolatedSurfaceSeg = SHJunctionLocalSegment(
+            id: 502, frc: 2, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "無橫交孤立彎道", points: zfRoutePts, localZ: [0, 0, 0]
+        )
+        let isolatedSurfaceGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90, approachHeadingDegrees: 0,
+            segments: [isolatedSurfaceSeg], activeRoutePoints: zfRoutePts, forkPoints: [forkOrigin], activeRouteZ: [0, 0, 0]
+        )
+        XCTAssertNil(
+            SHJunction3DMath.computeCleanIntersectionBox(
+                geometry: isolatedSurfaceGeom, hasForwardCompetingFork: false,
+                approachWidth: road2W, exitWidth: road2W, filletMinRadius: 7.5
+            )
+        )
+
+        // Hairpin 180° ramp
+        let hairpinPts: [CGPoint] = [CGPoint(x: 0, y: -60), CGPoint(x: 0, y: 0), CGPoint(x: 15, y: 0), CGPoint(x: 15, y: -60)]
+        let hairpinSeg = SHJunctionLocalSegment(
+            id: 503, frc: 1, widthDecimeters: 2, isElevated: false, isRamp: true, isTunnel: false,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "迴轉匝道", points: hairpinPts, localZ: [0, 0, 0, 0]
+        )
+        let hairpinGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90, approachHeadingDegrees: 0,
+            segments: [hairpinSeg], activeRoutePoints: hairpinPts, forkPoints: [forkOrigin], activeRouteZ: [0, 0, 0, 0]
+        )
+        XCTAssertNil(
+            SHJunction3DMath.computeCleanIntersectionBox(
+                geometry: hairpinGeom, hasForwardCompetingFork: false,
+                approachWidth: road2W, exitWidth: road2W, filletMinRadius: 7.5
+            )
+        )
+
+        // Ramp-to-ramp or freeway mainline approach (Hard Exclusion 4) even with a cross leg -> nil
+        let freewayApp = SHJunctionLocalSegment(
+            id: 504, frc: 0, widthDecimeters: 4, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "國道一號", points: [CGPoint(x: 0, y: -60), CGPoint(x: 0, y: 0)], localZ: [0, 0]
+        )
+        let freewayGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90, approachHeadingDegrees: 0,
+            segments: [freewayApp, zfActiveEx, zfWestLeg],
+            activeRoutePoints: zfRoutePts, forkPoints: [forkOrigin], activeRouteZ: [0, 0, 0]
+        )
+        XCTAssertNil(
+            SHJunction3DMath.computeCleanIntersectionBox(
+                geometry: freewayGeom, hasForwardCompetingFork: false,
+                approachWidth: app4W, exitWidth: ex3W, filletMinRadius: 9.5
+            )
+        )
+
+        // 6. Negative 2: Highway/expressway Y-fork (`hasForwardCompetingFork == true`, 01–05) -> nil
+        XCTAssertNil(
+            SHJunction3DMath.computeCleanIntersectionBox(
+                geometry: zfGeom,
+                hasForwardCompetingFork: true,
+                approachWidth: app4W,
+                exitWidth: ex3W,
+                filletMinRadius: 9.6
+            )
+        )
+        XCTAssertFalse(
+            SHJunction3DMath.shouldUseCleanIntersectionBox(
+                geometry: zfGeom,
+                hasForwardCompetingFork: true,
+                approachWidth: app4W,
+                exitWidth: ex3W,
+                filletMinRadius: 9.6
+            )
+        )
+
+        // 7. Negative 3: Elevated / grade-separated crossing (forkZ == 6.5, or isElevated == true, or cross street z == 6.5) -> nil
+        let elevatedZGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90, approachHeadingDegrees: 0,
+            segments: [zfActiveApp, zfActiveEx, zfWestLeg, zfNorthLeg],
+            activeRoutePoints: zfRoutePts, forkPoints: [forkOrigin], activeRouteZ: [6.5, 6.5, 6.5]
+        )
+        XCTAssertNil(
+            SHJunction3DMath.computeCleanIntersectionBox(
+                geometry: elevatedZGeom, hasForwardCompetingFork: false,
+                approachWidth: app4W, exitWidth: ex3W, filletMinRadius: 9.6
+            )
+        )
+
+        let elevatedFlagSeg = SHJunctionLocalSegment(
+            id: 701, frc: 2, widthDecimeters: 4, isElevated: true, isRamp: false, isTunnel: false,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "高架橋面", points: [CGPoint(x: 0, y: -60), CGPoint(x: 0, y: 0)], localZ: [0, 0]
+        )
+        let elevatedFlagGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90, approachHeadingDegrees: 0,
+            segments: [elevatedFlagSeg, zfActiveEx, zfWestLeg],
+            activeRoutePoints: zfRoutePts, forkPoints: [forkOrigin], activeRouteZ: [0, 0, 0]
+        )
+        XCTAssertNil(
+            SHJunction3DMath.computeCleanIntersectionBox(
+                geometry: elevatedFlagGeom, hasForwardCompetingFork: false,
+                approachWidth: app4W, exitWidth: ex3W, filletMinRadius: 9.6
+            )
+        )
+
+        let overpassCrossOnly = SHJunctionLocalSegment(
+            id: 702, frc: 1, widthDecimeters: 3, isElevated: true, isRamp: false, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "上方高架橫交", points: [CGPoint(x: -50, y: 0), CGPoint(x: 50, y: 0)], localZ: [6.5, 6.5]
+        )
+        let gradeSepCrossGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90, approachHeadingDegrees: 0,
+            segments: [straightActive, overpassCrossOnly],
+            activeRoutePoints: straightRoutePts, forkPoints: [forkOrigin], activeRouteZ: [0, 0, 0]
+        )
+        XCTAssertNil(
+            SHJunction3DMath.computeCleanIntersectionBox(
+                geometry: gradeSepCrossGeom, hasForwardCompetingFork: false,
+                approachWidth: road2W, exitWidth: road2W, filletMinRadius: 7.5
+            )
+        )
+
+        // 8. Negative 4: Surface roundabout (same-level nearby segment with roadForm == 1) -> nil
+        let roundaboutRing = SHJunctionLocalSegment(
+            id: 801, frc: 2, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "仁愛圓環", points: [CGPoint(x: -12, y: 4), CGPoint(x: 12, y: 4)], localZ: [0, 0],
+            roadForm: 1, baseTier: 0
+        )
+        let roundaboutGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90, approachHeadingDegrees: 0,
+            segments: [zfActiveApp, zfActiveEx, zfWestLeg, roundaboutRing],
+            activeRoutePoints: zfRoutePts, forkPoints: [forkOrigin], activeRouteZ: [0, 0, 0]
+        )
+        XCTAssertNil(
+            SHJunction3DMath.computeCleanIntersectionBox(
+                geometry: roundaboutGeom, hasForwardCompetingFork: false,
+                approachWidth: app4W, exitWidth: ex3W, filletMinRadius: 9.6
+            )
+        )
+
+        // 9. Local 3% slope plane accuracy + short-route & NaN/Inf boundary safety
+        //    Plane: z(x, y) = 0.03 * y -> at (0, -60): -1.8m, at (0, 0): 0.0m, at (0, +60): +1.8m
+        let slopedRouteZ: [Float] = [-1.8, 0.0, 0.0]
+        let slopedApp = SHJunctionLocalSegment(
+            id: 901, frc: 2, widthDecimeters: 4, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "坡道進場", points: [CGPoint(x: 0, y: -60), CGPoint(x: 0, y: 0)], localZ: [-1.8, 0.0]
+        )
+        let slopedEx = SHJunctionLocalSegment(
+            id: 902, frc: 2, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "橫交出口", points: [CGPoint(x: 0, y: 0), CGPoint(x: 60, y: 0)], localZ: [0.0, 0.0]
+        )
+        let slopedWest = SHJunctionLocalSegment(
+            id: 903, frc: 2, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "橫交西側", points: [CGPoint(x: 0, y: 0), CGPoint(x: -60, y: 0)], localZ: [0.0, 0.0]
+        )
+        let slopedNorth = SHJunctionLocalSegment(
+            id: 904, frc: 2, widthDecimeters: 4, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "坡道直行", points: [CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 60)], localZ: [0.0, 1.8]
+        )
+        let slopedGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90, approachHeadingDegrees: 0,
+            segments: [slopedApp, slopedEx, slopedWest, slopedNorth],
+            activeRoutePoints: zfRoutePts, forkPoints: [forkOrigin], activeRouteZ: slopedRouteZ
+        )
+        let slopedBox = SHJunction3DMath.computeCleanIntersectionBox(
+            geometry: slopedGeom,
+            hasForwardCompetingFork: false,
+            approachWidth: ex3W,
+            exitWidth: road2W,
+            filletMinRadius: 8.5
+        )
+        XCTAssertNotNil(slopedBox)
+        if let box = slopedBox {
+            XCTAssertEqual(box.slopeGradientX, 0.0, accuracy: 0.002)
+            XCTAssertEqual(box.slopeGradientY, 0.03, accuracy: 0.002)
+            for idx in 0..<4 {
+                let expectedZLocal = 0.03 * Float(box.cornerXY[idx].y)
+                XCTAssertEqual(box.cornerZ[idx], expectedZLocal, accuracy: 0.01)
+                XCTAssertEqual(box.cornerDeckZ[idx], expectedZLocal + 0.132, accuracy: 0.01)
+                // Strictly between roadway deck (+0.12m) and blue guidance ribbon (+0.18m)
+                XCTAssertGreaterThan(box.cornerDeckZ[idx], expectedZLocal + 0.120)
+                XCTAssertLessThan(box.cornerDeckZ[idx], expectedZLocal + 0.180)
+            }
+        }
+
+        // Short route guard (rawSFork == 3.0m < 5.5m) -> nil
+        let shortRoutePts: [CGPoint] = [CGPoint(x: 0, y: -3), CGPoint(x: 0, y: 0), CGPoint(x: 60, y: 0)]
+        let shortGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90, approachHeadingDegrees: 0,
+            segments: [zfActiveApp, zfActiveEx, zfWestLeg],
+            activeRoutePoints: shortRoutePts, forkPoints: [forkOrigin], activeRouteZ: [0, 0, 0]
+        )
+        XCTAssertNil(
+            SHJunction3DMath.computeCleanIntersectionBox(
+                geometry: shortGeom, hasForwardCompetingFork: false,
+                approachWidth: road2W, exitWidth: road2W, filletMinRadius: 7.5
+            )
+        )
+
+        // NaN / Inf coordinate & scalar safety -> nil
+        let nanRouteGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90, approachHeadingDegrees: 0,
+            segments: [zfActiveApp, zfActiveEx, zfWestLeg],
+            activeRoutePoints: [CGPoint(x: 0, y: -60), CGPoint(x: .nan, y: 0), CGPoint(x: 60, y: 0)],
+            forkPoints: [forkOrigin], activeRouteZ: [0, 0, 0]
+        )
+        XCTAssertNil(
+            SHJunction3DMath.computeCleanIntersectionBox(
+                geometry: nanRouteGeom, hasForwardCompetingFork: false,
+                approachWidth: road2W, exitWidth: road2W, filletMinRadius: 7.5
+            )
+        )
+        let infZGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90, approachHeadingDegrees: 0,
+            segments: [zfActiveApp, zfActiveEx, zfWestLeg],
+            activeRoutePoints: zfRoutePts, forkPoints: [forkOrigin], activeRouteZ: [0, .infinity, 0]
+        )
+        XCTAssertNil(
+            SHJunction3DMath.computeCleanIntersectionBox(
+                geometry: infZGeom, hasForwardCompetingFork: false,
+                approachWidth: road2W, exitWidth: road2W, filletMinRadius: 7.5
+            )
+        )
+        XCTAssertNil(
+            SHJunction3DMath.computeCleanIntersectionBox(
+                geometry: zfGeom, hasForwardCompetingFork: false,
+                approachWidth: .nan, exitWidth: road2W, filletMinRadius: 7.5
+            )
+        )
+
+        #if canImport(UIKit) && canImport(SceneKit)
+        // Plaza texture cache lives independently of the 24-entry asphalt LRU and clears on clearAll()
+        let plazaCache = SHJunction3DTextureCache(maxAsphaltEntries: 24, observeMemoryWarnings: false)
+        let dummyImg = UIImage()
+        _ = plazaCache.plazaImage(isDark: true) { dummyImg }
+        _ = plazaCache.plazaImage(isDark: false) { dummyImg }
+        XCTAssertEqual(plazaCache.plazaCount, 2)
+        XCTAssertEqual(plazaCache.asphaltCount, 0)
+        plazaCache.clearAll()
+        XCTAssertEqual(plazaCache.plazaCount, 0)
+        #endif
+    }
 }
