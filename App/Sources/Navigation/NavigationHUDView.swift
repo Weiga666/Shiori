@@ -141,10 +141,16 @@ public struct NavigationHUDView: View {
         }
         .dynamicTypeSize(theme.effectiveDynamicTypeSize)
         .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
-        .onChange(of: nav.driveMode) { _, newMode in
+        .onChange(of: nav.driveMode, initial: true) { _, newMode in
             if newMode != .activeNavigation {
                 isTopStepsExpanded = false
                 isBottomControlsExpanded = false
+            } else if theme.junctionFallbackMode == .firstPerson3D {
+                #if canImport(SceneKit) && canImport(UIKit)
+                if UIApplication.shared.applicationState == .active {
+                    SHJunction3DViewPool.shared.prewarmIfNeeded()
+                }
+                #endif
             }
         }
         .onChange(of: music?.isExpanded ?? false) { _, expanded in

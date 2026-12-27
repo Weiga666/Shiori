@@ -3653,4 +3653,224 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(SHJunction3DMath.smoothVerticalProfile([]), [])
         XCTAssertEqual(SHJunction3DMath.smoothVerticalProfile([0.0, -5.0]), [0.0, -5.0])
     }
+
+    /// v3.5.5: Verifies resizable junction card height clamping (Portrait / Landscape / ShortViewport),
+    /// default & persisted `@AppStorage` resolution (`0` -> default), preset expand/collapse toggle,
+    /// and bounded 24-entry LRU process-wide 3D texture cache logic.
+    func testV355JunctionCardResizableSizingAndTextureCacheCap() {
+        // 1. AppStorage keys contract
+        XCTAssertEqual(SHJunctionCardSizing.appStorageKeyPortrait, "shiori.junctionCardHeightPortrait")
+        XCTAssertEqual(SHJunctionCardSizing.appStorageKeyLandscape, "shiori.junctionCardHeightLandscape")
+
+        // 2. Portrait standard viewport: bounds [120, 380], default 184
+        XCTAssertEqual(SHJunctionCardSizing.heightBounds(isLandscape: false, isShortViewport: false), 120.0...380.0)
+        XCTAssertEqual(SHJunctionCardSizing.defaultHeight(isLandscape: false, isShortViewport: false), 184.0, accuracy: 0.001)
+        XCTAssertEqual(SHJunctionCardSizing.clampedHeight(60.0, isLandscape: false, isShortViewport: false), 120.0, accuracy: 0.001)
+        XCTAssertEqual(SHJunctionCardSizing.clampedHeight(260.0, isLandscape: false, isShortViewport: false), 260.0, accuracy: 0.001)
+        XCTAssertEqual(SHJunctionCardSizing.clampedHeight(520.0, isLandscape: false, isShortViewport: false), 380.0, accuracy: 0.001)
+        XCTAssertEqual(SHJunctionCardSizing.clampedHeight(.nan, isLandscape: false, isShortViewport: false), 184.0, accuracy: 0.001)
+        XCTAssertEqual(SHJunctionCardSizing.clampedHeight(.infinity, isLandscape: false, isShortViewport: false), 184.0, accuracy: 0.001)
+
+        // 3. Portrait short viewport: bounds [120, 280], default 148
+        XCTAssertEqual(SHJunctionCardSizing.heightBounds(isLandscape: false, isShortViewport: true), 120.0...280.0)
+        XCTAssertEqual(SHJunctionCardSizing.defaultHeight(isLandscape: false, isShortViewport: true), 148.0, accuracy: 0.001)
+        XCTAssertEqual(SHJunctionCardSizing.clampedHeight(90.0, isLandscape: false, isShortViewport: true), 120.0, accuracy: 0.001)
+        XCTAssertEqual(SHJunctionCardSizing.clampedHeight(340.0, isLandscape: false, isShortViewport: true), 280.0, accuracy: 0.001)
+
+        // 4. Landscape standard viewport: bounds [88, 220], default 126
+        XCTAssertEqual(SHJunctionCardSizing.heightBounds(isLandscape: true, isShortViewport: false), 88.0...220.0)
+        XCTAssertEqual(SHJunctionCardSizing.defaultHeight(isLandscape: true, isShortViewport: false), 126.0, accuracy: 0.001)
+        XCTAssertEqual(SHJunctionCardSizing.clampedHeight(50.0, isLandscape: true, isShortViewport: false), 88.0, accuracy: 0.001)
+        XCTAssertEqual(SHJunctionCardSizing.clampedHeight(175.0, isLandscape: true, isShortViewport: false), 175.0, accuracy: 0.001)
+        XCTAssertEqual(SHJunctionCardSizing.clampedHeight(290.0, isLandscape: true, isShortViewport: false), 220.0, accuracy: 0.001)
+
+        // 5. Landscape short viewport: bounds [88, 160], default 98
+        XCTAssertEqual(SHJunctionCardSizing.heightBounds(isLandscape: true, isShortViewport: true), 88.0...160.0)
+        XCTAssertEqual(SHJunctionCardSizing.defaultHeight(isLandscape: true, isShortViewport: true), 98.0, accuracy: 0.001)
+        XCTAssertEqual(SHJunctionCardSizing.clampedHeight(40.0, isLandscape: true, isShortViewport: true), 88.0, accuracy: 0.001)
+        XCTAssertEqual(SHJunctionCardSizing.clampedHeight(210.0, isLandscape: true, isShortViewport: true), 160.0, accuracy: 0.001)
+
+        // 6. Persisted @AppStorage resolution: 0 / negative / non-finite -> default; out-of-range -> clamped
+        XCTAssertEqual(SHJunctionCardSizing.resolvedStoredHeight(storedValue: 0, isLandscape: false, isShortViewport: false), 184.0, accuracy: 0.001)
+        XCTAssertEqual(SHJunctionCardSizing.resolvedStoredHeight(storedValue: -10, isLandscape: false, isShortViewport: true), 148.0, accuracy: 0.001)
+        XCTAssertEqual(SHJunctionCardSizing.resolvedStoredHeight(storedValue: .nan, isLandscape: true, isShortViewport: false), 126.0, accuracy: 0.001)
+        XCTAssertEqual(SHJunctionCardSizing.resolvedStoredHeight(storedValue: 0, isLandscape: true, isShortViewport: true), 98.0, accuracy: 0.001)
+        XCTAssertEqual(SHJunctionCardSizing.resolvedStoredHeight(storedValue: 265, isLandscape: false, isShortViewport: false), 265.0, accuracy: 0.001)
+        XCTAssertEqual(SHJunctionCardSizing.resolvedStoredHeight(storedValue: 360, isLandscape: false, isShortViewport: true), 280.0, accuracy: 0.001)
+        XCTAssertEqual(SHJunctionCardSizing.resolvedStoredHeight(storedValue: 205, isLandscape: true, isShortViewport: true), 160.0, accuracy: 0.001)
+
+        // 7. Quick preset expand/collapse toggle symmetry (double-tap & top-left button)
+        let defPortrait = SHJunctionCardSizing.defaultHeight(isLandscape: false, isShortViewport: false)
+        let expPortrait = SHJunctionCardSizing.expandedHeight(isLandscape: false, isShortViewport: false)
+        XCTAssertFalse(SHJunctionCardSizing.isCurrentlyExpanded(height: defPortrait, isLandscape: false, isShortViewport: false))
+        XCTAssertTrue(SHJunctionCardSizing.isCurrentlyExpanded(height: expPortrait, isLandscape: false, isShortViewport: false))
+        XCTAssertEqual(
+            SHJunctionCardSizing.toggledPresetHeight(currentHeight: defPortrait, isLandscape: false, isShortViewport: false),
+            expPortrait,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            SHJunctionCardSizing.toggledPresetHeight(currentHeight: expPortrait, isLandscape: false, isShortViewport: false),
+            defPortrait,
+            accuracy: 0.001
+        )
+        XCTAssertTrue(SHJunctionCardSizing.heightBounds(isLandscape: true, isShortViewport: true).contains(
+            SHJunctionCardSizing.expandedHeight(isLandscape: true, isShortViewport: true)
+        ))
+
+        // 8. Pure LRU texture cache store: default cap == 24, eviction order, touch promotion & clear
+        XCTAssertEqual(SHJunction3DTextureCacheStore<Int>.defaultMaxEntries, 24)
+        var store = SHJunction3DTextureCacheStore<Int>()
+        XCTAssertEqual(store.maxEntries, 24)
+        XCTAssertTrue(store.isEmpty)
+
+        for idx in 0..<30 {
+            store.setValue(idx, forKey: "k\(idx)")
+        }
+        XCTAssertEqual(store.count, 24)
+        for evictedIdx in 0..<6 {
+            XCTAssertNil(store.value(forKey: "k\(evictedIdx)"))
+        }
+        // Reading k6 promotes it to MRU, so inserting k30 must evict k7 instead of k6!
+        XCTAssertEqual(store.value(forKey: "k6"), 6)
+        store.setValue(30, forKey: "k30")
+        XCTAssertEqual(store.count, 24)
+        XCTAssertEqual(store.value(forKey: "k6"), 6)
+        XCTAssertNil(store.value(forKey: "k7"))
+        XCTAssertEqual(store.value(forKey: "k30"), 30)
+
+        // Overwriting an existing key preserves count and updates stored value
+        store.setValue(999, forKey: "k30")
+        XCTAssertEqual(store.count, 24)
+        XCTAssertEqual(store.value(forKey: "k30"), 999)
+
+        store.removeAll()
+        XCTAssertEqual(store.count, 0)
+        XCTAssertTrue(store.isEmpty)
+
+        // Non-positive maxEntries safely clamps to 1
+        var tiny = SHJunction3DTextureCacheStore<String>(maxEntries: 0)
+        XCTAssertEqual(tiny.maxEntries, 1)
+        tiny.setValue("a", forKey: "1")
+        tiny.setValue("b", forKey: "2")
+        XCTAssertEqual(tiny.count, 1)
+        XCTAssertNil(tiny.value(forKey: "1"))
+        XCTAssertEqual(tiny.value(forKey: "2"), "b")
+
+        #if canImport(UIKit) && canImport(SceneKit)
+        // 9. SHJunction3DTextureCache integration: cap 24, hit deduplication, dark/light sky & clearAll
+        let cache = SHJunction3DTextureCache(maxAsphaltEntries: 24, observeMemoryWarnings: false)
+        XCTAssertEqual(cache.maxAsphaltEntries, 24)
+        var buildCalls = 0
+        let sampleImg = UIImage()
+        _ = cache.asphaltImage(forKey: "lane-3-dark") {
+            buildCalls += 1
+            return sampleImg
+        }
+        _ = cache.asphaltImage(forKey: "lane-3-dark") {
+            buildCalls += 1
+            return sampleImg
+        }
+        XCTAssertEqual(buildCalls, 1)
+        XCTAssertEqual(cache.asphaltCount, 1)
+
+        for idx in 0..<30 {
+            cache.storeAsphaltImage(sampleImg, forKey: "tex-\(idx)")
+        }
+        XCTAssertEqual(cache.asphaltCount, 24)
+        XCTAssertNil(cache.asphaltImage(forKey: "lane-3-dark"))
+        XCTAssertNotNil(cache.asphaltImage(forKey: "tex-29"))
+
+        _ = cache.skyImage(isDark: true) { sampleImg }
+        _ = cache.skyImage(isDark: false) { sampleImg }
+        XCTAssertEqual(cache.skyCount, 2)
+
+        _ = cache.contextRoadImage(isDark: true) { sampleImg }
+        _ = cache.contextRoadImage(isDark: false) { sampleImg }
+        XCTAssertEqual(cache.contextRoadCount, 2)
+
+        cache.clearAll()
+        XCTAssertEqual(cache.asphaltCount, 0)
+        XCTAssertEqual(cache.skyCount, 0)
+        XCTAssertEqual(cache.contextRoadCount, 0)
+        #endif
+
+        // 10. E06 Pinglin Interchange overhead sightline-corridor anti-clipping:
+        //     Cross-viaduct at y = -14m (16m ahead of camXY at y = -30m, well outside old 8m radius) with z = 6.5m
+        //     MUST clamp camera eyeZ <= 5.0m (6.5 - 1.5) and flag wasOverheadClamped == true!
+        let flatApproachPts: [CGPoint] = [
+            CGPoint(x: 0, y: -60),
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: 0, y: 60)
+        ]
+        let flatApproachZ: [Float] = [0.0, 0.0, 0.0]
+        let midCorridorViaduct = SHJunction3DSegmentElevationProfile(
+            points: [CGPoint(x: -25, y: -14), CGPoint(x: 25, y: -14)],
+            zValues: [6.5, 6.5],
+            isElevated: true,
+            isOnActiveRoute: false
+        )
+        let pinglinPose = SHJunction3DMath.computeFirstPersonCameraPose(
+            activeRoutePoints: flatApproachPts,
+            activeRouteZ: flatApproachZ,
+            forkPoints: [CGPoint(x: 0, y: 0)],
+            userLocalPoint: nil,
+            overheadCandidates: [midCorridorViaduct]
+        )
+        XCTAssertTrue(pinglinPose.wasOverheadClamped)
+        XCTAssertLessThanOrEqual(pinglinPose.eyeZ, 5.0 + 0.01)
+        XCTAssertEqual(pinglinPose.eyeZ, 5.0, accuracy: 0.05)
+
+        // 11. Current-junction connected road white-border filter (`isSegmentConnectedToJunction`):
+        //     - Same-level cross-street passing within <= 20m of fork -> connected (true)
+        //     - Same-level competing fork branch -> connected (true)
+        //     - Distant unrelated background road (> 20m, not competing) -> NOT connected (false)
+        //     - Grade-separated overpass directly above fork (|z - forkZ| > 2.2m) -> NOT connected (false)
+        let forkOrigin = CGPoint(x: 0, y: 0)
+        XCTAssertTrue(
+            SHJunction3DMath.isSegmentConnectedToJunction(
+                segmentPoints: [CGPoint(x: -30, y: 12), CGPoint(x: 30, y: 12)],
+                segmentZ: [0.0, 0.0],
+                isCompetingFork: false,
+                forkAnchor: forkOrigin,
+                forkZ: 0.0
+            )
+        )
+        XCTAssertTrue(
+            SHJunction3DMath.isSegmentConnectedToJunction(
+                segmentPoints: [CGPoint(x: 15, y: 22), CGPoint(x: 25, y: 55)],
+                segmentZ: [0.5, 1.0],
+                isCompetingFork: true,
+                forkAnchor: forkOrigin,
+                forkZ: 0.0
+            )
+        )
+        XCTAssertFalse(
+            SHJunction3DMath.isSegmentConnectedToJunction(
+                segmentPoints: [CGPoint(x: -30, y: 35), CGPoint(x: 30, y: 35)],
+                segmentZ: [0.0, 0.0],
+                isCompetingFork: false,
+                forkAnchor: forkOrigin,
+                forkZ: 0.0
+            )
+        )
+        XCTAssertFalse(
+            SHJunction3DMath.isSegmentConnectedToJunction(
+                segmentPoints: [CGPoint(x: -30, y: 0), CGPoint(x: 30, y: 0)],
+                segmentZ: [6.5, 6.5],
+                isCompetingFork: false,
+                forkAnchor: forkOrigin,
+                forkZ: 0.0
+            )
+        )
+        XCTAssertFalse(
+            SHJunction3DMath.isSegmentConnectedToJunction(
+                segmentPoints: [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 40)],
+                segmentZ: [6.5, 6.5],
+                isCompetingFork: true,
+                forkAnchor: forkOrigin,
+                forkZ: 0.0
+            )
+        )
+    }
 }

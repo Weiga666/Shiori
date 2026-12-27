@@ -1,5 +1,8 @@
 import SwiftUI
 import CoreLocation
+#if canImport(Synchronization)
+import Synchronization
+#endif
 import ShioriMapCoreSwift
 #if canImport(UIKit)
 import UIKit
@@ -984,21 +987,43 @@ public enum SHJunction3DMath {
         let deckZ = camSample.z
         var eyeZ = max(deckZ + 8.5, maxForkAheadZ + 5.2)
         var lowestOverheadZ: Float = .greatestFiniteMagnitude
-        let camXY = CGPoint(x: CGFloat(camSample.x), y: CGFloat(camSample.y))
+
+        // Scan the entire camera -> fork sightline corridor every 4.0m (including sFork endpoint)
+        // so overhead cross-viaducts spanning 12–20m ahead of the camera (e.g. Pinglin Interchange)
+        // are caught and never occlude the lower roadway.
+        var scanArcs: [Float] = []
+        var sScan = sCam
+        while sScan < sFork - 0.1 {
+            scanArcs.append(sScan)
+            sScan += 4.0
+        }
+        scanArcs.append(sFork)
+
+        let scanSamples = scanArcs.map { arc in
+            let sample = samplePolyline3D(
+                points: activeRoutePoints,
+                zValues: safeRouteZ,
+                cumulativeLengths: cumLen,
+                atArcMeters: arc
+            )
+            return (xy: CGPoint(x: CGFloat(sample.x), y: CGFloat(sample.y)), z: sample.z)
+        }
 
         for seg in overheadCandidates where !seg.isOnActiveRoute && seg.points.count >= 2 {
             let segZ = resolvedSegmentZ(pointsCount: seg.points.count, localZ: seg.zValues, isElevated: seg.isElevated, isTunnel: false)
-            if let hitZ = nearestZWithinRadius(point: camXY, radius: 8.0, polyline: seg.points, zValues: segZ),
-               hitZ > deckZ + 1.5 {
-                if hitZ < lowestOverheadZ {
-                    lowestOverheadZ = hitZ
+            for station in scanSamples {
+                if let hitZ = nearestZWithinRadius(point: station.xy, radius: 8.5, polyline: seg.points, zValues: segZ),
+                   hitZ > station.z + 2.2 {
+                    if hitZ < lowestOverheadZ {
+                        lowestOverheadZ = hitZ
+                    }
                 }
             }
         }
 
         var wasClamped = false
         if lowestOverheadZ < .greatestFiniteMagnitude {
-            let clamped = max(deckZ + 1.8, min(eyeZ, lowestOverheadZ - 1.5))
+            let clamped = max(deckZ + 2.0, min(eyeZ, lowestOverheadZ - 1.5))
             if clamped < eyeZ - 1e-4 {
                 wasClamped = true
             }
@@ -1173,13 +1198,120 @@ public enum SHJunction3DMath {
         }
         return bestZ
     }
+
+    /// Returns `true` when a non-active roadway segment physically connects to or crosses the current
+    /// junction on the same vertical level (`|nearestZToFork - forkZ| <= 2.2m`) — either as a competing
+    /// fork branch or passing within `<= 20.0m` of `forkAnchor` (cross-streets, roundabout rings, T/Y legs).
+    public static func isSegmentConnectedToJunction(
+        segmentPoints: [CGPoint],
+        segmentZ: [Float],
+        isCompetingFork: Bool,
+        forkAnchor: CGPoint,
+        forkZ: Float
+    ) -> Bool {
+        guard segmentPoints.count >= 2 else { return false }
+        let distToFork = minDistanceToPolyline2D(forkAnchor, polyline: segmentPoints)
+        guard isCompetingFork || distToFork <= 20.0 else { return false }
+        let safeZ = resolvedSegmentZ(
+            pointsCount: segmentPoints.count,
+            localZ: segmentZ,
+            isElevated: false,
+            isTunnel: false
+        )
+        let nearestZ = nearestElevationOnPolyline(to: forkAnchor, polyline: segmentPoints, zValues: safeZ)
+        return Swift.abs(nearestZ - forkZ) <= 2.2
+    }
+
+    private static func nearestElevationOnPolyline(
+        to point: CGPoint,
+        polyline: [CGPoint],
+        zValues: [Float]
+    ) -> Float {
+        guard polyline.count >= 2, zValues.count == polyline.count else {
+            return zValues.first ?? 0.0
+        }
+        let tx = Float(point.x)
+        let ty = Float(point.y)
+        var bestD2: Float = .greatestFiniteMagnitude
+        var bestZ: Float = zValues[0]
+
+        for i in 0..<(polyline.count - 1) {
+            let ax = Float(polyline[i].x)
+            let ay = Float(polyline[i].y)
+            let bx = Float(polyline[i + 1].x)
+            let by = Float(polyline[i + 1].y)
+            let vx = bx - ax
+            let vy = by - ay
+            let len2 = vx * vx + vy * vy
+            let t: Float = len2 > 1e-6 ? min(max(((tx - ax) * vx + (ty - ay) * vy) / len2, 0.0), 1.0) : 0.0
+            let px = ax + vx * t
+            let py = ay + vy * t
+            let d2 = (tx - px) * (tx - px) + (ty - py) * (ty - py)
+            if d2 < bestD2 {
+                bestD2 = d2
+                bestZ = zValues[i] + (zValues[i + 1] - zValues[i]) * t
+            }
+        }
+        return bestZ
+    }
+}
+
+// MARK: - Bounded Process-Wide Texture Cache Core (Pure Logic, Sendable & Unit-Testable)
+
+/// Pure bounded LRU key-value store backing `SHJunction3DTextureCache` (default cap: 24 entries).
+public struct SHJunction3DTextureCacheStore<Value: Sendable>: Sendable {
+    public static var defaultMaxEntries: Int { 24 }
+
+    public let maxEntries: Int
+    private var entries: [String: Value] = [:]
+    private var accessOrder: [String] = []
+
+    public init(maxEntries: Int = Self.defaultMaxEntries) {
+        self.maxEntries = max(1, maxEntries)
+    }
+
+    public var count: Int { entries.count }
+    public var isEmpty: Bool { entries.isEmpty }
+    public var orderedKeys: [String] { accessOrder }
+
+    public mutating func value(forKey key: String) -> Value? {
+        guard let existing = entries[key] else { return nil }
+        touchKey(key)
+        return existing
+    }
+
+    public mutating func setValue(_ value: Value, forKey key: String) {
+        if entries[key] != nil {
+            entries[key] = value
+            touchKey(key)
+            return
+        }
+        while entries.count >= maxEntries, let oldest = accessOrder.first {
+            accessOrder.removeFirst()
+            entries.removeValue(forKey: oldest)
+        }
+        entries[key] = value
+        accessOrder.append(key)
+    }
+
+    public mutating func removeAll() {
+        entries.removeAll(keepingCapacity: false)
+        accessOrder.removeAll(keepingCapacity: false)
+    }
+
+    private mutating func touchKey(_ key: String) {
+        if let idx = accessOrder.firstIndex(of: key) {
+            accessOrder.remove(at: idx)
+        }
+        accessOrder.append(key)
+    }
 }
 
 // MARK: - SwiftUI Entrypoint
 
 /// Real-time SceneKit 3D first-person junction renderer with Metal background safety,
-/// incremental node updates (zero per-tick mesh allocation), lane-conserving C¹ Y-fork splits,
-/// filleted 90° turns, safe bridge piers, and semi-transparent OSM buildings.
+/// process-wide texture cache, async two-stage background scene builder, reusable prewarmed SCNView pool,
+/// lane-conserving C¹ Y-fork splits, filleted 90° turns, safe bridge piers, and semi-transparent OSM buildings.
 public struct JunctionFirstPerson3DView: View {
     public let payload: SHJunctionFallbackPayload
     public let geometry: SHJunctionLocalGeometry
@@ -1188,6 +1320,7 @@ public struct JunctionFirstPerson3DView: View {
     public let routeGlowHex: String
     public let userCoordinate: CLLocationCoordinate2D?
     public let userHeadingDegrees: Double
+    public let isResizing: Bool
 
     public init(
         payload: SHJunctionFallbackPayload,
@@ -1196,7 +1329,8 @@ public struct JunctionFirstPerson3DView: View {
         isDark: Bool,
         routeGlowHex: String,
         userCoordinate: CLLocationCoordinate2D? = nil,
-        userHeadingDegrees: Double = 0.0
+        userHeadingDegrees: Double = 0.0,
+        isResizing: Bool = false
     ) {
         self.payload = payload
         self.geometry = geometry
@@ -1205,6 +1339,7 @@ public struct JunctionFirstPerson3DView: View {
         self.routeGlowHex = routeGlowHex
         self.userCoordinate = userCoordinate
         self.userHeadingDegrees = userHeadingDegrees
+        self.isResizing = isResizing
     }
 
     public var body: some View {
@@ -1216,7 +1351,8 @@ public struct JunctionFirstPerson3DView: View {
             isDark: isDark,
             routeGlowHex: routeGlowHex,
             userCoordinate: userCoordinate,
-            userHeadingDegrees: userHeadingDegrees
+            userHeadingDegrees: userHeadingDegrees,
+            isResizing: isResizing
         )
         #else
         Color(isDark ? .black : .gray)
@@ -1224,12 +1360,190 @@ public struct JunctionFirstPerson3DView: View {
     }
 }
 
-// MARK: - SceneKit UIViewRepresentable & Metal-Safe Static Coordinator
+// MARK: - Process-Wide Texture Cache, Prewarmed SCNView Pool & Metal-Safe Async Coordinator
 
 #if canImport(SceneKit) && canImport(UIKit)
+/// Transfers an immutable `UIImage` produced by `UIGraphicsImageRenderer` across concurrency domains.
+private struct SendableImageBox: @unchecked Sendable {
+    let image: UIImage
+}
+
+/// Holds a `NotificationCenter` observer token solely for deregistration on teardown.
+private struct SendableObserverBox: @unchecked Sendable {
+    let token: NSObjectProtocol
+}
+
+/// Transfers a freshly constructed, detached SceneKit node subtree from a background builder task
+/// onto `@MainActor` with single-owner handoff (builder never mutates `containerNode` after return).
+private struct DetachedSceneNodeTransfer: @unchecked Sendable {
+    let containerNode: SCNNode
+}
+
+/// Process-wide thread-safe texture cache shared across junctions to eliminate redundant
+/// `1024×1024` CoreGraphics asphalt and sky gradient redraws (bounded to 24 asphalt textures,
+/// automatically purged on `UIApplication.didReceiveMemoryWarningNotification`).
+public final class SHJunction3DTextureCache: Sendable {
+    public static let shared = SHJunction3DTextureCache(observeMemoryWarnings: true)
+    public static let defaultMaxAsphaltEntries: Int = SHJunction3DTextureCacheStore<Int>.defaultMaxEntries
+
+    private struct CacheState: Sendable {
+        var asphalt: SHJunction3DTextureCacheStore<SendableImageBox>
+        var sky: [Bool: SendableImageBox] = [:]
+        var contextRoad: [Bool: SendableImageBox] = [:]
+        var memoryWarningObserver: SendableObserverBox?
+    }
+
+    private let state: Mutex<CacheState>
+
+    public init(maxAsphaltEntries: Int = defaultMaxAsphaltEntries, observeMemoryWarnings: Bool = false) {
+        self.state = Mutex(CacheState(
+            asphalt: SHJunction3DTextureCacheStore<SendableImageBox>(maxEntries: maxAsphaltEntries)
+        ))
+        if observeMemoryWarnings {
+            Task { @MainActor [weak self] in
+                self?.installMemoryWarningObserverIfNeeded()
+            }
+        }
+    }
+
+    deinit {
+        let token = state.withLock { s -> SendableObserverBox? in
+            let existing = s.memoryWarningObserver
+            s.memoryWarningObserver = nil
+            return existing
+        }
+        if let token {
+            NotificationCenter.default.removeObserver(token.token)
+        }
+    }
+
+    @MainActor
+    public func installMemoryWarningObserverIfNeeded() {
+        let alreadyInstalled = state.withLock { $0.memoryWarningObserver != nil }
+        guard !alreadyInstalled else { return }
+        let token = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.clearAll()
+        }
+        let tokenBox = SendableObserverBox(token: token)
+        let redundant = state.withLock { s -> SendableObserverBox? in
+            if s.memoryWarningObserver == nil {
+                s.memoryWarningObserver = tokenBox
+                return nil
+            }
+            return tokenBox
+        }
+        if let redundant {
+            NotificationCenter.default.removeObserver(redundant.token)
+        }
+    }
+
+    public var maxAsphaltEntries: Int {
+        state.withLock { $0.asphalt.maxEntries }
+    }
+
+    public var asphaltCount: Int {
+        state.withLock { $0.asphalt.count }
+    }
+
+    public var skyCount: Int {
+        state.withLock { $0.sky.count }
+    }
+
+    public var contextRoadCount: Int {
+        state.withLock { $0.contextRoad.count }
+    }
+
+    public func asphaltImage(forKey key: String) -> UIImage? {
+        let box = state.withLock { $0.asphalt.value(forKey: key) }
+        return box?.image
+    }
+
+    public func storeAsphaltImage(_ image: UIImage, forKey key: String) {
+        let box = SendableImageBox(image: image)
+        state.withLock { $0.asphalt.setValue(box, forKey: key) }
+    }
+
+    /// Returns a cached asphalt texture or renders it outside the lock before inserting into the LRU store.
+    public func asphaltImage(forKey key: String, builder: () -> UIImage) -> UIImage {
+        if let cached = state.withLock({ $0.asphalt.value(forKey: key) }) {
+            return cached.image
+        }
+        let built = builder()
+        let box = SendableImageBox(image: built)
+        state.withLock { $0.asphalt.setValue(box, forKey: key) }
+        return built
+    }
+
+    public func skyImageIfCached(isDark: Bool) -> UIImage? {
+        let box = state.withLock { $0.sky[isDark] }
+        return box?.image
+    }
+
+    /// Returns a cached sky gradient image or renders it outside the lock before storing.
+    public func skyImage(isDark: Bool, builder: () -> UIImage) -> UIImage {
+        if let cached = state.withLock({ $0.sky[isDark] }) {
+            return cached.image
+        }
+        let built = builder()
+        let box = SendableImageBox(image: built)
+        state.withLock { $0.sky[isDark] = box }
+        return built
+    }
+
+    public func contextRoadImageIfCached(isDark: Bool) -> UIImage? {
+        let box = state.withLock { $0.contextRoad[isDark] }
+        return box?.image
+    }
+
+    /// Returns a cached bordered context-road texture for roads connected to the current junction.
+    public func contextRoadImage(isDark: Bool, builder: () -> UIImage) -> UIImage {
+        if let cached = state.withLock({ $0.contextRoad[isDark] }) {
+            return cached.image
+        }
+        let built = builder()
+        let box = SendableImageBox(image: built)
+        state.withLock { $0.contextRoad[isDark] = box }
+        return built
+    }
+
+    public func clearAll() {
+        state.withLock { s in
+            s.asphalt.removeAll()
+            s.sky.removeAll(keepingCapacity: false)
+            s.contextRoad.removeAll(keepingCapacity: false)
+        }
+    }
+}
+
 private final class StaticJunctionSCNView: SCNView {
     var onNeedsStaticRedraw: (() -> Void)?
+    var isResizing: Bool = false
     private var lastLaidOutSize: CGSize = .zero
+    private var hasDeferredRedrawWhileResizing: Bool = false
+
+    func resetLayoutTracking() {
+        lastLaidOutSize = .zero
+        hasDeferredRedrawWhileResizing = false
+    }
+
+    func markDeferredRedraw() {
+        hasDeferredRedrawWhileResizing = true
+    }
+
+    func consumeDeferredRedraw() -> Bool {
+        let sizeChanged = Swift.abs(bounds.width - lastLaidOutSize.width) > 0.5
+            || Swift.abs(bounds.height - lastLaidOutSize.height) > 0.5
+        let needed = hasDeferredRedrawWhileResizing || sizeChanged
+        hasDeferredRedrawWhileResizing = false
+        if bounds.width > 1, bounds.height > 1 {
+            lastLaidOutSize = bounds.size
+        }
+        return needed
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -1242,6 +1556,10 @@ private final class StaticJunctionSCNView: SCNView {
         let dw = Swift.abs(bounds.width - lastLaidOutSize.width)
         let dh = Swift.abs(bounds.height - lastLaidOutSize.height)
         if dw > 0.5 || dh > 0.5 {
+            if isResizing {
+                hasDeferredRedrawWhileResizing = true
+                return
+            }
             lastLaidOutSize = bounds.size
             onNeedsStaticRedraw?()
         }
@@ -1255,26 +1573,177 @@ private final class StaticJunctionSCNView: SCNView {
               bounds.height > 1 else {
             return
         }
+        if isResizing {
+            hasDeferredRedrawWhileResizing = true
+            return
+        }
         lastLaidOutSize = bounds.size
         onNeedsStaticRedraw?()
     }
 }
 
-private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
-    let payload: SHJunctionFallbackPayload
-    let geometry: SHJunctionLocalGeometry
-    let buildings: [SHJunctionLocalBuilding]
-    let isDark: Bool
-    let routeGlowHex: String
-    let userCoordinate: CLLocationCoordinate2D?
-    let userHeadingDegrees: Double
+/// Reusable single-instance `StaticJunctionSCNView` pool eliminating the 150–300ms Metal pipeline
+/// cold-start hitch across junction popups. Automatically drains on background entry, memory warnings,
+/// or serious/critical thermal states to guarantee zero background Metal crashes and zero idle power draw.
+@MainActor
+public final class SHJunction3DViewPool {
+    public static let shared = SHJunction3DViewPool()
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
+    private var pooledView: StaticJunctionSCNView?
+    private var hasPrewarmed: Bool = false
+    private var lifecycleObservers: [NSObjectProtocol] = []
+
+    private init() {
+        SHJunction3DTextureCache.shared.installMemoryWarningObserverIfNeeded()
+        installObservers()
     }
 
-    func makeUIView(context: Context) -> SCNView {
+    public var hasPooledView: Bool {
+        pooledView != nil
+    }
+
+    private static func isThermalSeriousOrCritical() -> Bool {
+        let state = ProcessInfo.processInfo.thermalState
+        return state == .serious || state == .critical
+    }
+
+    private func installObservers() {
+        let nc = NotificationCenter.default
+        let bgObs = nc.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.releasePooledView()
+            }
+        }
+        let memObs = nc.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.releasePooledView()
+            }
+        }
+        let thermalObs = nc.addObserver(
+            forName: ProcessInfo.thermalStateDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if Self.isThermalSeriousOrCritical() {
+                    self?.releasePooledView()
+                }
+            }
+        }
+        lifecycleObservers = [bgObs, memObs, thermalObs]
+    }
+
+    /// Lightweight foreground-only prewarm initializing `MTLDevice`/`SCNRenderer` and CPU sky textures
+    /// with zero ongoing GPU rendering or background power draw.
+    public func prewarmIfNeeded() {
+        guard !hasPrewarmed,
+              pooledView == nil,
+              UIApplication.shared.applicationState == .active,
+              !Self.isThermalSeriousOrCritical() else {
+            return
+        }
+        SHJunction3DTextureCache.shared.installMemoryWarningObserverIfNeeded()
+        let view = makeConfiguredView(isDark: true)
+        // Briefly attach an empty scene to initialize SCNRenderer/MTLDevice without submitting GPU frames.
+        let warmupScene = SCNScene()
+        warmupScene.isPaused = true
+        view.scene = warmupScene
+        view.rendersContinuously = false
+        view.isPlaying = false
+        view.scene = nil
+        pooledView = view
+        hasPrewarmed = true
+
+        // Pre-populate tiny CPU sky & bordered context-road textures off the main thread (pure CoreGraphics, zero Metal).
+        Task.detached(priority: .utility) {
+            _ = SHJunction3DTextureCache.shared.skyImage(isDark: true) {
+                SHJunction3DSceneBuilder.makeSkyGradientImage(isDark: true)
+            }
+            _ = SHJunction3DTextureCache.shared.skyImage(isDark: false) {
+                SHJunction3DSceneBuilder.makeSkyGradientImage(isDark: false)
+            }
+            _ = SHJunction3DTextureCache.shared.contextRoadImage(isDark: true) {
+                SHJunction3DSceneBuilder.makeConnectedContextRoadTexture(isDark: true)
+            }
+            _ = SHJunction3DTextureCache.shared.contextRoadImage(isDark: false) {
+                SHJunction3DSceneBuilder.makeConnectedContextRoadTexture(isDark: false)
+            }
+        }
+    }
+
+    fileprivate func acquireView(isDark: Bool) -> StaticJunctionSCNView {
+        SHJunction3DTextureCache.shared.installMemoryWarningObserverIfNeeded()
+        if let candidate = pooledView {
+            pooledView = nil
+            // Safety guard: never reuse a view still attached to a superview or window.
+            if candidate.superview == nil && candidate.window == nil {
+                configureView(candidate, isDark: isDark)
+                return candidate
+            }
+        }
+        return makeConfiguredView(isDark: isDark)
+    }
+
+    fileprivate func recycleView(_ scnView: SCNView) {
+        scrubView(scnView)
+
+        guard let staticView = scnView as? StaticJunctionSCNView else { return }
+        guard UIApplication.shared.applicationState == .active,
+              !Self.isThermalSeriousOrCritical(),
+              pooledView == nil else {
+            return
+        }
+
+        if staticView.superview == nil && staticView.window == nil {
+            pooledView = staticView
+            hasPrewarmed = true
+            return
+        }
+
+        // SwiftUI's dismantleUIView can run immediately before UIKit removes the view from its superview;
+        // retain `staticView` for one MainActor turn so teardown completes detachment before deciding to pool or drop.
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard self.pooledView == nil,
+                  staticView.superview == nil,
+                  staticView.window == nil,
+                  UIApplication.shared.applicationState == .active,
+                  !Self.isThermalSeriousOrCritical() else {
+                return
+            }
+            self.scrubView(staticView)
+            self.pooledView = staticView
+            self.hasPrewarmed = true
+        }
+    }
+
+    public func releasePooledView() {
+        if let view = pooledView {
+            scrubView(view)
+        }
+        pooledView = nil
+        hasPrewarmed = false
+    }
+
+    private func makeConfiguredView(isDark: Bool) -> StaticJunctionSCNView {
         let scnView = StaticJunctionSCNView(frame: .zero)
+        configureView(scnView, isDark: isDark)
+        return scnView
+    }
+
+    private func configureView(_ scnView: StaticJunctionSCNView, isDark: Bool) {
+        scnView.onNeedsStaticRedraw = nil
+        scnView.isResizing = false
+        scnView.resetLayoutTracking()
+        scnView.delegate = nil
         scnView.backgroundColor = isDark
             ? UIColor(shioriHex: "#182C4D")
             : UIColor(shioriHex: "#CFE3F7")
@@ -1285,6 +1754,60 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
         scnView.rendersContinuously = false
         scnView.isPlaying = false
         scnView.isUserInteractionEnabled = false
+        scnView.clipsToBounds = true
+        scnView.contentMode = .scaleToFill
+    }
+
+    private func scrubView(_ scnView: SCNView) {
+        if let staticView = scnView as? StaticJunctionSCNView {
+            staticView.onNeedsStaticRedraw = nil
+            staticView.isResizing = false
+            staticView.resetLayoutTracking()
+        }
+        scnView.rendersContinuously = false
+        scnView.isPlaying = false
+        scnView.delegate = nil
+        if let root = scnView.scene?.rootNode {
+            SHJunction3DSceneBuilder.purgeSubtree(root)
+        }
+        scnView.scene?.isPaused = true
+        scnView.scene?.background.contents = nil
+        scnView.pointOfView = nil
+        scnView.scene = nil
+    }
+}
+
+private struct RoadBuildResult: Sendable {
+    let generation: UInt64
+    let roadSignature: String
+    let pose: SHJunction3DCameraPose
+    let groundY: Float
+    let roadNodes: DetachedSceneNodeTransfer
+    let skyImage: SendableImageBox
+}
+
+private struct BuildingsBuildResult: Sendable {
+    let generation: UInt64
+    let roadSignature: String
+    let buildingNodes: DetachedSceneNodeTransfer
+}
+
+private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
+    let payload: SHJunctionFallbackPayload
+    let geometry: SHJunctionLocalGeometry
+    let buildings: [SHJunctionLocalBuilding]
+    let isDark: Bool
+    let routeGlowHex: String
+    let userCoordinate: CLLocationCoordinate2D?
+    let userHeadingDegrees: Double
+    let isResizing: Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> SCNView {
+        let scnView = SHJunction3DViewPool.shared.acquireView(isDark: isDark)
 
         context.coordinator.attach(scnView: scnView)
         context.coordinator.sync(
@@ -1293,7 +1816,8 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             geometry: geometry,
             buildings: buildings,
             isDark: isDark,
-            routeGlowHex: routeGlowHex
+            routeGlowHex: routeGlowHex,
+            isResizing: isResizing
         )
         return scnView
     }
@@ -1306,7 +1830,8 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             geometry: geometry,
             buildings: buildings,
             isDark: isDark,
-            routeGlowHex: routeGlowHex
+            routeGlowHex: routeGlowHex,
+            isResizing: isResizing
         )
     }
 
@@ -1325,21 +1850,38 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
         private var ambientLightNode: SCNNode?
         private var directionalLightNode: SCNNode?
 
-        private var lastRoadSignature: String?
+        private var lastRequestedRoadSignature: String?
+        private var lastAppliedRoadSignature: String?
         private var lastIsDark: Bool?
-        private var lastBuildings: [SHJunctionLocalBuilding] = []
+        private var lastRequestedBuildings: [SHJunctionLocalBuilding] = []
         private var isPausedForLifecycle: Bool = false
+        private var isResizing: Bool = false
         private var pendingStaticRenderFrames: Int = 0
 
-        private var cachedAsphaltTextures: [String: UIImage] = [:]
-        private var cachedSkyImage: UIImage?
-        private var cachedSkyDark: Bool?
+        private struct DeferredSyncRequest {
+            let payload: SHJunctionFallbackPayload
+            let geometry: SHJunctionLocalGeometry
+            let buildings: [SHJunctionLocalBuilding]
+            let isDark: Bool
+            let routeGlowHex: String
+        }
+
+        private var roadBuildGeneration: UInt64 = 0
+        private var buildingsBuildGeneration: UInt64 = 0
+        private var roadBuildTask: Task<Void, Never>?
+        private var buildingsBuildTask: Task<Void, Never>?
+        private var pendingRoadResult: RoadBuildResult?
+        private var pendingBuildingsResult: BuildingsBuildResult?
+        private var deferredSyncRequest: DeferredSyncRequest?
 
         private var lifecycleObservers: [NSObjectProtocol] = []
 
         func attach(scnView: SCNView) {
+            SHJunction3DTextureCache.shared.installMemoryWarningObserverIfNeeded()
             scnViewRef = scnView
             pendingStaticRenderFrames = 0
+            isResizing = false
+
             let newScene = SCNScene()
             scene = newScene
 
@@ -1396,8 +1938,14 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             scnView.isPlaying = false
 
             if let staticView = scnView as? StaticJunctionSCNView {
+                staticView.isResizing = false
+                staticView.resetLayoutTracking()
                 staticView.onNeedsStaticRedraw = { [weak self, weak staticView] in
                     guard let self, let staticView else { return }
+                    guard !self.isResizing else {
+                        staticView.markDeferredRedraw()
+                        return
+                    }
                     self.requestStaticFrameRender(on: staticView, frames: 2)
                 }
             }
@@ -1413,11 +1961,12 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
         }
 
         /// Deterministic 2-frame Metal render pulse: guarantees CAMetalLayer commits & presents
-        /// the updated static frame on initial attach, resize, or foreground resume, then drops
+        /// the updated static frame on initial attach, resize finish, or foreground resume, then drops
         /// immediately back to `rendersContinuously = false` (0% ongoing GPU/CPU load).
         private func requestStaticFrameRender(on scnView: SCNView, frames: Int = 2) {
             guard UIApplication.shared.applicationState == .active,
                   !isPausedForLifecycle,
+                  !isResizing,
                   scnView.window != nil,
                   scnView.bounds.width > 1,
                   scnView.bounds.height > 1 else {
@@ -1427,6 +1976,20 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             scnView.scene?.isPaused = false
             scnView.rendersContinuously = true
             SCNTransaction.flush()
+        }
+
+        private func updateResizingState(_ resizing: Bool, on scnView: SCNView) {
+            let wasResizing = isResizing
+            isResizing = resizing
+            if let staticView = scnView as? StaticJunctionSCNView {
+                staticView.isResizing = resizing
+                if wasResizing && !resizing {
+                    _ = staticView.consumeDeferredRedraw()
+                    requestStaticFrameRender(on: staticView, frames: 2)
+                }
+            } else if wasResizing && !resizing {
+                requestStaticFrameRender(on: scnView, frames: 2)
+            }
         }
 
         nonisolated func renderer(_ renderer: any SCNSceneRenderer, didRenderScene scene: SCNScene, atTime time: TimeInterval) {
@@ -1439,6 +2002,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             pendingStaticRenderFrames = max(0, pendingStaticRenderFrames - 1)
             if pendingStaticRenderFrames == 0
                 || isPausedForLifecycle
+                || isResizing
                 || UIApplication.shared.applicationState != .active {
                 pendingStaticRenderFrames = 0
                 scnViewRef?.rendersContinuously = false
@@ -1502,6 +2066,38 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 return
             }
             isPausedForLifecycle = false
+
+            if let deferred = deferredSyncRequest, let scnView = scnViewRef {
+                deferredSyncRequest = nil
+                let arrowSig = deferred.payload.laneArrowMasks.map(String.init).joined(separator: ",")
+                let deferredSig = "\(deferred.payload.junctionKey)|\(deferred.isDark)|\(deferred.routeGlowHex)|\(deferred.payload.laneCount)|\(deferred.payload.recommendedLaneMask)|\(arrowSig)|\(deferred.payload.maneuver.sfSymbolName)"
+                let deferredHasNewState = (lastIsDark != deferred.isDark)
+                    || (lastRequestedRoadSignature != deferredSig)
+                    || (lastRequestedBuildings != deferred.buildings)
+                if deferredHasNewState {
+                    pendingRoadResult = nil
+                    pendingBuildingsResult = nil
+                    sync(
+                        on: scnView,
+                        payload: deferred.payload,
+                        geometry: deferred.geometry,
+                        buildings: deferred.buildings,
+                        isDark: deferred.isDark,
+                        routeGlowHex: deferred.routeGlowHex,
+                        isResizing: isResizing
+                    )
+                    return
+                }
+            }
+
+            if let pendingRoad = pendingRoadResult {
+                pendingRoadResult = nil
+                applyBuiltRoadSubtree(pendingRoad)
+            }
+            if let pendingBuildings = pendingBuildingsResult {
+                pendingBuildingsResult = nil
+                applyBuiltBuildingsSubtree(pendingBuildings)
+            }
             if let scnView = scnViewRef {
                 requestStaticFrameRender(on: scnView, frames: 2)
             }
@@ -1510,20 +2106,32 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
         func teardown(scnView: SCNView) {
             removeLifecycleObservers()
             isPausedForLifecycle = true
+            isResizing = false
             pendingStaticRenderFrames = 0
+
+            roadBuildGeneration &+= 1
+            buildingsBuildGeneration &+= 1
+            roadBuildTask?.cancel()
+            buildingsBuildTask?.cancel()
+            roadBuildTask = nil
+            buildingsBuildTask = nil
+            pendingRoadResult = nil
+            pendingBuildingsResult = nil
+            deferredSyncRequest = nil
+
             if let staticView = scnView as? StaticJunctionSCNView {
                 staticView.onNeedsStaticRedraw = nil
+                staticView.isResizing = false
             }
             scnView.rendersContinuously = false
             scnView.isPlaying = false
             scnView.delegate = nil
+
             if let root = scene?.rootNode {
-                Self.purgeSubtree(root)
+                SHJunction3DSceneBuilder.purgeSubtree(root)
             }
-            scnView.scene?.isPaused = true
             scene?.isPaused = true
             scene?.background.contents = nil
-            scnView.scene = nil
             scene = nil
             roadRootNode = nil
             buildingsRootNode = nil
@@ -1532,12 +2140,12 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             ambientLightNode = nil
             directionalLightNode = nil
             scnViewRef = nil
-            cachedAsphaltTextures.removeAll()
-            cachedSkyImage = nil
-            cachedSkyDark = nil
-            lastBuildings = []
-            lastRoadSignature = nil
+            lastRequestedBuildings = []
+            lastRequestedRoadSignature = nil
+            lastAppliedRoadSignature = nil
             lastIsDark = nil
+
+            SHJunction3DViewPool.shared.recycleView(scnView)
         }
 
         func sync(
@@ -1546,62 +2154,188 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             geometry: SHJunctionLocalGeometry,
             buildings: [SHJunctionLocalBuilding],
             isDark: Bool,
-            routeGlowHex: String
+            routeGlowHex: String,
+            isResizing: Bool
         ) {
-            // Strict P0 Metal safety: never mutate or draw while app is backgrounded/inactive
+            updateResizingState(isResizing, on: scnView)
+
+            // Strict P0 Metal safety: never mutate or draw while app is backgrounded/inactive.
+            // Preserve the latest props in `deferredSyncRequest` so returning to foreground rebuilds cleanly.
             guard UIApplication.shared.applicationState == .active, !isPausedForLifecycle else {
+                deferredSyncRequest = DeferredSyncRequest(
+                    payload: payload,
+                    geometry: geometry,
+                    buildings: buildings,
+                    isDark: isDark,
+                    routeGlowHex: routeGlowHex
+                )
                 pendingStaticRenderFrames = 0
                 scnView.isPlaying = false
                 scnView.rendersContinuously = false
                 scene?.isPaused = true
                 return
             }
+            deferredSyncRequest = nil
             guard let scene else { return }
 
             let arrowSig = payload.laneArrowMasks.map(String.init).joined(separator: ",")
             let roadSignature = "\(payload.junctionKey)|\(isDark)|\(routeGlowHex)|\(payload.laneCount)|\(payload.recommendedLaneMask)|\(arrowSig)|\(payload.maneuver.sfSymbolName)"
 
             let needsAtmosphereRebuild = (lastIsDark != isDark)
-            let needsRoadRebuild = (lastRoadSignature != roadSignature)
-            let needsBuildingsRebuild = needsRoadRebuild || (lastBuildings != buildings)
+            let needsRoadRebuild = (lastRequestedRoadSignature != roadSignature)
+            let needsBuildingsRebuild = needsRoadRebuild || (lastRequestedBuildings != buildings)
 
             // Zero-cost static early-out: nothing structural changed -> 0% GPU work!
             guard needsAtmosphereRebuild || needsRoadRebuild || needsBuildingsRebuild else {
                 return
             }
 
-            let pose = SHJunction3DMath.computeFirstPersonCameraPose(
-                geometry: geometry,
-                userLocalPoint: nil
-            )
-
             if needsAtmosphereRebuild {
                 lastIsDark = isDark
                 configureAtmosphere(on: scene, scnView: scnView, isDark: isDark)
             }
 
+            // Stage 1 (High Priority): Off-main road network, procedural textures & 3D vector guidance.
             if needsRoadRebuild {
-                lastRoadSignature = roadSignature
-                rebuildRoadScene(
-                    payload: payload,
-                    geometry: geometry,
-                    isDark: isDark,
-                    routeGlowHex: routeGlowHex
-                )
-                applyStaticCameraTransform(pose: pose)
+                lastRequestedRoadSignature = roadSignature
+                roadBuildGeneration &+= 1
+                let roadGen = roadBuildGeneration
+                roadBuildTask?.cancel()
+                pendingRoadResult = nil
+
+                // Prevent stale buildings from an earlier junction landing onto the new junction.
+                buildingsBuildGeneration &+= 1
+                buildingsBuildTask?.cancel()
+                pendingBuildingsResult = nil
+
+                // Clear stale previous-junction nodes immediately on junction switch so old geometry never lingers.
+                if lastAppliedRoadSignature != nil && lastAppliedRoadSignature != roadSignature {
+                    if let roadRoot = roadRootNode {
+                        SHJunction3DSceneBuilder.purgeChildren(of: roadRoot)
+                    }
+                    if let bldRoot = buildingsRootNode {
+                        SHJunction3DSceneBuilder.purgeChildren(of: bldRoot)
+                    }
+                }
+
+                let payloadSnapshot = payload
+                let geometrySnapshot = geometry
+                let isDarkSnapshot = isDark
+                let routeGlowHexSnapshot = routeGlowHex
+
+                roadBuildTask = Task.detached(priority: .userInitiated) { [weak self] in
+                    guard !Task.isCancelled else { return }
+                    guard let built = SHJunction3DSceneBuilder.buildRoadSubtree(
+                        generation: roadGen,
+                        roadSignature: roadSignature,
+                        payload: payloadSnapshot,
+                        geometry: geometrySnapshot,
+                        isDark: isDarkSnapshot,
+                        routeGlowHex: routeGlowHexSnapshot
+                    ) else {
+                        return
+                    }
+                    guard !Task.isCancelled else { return }
+                    await self?.applyBuiltRoadSubtree(built)
+                }
             }
 
+            // Stage 2 (Independent Background Pass): Extruded 3D OSM buildings mount asynchronously after roads.
             if needsBuildingsRebuild {
-                lastBuildings = buildings
-                rebuildBuildingsScene(
-                    buildings: buildings,
-                    geometry: geometry,
-                    cameraLocalXY: CGPoint(x: CGFloat(pose.eyeX), y: CGFloat(pose.eyeY)),
-                    isDark: isDark
-                )
+                lastRequestedBuildings = buildings
+                buildingsBuildGeneration &+= 1
+                let bldGen = buildingsBuildGeneration
+                buildingsBuildTask?.cancel()
+                pendingBuildingsResult = nil
+
+                if buildings.isEmpty {
+                    if let bldRoot = buildingsRootNode {
+                        SHJunction3DSceneBuilder.purgeChildren(of: bldRoot)
+                    }
+                    if !needsRoadRebuild {
+                        requestStaticFrameRender(on: scnView, frames: 2)
+                    }
+                } else {
+                    let buildingsSnapshot = buildings
+                    let geometrySnapshot = geometry
+                    let isDarkSnapshot = isDark
+
+                    buildingsBuildTask = Task.detached(priority: .medium) { [weak self] in
+                        guard !Task.isCancelled else { return }
+                        guard let built = SHJunction3DSceneBuilder.buildBuildingsSubtree(
+                            generation: bldGen,
+                            roadSignature: roadSignature,
+                            buildings: buildingsSnapshot,
+                            geometry: geometrySnapshot,
+                            isDark: isDarkSnapshot
+                        ) else {
+                            return
+                        }
+                        guard !Task.isCancelled else { return }
+                        await self?.applyBuiltBuildingsSubtree(built)
+                    }
+                }
+            }
+        }
+
+        private func applyBuiltRoadSubtree(_ built: RoadBuildResult) {
+            guard built.generation == roadBuildGeneration,
+                  let scnView = scnViewRef,
+                  let roadRoot = roadRootNode,
+                  let scene else {
+                return
+            }
+            guard UIApplication.shared.applicationState == .active, !isPausedForLifecycle else {
+                pendingRoadResult = built
+                return
             }
 
-            requestStaticFrameRender(on: scnView, frames: 2)
+            SCNTransaction.begin()
+            SCNTransaction.animationDuration = 0.0
+            SHJunction3DSceneBuilder.purgeChildren(of: roadRoot)
+            for child in built.roadNodes.containerNode.childNodes {
+                roadRoot.addChildNode(child)
+            }
+            groundNode?.position = SCNVector3(0, built.groundY, 0)
+            scene.background.contents = built.skyImage.image
+            applyStaticCameraTransform(pose: built.pose)
+            SCNTransaction.commit()
+
+            lastAppliedRoadSignature = built.roadSignature
+            if isResizing {
+                (scnView as? StaticJunctionSCNView)?.markDeferredRedraw()
+            } else {
+                requestStaticFrameRender(on: scnView, frames: 2)
+            }
+        }
+
+        private func applyBuiltBuildingsSubtree(_ built: BuildingsBuildResult) {
+            guard built.generation == buildingsBuildGeneration,
+                  built.roadSignature == lastRequestedRoadSignature,
+                  let scnView = scnViewRef,
+                  let bldRoot = buildingsRootNode else {
+                return
+            }
+            guard UIApplication.shared.applicationState == .active, !isPausedForLifecycle else {
+                pendingBuildingsResult = built
+                return
+            }
+
+            SCNTransaction.begin()
+            SCNTransaction.animationDuration = 0.0
+            SHJunction3DSceneBuilder.purgeChildren(of: bldRoot)
+            for child in built.buildingNodes.containerNode.childNodes {
+                bldRoot.addChildNode(child)
+            }
+            SCNTransaction.commit()
+
+            if lastAppliedRoadSignature == built.roadSignature {
+                if isResizing {
+                    (scnView as? StaticJunctionSCNView)?.markDeferredRedraw()
+                } else {
+                    requestStaticFrameRender(on: scnView, frames: 2)
+                }
+            }
         }
 
         // MARK: - Atmosphere & Fog
@@ -1614,11 +2348,9 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             scene.fogEndDistance = 210.0
             scene.fogDensityExponent = 1.25
 
-            if cachedSkyDark != isDark || cachedSkyImage == nil {
-                cachedSkyDark = isDark
-                cachedSkyImage = Self.makeSkyGradientImage(isDark: isDark)
+            if let cachedSky = SHJunction3DTextureCache.shared.skyImageIfCached(isDark: isDark) {
+                scene.background.contents = cachedSky
             }
-            scene.background.contents = cachedSkyImage
 
             if let amb = ambientLightNode?.light {
                 amb.color = isDark ? UIColor(shioriHex: "#9EB7DC") : UIColor(shioriHex: "#EBF2FA")
@@ -1635,74 +2367,93 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             }
         }
 
-        // MARK: - Crisp Texture Sampler Helper
+        // MARK: - Static Camera Transform (Set Once Per Junction)
 
-        private static func configureCrispTextureSampler(_ prop: SCNMaterialProperty, repeatT: Bool) {
-            prop.maxAnisotropy = 16
-            prop.minificationFilter = .linear
-            prop.magnificationFilter = .linear
-            prop.mipFilter = .linear
-            prop.wrapS = .clamp
-            prop.wrapT = repeatT ? .repeat : .clamp
+        private func applyStaticCameraTransform(pose: SHJunction3DCameraPose) {
+            guard let camNode = cameraNode else { return }
+            let targetEye = SCNVector3(pose.sceneEyeX, pose.sceneEyeY, pose.sceneEyeZ)
+            let targetLook = SCNVector3(pose.sceneLookAtX, pose.sceneLookAtY, pose.sceneLookAtZ)
+
+            camNode.position = targetEye
+            camNode.look(at: targetLook, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
         }
+    }
+}
 
-        // MARK: - Road Network, Lane-Strict C¹ Y-Fork Pavement, Vector Chevrons & Piers Rebuild
+// MARK: - Off-Main Background SceneKit Geometry & Texture Builder (Nonisolated, Swift 6 Strict Safe)
 
-        private struct ForwardCompetingCandidate {
-            let points: [CGPoint]
-            let zValues: [Float]
-            let inferredLanes: Int
-            let sideSign: Float
-            let minForkVertDist: Float
-            let divergenceAngleDeg: Float
-            let isElevated: Bool
+private enum SHJunction3DSceneBuilder {
+    // MARK: - Crisp Texture Sampler Helper
+
+    private static func configureCrispTextureSampler(_ prop: SCNMaterialProperty, repeatT: Bool) {
+        prop.maxAnisotropy = 16
+        prop.minificationFilter = .linear
+        prop.magnificationFilter = .linear
+        prop.mipFilter = .linear
+        prop.wrapS = .clamp
+        prop.wrapT = repeatT ? .repeat : .clamp
+    }
+
+    // MARK: - Road Network, Lane-Strict C¹ Y-Fork Pavement, Vector Chevrons & Piers Builder
+
+    private struct ForwardCompetingCandidate {
+        let points: [CGPoint]
+        let zValues: [Float]
+        let inferredLanes: Int
+        let sideSign: Float
+        let minForkVertDist: Float
+        let divergenceAngleDeg: Float
+        let isElevated: Bool
+    }
+
+    private static func cachedAsphaltMaterial(
+        laneCount: Int,
+        recommendedLaneMask: UInt8,
+        laneArrowMasks: [UInt16],
+        showLaneDividers: Bool,
+        isDark: Bool,
+        routeGlowHex: String
+    ) -> SCNMaterial {
+        let clampedLanes = max(1, min(6, laneCount))
+        let arrowKey = showLaneDividers ? laneArrowMasks.map(String.init).joined(separator: ",") : ""
+        let key = "\(clampedLanes)|\(recommendedLaneMask)|\(arrowKey)|\(showLaneDividers)|\(isDark)|\(routeGlowHex)"
+        let image = SHJunction3DTextureCache.shared.asphaltImage(forKey: key) {
+            makeMultiLaneAsphaltTexture(
+                laneCount: clampedLanes,
+                recommendedLaneMask: recommendedLaneMask,
+                laneArrowMasks: showLaneDividers ? laneArrowMasks : [],
+                showLaneDividers: showLaneDividers,
+                isDark: isDark,
+                routeAccentHex: routeGlowHex
+            )
         }
+        let mat = SCNMaterial()
+        mat.diffuse.contents = image
+        configureCrispTextureSampler(mat.diffuse, repeatT: true)
+        mat.lightingModel = .lambert
+        mat.isDoubleSided = false
+        return mat
+    }
 
-        private func cachedAsphaltMaterial(
-            laneCount: Int,
-            recommendedLaneMask: UInt8,
-            laneArrowMasks: [UInt16],
-            showLaneDividers: Bool,
-            isDark: Bool,
-            routeGlowHex: String
-        ) -> SCNMaterial {
-            let clampedLanes = max(1, min(6, laneCount))
-            let arrowKey = showLaneDividers ? laneArrowMasks.map(String.init).joined(separator: ",") : ""
-            let key = "\(clampedLanes)|\(recommendedLaneMask)|\(arrowKey)|\(showLaneDividers)|\(isDark)|\(routeGlowHex)"
-            let image: UIImage
-            if let existing = cachedAsphaltTextures[key] {
-                image = existing
-            } else {
-                if cachedAsphaltTextures.count >= 16 {
-                    cachedAsphaltTextures.removeAll()
-                }
-                let created = Self.makeMultiLaneAsphaltTexture(
-                    laneCount: clampedLanes,
-                    recommendedLaneMask: recommendedLaneMask,
-                    laneArrowMasks: showLaneDividers ? laneArrowMasks : [],
-                    showLaneDividers: showLaneDividers,
-                    isDark: isDark,
-                    routeAccentHex: routeGlowHex
-                )
-                cachedAsphaltTextures[key] = created
-                image = created
-            }
-            let mat = SCNMaterial()
-            mat.diffuse.contents = image
-            Self.configureCrispTextureSampler(mat.diffuse, repeatT: true)
-            mat.lightingModel = .lambert
-            mat.isDoubleSided = false
-            return mat
+    static func buildRoadSubtree(
+        generation: UInt64,
+        roadSignature: String,
+        payload: SHJunctionFallbackPayload,
+        geometry: SHJunctionLocalGeometry,
+        isDark: Bool,
+        routeGlowHex: String
+    ) -> RoadBuildResult? {
+        guard !Task.isCancelled else { return nil }
+        let roadRoot = SCNNode()
+        roadRoot.name = "ShioriDetachedRoadBuild"
+
+        let pose = SHJunction3DMath.computeFirstPersonCameraPose(
+            geometry: geometry,
+            userLocalPoint: nil
+        )
+        let skyImage = SHJunction3DTextureCache.shared.skyImage(isDark: isDark) {
+            makeSkyGradientImage(isDark: isDark)
         }
-
-        private func rebuildRoadScene(
-            payload: SHJunctionFallbackPayload,
-            geometry: SHJunctionLocalGeometry,
-            isDark: Bool,
-            routeGlowHex: String
-        ) {
-            guard let roadRoot = roadRootNode else { return }
-            Self.purgeChildren(of: roadRoot)
 
             let allProfiles: [SHJunction3DSegmentElevationProfile] = geometry.segments.map { seg in
                 SHJunction3DSegmentElevationProfile(
@@ -2023,12 +2774,11 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 sFork = built.sFork
             }
 
-            // Dynamically lower the ground plane beneath subterranean underpasses/tunnels so they are never clipped
+            // Dynamically compute ground plane elevation beneath subterranean underpasses/tunnels so they are never clipped
             let groundY = SHJunction3DMath.groundPlaneElevation(
                 activeRouteZ: fullZ.isEmpty ? rawRouteZ : fullZ,
                 segmentZLists: allProfiles.map(\.zValues)
             )
-            groundNode?.position = SCNVector3(0, groundY, 0)
 
             let totalRouteLen = fullCum.last ?? 0.0
             var fullNormals = fullPts.count >= 2 ? Self.computeMiteredNormals(fullPts) : []
@@ -2065,7 +2815,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             let appTy = appTangentSample.ty
 
             var forwardCompetingCandidates: [ForwardCompetingCandidate] = []
-            var contextSegments: [(points: [CGPoint], zValues: [Float], width: Float, isElevated: Bool)] = []
+            var contextSegments: [(points: [CGPoint], zValues: [Float], width: Float, isElevated: Bool, isCompetingFork: Bool)] = []
 
             for seg in geometry.segments where !seg.isOnActiveRoute && seg.points.count >= 2 {
                 var segPts = seg.points
@@ -2169,7 +2919,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                     }
                 }
 
-                contextSegments.append((segPts, segZ, segWidth, segIsElevated))
+                contextSegments.append((segPts, segZ, segWidth, segIsElevated, seg.isCompetingFork))
             }
 
             // Pick primary forward-diverging competing fork (closest to primary fork apex, tie-break smallest angle)
@@ -2193,8 +2943,79 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 activePostForkIsRamp: activePostForkIsRamp
             )
 
-            // 3A. Render flat context / cross-street roads (zOffset = 0.00, renderingOrder = 0)
+            // 3A. Render flat context / cross-street roads (zOffset = 0.00, renderingOrder = 0).
+            //     Overhead elevated context viaducts crossing the camera -> fork sightline corridor are
+            //     faded semi-transparently without opaque side skirts or piers so lower lanes stay clear.
+            let camXY = CGPoint(x: CGFloat(pose.eyeX), y: CGFloat(pose.eyeY))
+            let corDx = Float(forkAnchor.x - camXY.x)
+            let corDy = Float(forkAnchor.y - camXY.y)
+            let corLen = hypot(corDx, corDy)
+            let corUx: Float = corLen > 1e-3 ? corDx / corLen : 0.0
+            let corUy: Float = corLen > 1e-3 ? corDy / corLen : 1.0
+            let forkZ: Float = (splitIdx < fullZ.count) ? fullZ[splitIdx] : (rawRouteZ.first ?? 0.0)
+            let overheadFadeMinZ: Float = max(pose.userZ, forkZ) + 2.0
+
+            let connectedContextMat = SCNMaterial()
+            connectedContextMat.diffuse.contents = SHJunction3DTextureCache.shared.contextRoadImage(isDark: isDark) {
+                makeConnectedContextRoadTexture(isDark: isDark)
+            }
+            configureCrispTextureSampler(connectedContextMat.diffuse, repeatT: true)
+            connectedContextMat.lightingModel = .lambert
+            connectedContextMat.isDoubleSided = false
+
+            let overheadFadeMat = SCNMaterial()
+            overheadFadeMat.diffuse.contents = isDark
+                ? UIColor(shioriHex: "#1E2F4A").withAlphaComponent(0.30)
+                : UIColor(shioriHex: "#C4D1E0").withAlphaComponent(0.34)
+            overheadFadeMat.lightingModel = .lambert
+            overheadFadeMat.writesToDepthBuffer = false
+            overheadFadeMat.isDoubleSided = false
+
             for item in contextSegments {
+                let blocksSightlineCorridor: Bool = {
+                    guard item.isElevated, corLen > 1e-3 else { return false }
+                    let count = min(item.points.count, item.zValues.count)
+                    guard count >= 1 else { return false }
+                    func isBlocking(_ pt: CGPoint, z: Float) -> Bool {
+                        guard z > overheadFadeMinZ else { return false }
+                        let vx = Float(pt.x - camXY.x)
+                        let vy = Float(pt.y - camXY.y)
+                        let along = vx * corUx + vy * corUy
+                        let lat = Swift.abs(-vx * corUy + vy * corUx)
+                        return along >= -4.0 && along <= corLen + 12.0 && lat <= 14.0
+                    }
+                    for k in 0..<count {
+                        if isBlocking(item.points[k], z: item.zValues[k]) { return true }
+                        if k + 1 < count {
+                            let a = item.points[k]
+                            let b = item.points[k + 1]
+                            let segLen = Float(hypot(b.x - a.x, b.y - a.y))
+                            if segLen.isFinite && segLen > 5.0 {
+                                let rawRatio = min(segLen / 5.0, 64.0)
+                                let steps = rawRatio.isFinite ? min(64, max(2, Int(ceil(rawRatio)))) : 2
+                                for s in 1..<steps {
+                                    let t = Float(s) / Float(steps)
+                                    let pt = CGPoint(
+                                        x: a.x + (b.x - a.x) * CGFloat(t),
+                                        y: a.y + (b.y - a.y) * CGFloat(t)
+                                    )
+                                    let z = item.zValues[k] + (item.zValues[k + 1] - item.zValues[k]) * t
+                                    if isBlocking(pt, z: z) { return true }
+                                }
+                            }
+                        }
+                    }
+                    return false
+                }()
+
+                let isConnectedToCurrentJunction = !blocksSightlineCorridor && SHJunction3DMath.isSegmentConnectedToJunction(
+                    segmentPoints: item.points,
+                    segmentZ: item.zValues,
+                    isCompetingFork: item.isCompetingFork,
+                    forkAnchor: forkAnchor,
+                    forkZ: forkZ
+                )
+
                 if let topGeom = Self.makeRibbonGeometry(
                     points: item.points,
                     zValues: item.zValues,
@@ -2202,21 +3023,27 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                     width: item.width,
                     uvRepeatMeters: 16.0
                 ) {
-                    topGeom.materials = [contextMat]
+                    topGeom.materials = [
+                        blocksSightlineCorridor
+                            ? overheadFadeMat
+                            : (isConnectedToCurrentJunction ? connectedContextMat : contextMat)
+                    ]
                     let node = SCNNode(geometry: topGeom)
-                    node.renderingOrder = 0
+                    node.renderingOrder = blocksSightlineCorridor ? 1 : 0
                     roadRoot.addChildNode(node)
                 }
                 if item.isElevated {
-                    if let slabGeom = Self.makeDeckSideSkirtGeometry(
-                        points: item.points,
-                        zValues: item.zValues,
-                        zOffset: 0.00,
-                        width: item.width,
-                        thickness: 0.65
-                    ) {
-                        slabGeom.materials = [girderMat]
-                        roadRoot.addChildNode(SCNNode(geometry: slabGeom))
+                    if !blocksSightlineCorridor {
+                        if let slabGeom = Self.makeDeckSideSkirtGeometry(
+                            points: item.points,
+                            zValues: item.zValues,
+                            zOffset: 0.00,
+                            width: item.width,
+                            thickness: 0.65
+                        ) {
+                            slabGeom.materials = [girderMat]
+                            roadRoot.addChildNode(SCNNode(geometry: slabGeom))
+                        }
                     }
                     if let shadowGeom = Self.makeElevatedShadowRibbonGeometry(
                         points: item.points,
@@ -2229,13 +3056,15 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                         sNode.renderingOrder = -5
                         roadRoot.addChildNode(sNode)
                     }
-                    addSafeBridgePiers(
-                        to: roadRoot,
-                        points: item.points,
-                        zValues: item.zValues,
-                        allProfiles: allProfiles,
-                        pierMat: pierMat
-                    )
+                    if !blocksSightlineCorridor {
+                        addSafeBridgePiers(
+                            to: roadRoot,
+                            points: item.points,
+                            zValues: item.zValues,
+                            allProfiles: allProfiles,
+                            pierMat: pierMat
+                        )
+                    }
                 }
             }
 
@@ -2246,6 +3075,13 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 let sideKey = cand.sideSign >= 0 ? 1 : -1
                 if !canSplitDeck || renderedCompetingSides.contains(sideKey) {
                     let fallbackW = Float(cand.inferredLanes) * SHJunction3DMath.standardLaneWidthMeters
+                    let fallbackConnected = SHJunction3DMath.isSegmentConnectedToJunction(
+                        segmentPoints: cand.points,
+                        segmentZ: cand.zValues,
+                        isCompetingFork: true,
+                        forkAnchor: forkAnchor,
+                        forkZ: forkZ
+                    )
                     if let topGeom = Self.makeRibbonGeometry(
                         points: cand.points,
                         zValues: cand.zValues,
@@ -2253,7 +3089,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                         width: fallbackW,
                         uvRepeatMeters: 16.0
                     ) {
-                        topGeom.materials = [contextMat]
+                        topGeom.materials = [fallbackConnected ? connectedContextMat : contextMat]
                         let node = SCNNode(geometry: topGeom)
                         node.renderingOrder = 0
                         roadRoot.addChildNode(node)
@@ -2314,6 +3150,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                     appTangent: (tx: appTx, ty: appTy),
                     compSide: cand.sideSign,
                     compLanes: compLanes,
+                    exitLanes: layout.exitLanes,
                     compStartLat: compStartLat,
                     exitCenterOffset: layout.exitCenterOffset,
                     exitWidth: layout.exitWidth,
@@ -2399,6 +3236,13 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 } else {
                     // Degenerate/short fallback -> clean flat context road
                     let fallbackW = Float(compLanes) * SHJunction3DMath.standardLaneWidthMeters
+                    let fallbackConnected = SHJunction3DMath.isSegmentConnectedToJunction(
+                        segmentPoints: cand.points,
+                        segmentZ: cand.zValues,
+                        isCompetingFork: true,
+                        forkAnchor: forkAnchor,
+                        forkZ: forkZ
+                    )
                     if let topGeom = Self.makeRibbonGeometry(
                         points: cand.points,
                         zValues: cand.zValues,
@@ -2406,7 +3250,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                         width: fallbackW,
                         uvRepeatMeters: 16.0
                     ) {
-                        topGeom.materials = [contextMat]
+                        topGeom.materials = [fallbackConnected ? connectedContextMat : contextMat]
                         let node = SCNNode(geometry: topGeom)
                         node.renderingOrder = 0
                         roadRoot.addChildNode(node)
@@ -2675,10 +3519,23 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                     routeGlowHex: routeGlowHex
                 )
             }
+
+            guard !Task.isCancelled else {
+                purgeSubtree(roadRoot)
+                return nil
+            }
+            return RoadBuildResult(
+                generation: generation,
+                roadSignature: roadSignature,
+                pose: pose,
+                groundY: groundY,
+                roadNodes: DetachedSceneNodeTransfer(containerNode: roadRoot),
+                skyImage: SendableImageBox(image: skyImage)
+            )
         }
 
         /// Builds a C¹ tangent-continuous competing fork anchored seamlessly at `sFork` with zero step/gap,
-        /// preserving straight highway mainlines and applying smooth monotonic V-separation only when parallel (`naturalGap34 < 2.2m`).
+        /// preserving wide straight highway mainlines and applying smooth monotonic V-separation only when parallel (`naturalGap34 < 2.4m`).
         private static func buildSeamlessCompetingFork(
             rawPoints: [CGPoint],
             rawZ: [Float],
@@ -2691,6 +3548,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             appTangent: (tx: Float, ty: Float),
             compSide: Float,
             compLanes: Int,
+            exitLanes: Int,
             compStartLat: Float,
             exitCenterOffset: Float,
             exitWidth: Float,
@@ -2845,8 +3703,11 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 }
             }
 
-            // Apply smooth monotonic V-separation up to 2.4m over 42m whenever natural OSM gap < 2.4m.
-            let targetMinGap: Float = max(0.0, 2.4 - max(0.0, naturalGap34))
+            // Preserve wide straight freeway mainlines (`compLanes >= 3 || compLanes > exitLanes`) without
+            // artificial lateral push (keep `antiOverlapPush` >= 0.0 zero-overlap floor only).
+            // Otherwise apply smooth monotonic V-separation up to 2.4m over 42m whenever natural OSM gap < 2.4m.
+            let isWideMainlineCompeting = (compLanes >= 3 || compLanes > exitLanes)
+            let targetMinGap: Float = isWideMainlineCompeting ? 0.0 : max(0.0, 2.4 - max(0.0, naturalGap34))
 
             for k in 1..<blendedPts.count {
                 let d = blendedCum[k]
@@ -2869,10 +3730,34 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 }
             }
 
-            // 5. 2-pass 3-point XY smoothing on interior vertices k = 2 ..< count - 1
-            //    (strictly locking k = 0 and k = 1 so the sFork C¹ seam stays exact)
+            // 4B. Trim rollback tails (> 85° turn vs fork approach direction) so short roundabout / connector
+            //     stubs never fold back and knot the competing branch.
+            let maxForwardCos = cos(Float(85.0 * .pi / 180.0))
+            var trimCount = blendedPts.count
+            if blendedPts.count >= 3 {
+                for k in 2..<blendedPts.count {
+                    let sdx = Float(blendedPts[k].x - blendedPts[k - 1].x)
+                    let sdy = Float(blendedPts[k].y - blendedPts[k - 1].y)
+                    let sLen = hypot(sdx, sdy)
+                    if sLen > 1e-3 {
+                        let cosAng = (sdx / sLen) * forkTx + (sdy / sLen) * forkTy
+                        if cosAng < maxForwardCos {
+                            trimCount = max(2, k)
+                            break
+                        }
+                    }
+                }
+            }
+            if trimCount < blendedPts.count {
+                blendedPts = Array(blendedPts.prefix(trimCount))
+                blendedZ = Array(blendedZ.prefix(trimCount))
+                widths = Array(widths.prefix(trimCount))
+            }
+
+            // 5. 3-pass 3-point XY smoothing on interior vertices k = 2 ..< count - 1
+            //    (strictly locking k = 0, k = 1, and tail so the sFork C¹ seam stays exact)
             if blendedPts.count >= 4 {
-                for _ in 0..<2 {
+                for _ in 0..<3 {
                     var nextPts = blendedPts
                     for k in 2..<(blendedPts.count - 1) {
                         let prev = blendedPts[k - 1]
@@ -2890,7 +3775,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             return (blendedPts, blendedZ, widths, compW)
         }
 
-        private func addPure3DVectorGuidance(
+        private static func addPure3DVectorGuidance(
             to root: SCNNode,
             fullPts: [CGPoint],
             fullZ: [Float],
@@ -3096,7 +3981,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             }
         }
 
-        private func addSafeBridgePiers(
+        private static func addSafeBridgePiers(
             to root: SCNNode,
             points: [CGPoint],
             zValues: [Float],
@@ -3144,18 +4029,31 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             }
         }
 
-        // MARK: - Semi-Transparent 3D OSM Buildings Rebuild
+        // MARK: - Semi-Transparent 3D OSM Buildings Background Builder
 
-        private func rebuildBuildingsScene(
+        static func buildBuildingsSubtree(
+            generation: UInt64,
+            roadSignature: String,
             buildings: [SHJunctionLocalBuilding],
             geometry: SHJunctionLocalGeometry,
-            cameraLocalXY: CGPoint,
             isDark: Bool
-        ) {
-            guard let bldRoot = buildingsRootNode else { return }
-            Self.purgeChildren(of: bldRoot)
-            guard !buildings.isEmpty else { return }
+        ) -> BuildingsBuildResult? {
+            guard !Task.isCancelled else { return nil }
+            let bldRoot = SCNNode()
+            bldRoot.name = "ShioriDetachedBuildingsBuild"
+            guard !buildings.isEmpty else {
+                return BuildingsBuildResult(
+                    generation: generation,
+                    roadSignature: roadSignature,
+                    buildingNodes: DetachedSceneNodeTransfer(containerNode: bldRoot)
+                )
+            }
 
+            let pose = SHJunction3DMath.computeFirstPersonCameraPose(
+                geometry: geometry,
+                userLocalPoint: nil
+            )
+            let cameraLocalXY = CGPoint(x: CGFloat(pose.eyeX), y: CGFloat(pose.eyeY))
             let forkXY = SHJunction3DMath.primaryForkPoint(in: geometry.forkPoints)
             let routePts = geometry.activeRoutePoints
 
@@ -3163,6 +4061,10 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             let roofColor = isDark ? UIColor(shioriHex: "#4E74AB") : UIColor(shioriHex: "#D2DFEE")
 
             for b in buildings {
+                if Task.isCancelled {
+                    purgeSubtree(bldRoot)
+                    return nil
+                }
                 guard b.footprint.count >= 3 else { continue }
                 let vis = SHJunction3DMath.evaluateBuildingVisibility(
                     building: b,
@@ -3212,20 +4114,16 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 node.renderingOrder = 5
                 bldRoot.addChildNode(node)
             }
-        }
 
-        // MARK: - Static Camera Transform (Set Once Per Junction)
-
-        private func applyStaticCameraTransform(pose: SHJunction3DCameraPose) {
-            guard let camNode = cameraNode else { return }
-            let targetEye = SCNVector3(pose.sceneEyeX, pose.sceneEyeY, pose.sceneEyeZ)
-            let targetLook = SCNVector3(pose.sceneLookAtX, pose.sceneLookAtY, pose.sceneLookAtZ)
-
-            SCNTransaction.begin()
-            SCNTransaction.animationDuration = 0.0
-            camNode.position = targetEye
-            camNode.look(at: targetLook, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
-            SCNTransaction.commit()
+            guard !Task.isCancelled else {
+                purgeSubtree(bldRoot)
+                return nil
+            }
+            return BuildingsBuildResult(
+                generation: generation,
+                roadSignature: roadSignature,
+                buildingNodes: DetachedSceneNodeTransfer(containerNode: bldRoot)
+            )
         }
 
         // MARK: - Geometry Builders (Verified CCW +Y Outward Winding)
@@ -3436,6 +4334,11 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             texCoords.reserveCapacity(n * 2)
             indices.reserveCapacity((n - 1) * 6)
 
+            var prevLx: Float = 0.0
+            var prevLy: Float = 0.0
+            var prevRx: Float = 0.0
+            var prevRy: Float = 0.0
+
             for i in 0..<n {
                 let latOff: Float = useOffsets ? lateralOffsets![i] : 0.0
                 let halfW: Float = (useWidths ? widths![i] : width) * 0.5
@@ -3444,10 +4347,34 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 let py = Float(points[i].y) + r.ry * latOff
                 let pz = zValues[i] + zOffset
 
-                let lx = px - r.rx * halfW
-                let ly = py - r.ry * halfW
-                let rx = px + r.rx * halfW
-                let ry = py + r.ry * halfW
+                var lx = px - r.rx * halfW
+                var ly = py - r.ry * halfW
+                var rx = px + r.rx * halfW
+                var ry = py + r.ry * halfW
+
+                // Universal inner-edge anti-foldback guard: prevent sharp bends or short segments
+                // from folding left/right edges backward into bowtie knots.
+                if i > 0 {
+                    let fdx = Float(points[i].x - points[i - 1].x)
+                    let fdy = Float(points[i].y - points[i - 1].y)
+                    let fLen = hypot(fdx, fdy)
+                    if fLen > 1e-4 {
+                        let ftx = fdx / fLen
+                        let fty = fdy / fLen
+                        if (lx - prevLx) * ftx + (ly - prevLy) * fty < 0.0 {
+                            lx = prevLx
+                            ly = prevLy
+                        }
+                        if (rx - prevRx) * ftx + (ry - prevRy) * fty < 0.0 {
+                            rx = prevRx
+                            ry = prevRy
+                        }
+                    }
+                }
+                prevLx = lx
+                prevLy = ly
+                prevRx = rx
+                prevRy = ry
 
                 let scnL = SHJunction3DMath.localToSceneKit(x: lx, y: ly, z: pz)
                 let scnR = SHJunction3DMath.localToSceneKit(x: rx, y: ry, z: pz)
@@ -3868,7 +4795,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             return UIGraphicsImageRenderer(size: size, format: format)
         }
 
-        private static func makeSkyGradientImage(isDark: Bool) -> UIImage {
+        static func makeSkyGradientImage(isDark: Bool) -> UIImage {
             let size = CGSize(width: 4, height: 128)
             let renderer = makePixelExactRenderer(size: size, opaque: true)
             return renderer.image { ctx in
@@ -3884,6 +4811,27 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                         options: []
                     )
                 }
+            }
+        }
+
+        /// Compact 512×64 bordered asphalt texture for roads directly connected to the current junction
+        /// (cross-streets, roundabout rings, adjacent branches): calm road base + crisp outer white borders,
+        /// no internal dashed dividers so visual hierarchy stays cleanly focused on the active route.
+        static func makeConnectedContextRoadTexture(isDark: Bool) -> UIImage {
+            let size = CGSize(width: 512, height: 64)
+            let renderer = makePixelExactRenderer(size: size, opaque: true)
+            return renderer.image { ctx in
+                let cg = ctx.cgContext
+                let bg = isDark ? UIColor(shioriHex: "#243652") : UIColor(shioriHex: "#76879C")
+                cg.setFillColor(bg.cgColor)
+                cg.fill(CGRect(origin: .zero, size: size))
+
+                let edgeWidth: CGFloat = 22.0
+                let edgeMargin: CGFloat = 4.0
+                let borderColor = UIColor.white.withAlphaComponent(isDark ? 0.72 : 0.90)
+                cg.setFillColor(borderColor.cgColor)
+                cg.fill(CGRect(x: edgeMargin, y: 0, width: edgeWidth, height: size.height))
+                cg.fill(CGRect(x: size.width - edgeMargin - edgeWidth, y: 0, width: edgeWidth, height: size.height))
             }
         }
 
@@ -4109,13 +5057,13 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
 
         // MARK: - Deterministic GPU Resource Cleanup
 
-        private static func purgeChildren(of node: SCNNode) {
+        static func purgeChildren(of node: SCNNode) {
             for child in node.childNodes {
                 purgeSubtree(child)
             }
         }
 
-        private static func purgeSubtree(_ node: SCNNode) {
+        static func purgeSubtree(_ node: SCNNode) {
             for child in node.childNodes {
                 purgeSubtree(child)
             }
@@ -4133,7 +5081,6 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             }
             node.removeFromParentNode()
         }
-    }
 }
 
 private extension UIColor {

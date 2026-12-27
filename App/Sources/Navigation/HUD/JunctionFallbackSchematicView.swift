@@ -1,6 +1,9 @@
 import SwiftUI
 import CoreLocation
 import ShioriMapCoreSwift
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// User-configurable display mode for complex junctions (ramps, forks, elevated interchanges).
 public enum SHJunctionFallbackMode: String, CaseIterable, Codable, Sendable, Identifiable {
@@ -76,6 +79,80 @@ public struct SHJunctionFallbackPayload: Sendable, Equatable {
     }
 }
 
+/// Pure, unit-testable height sizing & clamping policy for resizable junction preview cards
+/// (supports both 3D First-Person and 2D Tactical Top-Down modes across portrait/landscape).
+public enum SHJunctionCardSizing: Sendable {
+    public static let appStorageKeyPortrait = "shiori.junctionCardHeightPortrait"
+    public static let appStorageKeyLandscape = "shiori.junctionCardHeightLandscape"
+
+    public static func heightBounds(isLandscape: Bool, isShortViewport: Bool) -> ClosedRange<CGFloat> {
+        if isLandscape {
+            return 88.0...(isShortViewport ? 160.0 : 220.0)
+        }
+        return 120.0...(isShortViewport ? 280.0 : 380.0)
+    }
+
+    public static func defaultHeight(isLandscape: Bool, isShortViewport: Bool) -> CGFloat {
+        if isLandscape {
+            return isShortViewport ? 98.0 : 126.0
+        }
+        return isShortViewport ? 148.0 : 184.0
+    }
+
+    public static func expandedHeight(isLandscape: Bool, isShortViewport: Bool) -> CGFloat {
+        if isLandscape {
+            return isShortViewport ? 148.0 : 196.0
+        }
+        return isShortViewport ? 240.0 : 300.0
+    }
+
+    public static func clampedHeight(
+        _ proposed: CGFloat,
+        isLandscape: Bool,
+        isShortViewport: Bool
+    ) -> CGFloat {
+        let bounds = heightBounds(isLandscape: isLandscape, isShortViewport: isShortViewport)
+        guard proposed.isFinite else {
+            return defaultHeight(isLandscape: isLandscape, isShortViewport: isShortViewport)
+        }
+        return min(max(proposed, bounds.lowerBound), bounds.upperBound)
+    }
+
+    /// Resolves persisted `@AppStorage` height (`0` / non-positive / non-finite -> system default)
+    /// and clamps strictly within the active orientation's safe height bounds.
+    public static func resolvedStoredHeight(
+        storedValue: Double,
+        isLandscape: Bool,
+        isShortViewport: Bool
+    ) -> CGFloat {
+        guard storedValue.isFinite, storedValue > 0 else {
+            return defaultHeight(isLandscape: isLandscape, isShortViewport: isShortViewport)
+        }
+        return clampedHeight(CGFloat(storedValue), isLandscape: isLandscape, isShortViewport: isShortViewport)
+    }
+
+    public static func isCurrentlyExpanded(
+        height: CGFloat,
+        isLandscape: Bool,
+        isShortViewport: Bool
+    ) -> Bool {
+        let defH = defaultHeight(isLandscape: isLandscape, isShortViewport: isShortViewport)
+        let expH = expandedHeight(isLandscape: isLandscape, isShortViewport: isShortViewport)
+        return height >= (defH + expH) * 0.5
+    }
+
+    public static func toggledPresetHeight(
+        currentHeight: CGFloat,
+        isLandscape: Bool,
+        isShortViewport: Bool
+    ) -> CGFloat {
+        if isCurrentlyExpanded(height: currentHeight, isLandscape: isLandscape, isShortViewport: isShortViewport) {
+            return defaultHeight(isLandscape: isLandscape, isShortViewport: isShortViewport)
+        }
+        return expandedHeight(isLandscape: isLandscape, isShortViewport: isShortViewport)
+    }
+}
+
 /// High-clarity live tactical top-down junction view (v3.0.7):
 /// - Tight junction framing focused squarely on the upcoming maneuver/fork (zero spaghetti clutter).
 /// - Active route splits at the live directional user puck: already-passed tail behind the puck is calmly dimmed,
@@ -96,7 +173,12 @@ public struct JunctionFallbackSchematicView: View {
     public let buildings: [SHJunctionLocalBuilding]
     public let onDismiss: () -> Void
 
-    @State private var isExpanded3D: Bool = false
+    @AppStorage(SHJunctionCardSizing.appStorageKeyPortrait) private var storedPortraitHeight: Double = 0
+    @AppStorage(SHJunctionCardSizing.appStorageKeyLandscape) private var storedLandscapeHeight: Double = 0
+    @GestureState private var isDraggingResizeHandle: Bool = false
+    @State private var isResizing: Bool = false
+    @State private var resizeStartHeight: CGFloat? = nil
+    @State private var liveResizeHeight: CGFloat? = nil
     @State private var dragOffsetX: CGFloat = 0
     @State private var isThermallyThrottled: Bool = Self.isThermalSeriousOrCritical()
 
@@ -133,20 +215,84 @@ public struct JunctionFallbackSchematicView: View {
         mode == .firstPerson3D && !isThermallyThrottled && (payload.geometry?.segments.isEmpty == false)
     }
 
+    private var isShowingTopDownCanvas: Bool {
+        !isShowing3DScene && (mode == .topDownTactical || mode == .firstPerson3D) && (payload.geometry?.segments.isEmpty == false)
+    }
+
+    private var isResizableCard: Bool {
+        isShowing3DScene || isShowingTopDownCanvas
+    }
+
+    private var persistedCardHeight: CGFloat {
+        let raw = isLandscape ? storedLandscapeHeight : storedPortraitHeight
+        return SHJunctionCardSizing.resolvedStoredHeight(
+            storedValue: raw,
+            isLandscape: isLandscape,
+            isShortViewport: isShortViewport
+        )
+    }
+
     private var cardHeight: CGFloat {
-        if isShowing3DScene {
-            if isLandscape {
-                return isShortViewport ? 94 : 122
-            }
-            if isExpanded3D {
-                return isShortViewport ? 220 : 270
-            }
-            return isShortViewport ? 148 : 178
+        guard isResizableCard else {
+            return SHJunctionCardSizing.defaultHeight(
+                isLandscape: isLandscape,
+                isShortViewport: isShortViewport
+            )
         }
+        if let live = liveResizeHeight {
+            return SHJunctionCardSizing.clampedHeight(
+                live,
+                isLandscape: isLandscape,
+                isShortViewport: isShortViewport
+            )
+        }
+        return persistedCardHeight
+    }
+
+    private var isExpandedPreset: Bool {
+        SHJunctionCardSizing.isCurrentlyExpanded(
+            height: cardHeight,
+            isLandscape: isLandscape,
+            isShortViewport: isShortViewport
+        )
+    }
+
+    private func persistCardHeight(_ height: CGFloat) {
+        let clamped = SHJunctionCardSizing.clampedHeight(
+            height,
+            isLandscape: isLandscape,
+            isShortViewport: isShortViewport
+        )
         if isLandscape {
-            return isShortViewport ? 94 : 114
+            storedLandscapeHeight = Double(clamped)
+        } else {
+            storedPortraitHeight = Double(clamped)
         }
-        return isShortViewport ? 156 : 190
+    }
+
+    private func cancelActiveResize(commitLiveHeight: Bool = false) {
+        if commitLiveHeight, let live = liveResizeHeight {
+            persistCardHeight(live)
+        }
+        isResizing = false
+        resizeStartHeight = nil
+        liveResizeHeight = nil
+        dragOffsetX = 0
+    }
+
+    private func togglePresetHeight() {
+        guard isResizableCard, !isResizing else { return }
+        let nextHeight = SHJunctionCardSizing.toggledPresetHeight(
+            currentHeight: cardHeight,
+            isLandscape: isLandscape,
+            isShortViewport: isShortViewport
+        )
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+            persistCardHeight(nextHeight)
+        }
+        #if canImport(UIKit)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        #endif
     }
 
     public var body: some View {
@@ -163,18 +309,23 @@ public struct JunctionFallbackSchematicView: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: cardHeight)
+            .overlay(alignment: .bottom) {
+                if isResizableCard {
+                    resizeHandleOverlay
+                }
+            }
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(Color.white.opacity(isShowing3DScene ? 0.30 : 0.24), lineWidth: isShowing3DScene ? 0.95 : 0.8)
+                    .strokeBorder(
+                        Color.white.opacity(isResizing ? 0.48 : (isShowing3DScene ? 0.30 : 0.24)),
+                        lineWidth: isResizing ? 1.2 : (isShowing3DScene ? 0.95 : 0.8)
+                    )
             )
             .shadow(color: .black.opacity(0.28), radius: 14, x: 0, y: 6)
             .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-            .onTapGesture {
-                guard isShowing3DScene, !isLandscape else { return }
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
-                    isExpanded3D.toggle()
-                }
+            .onTapGesture(count: 2) {
+                togglePresetHeight()
             }
 
             Button(action: onDismiss) {
@@ -192,6 +343,7 @@ public struct JunctionFallbackSchematicView: View {
         .simultaneousGesture(
             DragGesture(minimumDistance: 16)
                 .onChanged { value in
+                    guard !isResizing else { return }
                     let dx = value.translation.width
                     let dy = value.translation.height
                     if Swift.abs(dx) > Swift.abs(dy) * 1.2 {
@@ -199,6 +351,10 @@ public struct JunctionFallbackSchematicView: View {
                     }
                 }
                 .onEnded { value in
+                    guard !isResizing else {
+                        dragOffsetX = 0
+                        return
+                    }
                     let dx = value.translation.width
                     let dy = value.translation.height
                     if Swift.abs(dx) > 68 && Swift.abs(dx) > Swift.abs(dy) * 1.5 {
@@ -210,15 +366,119 @@ public struct JunctionFallbackSchematicView: View {
                     }
                 }
         )
-        .onChange(of: payload.junctionKey) { _, _ in
-            isExpanded3D = false
-            dragOffsetX = 0
+        .onChange(of: isDraggingResizeHandle) { _, dragging in
+            if !dragging && isResizing {
+                cancelActiveResize(commitLiveHeight: true)
+            }
         }
+        .onChange(of: isResizableCard) { _, resizable in
+            if !resizable {
+                cancelActiveResize()
+            }
+        }
+        .onChange(of: payload.junctionKey) { _, _ in
+            cancelActiveResize()
+        }
+        .onChange(of: isLandscape) { _, _ in
+            cancelActiveResize()
+        }
+        .onDisappear {
+            cancelActiveResize()
+        }
+        #if canImport(UIKit)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            cancelActiveResize()
+        }
+        #endif
         .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in
             isThermallyThrottled = Self.isThermalSeriousOrCritical()
         }
-        .animation(.spring(response: 0.32, dampingFraction: 0.84), value: isExpanded3D)
         .transition(AnyTransition.move(edge: .top).combined(with: .opacity))
+    }
+
+    private var expandCollapseButton: some View {
+        Button(action: togglePresetHeight) {
+            Image(systemName: isExpandedPreset ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: isLandscape ? 9.5 : 10.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.86))
+                .frame(width: isLandscape ? 24 : 26, height: isLandscape ? 24 : 26)
+                .background(.ultraThinMaterial, in: Circle())
+                .background(Color.black.opacity(0.42), in: Circle())
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.65))
+                .shMinimumTouchTarget()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            isExpandedPreset
+                ? theme.tr("縮小路口視窗", "Compact Junction View", "交差点ビューを縮小")
+                : theme.tr("放大路口視窗", "Expand Junction View", "交差点ビューを拡大")
+        )
+    }
+
+    private var resizeHandleOverlay: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            HStack(spacing: 5) {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 7.5, weight: .bold))
+                    .foregroundStyle(.white.opacity(isResizing ? 0.95 : 0.65))
+                Capsule(style: .continuous)
+                    .fill(Color.white.opacity(isResizing ? 0.96 : 0.84))
+                    .frame(width: 38, height: 4.5)
+                    .shadow(color: .black.opacity(0.35), radius: 1.5, x: 0, y: 0.5)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 7.5, weight: .bold))
+                    .foregroundStyle(.white.opacity(isResizing ? 0.95 : 0.65))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(.ultraThinMaterial, in: Capsule())
+            .background(Color.black.opacity(isResizing ? 0.45 : 0.28), in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.white.opacity(isResizing ? 0.55 : 0.26), lineWidth: isResizing ? 1.0 : 0.65)
+            )
+            .scaleEffect(isResizing ? 1.06 : 1.0)
+            .padding(.bottom, 3)
+        }
+        .frame(width: 124, height: 30, alignment: .bottom)
+        .contentShape(Rectangle())
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                .updating($isDraggingResizeHandle) { _, state, _ in
+                    state = true
+                }
+                .onChanged { value in
+                    if !isResizing {
+                        isResizing = true
+                        dragOffsetX = 0
+                        resizeStartHeight = cardHeight
+                    }
+                    let baseHeight = resizeStartHeight ?? cardHeight
+                    liveResizeHeight = SHJunctionCardSizing.clampedHeight(
+                        baseHeight + value.translation.height,
+                        isLandscape: isLandscape,
+                        isShortViewport: isShortViewport
+                    )
+                }
+                .onEnded { value in
+                    if let startHeight = resizeStartHeight {
+                        let finalHeight = SHJunctionCardSizing.clampedHeight(
+                            startHeight + value.translation.height,
+                            isLandscape: isLandscape,
+                            isShortViewport: isShortViewport
+                        )
+                        persistCardHeight(finalHeight)
+                    }
+                    liveResizeHeight = nil
+                    resizeStartHeight = nil
+                    isResizing = false
+                    #if canImport(UIKit)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    #endif
+                }
+        )
+        .accessibilityLabel(theme.tr("拖曳調整路口視窗大小", "Drag to Resize Junction View", "ドラッグして交差点ビューのサイズを変更"))
     }
 
     // MARK: - Mode 0: Static Golden-Angle SceneKit 3D Fork & Multi-Lane Junction View
@@ -233,12 +493,13 @@ public struct JunctionFallbackSchematicView: View {
                 geometry: geom,
                 buildings: buildings,
                 isDark: isDark,
-                routeGlowHex: theme.effectiveRouteHex
+                routeGlowHex: theme.effectiveRouteHex,
+                isResizing: isResizing
             )
 
             // Minimalist HUD overlay: Top-left maneuver + distance badge; bottom lane strip; unobstructed 3D viewport
             VStack(spacing: 0) {
-                HStack(alignment: .top, spacing: 6) {
+                HStack(alignment: .center, spacing: 2) {
                     HStack(spacing: 5) {
                         Image(systemName: payload.maneuver.sfSymbolName)
                             .font(.system(size: isLandscape ? 12 : 14, weight: .bold))
@@ -253,18 +514,12 @@ public struct JunctionFallbackSchematicView: View {
                     .background(Color.black.opacity(0.45), in: Capsule())
                     .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.7))
 
-                    if !isLandscape && !isShortViewport {
-                        Image(systemName: isExpanded3D ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.78))
-                            .padding(6)
-                            .background(Color.black.opacity(0.42), in: Circle())
-                    }
+                    expandCollapseButton
 
                     Spacer(minLength: 42)
                 }
                 .padding(.horizontal, 10)
-                .padding(.top, 8)
+                .padding(.top, isLandscape ? 0 : 2)
 
                 Spacer(minLength: 0)
 
@@ -288,7 +543,7 @@ public struct JunctionFallbackSchematicView: View {
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 10)
-                    .padding(.bottom, 8)
+                    .padding(.bottom, isLandscape ? 14 : 22)
                 }
             }
         }
@@ -329,14 +584,15 @@ public struct JunctionFallbackSchematicView: View {
                 }
             }
 
-            // Compact HUD overlays: Top-left Signboard/Road badge + Bottom tactical bar
+            // Compact HUD overlays: Top-left Signboard/Road badge + expand button + Bottom tactical bar
             VStack(spacing: 0) {
-                HStack(alignment: .top, spacing: 6) {
+                HStack(alignment: .center, spacing: 2) {
                     signboardBadgePill
-                    Spacer(minLength: 30)
+                    expandCollapseButton
+                    Spacer(minLength: 36)
                 }
                 .padding(.horizontal, 10)
-                .padding(.top, 8)
+                .padding(.top, isLandscape ? 0 : 2)
 
                 Spacer(minLength: 0)
 
@@ -373,7 +629,7 @@ public struct JunctionFallbackSchematicView: View {
                     }
                 }
                 .padding(.horizontal, 10)
-                .padding(.bottom, 8)
+                .padding(.bottom, isLandscape ? 14 : 22)
             }
         }
     }
@@ -396,7 +652,7 @@ public struct JunctionFallbackSchematicView: View {
         // v3.4.0 P0 Fix: Reserve explicit top & bottom HUD safe bands so the live directional user puck
         // and exit arrowhead NEVER collide with the top signboard/close button or bottom distance/lane pills!
         let topHudInset: CGFloat = isLandscape ? 30.0 : 38.0
-        let bottomHudInset: CGFloat = isLandscape ? 32.0 : 42.0
+        let bottomHudInset: CGFloat = isLandscape ? 38.0 : 50.0
         let safeHeight: CGFloat = max(24.0, size.height - topHudInset - bottomHudInset)
         // Tight tactical zoom (~2.5-3.6 pt/m) so parallel forks & slip ramps (5-7m apart)
         // always render with a clear dark gap between roadways instead of merging into one bar!
