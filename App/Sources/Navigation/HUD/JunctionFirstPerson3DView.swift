@@ -115,6 +115,29 @@ public struct SHJunction3DSegmentElevationProfile: Sendable, Equatable {
     }
 }
 
+/// Projected 2D road-name label anchored beside a roadway in the 3D junction viewport.
+public struct SHJunction3DRoadLabel: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let text: String
+    public let position: CGPoint
+    public let estimatedSize: CGSize
+    public let isPrimaryRoute: Bool
+
+    public init(
+        id: String,
+        text: String,
+        position: CGPoint,
+        estimatedSize: CGSize,
+        isPrimaryRoute: Bool
+    ) {
+        self.id = id
+        self.text = text
+        self.position = position
+        self.estimatedSize = estimatedSize
+        self.isPrimaryRoute = isPrimaryRoute
+    }
+}
+
 /// Resolved lane-conserving Y-fork layout (all widths strictly `lanes * 3.55m`).
 public struct SHJunctionForkLaneLayout: Sendable, Equatable {
     public let approachLanes: Int
@@ -587,6 +610,94 @@ public enum SHJunction3DMath {
         let centerOffset = (avgIdx + 0.5) * laneW - safeRoadW * 0.5
         let ribbonWidth = Float(recCount) * laneW * 0.70
         return (centerOffset: centerOffset, ribbonWidth: ribbonWidth)
+    }
+
+    /// Computes a safe lateral center offset (meters; negative = left, positive = right) for the slim
+    /// 3D guidance ribbon that ALWAYS lands on an actual recommended lane—even when OSM `recommendedLaneMask`
+    /// is non-contiguous (e.g. `0b101`, lanes 0 & 2 without middle lane 1).
+    public static func guidanceCenterOffset(
+        laneCount: UInt8,
+        recommendedLaneMask: UInt8,
+        roadWidth: Float,
+        preferredSideSign: Float = 0.0
+    ) -> Float {
+        let safeRoadW = (roadWidth.isFinite && roadWidth > 0.0) ? roadWidth : 0.0
+        guard laneCount > 0, safeRoadW > 0.0 else { return 0.0 }
+        let n = max(1, min(6, Int(laneCount)))
+        var recIndices: [Int] = []
+        recIndices.reserveCapacity(n)
+        for idx in 0..<n {
+            if (Int(recommendedLaneMask) & (1 << idx)) != 0 {
+                recIndices.append(idx)
+            }
+        }
+        guard !recIndices.isEmpty else { return 0.0 }
+        let laneW = safeRoadW / Float(n)
+
+        // Contiguous run (standard case): exact mean lane center
+        if let first = recIndices.first, let last = recIndices.last, (last - first + 1) == recIndices.count {
+            let avgIdx = Float(first + last) * 0.5
+            return (avgIdx + 0.5) * laneW - safeRoadW * 0.5
+        }
+
+        // Non-contiguous mask (e.g. 0b101): partition into contiguous runs and pick the strongest real run
+        var runs: [[Int]] = []
+        var currentRun: [Int] = [recIndices[0]]
+        for k in 1..<recIndices.count {
+            if recIndices[k] == recIndices[k - 1] + 1 {
+                currentRun.append(recIndices[k])
+            } else {
+                runs.append(currentRun)
+                currentRun = [recIndices[k]]
+            }
+        }
+        runs.append(currentRun)
+
+        let chosenRun = runs.max { lhs, rhs in
+            if lhs.count != rhs.count {
+                return lhs.count < rhs.count
+            }
+            let lhsMean = Float(lhs.first! + lhs.last!) * 0.5
+            let rhsMean = Float(rhs.first! + rhs.last!) * 0.5
+            if preferredSideSign > 0.1 {
+                return lhsMean < rhsMean
+            } else if preferredSideSign < -0.1 {
+                return lhsMean > rhsMean
+            }
+            return lhsMean > rhsMean
+        } ?? [recIndices[0]]
+
+        let avgIdx = Float(chosenRun.first! + chosenRun.last!) * 0.5
+        return (avgIdx + 0.5) * laneW - safeRoadW * 0.5
+    }
+
+    /// Computes a sleek, narrow 3D guidance ribbon width that leaves clean asphalt margins on both sides
+    /// of the recommended lane instead of flooding the entire lane width:
+    /// - Single recommended lane (`3.55m`): `~1.60m` (~45% lane width, leaving `~0.97m` margin per side)
+    /// - Multi-lane recommendation (`2+` lanes): capped gracefully in `1.80...2.05m`
+    /// - Always clamped strictly within `<= 2.05m` and `<= exitWidth * 0.56` (narrow 1-lane guard).
+    public static func narrowGuidanceRibbonWidth(
+        laneWidth: Float = standardLaneWidthMeters,
+        recommendedLaneCount: Int,
+        exitWidth: Float
+    ) -> Float {
+        let safeLaneW = (laneWidth.isFinite && laneWidth > 0.5) ? laneWidth : standardLaneWidthMeters
+        let safeExitW = (exitWidth.isFinite && exitWidth > 0.5) ? exitWidth : safeLaneW
+        let recCount = max(1, recommendedLaneCount)
+
+        let rawTarget: Float
+        if recCount <= 1 {
+            rawTarget = safeLaneW * 0.45
+        } else {
+            let stepped = safeLaneW * 0.45 + Float(min(recCount - 1, 3)) * 0.14
+            rawTarget = min(max(1.80, stepped), 2.05)
+        }
+
+        let upperCap = min(2.05, safeExitW * 0.56)
+        let lowerFloor = min(1.45, upperCap)
+        let exitScaled = min(max(lowerFloor, safeExitW * 0.48), upperCap)
+        let candidate = recCount <= 1 ? min(rawTarget, upperCap) : min(rawTarget, exitScaled)
+        return min(max(lowerFloor, candidate), upperCap)
     }
 
     /// Right-handed coordinate conversion from heading-up local meters (`+X` right, `+Y` ahead, `+Z` up)
@@ -1254,6 +1365,876 @@ public enum SHJunction3DMath {
         }
         return bestZ
     }
+
+    // MARK: - 3D-to-2D Perspective Projection & Non-Occluding Road-Side Label Layout
+
+    /// Projects a heading-up local 3D point `(x, y, z)` (`+X` right, `+Y` ahead, `+Z` up) into SwiftUI 2D
+    /// card coordinates matching `SCNCamera(projectionDirection: .vertical)` + `SCNNode.look(at:up:(0,1,0):localFront:(0,0,-1))`.
+    /// Returns `nil` when inputs are non-finite, view direction is degenerate, or depth lies outside `8.0...125.0m`.
+    public static func projectLocalPointToScreen(
+        x: Float,
+        y: Float,
+        z: Float,
+        pose: SHJunction3DCameraPose,
+        viewSize: CGSize,
+        fovDegrees: CGFloat = defaultCameraFovDegrees
+    ) -> (point: CGPoint, depth: Float)? {
+        projectLocalPointToScreenInternal(
+            x: x,
+            y: y,
+            z: z,
+            pose: pose,
+            viewSize: viewSize,
+            fovDegrees: fovDegrees,
+            minDepth: 8.0,
+            maxDepth: 125.0
+        )
+    }
+
+    private static func projectLocalPointToScreenInternal(
+        x: Float,
+        y: Float,
+        z: Float,
+        pose: SHJunction3DCameraPose,
+        viewSize: CGSize,
+        fovDegrees: CGFloat,
+        minDepth: Float,
+        maxDepth: Float
+    ) -> (point: CGPoint, depth: Float)? {
+        guard x.isFinite, y.isFinite, z.isFinite,
+              viewSize.width.isFinite, viewSize.height.isFinite,
+              viewSize.width > 1.0, viewSize.height > 1.0,
+              fovDegrees.isFinite, fovDegrees > 1.0, fovDegrees < 175.0,
+              pose.sceneEyeX.isFinite, pose.sceneEyeY.isFinite, pose.sceneEyeZ.isFinite,
+              pose.sceneLookAtX.isFinite, pose.sceneLookAtY.isFinite, pose.sceneLookAtZ.isFinite else {
+            return nil
+        }
+
+        let p = localToSceneKit(x: x, y: y, z: z)
+        let fxRaw = pose.sceneLookAtX - pose.sceneEyeX
+        let fyRaw = pose.sceneLookAtY - pose.sceneEyeY
+        let fzRaw = pose.sceneLookAtZ - pose.sceneEyeZ
+        let fLen = sqrt(fxRaw * fxRaw + fyRaw * fyRaw + fzRaw * fzRaw)
+        guard fLen.isFinite, fLen > 1e-4 else { return nil }
+        let fx = fxRaw / fLen
+        let fy = fyRaw / fLen
+        let fz = fzRaw / fLen
+
+        // Right = normalize(F x (0, 1, 0)) = normalize((-fz, 0, fx))
+        let rxRaw = -fz
+        let rzRaw = fx
+        let rLen = hypot(rxRaw, rzRaw)
+        guard rLen.isFinite, rLen > 1e-4 else { return nil }
+        let rx = rxRaw / rLen
+        let ry: Float = 0.0
+        let rz = rzRaw / rLen
+
+        // True camera up = R x F (right-handed orthonormal basis matching SCNNode.look)
+        let ux = ry * fz - rz * fy
+        let uy = rz * fx - rx * fz
+        let uz = rx * fy - ry * fx
+
+        let dx = p.x - pose.sceneEyeX
+        let dy = p.y - pose.sceneEyeY
+        let dz = p.z - pose.sceneEyeZ
+
+        let depth = dx * fx + dy * fy + dz * fz
+        guard depth.isFinite, depth >= minDepth, depth <= maxDepth else { return nil }
+
+        let camX = dx * rx + dy * ry + dz * rz
+        let camY = dx * ux + dy * uy + dz * uz
+
+        let fovRad = Double(fovDegrees) * .pi / 180.0
+        let tanHalfV = tan(fovRad * 0.5)
+        guard tanHalfV.isFinite, tanHalfV > 1e-5 else { return nil }
+        let aspect = Double(viewSize.width) / Double(viewSize.height)
+        let tanHalfH = tanHalfV * aspect
+        guard tanHalfH.isFinite, tanHalfH > 1e-5 else { return nil }
+
+        let ndcX = Double(camX) / (Double(depth) * tanHalfH)
+        let ndcY = Double(camY) / (Double(depth) * tanHalfV)
+        let screenX = (0.5 + 0.5 * ndcX) * Double(viewSize.width)
+        let screenY = (0.5 - 0.5 * ndcY) * Double(viewSize.height)
+        guard screenX.isFinite, screenY.isFinite else { return nil }
+
+        return (point: CGPoint(x: screenX, y: screenY), depth: depth)
+    }
+
+    /// Computes subtle, strictly non-occluding 2D road-name labels positioned outside roadway pavement,
+    /// avoiding all 4 HUD chrome zones, card safe margins (`>= 8pt`), and inter-label overlaps.
+    public static func computeProjectedRoadLabels(
+        payload: SHJunctionFallbackPayload,
+        geometry: SHJunctionLocalGeometry,
+        viewSize: CGSize,
+        isLandscape: Bool,
+        hasBottomLeftBadge: Bool,
+        laneCount: UInt8
+    ) -> [SHJunction3DRoadLabel] {
+        guard viewSize.width.isFinite, viewSize.height.isFinite,
+              viewSize.width >= 80.0, viewSize.height >= 48.0,
+              geometry.activeRoutePoints.count >= 2 else {
+            return []
+        }
+
+        let maxLabels: Int
+        if viewSize.height < 115.0 {
+            maxLabels = 1
+        } else if viewSize.height < 200.0 {
+            maxLabels = 2
+        } else {
+            maxLabels = 3
+        }
+
+        let pose = computeFirstPersonCameraPose(geometry: geometry, userLocalPoint: nil)
+        let routePts = geometry.activeRoutePoints
+        let routeZ = resolvedActiveRouteZ(for: geometry)
+        let routeCum = cumulativeArcLengths(routePts)
+        let totalLen = routeCum.last ?? 0.0
+        guard totalLen > 4.0 else { return [] }
+
+        let forkAnchor = primaryForkPoint(in: geometry.forkPoints)
+        let sFork = projectPointOntoPolyline(forkAnchor, polyline: routePts, cumulativeLengths: routeCum).arcMeters
+        let forkSample = samplePolyline3D(points: routePts, zValues: routeZ, cumulativeLengths: routeCum, atArcMeters: sFork)
+        let forkZ = forkSample.z
+        let turnAngleDeg = turnAngleDegreesAtFork(points: routePts, cumulativeLengths: routeCum, sFork: sFork)
+        let isSharpTurn = turnAngleDeg >= 50.0
+
+        let appSample = samplePolyline3D(points: routePts, zValues: routeZ, cumulativeLengths: routeCum, atArcMeters: max(0.0, sFork - 4.0))
+        let exitDirSample = samplePolyline3D(points: routePts, zValues: routeZ, cumulativeLengths: routeCum, atArcMeters: min(totalLen, sFork + 16.0))
+        let appTx = appSample.tx
+        let appTy = appSample.ty
+
+        // Infer approach lane count & post-fork ramp status consistently with 3D roadway builder
+        var inferredApproachLanes = 0
+        var fallbackMaxActiveLanes = 0
+        var activePostForkIsRamp = false
+        for seg in geometry.segments where seg.isOnActiveRoute && seg.points.count >= 2 {
+            let segLanes = inferredLaneCount(
+                frc: seg.frc,
+                widthLevel: seg.widthDecimeters,
+                isRamp: seg.isRamp,
+                roadForm: seg.roadForm
+            )
+            fallbackMaxActiveLanes = max(fallbackMaxActiveLanes, segLanes)
+            let s0 = projectPointOntoPolyline(seg.points.first!, polyline: routePts, cumulativeLengths: routeCum).arcMeters
+            let s1 = projectPointOntoPolyline(seg.points.last!, polyline: routePts, cumulativeLengths: routeCum).arcMeters
+            if min(s0, s1) < sFork - 1.0 {
+                inferredApproachLanes = max(inferredApproachLanes, segLanes)
+            }
+            if max(s0, s1) > sFork + 2.0 && seg.isRamp {
+                activePostForkIsRamp = true
+            }
+        }
+        let approachLaneCount: Int = payload.laneCount > 0
+            ? max(1, min(6, Int(payload.laneCount)))
+            : (inferredApproachLanes > 0 ? inferredApproachLanes : max(1, fallbackMaxActiveLanes > 0 ? fallbackMaxActiveLanes : 2))
+
+        // Locate primary same-level forward competing fork
+        struct CompetingBranchInfo {
+            let seg: SHJunctionLocalSegment
+            let points: [CGPoint]
+            let zValues: [Float]
+            let cumLen: [Float]
+            let startS: Float
+            let sideSign: Float
+            let inferredLanes: Int
+            let minForkDist: Float
+            let divAngleDeg: Float
+        }
+        var competingBranches: [CompetingBranchInfo] = []
+        if !isSharpTurn {
+            for seg in geometry.segments where seg.isCompetingFork && !seg.isOnActiveRoute && !seg.isOtherVerticalLayer && seg.points.count >= 2 {
+                var segPts = seg.points
+                var segZ = resolvedZ(for: seg)
+                if let first = segPts.first, let last = segPts.last {
+                    let dFirst = hypot(first.x - forkAnchor.x, first.y - forkAnchor.y)
+                    let dLast = hypot(last.x - forkAnchor.x, last.y - forkAnchor.y)
+                    if dLast + 2.0 < dFirst {
+                        segPts.reverse()
+                        segZ.reverse()
+                    }
+                }
+                let nearestZ = nearestElevationOnPolyline(to: forkAnchor, polyline: segPts, zValues: segZ)
+                guard Swift.abs(nearestZ - forkZ) <= 3.5 else { continue }
+
+                let compCum = cumulativeArcLengths(segPts)
+                var minForkDist: Float = .greatestFiniteMagnitude
+                var closestIdx = 0
+                var maxProjS: Float = -1e6
+                var signedLatSum: Float = 0.0
+                var signedLatCount = 0
+                for (k, pt) in segPts.enumerated() {
+                    let dFork = Float(hypot(pt.x - forkAnchor.x, pt.y - forkAnchor.y))
+                    if dFork < minForkDist {
+                        minForkDist = dFork
+                        closestIdx = k
+                    }
+                    let projS = projectPointOntoPolyline(pt, polyline: routePts, cumulativeLengths: routeCum).arcMeters
+                    if projS > maxProjS { maxProjS = projS }
+                    if projS >= sFork + 3.0 && projS <= sFork + 36.0 {
+                        let actS = samplePolyline3D(points: routePts, zValues: routeZ, cumulativeLengths: routeCum, atArcMeters: projS)
+                        let rx = actS.ty
+                        let ry = -actS.tx
+                        signedLatSum += (Float(pt.x) - actS.x) * rx + (Float(pt.y) - actS.y) * ry
+                        signedLatCount += 1
+                    }
+                }
+                let startS = closestIdx < compCum.count ? compCum[closestIdx] : 0.0
+                let probeS = min(compCum.last ?? startS, startS + 18.0)
+                let pStart = samplePolyline3D(points: segPts, zValues: segZ, cumulativeLengths: compCum, atArcMeters: startS)
+                let pProbe = samplePolyline3D(points: segPts, zValues: segZ, cumulativeLengths: compCum, atArcMeters: probeS)
+                let ddx = pProbe.x - pStart.x
+                let ddy = pProbe.y - pStart.y
+                let dLen = hypot(ddx, ddy)
+                let divAngleDeg: Float
+                if dLen > 1.0 {
+                    let dot = min(1.0, max(-1.0, (ddx / dLen) * appTx + (ddy / dLen) * appTy))
+                    divAngleDeg = acos(dot) * 180.0 / .pi
+                } else {
+                    divAngleDeg = 90.0
+                }
+                if minForkDist <= 22.0 && maxProjS >= sFork + 6.0 && divAngleDeg < 55.0 {
+                    let side: Float = (signedLatCount > 0 && (signedLatSum / Float(signedLatCount)) < 0.0) ? -1.0 : 1.0
+                    let lanes = inferredLaneCount(frc: seg.frc, widthLevel: seg.widthDecimeters, isRamp: seg.isRamp, roadForm: seg.roadForm)
+                    competingBranches.append(
+                        CompetingBranchInfo(
+                            seg: seg,
+                            points: segPts,
+                            zValues: segZ,
+                            cumLen: compCum,
+                            startS: startS,
+                            sideSign: side,
+                            inferredLanes: lanes,
+                            minForkDist: minForkDist,
+                            divAngleDeg: divAngleDeg
+                        )
+                    )
+                }
+            }
+            competingBranches.sort { lhs, rhs in
+                if Swift.abs(lhs.minForkDist - rhs.minForkDist) > 1.0 {
+                    return lhs.minForkDist < rhs.minForkDist
+                }
+                return lhs.divAngleDeg < rhs.divAngleDeg
+            }
+        }
+        let primaryCompeting = competingBranches.first
+
+        let hasKnownLaneData = shouldDrawLaneDividers(payloadLaneCount: payload.laneCount)
+        let layout = resolveForkLaneLayout(
+            approachLaneCount: approachLaneCount,
+            recommendedLaneMask: hasKnownLaneData ? payload.recommendedLaneMask : 0,
+            hasForwardCompetingFork: primaryCompeting != nil,
+            competingSide: primaryCompeting?.sideSign ?? 1.0,
+            competingInferredLanes: primaryCompeting?.inferredLanes ?? 1,
+            activePostForkIsRamp: activePostForkIsRamp
+        )
+
+        // Build projected 2D road-corridor obstacle quads for active route + primary competing fork
+        var roadCorridors: [ScreenRoadQuad] = []
+        roadCorridors.append(
+            contentsOf: buildProjectedRoadCorridorQuads(
+                points: routePts,
+                zValues: routeZ,
+                cumLen: routeCum,
+                startS: max(0.0, sFork - 34.0),
+                endS: min(totalLen, sFork + 64.0),
+                stepS: 3.0,
+                latCenterAtS: { s in s < sFork ? 0.0 : layout.exitCenterOffset },
+                halfWidthAtS: { s in (s < sFork ? layout.approachWidth : layout.exitWidth) * 0.5 },
+                pose: pose,
+                viewSize: viewSize
+            )
+        )
+        if let comp = primaryCompeting, let compTotal = comp.cumLen.last, compTotal > 2.0 {
+            let compHalfW = layout.competingWidth * 0.5
+            roadCorridors.append(
+                contentsOf: buildProjectedRoadCorridorQuads(
+                    points: comp.points,
+                    zValues: comp.zValues,
+                    cumLen: comp.cumLen,
+                    startS: comp.startS,
+                    endS: min(compTotal, comp.startS + 64.0),
+                    stepS: 3.0,
+                    latCenterAtS: { _ in 0.0 },
+                    halfWidthAtS: { _ in compHalfW },
+                    pose: pose,
+                    viewSize: viewSize
+                )
+            )
+        }
+
+        // 4 HUD Exclusion Zones (each expanded by 4pt buffer) + 8pt card perimeter inset
+        let w = viewSize.width
+        let h = viewSize.height
+        let safeBounds = CGRect(x: 8.0, y: 8.0, width: max(0.0, w - 16.0), height: max(0.0, h - 16.0))
+        guard safeBounds.width > 20.0, safeBounds.height > 16.0 else { return [] }
+
+        var hudExclusionRects: [CGRect] = [
+            // Top-left distance pill + expand button
+            CGRect(x: 0.0, y: 0.0, width: min(w * 0.58, 178.0), height: isLandscape ? 36.0 : 42.0).insetBy(dx: -4.0, dy: -4.0),
+            // Top-right close X button
+            CGRect(x: w - 48.0, y: 0.0, width: 48.0, height: 48.0).insetBy(dx: -4.0, dy: -4.0),
+            // Bottom-center resize handle
+            CGRect(x: w * 0.5 - 66.0, y: h - 32.0, width: 132.0, height: 32.0).insetBy(dx: -4.0, dy: -4.0)
+        ]
+        if hasBottomLeftBadge {
+            let blH: CGFloat = isLandscape ? 48.0 : 58.0
+            let blW: CGFloat = min(w * 0.65, CGFloat(max(4, Int(laneCount))) * 24.0 + 36.0)
+            hudExclusionRects.append(
+                CGRect(x: 0.0, y: h - blH, width: blW, height: blH).insetBy(dx: -4.0, dy: -4.0)
+            )
+        }
+
+        var placedLabels: [SHJunction3DRoadLabel] = []
+        var placedRects: [CGRect] = []
+        var usedNormalizedNames: Set<String> = []
+
+        struct RoadLabelAnchor {
+            let centerX: Float
+            let centerY: Float
+            let centerZ: Float
+            let outX: Float
+            let outY: Float
+            let halfWidth: Float
+        }
+
+        func tryPlaceCandidate(
+            id: String,
+            cleanedName: String,
+            isPrimaryRoute: Bool,
+            anchors: [RoadLabelAnchor],
+            extraCorridors: [ScreenRoadQuad] = []
+        ) -> Bool {
+            guard placedLabels.count < maxLabels else { return false }
+            let normKey = normalizedRoadLabelKey(cleanedName)
+            guard !normKey.isEmpty, !usedNormalizedNames.contains(normKey) else { return false }
+
+            let displayText = truncateRoadLabelText(cleanedName)
+            let estSize = estimateRoadLabelSize(text: displayText, isPrimaryRoute: isPrimaryRoute, isLandscape: isLandscape)
+            let margins: [Float] = [2.8, 4.4, 6.2]
+
+            for anchor in anchors {
+                for margin in margins {
+                    let curbX = anchor.centerX + anchor.outX * anchor.halfWidth
+                    let curbY = anchor.centerY + anchor.outY * anchor.halfWidth
+                    let curbZ = anchor.centerZ + 0.12
+
+                    let offX = anchor.centerX + anchor.outX * (anchor.halfWidth + margin)
+                    let offY = anchor.centerY + anchor.outY * (anchor.halfWidth + margin)
+                    let offZ = anchor.centerZ + 0.12
+
+                    guard let projAnchor = projectLocalPointToScreen(
+                        x: offX,
+                        y: offY,
+                        z: offZ,
+                        pose: pose,
+                        viewSize: viewSize
+                    ) else {
+                        continue
+                    }
+
+                    let dir2D: CGPoint = {
+                        if let projCurb = projectLocalPointToScreenInternal(
+                            x: curbX,
+                            y: curbY,
+                            z: curbZ,
+                            pose: pose,
+                            viewSize: viewSize,
+                            fovDegrees: defaultCameraFovDegrees,
+                            minDepth: 1.5,
+                            maxDepth: 145.0
+                        ) {
+                            let vx = projAnchor.point.x - projCurb.point.x
+                            let vy = projAnchor.point.y - projCurb.point.y
+                            let len = hypot(vx, vy)
+                            if len.isFinite && len > 0.25 {
+                                return CGPoint(x: vx / len, y: vy / len)
+                            }
+                        }
+                        let len = hypot(CGFloat(anchor.outX), CGFloat(-anchor.outY))
+                        if len > 1e-3 {
+                            return CGPoint(x: CGFloat(anchor.outX) / len, y: CGFloat(-anchor.outY) / len)
+                        }
+                        return CGPoint(x: 1.0, y: 0.0)
+                    }()
+
+                    var candidateCenters: [CGPoint] = [
+                        // Primary: inner edge sits cleanly outside the curb, extending outward into open space
+                        CGPoint(
+                            x: projAnchor.point.x + dir2D.x * (estSize.width * 0.5 + 2.0),
+                            y: projAnchor.point.y + dir2D.y * (estSize.height * 0.5 + 2.0)
+                        ),
+                        // Secondary: slightly further outward along the road normal
+                        CGPoint(
+                            x: projAnchor.point.x + dir2D.x * (estSize.width * 0.5 + 8.0),
+                            y: projAnchor.point.y + dir2D.y * (estSize.height * 0.5 + 8.0)
+                        )
+                    ]
+                    if Swift.abs(dir2D.x) >= 0.25 {
+                        let sx: CGFloat = dir2D.x >= 0.0 ? 1.0 : -1.0
+                        candidateCenters.append(
+                            CGPoint(x: projAnchor.point.x + sx * (estSize.width * 0.5 + 3.0), y: projAnchor.point.y)
+                        )
+                    }
+                    if Swift.abs(dir2D.y) < 0.75 {
+                        candidateCenters.append(
+                            CGPoint(
+                                x: projAnchor.point.x + dir2D.x * (estSize.width * 0.5 + 3.0),
+                                y: projAnchor.point.y - 10.0
+                            )
+                        )
+                        candidateCenters.append(
+                            CGPoint(
+                                x: projAnchor.point.x + dir2D.x * (estSize.width * 0.5 + 3.0),
+                                y: projAnchor.point.y + 10.0
+                            )
+                        )
+                    }
+
+                    for center in candidateCenters {
+                        guard center.x.isFinite, center.y.isFinite else { continue }
+                        let rect = CGRect(
+                            x: center.x - estSize.width * 0.5,
+                            y: center.y - estSize.height * 0.5,
+                            width: estSize.width,
+                            height: estSize.height
+                        )
+                        guard safeBounds.contains(rect) else { continue }
+                        if hudExclusionRects.contains(where: { $0.intersects(rect) }) { continue }
+                        if placedRects.contains(where: { $0.insetBy(dx: -6.0, dy: -4.0).intersects(rect) }) { continue }
+                        if rectIntersectsRoadCorridors(rect, corridors: roadCorridors) { continue }
+                        if !extraCorridors.isEmpty && rectIntersectsRoadCorridors(rect, corridors: extraCorridors) { continue }
+
+                        placedRects.append(rect)
+                        usedNormalizedNames.insert(normKey)
+                        placedLabels.append(
+                            SHJunction3DRoadLabel(
+                                id: id,
+                                text: displayText,
+                                position: center,
+                                estimatedSize: estSize,
+                                isPrimaryRoute: isPrimaryRoute
+                            )
+                        )
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        // Priority 1: Primary active-route exit road name
+        let primaryRoadName: String? = {
+            var bestPostForkName: String? = nil
+            var bestPostForkS: Float = .greatestFiniteMagnitude
+            for seg in geometry.segments where seg.isOnActiveRoute && seg.points.count >= 2 {
+                guard let cleaned = cleanRoadLabelName(seg.roadName) else { continue }
+                let s0 = projectPointOntoPolyline(seg.points.first!, polyline: routePts, cumulativeLengths: routeCum).arcMeters
+                let s1 = projectPointOntoPolyline(seg.points.last!, polyline: routePts, cumulativeLengths: routeCum).arcMeters
+                let maxS = max(s0, s1)
+                let minS = min(s0, s1)
+                if maxS > sFork + 2.0 {
+                    let scoreS = max(sFork, minS)
+                    if scoreS < bestPostForkS {
+                        bestPostForkS = scoreS
+                        bestPostForkName = cleaned
+                    }
+                }
+            }
+            return bestPostForkName ?? cleanRoadLabelName(payload.roadName)
+        }()
+
+        if let primaryName = primaryRoadName {
+            let primaryArcs: [Float]
+            let sideSigns: [Float]
+            if isSharpTurn {
+                // 90° turn: push strictly to the outer convex side of the bend (never the inner corner)
+                let turnCross = appTx * exitDirSample.ty - appTy * exitDirSample.tx
+                let outerSide: Float = turnCross >= 0.0 ? 1.0 : -1.0
+                primaryArcs = [sFork + 14.0, sFork + 18.0, sFork + 10.0, sFork + 24.0]
+                sideSigns = [outerSide]
+            } else if let comp = primaryCompeting {
+                // Y-fork: push strictly away from the competing fork branch
+                primaryArcs = [sFork + 18.0, sFork + 12.0, sFork + 26.0, sFork + 32.0]
+                sideSigns = [-comp.sideSign]
+            } else {
+                // Straight / gentle curve without competing fork: try outer right then left
+                primaryArcs = [sFork + 18.0, sFork + 12.0, sFork + 26.0]
+                sideSigns = [1.0, -1.0]
+            }
+
+            var anchors: [RoadLabelAnchor] = []
+            let exitHalfW = layout.exitWidth * 0.5
+            for sideSign in sideSigns {
+                for rawS in primaryArcs {
+                    guard rawS <= totalLen - 1.5 else { continue }
+                    let s = min(totalLen - 1.0, max(sFork + 4.0, rawS))
+                    let sample = samplePolyline3D(points: routePts, zValues: routeZ, cumulativeLengths: routeCum, atArcMeters: s)
+                    guard Swift.abs(sample.z - forkZ) <= 3.5 else { continue }
+                    let rx = sample.ty
+                    let ry = -sample.tx
+                    let cx = sample.x + rx * layout.exitCenterOffset
+                    let cy = sample.y + ry * layout.exitCenterOffset
+                    anchors.append(
+                        RoadLabelAnchor(
+                            centerX: cx,
+                            centerY: cy,
+                            centerZ: sample.z,
+                            outX: rx * sideSign,
+                            outY: ry * sideSign,
+                            halfWidth: exitHalfW
+                        )
+                    )
+                }
+            }
+            _ = tryPlaceCandidate(
+                id: "primary-\(normalizedRoadLabelKey(primaryName))",
+                cleanedName: primaryName,
+                isPrimaryRoute: true,
+                anchors: anchors
+            )
+        }
+
+        // Priority 2: Primary forward competing fork road name
+        if placedLabels.count < maxLabels,
+           let comp = primaryCompeting,
+           let compName = cleanRoadLabelName(comp.seg.roadName),
+           let compTotal = comp.cumLen.last {
+            let compHalfW = layout.competingWidth * 0.5
+            let compArcs: [Float] = [comp.startS + 18.0, comp.startS + 12.0, comp.startS + 26.0, comp.startS + 32.0]
+            var anchors: [RoadLabelAnchor] = []
+            for rawS in compArcs {
+                guard rawS <= compTotal - 1.0 else { continue }
+                let sample = samplePolyline3D(points: comp.points, zValues: comp.zValues, cumulativeLengths: comp.cumLen, atArcMeters: rawS)
+                guard Swift.abs(sample.z - forkZ) <= 3.5 else { continue }
+                let rx = sample.ty
+                let ry = -sample.tx
+                anchors.append(
+                    RoadLabelAnchor(
+                        centerX: sample.x,
+                        centerY: sample.y,
+                        centerZ: sample.z,
+                        outX: rx * comp.sideSign,
+                        outY: ry * comp.sideSign,
+                        halfWidth: compHalfW
+                    )
+                )
+            }
+            _ = tryPlaceCandidate(
+                id: "competing-\(comp.seg.id)-\(normalizedRoadLabelKey(compName))",
+                cleanedName: compName,
+                isPrimaryRoute: false,
+                anchors: anchors
+            )
+        }
+
+        // Priority 3: Same-level connected cross-street major roads (frc <= 5, |dz| <= 3.5m)
+        if placedLabels.count < maxLabels {
+            var crossCandidates: [(seg: SHJunctionLocalSegment, name: String, zValues: [Float], distToFork: Float)] = []
+            for seg in geometry.segments where !seg.isOnActiveRoute && !seg.isOtherVerticalLayer && seg.frc <= 5 && seg.points.count >= 2 {
+                if let primaryCompId = primaryCompeting?.seg.id, seg.id == primaryCompId { continue }
+                guard let cleaned = cleanRoadLabelName(seg.roadName) else { continue }
+                let normKey = normalizedRoadLabelKey(cleaned)
+                guard !usedNormalizedNames.contains(normKey) else { continue }
+
+                let segZ = resolvedZ(for: seg)
+                guard isSegmentConnectedToJunction(
+                    segmentPoints: seg.points,
+                    segmentZ: segZ,
+                    isCompetingFork: seg.isCompetingFork,
+                    forkAnchor: forkAnchor,
+                    forkZ: forkZ
+                ) else {
+                    continue
+                }
+                let nearestZ = nearestElevationOnPolyline(to: forkAnchor, polyline: seg.points, zValues: segZ)
+                guard Swift.abs(nearestZ - forkZ) <= 3.5 else { continue }
+                let dist = minDistanceToPolyline2D(forkAnchor, polyline: seg.points)
+                crossCandidates.append((seg, cleaned, segZ, dist))
+            }
+
+            crossCandidates.sort { lhs, rhs in
+                if lhs.seg.frc != rhs.seg.frc {
+                    return lhs.seg.frc < rhs.seg.frc
+                }
+                return lhs.distToFork < rhs.distToFork
+            }
+
+            for cand in crossCandidates {
+                guard placedLabels.count < maxLabels else { break }
+                let segPts = cand.seg.points
+                let segZ = cand.zValues
+                let segCum = cumulativeArcLengths(segPts)
+                guard let segTotal = segCum.last, segTotal >= 8.0 else { continue }
+                let segLanes = inferredLaneCount(
+                    frc: cand.seg.frc,
+                    widthLevel: cand.seg.widthDecimeters,
+                    isRamp: cand.seg.isRamp,
+                    roadForm: cand.seg.roadForm
+                )
+                let segHalfW = Float(segLanes) * standardLaneWidthMeters * 0.5
+                let crossS = projectPointOntoPolyline(forkAnchor, polyline: segPts, cumulativeLengths: segCum).arcMeters
+
+                let probeOffsets: [Float] = [14.0, -14.0, 22.0, -22.0, 9.0, -9.0]
+                var anchors: [RoadLabelAnchor] = []
+                for delta in probeOffsets {
+                    let s = crossS + delta
+                    guard s >= 1.5, s <= segTotal - 1.5 else { continue }
+                    let sample = samplePolyline3D(points: segPts, zValues: segZ, cumulativeLengths: segCum, atArcMeters: s)
+                    guard Swift.abs(sample.z - forkZ) <= 3.5 else { continue }
+                    let rx = sample.ty
+                    let ry = -sample.tx
+                    // Always push cross-street label to its far side (+Y / approach forward side), never the inner corner
+                    let dotRightWithFwd = rx * appTx + ry * appTy
+                    let farSign: Float = dotRightWithFwd >= 0.0 ? 1.0 : -1.0
+                    anchors.append(
+                        RoadLabelAnchor(
+                            centerX: sample.x,
+                            centerY: sample.y,
+                            centerZ: sample.z,
+                            outX: rx * farSign,
+                            outY: ry * farSign,
+                            halfWidth: segHalfW
+                        )
+                    )
+                }
+
+                let crossCorridors = buildProjectedRoadCorridorQuads(
+                    points: segPts,
+                    zValues: segZ,
+                    cumLen: segCum,
+                    startS: 0.0,
+                    endS: segTotal,
+                    stepS: 3.5,
+                    latCenterAtS: { _ in 0.0 },
+                    halfWidthAtS: { _ in segHalfW },
+                    pose: pose,
+                    viewSize: viewSize
+                )
+
+                _ = tryPlaceCandidate(
+                    id: "cross-\(cand.seg.id)-\(normalizedRoadLabelKey(cand.name))",
+                    cleanedName: cand.name,
+                    isPrimaryRoute: false,
+                    anchors: anchors,
+                    extraCorridors: crossCorridors
+                )
+            }
+        }
+
+        return placedLabels
+    }
+
+    // MARK: - Road Label Text, Corridor & Geometry Helpers
+
+    private struct ScreenRoadQuad {
+        let p0: CGPoint
+        let p1: CGPoint
+        let p2: CGPoint
+        let p3: CGPoint
+        let bounds: CGRect
+    }
+
+    private static func cleanRoadLabelName(_ raw: String) -> String? {
+        let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}"))
+        let trimmed = raw.trimmingCharacters(in: trimSet)
+        guard trimmed.count >= 2 else { return nil }
+        if trimmed == "目的地" { return nil }
+        let isPureDigits = trimmed.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 0x30 && scalar.value <= 0x39) || (scalar.value >= 0xFF10 && scalar.value <= 0xFF19)
+        }
+        guard !isPureDigits else { return nil }
+        return trimmed
+    }
+
+    private static func normalizedRoadLabelKey(_ cleaned: String) -> String {
+        let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}"))
+        return cleaned
+            .components(separatedBy: trimSet)
+            .filter { !$0.isEmpty }
+            .joined()
+            .lowercased()
+    }
+
+    private static func containsCJKCharacters(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            let v = scalar.value
+            return (v >= 0x4E00 && v <= 0x9FFF)
+                || (v >= 0x3400 && v <= 0x4DBF)
+                || (v >= 0x3040 && v <= 0x30FF)
+                || (v >= 0xAC00 && v <= 0xD7AF)
+                || (v >= 0xF900 && v <= 0xFAFF)
+        }
+    }
+
+    private static func truncateRoadLabelText(_ cleaned: String) -> String {
+        if containsCJKCharacters(cleaned) {
+            return cleaned.count > 8 ? String(cleaned.prefix(7)) + "…" : cleaned
+        }
+        return cleaned.count > 14 ? String(cleaned.prefix(13)) + "…" : cleaned
+    }
+
+    private static func estimateRoadLabelSize(
+        text: String,
+        isPrimaryRoute: Bool,
+        isLandscape: Bool
+    ) -> CGSize {
+        let fontPt: CGFloat = isLandscape ? 9.5 : 10.0
+        var textW: CGFloat = 0.0
+        for ch in text {
+            if ch == "…" {
+                textW += fontPt * 0.90
+            } else if ch.unicodeScalars.contains(where: { $0.value > 0x2E7F }) {
+                textW += fontPt * 1.05
+            } else if ch == "i" || ch == "l" || ch == "1" || ch == "." || ch == " " || ch == "-" || ch == "/" {
+                textW += fontPt * 0.42
+            } else {
+                textW += fontPt * 0.62
+            }
+        }
+        let dotExtra: CGFloat = isPrimaryRoute ? 8.5 : 0.0
+        let width = ceil(textW + dotExtra + 13.0)
+        let height = ceil(fontPt * 1.35 + 5.0)
+        return CGSize(width: width, height: height)
+    }
+
+    private static func buildProjectedRoadCorridorQuads(
+        points: [CGPoint],
+        zValues: [Float],
+        cumLen: [Float],
+        startS: Float,
+        endS: Float,
+        stepS: Float,
+        latCenterAtS: (Float) -> Float,
+        halfWidthAtS: (Float) -> Float,
+        pose: SHJunction3DCameraPose,
+        viewSize: CGSize
+    ) -> [ScreenRoadQuad] {
+        guard endS > startS + 0.5, points.count >= 2 else { return [] }
+        var quads: [ScreenRoadQuad] = []
+        var slices: [(left: CGPoint, right: CGPoint)] = []
+        func flushSlices() {
+            guard slices.count >= 2 else {
+                slices.removeAll(keepingCapacity: true)
+                return
+            }
+            for i in 0..<(slices.count - 1) {
+                let p0 = slices[i].left
+                let p1 = slices[i].right
+                let p2 = slices[i + 1].right
+                let p3 = slices[i + 1].left
+                let minX = min(min(p0.x, p1.x), min(p2.x, p3.x))
+                let maxX = max(max(p0.x, p1.x), max(p2.x, p3.x))
+                let minY = min(min(p0.y, p1.y), min(p2.y, p3.y))
+                let maxY = max(max(p0.y, p1.y), max(p2.y, p3.y))
+                quads.append(
+                    ScreenRoadQuad(
+                        p0: p0,
+                        p1: p1,
+                        p2: p2,
+                        p3: p3,
+                        bounds: CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+                    )
+                )
+            }
+            slices.removeAll(keepingCapacity: true)
+        }
+
+        var s = startS
+        while true {
+            let clampedS = min(s, endS)
+            let sample = samplePolyline3D(points: points, zValues: zValues, cumulativeLengths: cumLen, atArcMeters: clampedS)
+            let rx = sample.ty
+            let ry = -sample.tx
+            let latC = latCenterAtS(clampedS)
+            let halfW = halfWidthAtS(clampedS) + 0.35
+            let lx = sample.x + rx * (latC - halfW)
+            let ly = sample.y + ry * (latC - halfW)
+            let rxx = sample.x + rx * (latC + halfW)
+            let ryy = sample.y + ry * (latC + halfW)
+            let pz = sample.z + 0.12
+
+            if let projL = projectLocalPointToScreenInternal(
+                x: lx, y: ly, z: pz, pose: pose, viewSize: viewSize,
+                fovDegrees: defaultCameraFovDegrees, minDepth: 1.5, maxDepth: 160.0
+            ),
+               let projR = projectLocalPointToScreenInternal(
+                x: rxx, y: ryy, z: pz, pose: pose, viewSize: viewSize,
+                fovDegrees: defaultCameraFovDegrees, minDepth: 1.5, maxDepth: 160.0
+            ) {
+                slices.append((projL.point, projR.point))
+            } else {
+                flushSlices()
+            }
+            if clampedS >= endS - 1e-3 { break }
+            s += stepS
+        }
+        flushSlices()
+        return quads
+    }
+
+    private static func rectIntersectsRoadCorridors(_ rect: CGRect, corridors: [ScreenRoadQuad]) -> Bool {
+        let padded = rect.insetBy(dx: -2.5, dy: -2.5)
+        let r0 = CGPoint(x: padded.minX, y: padded.minY)
+        let r1 = CGPoint(x: padded.maxX, y: padded.minY)
+        let r2 = CGPoint(x: padded.maxX, y: padded.maxY)
+        let r3 = CGPoint(x: padded.minX, y: padded.maxY)
+        let rectCorners = [r0, r1, r2, r3]
+        let rectEdges = [(r0, r1), (r1, r2), (r2, r3), (r3, r0)]
+
+        for q in corridors {
+            guard q.bounds.intersects(padded) else { continue }
+            if padded.contains(q.p0) || padded.contains(q.p1) || padded.contains(q.p2) || padded.contains(q.p3) {
+                return true
+            }
+            for corner in rectCorners {
+                if pointInTriangle(corner, q.p0, q.p1, q.p2) || pointInTriangle(corner, q.p0, q.p2, q.p3) {
+                    return true
+                }
+            }
+            let quadEdges = [(q.p0, q.p1), (q.p1, q.p2), (q.p2, q.p3), (q.p3, q.p0)]
+            for (qa, qb) in quadEdges {
+                for (ra, rb) in rectEdges {
+                    if segmentsIntersect2D(qa, qb, ra, rb) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private static func pointInTriangle(_ p: CGPoint, _ a: CGPoint, _ b: CGPoint, _ c: CGPoint) -> Bool {
+        let d1 = (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y)
+        let d2 = (p.x - c.x) * (b.y - c.y) - (b.x - c.x) * (p.y - c.y)
+        let d3 = (p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y)
+        let hasNeg = (d1 < 0) || (d2 < 0) || (d3 < 0)
+        let hasPos = (d1 > 0) || (d2 > 0) || (d3 > 0)
+        return !(hasNeg && hasPos)
+    }
+
+    private static func segmentsIntersect2D(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint) -> Bool {
+        func orient(_ p: CGPoint, _ q: CGPoint, _ r: CGPoint) -> CGFloat {
+            (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+        }
+        func onSegment(_ p: CGPoint, _ q: CGPoint, _ r: CGPoint) -> Bool {
+            q.x <= max(p.x, r.x) + 1e-6 && q.x >= min(p.x, r.x) - 1e-6
+                && q.y <= max(p.y, r.y) + 1e-6 && q.y >= min(p.y, r.y) - 1e-6
+        }
+        let o1 = orient(a, b, c)
+        let o2 = orient(a, b, d)
+        let o3 = orient(c, d, a)
+        let o4 = orient(c, d, b)
+        if ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0)) {
+            return true
+        }
+        if Swift.abs(o1) < 1e-6 && onSegment(a, c, b) { return true }
+        if Swift.abs(o2) < 1e-6 && onSegment(a, d, b) { return true }
+        if Swift.abs(o3) < 1e-6 && onSegment(c, a, d) { return true }
+        if Swift.abs(o4) < 1e-6 && onSegment(c, b, d) { return true }
+        return false
+    }
 }
 
 // MARK: - Bounded Process-Wide Texture Cache Core (Pure Logic, Sendable & Unit-Testable)
@@ -1746,7 +2727,7 @@ public final class SHJunction3DViewPool {
         scnView.delegate = nil
         scnView.backgroundColor = isDark
             ? UIColor(shioriHex: "#182C4D")
-            : UIColor(shioriHex: "#CFE3F7")
+            : UIColor(shioriHex: "#DCE9F7")
         scnView.preferredFramesPerSecond = 30
         scnView.antialiasingMode = .multisampling2X
         scnView.allowsCameraControl = false
@@ -1897,6 +2878,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
 
             let cam = SCNCamera()
             cam.fieldOfView = SHJunction3DMath.defaultCameraFovDegrees
+            cam.projectionDirection = .vertical
             cam.zNear = SHJunction3DMath.defaultCameraZNear
             cam.zFar = SHJunction3DMath.defaultCameraZFar
             cam.wantsHDR = false
@@ -2341,7 +3323,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
         // MARK: - Atmosphere & Fog
 
         private func configureAtmosphere(on scene: SCNScene, scnView: SCNView, isDark: Bool) {
-            let fogColor = isDark ? UIColor(shioriHex: "#182C4D") : UIColor(shioriHex: "#C7DFF6")
+            let fogColor = isDark ? UIColor(shioriHex: "#182C4D") : UIColor(shioriHex: "#DCE9F7")
             scnView.backgroundColor = fogColor
             scene.fogColor = fogColor
             scene.fogStartDistance = 95.0
@@ -2353,15 +3335,15 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             }
 
             if let amb = ambientLightNode?.light {
-                amb.color = isDark ? UIColor(shioriHex: "#9EB7DC") : UIColor(shioriHex: "#EBF2FA")
-                amb.intensity = isDark ? 920 : 950
+                amb.color = isDark ? UIColor(shioriHex: "#9EB7DC") : UIColor(shioriHex: "#F1F5FA")
+                amb.intensity = isDark ? 920 : 520
             }
             if let dir = directionalLightNode?.light {
-                dir.color = isDark ? UIColor(shioriHex: "#C7DCFA") : UIColor(shioriHex: "#FFFDF7")
-                dir.intensity = isDark ? 780 : 940
+                dir.color = isDark ? UIColor(shioriHex: "#C7DCFA") : UIColor(shioriHex: "#FFFDF9")
+                dir.intensity = isDark ? 780 : 550
             }
             if let gMat = groundNode?.geometry?.firstMaterial {
-                gMat.diffuse.contents = isDark ? UIColor(shioriHex: "#13223B") : UIColor(shioriHex: "#D5E1EC")
+                gMat.diffuse.contents = isDark ? UIColor(shioriHex: "#13223B") : UIColor(shioriHex: "#EDF1F6")
                 gMat.lightingModel = .constant
                 gMat.writesToDepthBuffer = true
             }
@@ -2415,13 +3397,16 @@ private enum SHJunction3DSceneBuilder {
         routeGlowHex: String
     ) -> SCNMaterial {
         let clampedLanes = max(1, min(6, laneCount))
-        let arrowKey = showLaneDividers ? laneArrowMasks.map(String.init).joined(separator: ",") : ""
-        let key = "\(clampedLanes)|\(recommendedLaneMask)|\(arrowKey)|\(showLaneDividers)|\(isDark)|\(routeGlowHex)"
+        let hasArrows = showLaneDividers && !laneArrowMasks.isEmpty
+        // Pavement no longer floods lanes with route color; only keep recommendedLaneMask in cache key when arrows exist
+        let effectiveMask: UInt8 = hasArrows ? recommendedLaneMask : 0
+        let arrowKey = hasArrows ? laneArrowMasks.map(String.init).joined(separator: ",") : ""
+        let key = "\(clampedLanes)|\(effectiveMask)|\(arrowKey)|\(showLaneDividers)|\(isDark)"
         let image = SHJunction3DTextureCache.shared.asphaltImage(forKey: key) {
             makeMultiLaneAsphaltTexture(
                 laneCount: clampedLanes,
-                recommendedLaneMask: recommendedLaneMask,
-                laneArrowMasks: showLaneDividers ? laneArrowMasks : [],
+                recommendedLaneMask: effectiveMask,
+                laneArrowMasks: hasArrows ? laneArrowMasks : [],
                 showLaneDividers: showLaneDividers,
                 isDark: isDark,
                 routeAccentHex: routeGlowHex
@@ -2466,25 +3451,25 @@ private enum SHJunction3DSceneBuilder {
             }
 
             let contextMat = SCNMaterial()
-            contextMat.diffuse.contents = isDark ? UIColor(shioriHex: "#1E2F4A") : UIColor(shioriHex: "#C4D1E0")
+            contextMat.diffuse.contents = isDark ? UIColor(shioriHex: "#1E2F4A") : UIColor(shioriHex: "#DCE5F0")
             contextMat.lightingModel = .lambert
             contextMat.isDoubleSided = false
 
             let girderMat = SCNMaterial()
-            girderMat.diffuse.contents = isDark ? UIColor(shioriHex: "#2E405C") : UIColor(shioriHex: "#9AA7B6")
+            girderMat.diffuse.contents = isDark ? UIColor(shioriHex: "#2E405C") : UIColor(shioriHex: "#8FA4BC")
             girderMat.lightingModel = .lambert
 
             let guardrailMat = SCNMaterial()
-            guardrailMat.diffuse.contents = isDark ? UIColor(shioriHex: "#6A82A3") : UIColor(shioriHex: "#D4DDE8")
+            guardrailMat.diffuse.contents = isDark ? UIColor(shioriHex: "#6A82A3") : UIColor(shioriHex: "#CBD8E8")
             guardrailMat.lightingModel = .lambert
 
             let shadowMat = SCNMaterial()
-            shadowMat.diffuse.contents = UIColor.black.withAlphaComponent(isDark ? 0.36 : 0.20)
+            shadowMat.diffuse.contents = UIColor.black.withAlphaComponent(isDark ? 0.36 : 0.14)
             shadowMat.lightingModel = .constant
             shadowMat.writesToDepthBuffer = false
 
             let pierMat = SCNMaterial()
-            pierMat.diffuse.contents = isDark ? UIColor(shioriHex: "#3E5270") : UIColor(shioriHex: "#A6B2C0")
+            pierMat.diffuse.contents = isDark ? UIColor(shioriHex: "#3E5270") : UIColor(shioriHex: "#9BB0C6")
             pierMat.lightingModel = .lambert
 
             let forkAnchor = SHJunction3DMath.primaryForkPoint(in: geometry.forkPoints)
@@ -2966,7 +3951,7 @@ private enum SHJunction3DSceneBuilder {
             let overheadFadeMat = SCNMaterial()
             overheadFadeMat.diffuse.contents = isDark
                 ? UIColor(shioriHex: "#1E2F4A").withAlphaComponent(0.30)
-                : UIColor(shioriHex: "#C4D1E0").withAlphaComponent(0.34)
+                : UIColor(shioriHex: "#CAD8E8").withAlphaComponent(0.34)
             overheadFadeMat.lightingModel = .lambert
             overheadFadeMat.writesToDepthBuffer = false
             overheadFadeMat.isDoubleSided = false
@@ -3513,8 +4498,8 @@ private enum SHJunction3DSceneBuilder {
                     totalRouteLen: totalRouteLen,
                     mainTurnAngleDeg: mainTurnAngleDeg,
                     layout: layout,
-                    hasExplicitLaneMask: payload.laneCount > 0 && payload.recommendedLaneMask != 0,
-                    recLaneApproach: recLaneApproach,
+                    laneCount: payload.laneCount,
+                    recommendedLaneMask: payload.recommendedLaneMask,
                     isDark: isDark,
                     routeGlowHex: routeGlowHex
                 )
@@ -3784,43 +4769,64 @@ private enum SHJunction3DSceneBuilder {
             totalRouteLen: Float,
             mainTurnAngleDeg: Float,
             layout: SHJunctionForkLaneLayout,
-            hasExplicitLaneMask: Bool,
-            recLaneApproach: (centerOffset: Float, ribbonWidth: Float),
+            laneCount: UInt8,
+            recommendedLaneMask: UInt8,
             isDark: Bool,
             routeGlowHex: String
         ) {
             guard fullPts.count >= 2, totalRouteLen >= 6.0 else { return }
 
+            let hasExplicitLaneMask = laneCount > 0 && recommendedLaneMask != 0
+            let safeApproachCenter = SHJunction3DMath.guidanceCenterOffset(
+                laneCount: laneCount,
+                recommendedLaneMask: recommendedLaneMask,
+                roadWidth: layout.approachWidth,
+                preferredSideSign: layout.isSplit ? (layout.exitCenterOffset >= 0.0 ? 1.0 : -1.0) : 0.0
+            )
+            var explicitRecCount = 0
+            if hasExplicitLaneMask {
+                let n = max(1, min(6, Int(laneCount)))
+                for idx in 0..<n {
+                    if (Int(recommendedLaneMask) & (1 << idx)) != 0 {
+                        explicitRecCount += 1
+                    }
+                }
+            }
+            let effectiveRecLaneCount = explicitRecCount > 0
+                ? explicitRecCount
+                : (layout.isSplit ? layout.exitLanes : 1)
+
             let isSharpTurn = mainTurnAngleDeg >= 50.0
             let guideLatAt: (Float) -> Float = { arcS in
                 if layout.isSplit {
-                    if hasExplicitLaneMask && Swift.abs(recLaneApproach.centerOffset - layout.exitCenterOffset) > 0.05 {
+                    if hasExplicitLaneMask && Swift.abs(safeApproachCenter - layout.exitCenterOffset) > 0.05 {
                         if arcS >= sFork {
                             return layout.exitCenterOffset
                         }
                         let transStart = max(0.0, sFork - 12.0)
                         if arcS <= transStart {
-                            return recLaneApproach.centerOffset
+                            return safeApproachCenter
                         }
                         let t = min(1.0, max(0.0, (arcS - transStart) / max(1.0, sFork - transStart)))
                         let smooth = t * t * (3.0 - 2.0 * t)
-                        return recLaneApproach.centerOffset + (layout.exitCenterOffset - recLaneApproach.centerOffset) * smooth
+                        return safeApproachCenter + (layout.exitCenterOffset - safeApproachCenter) * smooth
                     }
                     return layout.exitCenterOffset
                 }
-                guard hasExplicitLaneMask, Swift.abs(recLaneApproach.centerOffset) > 1e-3 else { return 0.0 }
+                guard hasExplicitLaneMask, Swift.abs(safeApproachCenter) > 1e-3 else { return 0.0 }
                 if arcS <= sFork {
-                    return recLaneApproach.centerOffset
+                    return safeApproachCenter
                 }
                 let t = min(1.0, max(0.0, (arcS - sFork) / 20.0))
                 let smooth = t * t * (3.0 - 2.0 * t)
-                return recLaneApproach.centerOffset * (1.0 - smooth)
+                return safeApproachCenter * (1.0 - smooth)
             }
 
-            let targetRibbonW = layout.isSplit
-                ? (layout.exitWidth * 0.70)
-                : recLaneApproach.ribbonWidth
-            let baseBandW = min(max(targetRibbonW, 2.2), max(2.4, layout.exitWidth * 0.72))
+            let baseBandW = SHJunction3DMath.narrowGuidanceRibbonWidth(
+                laneWidth: SHJunction3DMath.standardLaneWidthMeters,
+                recommendedLaneCount: effectiveRecLaneCount,
+                exitWidth: layout.exitWidth
+            )
 
             // Prominent terminal 3D vector arrow placed clearly on the exit branch within the camera's focal zone
             let sArrowMax = max(4.0, totalRouteLen - 4.2)
@@ -3858,9 +4864,9 @@ private enum SHJunction3DSceneBuilder {
 
             let accent = UIColor(shioriHex: routeGlowHex)
 
-            // 1. Clean semi-transparent cyan-blue guidance band (localZ + 0.18m, zero bitmap feathering)
+            // 1. Sleek, borderless narrow guidance band (localZ + 0.18m, boosted opacity for crisp readability)
             let bandMat = SCNMaterial()
-            bandMat.diffuse.contents = accent.withAlphaComponent(isDark ? 0.50 : 0.44)
+            bandMat.diffuse.contents = accent.withAlphaComponent(isDark ? 0.82 : 0.80)
             bandMat.lightingModel = .constant
             bandMat.writesToDepthBuffer = false
             bandMat.isDoubleSided = false
@@ -3879,32 +4885,6 @@ private enum SHJunction3DSceneBuilder {
                 root.addChildNode(bandNode)
             }
 
-            // Crisp pure-3D white outer border rails along left & right edges of the guidance band (localZ + 0.195m)
-            let edgeRailMat = SCNMaterial()
-            edgeRailMat.diffuse.contents = UIColor.white.withAlphaComponent(isDark ? 0.90 : 0.94)
-            edgeRailMat.lightingModel = .constant
-            edgeRailMat.writesToDepthBuffer = false
-            edgeRailMat.isDoubleSided = false
-
-            let railWidth: Float = 0.22
-            let railHalfSpan = baseBandW * 0.5 - railWidth * 0.5
-            for sideSign: Float in [-1.0, 1.0] {
-                let railOffsets = bandOffsets.map { $0 + sideSign * railHalfSpan }
-                if let railGeom = Self.makeRibbonGeometry(
-                    points: bandPts,
-                    zValues: bandZ,
-                    zOffset: 0.195,
-                    width: railWidth,
-                    uvRepeatMeters: 10.0,
-                    lateralOffsets: railOffsets
-                ) {
-                    railGeom.materials = [edgeRailMat]
-                    let rNode = SCNNode(geometry: railGeom)
-                    rNode.renderingOrder = 4
-                    root.addChildNode(rNode)
-                }
-            }
-
             // 2. Band-width-adaptive Pure 3D Rigid-Frame Vector Chevrons + Terminal Solid 3D Arrow
             let sCamApprox = max(0.0, sFork - 30.0)
             var chevronCenters: [Float] = []
@@ -3914,17 +4894,19 @@ private enum SHJunction3DSceneBuilder {
                 sChev += 9.0
             }
 
-            let chevW = min(baseBandW * 0.78, 3.2)
-            let chevL = min(2.45, max(1.55, chevW * 0.80))
-            let chevArm = max(0.55, min(0.80, chevW * 0.30))
-            let headW = min(max(baseBandW * 1.12, 3.0), 4.2)
-            let headL = min(3.8, headW * 0.92)
-            let stemW = min(max(baseBandW * 0.56, 1.35), 1.92)
-            let stemL = min(2.35, max(1.55, headL * 0.62))
+            let chevW = baseBandW * 0.72
+            let chevL = chevW * 0.78
+            let chevArm = max(0.28, chevW * 0.26)
+            let headW = min(max(baseBandW * 1.42, 2.20), 2.75)
+            let headL = headW * 0.90
+            let stemW = baseBandW * 0.54
+            let stemL = headL * 0.58
 
-            // Crisp dark-navy contrast border underlay (localZ + 0.225m) so white 3D arrows pop in both light & dark modes
+            // Crisp dark-navy contrast border underlay (localZ + 0.225m) proportioned for slim chevrons
             let outlineMat = SCNMaterial()
-            outlineMat.diffuse.contents = UIColor(shioriHex: "#08172E").withAlphaComponent(0.76)
+            outlineMat.diffuse.contents = isDark
+                ? UIColor(shioriHex: "#08172E").withAlphaComponent(0.70)
+                : UIColor(shioriHex: "#0B2545").withAlphaComponent(0.48)
             outlineMat.lightingModel = .constant
             outlineMat.writesToDepthBuffer = false
             outlineMat.isDoubleSided = false
@@ -3935,14 +4917,14 @@ private enum SHJunction3DSceneBuilder {
                 cumulativeLengths: fullCum,
                 lateralOffsetAtArc: guideLatAt,
                 chevronArcPositions: chevronCenters,
-                chevronWidth: chevW + 0.30,
-                chevronLength: chevL + 0.26,
-                chevronArmWidth: chevArm + 0.20,
+                chevronWidth: chevW + 0.16,
+                chevronLength: chevL + 0.14,
+                chevronArmWidth: chevArm + 0.10,
                 terminalArrowArc: sArrowTarget,
-                terminalHeadWidth: headW + 0.34,
-                terminalHeadLength: headL + 0.28,
-                terminalStemWidth: stemW + 0.30,
-                terminalStemLength: stemL + 0.16,
+                terminalHeadWidth: headW + 0.16,
+                terminalHeadLength: headL + 0.14,
+                terminalStemWidth: stemW + 0.14,
+                terminalStemLength: stemL + 0.10,
                 zOffset: 0.225
             ) {
                 outlineGeom.materials = [outlineMat]
@@ -4057,8 +5039,8 @@ private enum SHJunction3DSceneBuilder {
             let forkXY = SHJunction3DMath.primaryForkPoint(in: geometry.forkPoints)
             let routePts = geometry.activeRoutePoints
 
-            let wallColor = isDark ? UIColor(shioriHex: "#324E78") : UIColor(shioriHex: "#AEBFD4")
-            let roofColor = isDark ? UIColor(shioriHex: "#4E74AB") : UIColor(shioriHex: "#D2DFEE")
+            let wallColor = isDark ? UIColor(shioriHex: "#324E78") : UIColor(shioriHex: "#B8C7D9")
+            let roofColor = isDark ? UIColor(shioriHex: "#4E74AB") : UIColor(shioriHex: "#DCE5F0")
 
             for b in buildings {
                 if Task.isCancelled {
@@ -4801,7 +5783,7 @@ private enum SHJunction3DSceneBuilder {
             return renderer.image { ctx in
                 let colors: [CGColor] = isDark
                     ? [UIColor(shioriHex: "#101E38").cgColor, UIColor(shioriHex: "#172A49").cgColor, UIColor(shioriHex: "#1E355A").cgColor]
-                    : [UIColor(shioriHex: "#5B9CE6").cgColor, UIColor(shioriHex: "#9DC8F5").cgColor, UIColor(shioriHex: "#D3E6FA").cgColor]
+                    : [UIColor(shioriHex: "#BFD8F2").cgColor, UIColor(shioriHex: "#DCEAF8").cgColor, UIColor(shioriHex: "#EDF1F6").cgColor]
                 let locations: [CGFloat] = [0.0, 0.52, 1.0]
                 if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: locations) {
                     ctx.cgContext.drawLinearGradient(
@@ -4815,30 +5797,42 @@ private enum SHJunction3DSceneBuilder {
         }
 
         /// Compact 512×64 bordered asphalt texture for roads directly connected to the current junction
-        /// (cross-streets, roundabout rings, adjacent branches): calm road base + crisp outer white borders,
+        /// (cross-streets, roundabout rings, adjacent branches): calm road base + crisp outer borders,
         /// no internal dashed dividers so visual hierarchy stays cleanly focused on the active route.
         static func makeConnectedContextRoadTexture(isDark: Bool) -> UIImage {
             let size = CGSize(width: 512, height: 64)
             let renderer = makePixelExactRenderer(size: size, opaque: true)
             return renderer.image { ctx in
                 let cg = ctx.cgContext
-                let bg = isDark ? UIColor(shioriHex: "#243652") : UIColor(shioriHex: "#76879C")
+                let bg = isDark ? UIColor(shioriHex: "#243652") : UIColor(shioriHex: "#CAD9EB")
                 cg.setFillColor(bg.cgColor)
                 cg.fill(CGRect(origin: .zero, size: size))
 
-                let edgeWidth: CGFloat = 22.0
-                let edgeMargin: CGFloat = 4.0
-                let borderColor = UIColor.white.withAlphaComponent(isDark ? 0.72 : 0.90)
-                cg.setFillColor(borderColor.cgColor)
-                cg.fill(CGRect(x: edgeMargin, y: 0, width: edgeWidth, height: size.height))
-                cg.fill(CGRect(x: size.width - edgeMargin - edgeWidth, y: 0, width: edgeWidth, height: size.height))
+                if isDark {
+                    let edgeWidth: CGFloat = 22.0
+                    let edgeMargin: CGFloat = 4.0
+                    cg.setFillColor(UIColor.white.withAlphaComponent(0.72).cgColor)
+                    cg.fill(CGRect(x: edgeMargin, y: 0, width: edgeWidth, height: size.height))
+                    cg.fill(CGRect(x: size.width - edgeMargin - edgeWidth, y: 0, width: edgeWidth, height: size.height))
+                } else {
+                    // Light Mode: Nordic blue-gray outer casing (#7D94B0 @ 0.92, 14px) + crisp inner white stripe (#FFFFFF @ 0.90, 12px)
+                    let casingWidth: CGFloat = 14.0
+                    let innerWhiteWidth: CGFloat = 12.0
+                    cg.setFillColor(UIColor(shioriHex: "#7D94B0").withAlphaComponent(0.92).cgColor)
+                    cg.fill(CGRect(x: 0, y: 0, width: casingWidth, height: size.height))
+                    cg.fill(CGRect(x: size.width - casingWidth, y: 0, width: casingWidth, height: size.height))
+
+                    cg.setFillColor(UIColor.white.withAlphaComponent(0.90).cgColor)
+                    cg.fill(CGRect(x: casingWidth, y: 0, width: innerWhiteWidth, height: size.height))
+                    cg.fill(CGRect(x: size.width - casingWidth - innerWhiteWidth, y: 0, width: innerWhiteWidth, height: size.height))
+                }
             }
         }
 
         /// Unified 1024×1024 multi-lane asphalt texture shared identically by approach, exit, and competing branches:
-        /// - Identical asphalt base (`#2C3F5A` dark / `#4E5F76` light) for zero color discontinuity across `sFork`
+        /// - Identical asphalt base (`#2C3F5A` dark / `#B4C9E2` light) for zero color discontinuity across `sFork`
         /// - Fixed physical edge-line width (`0.18m` -> `edgePx = max(10, round(1024 * (0.18 / (lanes * 3.55))))`)
-        /// - Exact `(N - 1)` white dashed lane dividers when `showLaneDividers == true` (0 dividers for 1-lane roads or when `payload.laneCount == 0`)
+        /// - Exact `(N - 1)` dashed lane dividers when `showLaneDividers == true` (0 dividers for 1-lane roads or when `payload.laneCount == 0`)
         private static func makeMultiLaneAsphaltTexture(
             laneCount: Int,
             recommendedLaneMask: UInt8,
@@ -4847,10 +5841,10 @@ private enum SHJunction3DSceneBuilder {
             isDark: Bool,
             routeAccentHex: String
         ) -> UIImage {
+            _ = routeAccentHex
             let clampedLanes = max(1, min(6, laneCount))
             let size = CGSize(width: 1024, height: 1024)
             let renderer = makePixelExactRenderer(size: size, opaque: true)
-            let accent = UIColor(shioriHex: routeAccentHex)
 
             let physicalRoadW = Float(clampedLanes) * SHJunction3DMath.standardLaneWidthMeters
             let edgePx = max(10.0, round(size.width * CGFloat(0.18 / physicalRoadW)))
@@ -4860,56 +5854,45 @@ private enum SHJunction3DSceneBuilder {
 
             return renderer.image { ctx in
                 let cg = ctx.cgContext
-                let bg = isDark ? UIColor(shioriHex: "#2C3F5A") : UIColor(shioriHex: "#4E5F76")
+                let bg = isDark ? UIColor(shioriHex: "#2C3F5A") : UIColor(shioriHex: "#B4C9E2")
                 cg.setFillColor(bg.cgColor)
                 cg.fill(CGRect(origin: .zero, size: size))
 
-                // 1. Recommended-lane exclusive cyan-blue glowing floor band (omitted for competing branches where mask == 0)
-                if recommendedLaneMask != 0 {
-                    for laneIdx in 0..<clampedLanes {
-                        let isRec = (Int(recommendedLaneMask) & (1 << laneIdx)) != 0
-                        guard isRec else { continue }
-                        let lx = CGFloat(laneIdx) * laneW
-                        let leftPad: CGFloat = laneIdx == 0 ? (edgeMarginPx + edgePx + 4.0) : 6.0
-                        let rightPad: CGFloat = laneIdx == (clampedLanes - 1) ? (edgeMarginPx + edgePx + 4.0) : 6.0
-                        let bandRect = CGRect(
-                            x: lx + leftPad,
-                            y: 0,
-                            width: max(8.0, laneW - leftPad - rightPad),
-                            height: size.height
-                        )
-                        let edgeAlpha: CGFloat = isDark ? 0.24 : 0.22
-                        let midAlpha: CGFloat = isDark ? 0.44 : 0.38
-                        let gradColors = [
-                            accent.withAlphaComponent(edgeAlpha).cgColor,
-                            accent.withAlphaComponent(midAlpha).cgColor,
-                            accent.withAlphaComponent(edgeAlpha).cgColor
-                        ] as CFArray
-                        let locs: [CGFloat] = [0.0, 0.5, 1.0]
-                        if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: gradColors, locations: locs) {
-                            cg.saveGState()
-                            cg.clip(to: bandRect)
-                            cg.drawLinearGradient(
-                                grad,
-                                start: CGPoint(x: bandRect.minX, y: 0),
-                                end: CGPoint(x: bandRect.maxX, y: 0),
-                                options: []
-                            )
-                            cg.restoreGState()
-                        }
-                    }
+                // 1. Outer road edge lines at fixed physical width (millimeter-aligned across sFork)
+                if isDark {
+                    cg.setFillColor(UIColor.white.withAlphaComponent(0.92).cgColor)
+                    cg.fill(CGRect(x: edgeMarginPx, y: 0, width: edgePx, height: size.height))
+                    cg.fill(CGRect(x: size.width - edgeMarginPx - edgePx, y: 0, width: edgePx, height: size.height))
+                } else {
+                    // Light Mode: flush outer Nordic blue-gray road casing (#748CA8) + adjacent crisp inner white line
+                    let casingPx = edgePx
+                    let innerWhitePx = max(6.0, round(edgePx * 0.55))
+                    cg.setFillColor(UIColor(shioriHex: "#748CA8").cgColor)
+                    cg.fill(CGRect(x: 0, y: 0, width: casingPx, height: size.height))
+                    cg.fill(CGRect(x: size.width - casingPx, y: 0, width: casingPx, height: size.height))
+
+                    cg.setFillColor(UIColor.white.withAlphaComponent(0.94).cgColor)
+                    cg.fill(CGRect(x: casingPx, y: 0, width: innerWhitePx, height: size.height))
+                    cg.fill(CGRect(x: size.width - casingPx - innerWhitePx, y: 0, width: innerWhitePx, height: size.height))
                 }
 
-                // 2. Solid white outer road edge lines at fixed physical width (millimeter-aligned across sFork!)
-                cg.setFillColor(UIColor.white.withAlphaComponent(isDark ? 0.92 : 0.96).cgColor)
-                cg.fill(CGRect(x: edgeMarginPx, y: 0, width: edgePx, height: size.height))
-                cg.fill(CGRect(x: size.width - edgeMarginPx - edgePx, y: 0, width: edgePx, height: size.height))
-
-                // 3. Exact (N - 1) white dashed lane dividers at exact physical lane boundaries
+                // 2. Exact (N - 1) dashed lane dividers at exact physical lane boundaries
                 //    (NEVER drawn for 1-lane roads OR when showLaneDividers == false / payload.laneCount == 0!)
                 if showLaneDividers && clampedLanes > 1 {
-                    cg.setFillColor(UIColor.white.withAlphaComponent(isDark ? 0.84 : 0.92).cgColor)
                     let dashH: CGFloat = 304.0
+                    if !isDark {
+                        let softDivPx = divPx + 4.0
+                        cg.setFillColor(UIColor(shioriHex: "#5B7391").withAlphaComponent(0.34).cgColor)
+                        for divIdx in 1..<clampedLanes {
+                            let cx = CGFloat(divIdx) * laneW
+                            cg.fill(CGRect(x: cx - softDivPx * 0.5, y: 66.0, width: softDivPx, height: dashH + 4.0))
+                            cg.fill(CGRect(x: cx - softDivPx * 0.5, y: 578.0, width: softDivPx, height: dashH + 4.0))
+                        }
+                    }
+                    let dashColor = isDark
+                        ? UIColor.white.withAlphaComponent(0.84)
+                        : UIColor(shioriHex: "#F8FBFF").withAlphaComponent(0.96)
+                    cg.setFillColor(dashColor.cgColor)
                     for divIdx in 1..<clampedLanes {
                         let cx = CGFloat(divIdx) * laneW
                         cg.fill(CGRect(x: cx - divPx * 0.5, y: 68.0, width: divPx, height: dashH))
@@ -4917,7 +5900,7 @@ private enum SHJunction3DSceneBuilder {
                     }
                 }
 
-                // 4. Crisp 1024x1024 pavement lane arrow markings (bitmask matches SnetRoadGraph / SHLaneArrowSymbolView:
+                // 3. Crisp 1024x1024 pavement lane arrow markings (bitmask matches SnetRoadGraph / SHLaneArrowSymbolView:
                 //    0x02|0x40 = straight, 0x08 = right, 0x20 = left, 0x80 = U-turn).
                 //    In SceneKit, UIImage y=height corresponds to +V (forward along the route).
                 if showLaneDividers && !laneArrowMasks.isEmpty {
@@ -4925,9 +5908,16 @@ private enum SHJunction3DSceneBuilder {
                         let mask: UInt16 = laneIdx < laneArrowMasks.count ? laneArrowMasks[laneIdx] : 0
                         guard mask != 0 else { continue }
                         let isRec = recommendedLaneMask == 0 || ((Int(recommendedLaneMask) & (1 << laneIdx)) != 0)
-                        let arrowColor: UIColor = isRec
-                            ? UIColor.white.withAlphaComponent(0.96)
-                            : UIColor.white.withAlphaComponent(isDark ? 0.44 : 0.52)
+                        let arrowColor: UIColor
+                        if isDark {
+                            arrowColor = isRec
+                                ? UIColor.white.withAlphaComponent(0.96)
+                                : UIColor.white.withAlphaComponent(0.44)
+                        } else {
+                            arrowColor = isRec
+                                ? UIColor(shioriHex: "#2C476B").withAlphaComponent(0.90)
+                                : UIColor(shioriHex: "#536D8E").withAlphaComponent(0.50)
+                        }
                         let cx = (CGFloat(laneIdx) + 0.5) * laneW
                         drawPavementLaneArrow(
                             in: cg,

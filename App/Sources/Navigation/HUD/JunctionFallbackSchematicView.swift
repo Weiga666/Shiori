@@ -223,6 +223,10 @@ public struct JunctionFallbackSchematicView: View {
         isShowing3DScene || isShowingTopDownCanvas
     }
 
+    private var useLightHudChrome: Bool {
+        isShowing3DScene && !theme.effectiveDarkMapMode
+    }
+
     private var persistedCardHeight: CGFloat {
         let raw = isLandscape ? storedLandscapeHeight : storedPortraitHeight
         return SHJunctionCardSizing.resolvedStoredHeight(
@@ -318,11 +322,13 @@ public struct JunctionFallbackSchematicView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(
-                        Color.white.opacity(isResizing ? 0.48 : (isShowing3DScene ? 0.30 : 0.24)),
+                        useLightHudChrome
+                            ? Color(hex: "#0F172A").opacity(isResizing ? 0.28 : 0.14)
+                            : Color.white.opacity(isResizing ? 0.48 : (isShowing3DScene ? 0.30 : 0.24)),
                         lineWidth: isResizing ? 1.2 : (isShowing3DScene ? 0.95 : 0.8)
                     )
             )
-            .shadow(color: .black.opacity(0.28), radius: 14, x: 0, y: 6)
+            .shadow(color: useLightHudChrome ? Color(hex: "#0F172A").opacity(0.14) : Color.black.opacity(0.28), radius: 14, x: 0, y: 6)
             .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             .onTapGesture(count: 2) {
                 togglePresetHeight()
@@ -332,7 +338,10 @@ public struct JunctionFallbackSchematicView: View {
                 Image(systemName: "xmark.circle.fill")
                     .font(.title3)
                     .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, .black.opacity(0.68))
+                    .foregroundStyle(
+                        Color.white,
+                        useLightHudChrome ? Color(hex: "#334155").opacity(0.80) : Color.black.opacity(0.68)
+                    )
                     .shMinimumTouchTarget()
             }
             .buttonStyle(.plain)
@@ -400,11 +409,19 @@ public struct JunctionFallbackSchematicView: View {
         Button(action: togglePresetHeight) {
             Image(systemName: isExpandedPreset ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                 .font(.system(size: isLandscape ? 9.5 : 10.5, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.86))
+                .foregroundStyle(useLightHudChrome ? Color(hex: "#0F172A").opacity(0.84) : Color.white.opacity(0.86))
                 .frame(width: isLandscape ? 24 : 26, height: isLandscape ? 24 : 26)
                 .background(.ultraThinMaterial, in: Circle())
-                .background(Color.black.opacity(0.42), in: Circle())
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.65))
+                .background(
+                    useLightHudChrome ? Color.white.opacity(0.84) : Color.black.opacity(0.42),
+                    in: Circle()
+                )
+                .overlay(
+                    Circle().strokeBorder(
+                        useLightHudChrome ? Color(hex: "#0F172A").opacity(0.14) : Color.white.opacity(0.24),
+                        lineWidth: 0.65
+                    )
+                )
                 .shMinimumTouchTarget()
         }
         .buttonStyle(.plain)
@@ -421,22 +438,44 @@ public struct JunctionFallbackSchematicView: View {
             HStack(spacing: 5) {
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 7.5, weight: .bold))
-                    .foregroundStyle(.white.opacity(isResizing ? 0.95 : 0.65))
+                    .foregroundStyle(
+                        useLightHudChrome
+                            ? Color(hex: "#0F172A").opacity(isResizing ? 0.78 : 0.48)
+                            : Color.white.opacity(isResizing ? 0.95 : 0.65)
+                    )
                 Capsule(style: .continuous)
-                    .fill(Color.white.opacity(isResizing ? 0.96 : 0.84))
+                    .fill(
+                        useLightHudChrome
+                            ? Color(hex: "#0F172A").opacity(isResizing ? 0.72 : 0.55)
+                            : Color.white.opacity(isResizing ? 0.96 : 0.84)
+                    )
                     .frame(width: 38, height: 4.5)
-                    .shadow(color: .black.opacity(0.35), radius: 1.5, x: 0, y: 0.5)
+                    .shadow(color: useLightHudChrome ? Color.clear : Color.black.opacity(0.35), radius: 1.5, x: 0, y: 0.5)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 7.5, weight: .bold))
-                    .foregroundStyle(.white.opacity(isResizing ? 0.95 : 0.65))
+                    .foregroundStyle(
+                        useLightHudChrome
+                            ? Color(hex: "#0F172A").opacity(isResizing ? 0.78 : 0.48)
+                            : Color.white.opacity(isResizing ? 0.95 : 0.65)
+                    )
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
             .background(.ultraThinMaterial, in: Capsule())
-            .background(Color.black.opacity(isResizing ? 0.45 : 0.28), in: Capsule())
+            .background(
+                useLightHudChrome
+                    ? Color.white.opacity(isResizing ? 0.92 : 0.84)
+                    : Color.black.opacity(isResizing ? 0.45 : 0.28),
+                in: Capsule()
+            )
             .overlay(
                 Capsule()
-                    .strokeBorder(Color.white.opacity(isResizing ? 0.55 : 0.26), lineWidth: isResizing ? 1.0 : 0.65)
+                    .strokeBorder(
+                        useLightHudChrome
+                            ? Color(hex: "#0F172A").opacity(isResizing ? 0.28 : 0.14)
+                            : Color.white.opacity(isResizing ? 0.55 : 0.26),
+                        lineWidth: isResizing ? 1.0 : 0.65
+                    )
             )
             .scaleEffect(isResizing ? 1.06 : 1.0)
             .padding(.bottom, 3)
@@ -486,6 +525,7 @@ public struct JunctionFallbackSchematicView: View {
     private func firstPerson3DCard(geom: SHJunctionLocalGeometry) -> some View {
         let isDark = theme.effectiveDarkMapMode
         let hasOtherLayer = geom.segments.contains { $0.isOtherVerticalLayer }
+        let hasBottomLeftBadge = payload.laneCount > 0 || hasOtherLayer
         return ZStack {
             // Static fork camera: omit live GPS props so high-frequency ticks only update SwiftUI distance badge
             JunctionFirstPerson3DView(
@@ -497,22 +537,49 @@ public struct JunctionFallbackSchematicView: View {
                 isResizing: isResizing
             )
 
+            // Subtle non-occluding road-name overlay projected from 3D road edges (fades out cleanly while resizing)
+            GeometryReader { proxy in
+                let labels = SHJunction3DMath.computeProjectedRoadLabels(
+                    payload: payload,
+                    geometry: geom,
+                    viewSize: proxy.size,
+                    isLandscape: isLandscape,
+                    hasBottomLeftBadge: hasBottomLeftBadge,
+                    laneCount: payload.laneCount
+                )
+                ZStack {
+                    ForEach(labels) { label in
+                        projectedRoadLabelPill(label: label, isDark: isDark)
+                            .position(label.position)
+                    }
+                }
+                .frame(width: proxy.size.width, height: proxy.size.height)
+                .opacity(isResizing ? 0 : 1)
+                .animation(.easeOut(duration: 0.16), value: isResizing)
+            }
+            .allowsHitTesting(false)
+
             // Minimalist HUD overlay: Top-left maneuver + distance badge; bottom lane strip; unobstructed 3D viewport
             VStack(spacing: 0) {
                 HStack(alignment: .center, spacing: 2) {
                     HStack(spacing: 5) {
                         Image(systemName: payload.maneuver.sfSymbolName)
                             .font(.system(size: isLandscape ? 12 : 14, weight: .bold))
-                            .foregroundStyle(Color(hex: "#4CE0FF"))
+                            .foregroundStyle(isDark ? Color(hex: "#4CE0FF") : Color(hex: "#007AFF"))
                         Text(formatDist(distanceMeters))
                             .font(.system(size: isLandscape ? 12 : 13.5, weight: .heavy, design: .rounded).monospacedDigit())
-                            .foregroundStyle(.white)
+                            .foregroundStyle(isDark ? Color.white : Color(hex: "#0F172A"))
                     }
                     .padding(.horizontal, isLandscape ? 8 : 10)
                     .padding(.vertical, isLandscape ? 4 : 5)
                     .background(.ultraThinMaterial, in: Capsule())
-                    .background(Color.black.opacity(0.45), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.7))
+                    .background(isDark ? Color.black.opacity(0.45) : Color.white.opacity(0.84), in: Capsule())
+                    .overlay(
+                        Capsule().strokeBorder(
+                            isDark ? Color.white.opacity(0.24) : Color(hex: "#0F172A").opacity(0.14),
+                            lineWidth: 0.7
+                        )
+                    )
 
                     expandCollapseButton
 
@@ -523,22 +590,29 @@ public struct JunctionFallbackSchematicView: View {
 
                 Spacer(minLength: 0)
 
-                if payload.laneCount > 0 || hasOtherLayer {
+                if hasBottomLeftBadge {
                     HStack(alignment: .center, spacing: 8) {
                         if payload.laneCount > 0 {
-                            compactLaneStrip
+                            compactLaneStrip(lightGlass: !isDark)
                         } else if hasOtherLayer {
                             HStack(spacing: 4) {
                                 Image(systemName: "cube.transparent.fill")
                                     .font(.system(size: SHLayout.minReadableFontPt, weight: .bold))
-                                    .foregroundStyle(Color(hex: "#5CE6FF"))
+                                    .foregroundStyle(isDark ? Color(hex: "#5CE6FF") : Color(hex: "#007AFF"))
                                 Text(theme.tr("3D 立體實景", "3D Multi-Level", "3D 立体表示"))
                                     .font(.system(size: SHLayout.minReadableFontPt, weight: .semibold))
-                                    .foregroundStyle(.white.opacity(0.88))
+                                    .foregroundStyle(isDark ? Color.white.opacity(0.88) : Color(hex: "#0F172A").opacity(0.88))
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3.5)
-                            .background(Color.black.opacity(0.52), in: Capsule())
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .background(isDark ? Color.black.opacity(0.52) : Color.white.opacity(0.84), in: Capsule())
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    isDark ? Color.white.opacity(0.16) : Color(hex: "#0F172A").opacity(0.14),
+                                    lineWidth: 0.65
+                                )
+                            )
                         }
                         Spacer(minLength: 0)
                     }
@@ -547,6 +621,41 @@ public struct JunctionFallbackSchematicView: View {
                 }
             }
         }
+    }
+
+    private func projectedRoadLabelPill(label: SHJunction3DRoadLabel, isDark: Bool) -> some View {
+        HStack(spacing: 4) {
+            if label.isPrimaryRoute {
+                Circle()
+                    .fill(theme.routeGlowColor)
+                    .frame(width: 4.5, height: 4.5)
+            }
+            Text(label.text)
+                .font(.system(size: isLandscape ? 9.5 : 10.0, weight: .semibold))
+                .foregroundStyle(
+                    isDark
+                        ? Color(hex: "#E6F0FC").opacity(0.92)
+                        : Color(hex: "#1E324C").opacity(0.92)
+                )
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 6.5)
+        .padding(.vertical, 2.5)
+        .background(
+            isDark
+                ? Color(hex: "#0D1A2E").opacity(0.68)
+                : Color.white.opacity(0.80),
+            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(
+                    isDark
+                        ? Color.white.opacity(0.16)
+                        : Color(hex: "#748CA8").opacity(0.32),
+                    lineWidth: 0.6
+                )
+        )
     }
 
     // MARK: - Mode A: Clean Live Heading-Up Tactical Top-Down Junction Map
@@ -1431,6 +1540,10 @@ public struct JunctionFallbackSchematicView: View {
     }
 
     private var compactLaneStrip: some View {
+        compactLaneStrip(lightGlass: false)
+    }
+
+    private func compactLaneStrip(lightGlass: Bool) -> some View {
         let count = Int(min(payload.laneCount, 8))
         let isDense = count >= 6
         let boxW: CGFloat = isDense ? 17 : 20
@@ -1442,21 +1555,41 @@ public struct JunctionFallbackSchematicView: View {
                 let mask: UInt16 = idx < payload.laneArrowMasks.count ? payload.laneArrowMasks[idx] : 0x02
                 SHLaneArrowSymbolView(
                     mask: mask,
-                    tint: isRec ? theme.routeGlowForegroundColor : Color.white.opacity(0.42),
+                    tint: isRec
+                        ? theme.routeGlowForegroundColor
+                        : (lightGlass ? Color(hex: "#0F172A").opacity(0.42) : Color.white.opacity(0.42)),
                     singleSize: isDense ? 10.5 : 11.5,
                     dualSize: isDense ? 8.5 : 9.5,
                     tripleSize: isDense ? 7.5 : 8.5
                 )
                 .frame(width: boxW, height: boxH)
                 .background(
-                    isRec ? theme.routeGlowColor.opacity(0.92) : Color.black.opacity(0.56),
+                    isRec
+                        ? theme.routeGlowColor.opacity(0.92)
+                        : (lightGlass ? Color(hex: "#0F172A").opacity(0.08) : Color.black.opacity(0.56)),
                     in: RoundedRectangle(cornerRadius: 5, style: .continuous)
                 )
             }
         }
         .padding(.horizontal, isDense ? 4 : 6)
         .padding(.vertical, 3)
-        .background(Color.black.opacity(0.42), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background {
+            if lightGlass {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.white.opacity(0.84))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color(hex: "#0F172A").opacity(0.14), lineWidth: 0.7)
+                    )
+            } else {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.black.opacity(0.42))
+            }
+        }
     }
 
     private func formatDist(_ meters: Double) -> String {

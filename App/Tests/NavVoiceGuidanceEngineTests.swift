@@ -3873,4 +3873,373 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             )
         )
     }
+
+    /// v3.5.6: Verifies 3D-to-2D perspective projection (`projectLocalPointToScreen`),
+    /// non-occluding road-side label placement (`computeProjectedRoadLabels`),
+    /// narrow guidance ribbon sizing (`narrowGuidanceRibbonWidth`), and non-contiguous lane mask center safety
+    /// (`guidanceCenterOffset`).
+    func testV356ProjectedRoadLabelsAndNarrowGuidanceRibbon() {
+        let viewSize = CGSize(width: 360.0, height: 184.0)
+
+        // 1. projectLocalPointToScreen: straight-ahead center, left/right/up parity, depth bounds & NaN/Inf safety
+        let straightPts: [CGPoint] = [CGPoint(x: 0, y: -60), CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 70)]
+        let straightPose = SHJunction3DMath.computeFirstPersonCameraPose(
+            activeRoutePoints: straightPts,
+            activeRouteZ: [0.0, 0.0, 0.0],
+            forkPoints: [CGPoint(x: 0, y: 0)],
+            userLocalPoint: nil,
+            overheadCandidates: []
+        )
+        let centerProj = SHJunction3DMath.projectLocalPointToScreen(
+            x: straightPose.lookAtX,
+            y: straightPose.lookAtY,
+            z: straightPose.lookAtZ,
+            pose: straightPose,
+            viewSize: viewSize
+        )
+        XCTAssertNotNil(centerProj)
+        XCTAssertEqual(centerProj?.point.x ?? -1, viewSize.width * 0.5, accuracy: 0.25)
+        XCTAssertEqual(centerProj?.point.y ?? -1, viewSize.height * 0.5, accuracy: 0.25)
+
+        let rightProj = SHJunction3DMath.projectLocalPointToScreen(
+            x: 8.0, y: 20.0, z: 0.0, pose: straightPose, viewSize: viewSize
+        )
+        let leftProj = SHJunction3DMath.projectLocalPointToScreen(
+            x: -8.0, y: 20.0, z: 0.0, pose: straightPose, viewSize: viewSize
+        )
+        let higherProj = SHJunction3DMath.projectLocalPointToScreen(
+            x: 0.0, y: 20.0, z: 4.0, pose: straightPose, viewSize: viewSize
+        )
+        let lowerProj = SHJunction3DMath.projectLocalPointToScreen(
+            x: 0.0, y: 20.0, z: 0.0, pose: straightPose, viewSize: viewSize
+        )
+        XCTAssertNotNil(rightProj)
+        XCTAssertNotNil(leftProj)
+        XCTAssertNotNil(higherProj)
+        XCTAssertNotNil(lowerProj)
+        XCTAssertGreaterThan(rightProj!.point.x, viewSize.width * 0.5)
+        XCTAssertLessThan(leftProj!.point.x, viewSize.width * 0.5)
+        XCTAssertLessThan(higherProj!.point.y, lowerProj!.point.y)
+
+        // Behind camera (depth < 8.0m) & far fog (depth > 125.0m) -> nil
+        XCTAssertNil(SHJunction3DMath.projectLocalPointToScreen(x: 0, y: -40, z: 0, pose: straightPose, viewSize: viewSize))
+        XCTAssertNil(SHJunction3DMath.projectLocalPointToScreen(x: 0, y: -26, z: 8, pose: straightPose, viewSize: viewSize))
+        XCTAssertNil(SHJunction3DMath.projectLocalPointToScreen(x: 0, y: 120, z: 0, pose: straightPose, viewSize: viewSize))
+
+        // Non-finite inputs, degenerate size & vertical-down camera -> nil
+        XCTAssertNil(SHJunction3DMath.projectLocalPointToScreen(x: .nan, y: 20, z: 0, pose: straightPose, viewSize: viewSize))
+        XCTAssertNil(SHJunction3DMath.projectLocalPointToScreen(x: 0, y: .infinity, z: 0, pose: straightPose, viewSize: viewSize))
+        XCTAssertNil(SHJunction3DMath.projectLocalPointToScreen(x: 0, y: 20, z: 0, pose: straightPose, viewSize: .zero))
+        XCTAssertNil(SHJunction3DMath.projectLocalPointToScreen(x: 0, y: 20, z: 0, pose: straightPose, viewSize: CGSize(width: CGFloat.nan, height: 184)))
+        let verticalPose = SHJunction3DCameraPose(
+            eyeX: 0, eyeY: 0, eyeZ: 20,
+            lookAtX: 0, lookAtY: 0, lookAtZ: 0,
+            sceneEyeX: 0, sceneEyeY: 20, sceneEyeZ: 0,
+            sceneLookAtX: 0, sceneLookAtY: 0, sceneLookAtZ: 0,
+            userProgressMeters: 0, userX: 0, userY: 0, userZ: 0, userHeadingRad: 0,
+            wasOverheadClamped: false
+        )
+        XCTAssertNil(SHJunction3DMath.projectLocalPointToScreen(x: 0, y: 0, z: 0, pose: verticalPose, viewSize: viewSize))
+
+        // Helper verifying all 4 HUD exclusion zones + 8pt safe perimeter + inter-label gaps
+        func assertLabelsRespectHudAndMargins(
+            _ labels: [SHJunction3DRoadLabel],
+            size: CGSize,
+            isLandscape: Bool,
+            hasBottomLeftBadge: Bool,
+            laneCount: UInt8
+        ) {
+            let safeBounds = CGRect(x: 8.0, y: 8.0, width: size.width - 16.0, height: size.height - 16.0)
+            var hudZones: [CGRect] = [
+                CGRect(x: 0, y: 0, width: min(size.width * 0.58, 178.0), height: isLandscape ? 36.0 : 42.0).insetBy(dx: -4, dy: -4),
+                CGRect(x: size.width - 48.0, y: 0, width: 48.0, height: 48.0).insetBy(dx: -4, dy: -4),
+                CGRect(x: size.width * 0.5 - 66.0, y: size.height - 32.0, width: 132.0, height: 32.0).insetBy(dx: -4, dy: -4)
+            ]
+            if hasBottomLeftBadge {
+                let blH: CGFloat = isLandscape ? 48.0 : 58.0
+                let blW: CGFloat = min(size.width * 0.65, CGFloat(max(4, Int(laneCount))) * 24.0 + 36.0)
+                hudZones.append(CGRect(x: 0, y: size.height - blH, width: blW, height: blH).insetBy(dx: -4, dy: -4))
+            }
+            var rects: [CGRect] = []
+            for label in labels {
+                XCTAssertTrue(label.position.x.isFinite && label.position.y.isFinite)
+                let rect = CGRect(
+                    x: label.position.x - label.estimatedSize.width * 0.5,
+                    y: label.position.y - label.estimatedSize.height * 0.5,
+                    width: label.estimatedSize.width,
+                    height: label.estimatedSize.height
+                )
+                XCTAssertTrue(safeBounds.contains(rect), "Label '\(label.text)' rect \(rect) violated 8pt safe bounds \(safeBounds)")
+                for zone in hudZones {
+                    XCTAssertFalse(zone.intersects(rect), "Label '\(label.text)' rect \(rect) intersected HUD exclusion zone \(zone)")
+                }
+                for prev in rects {
+                    XCTAssertFalse(prev.insetBy(dx: -6.0, dy: -4.0).intersects(rect), "Labels overlapped without 6x4pt spacing")
+                }
+                rects.append(rect)
+            }
+        }
+
+        // 2. Y-fork: primary left exit + competing right fork -> labels placed on opposite outer sides, off asphalt
+        let yForkActivePts: [CGPoint] = [CGPoint(x: 0, y: -60), CGPoint(x: 0, y: 0), CGPoint(x: -18, y: 60)]
+        let yForkActiveSeg = SHJunctionLocalSegment(
+            id: 1, frc: 1, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "市民大道高架", points: [CGPoint(x: 0, y: 0), CGPoint(x: -18, y: 60)], localZ: [0, 0]
+        )
+        let yForkCompSeg = SHJunctionLocalSegment(
+            id: 2, frc: 1, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: true, isOtherVerticalLayer: false,
+            roadName: "建國高架道路", points: [CGPoint(x: 0, y: 0), CGPoint(x: 18, y: 60)], localZ: [0, 0]
+        )
+        let otherLayerOverpass = SHJunctionLocalSegment(
+            id: 3, frc: 0, widthDecimeters: 4, isElevated: true, isRamp: false, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: false, isOtherVerticalLayer: true,
+            roadName: "上層不該出現", points: [CGPoint(x: -35, y: 10), CGPoint(x: 35, y: 10)], localZ: [6.5, 6.5]
+        )
+        let highDeltaUnflaggedOverpass = SHJunctionLocalSegment(
+            id: 4, frc: 1, widthDecimeters: 3, isElevated: true, isRamp: false, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "高差超標橋樑", points: [CGPoint(x: -35, y: 6), CGPoint(x: 35, y: 6)], localZ: [5.0, 5.0]
+        )
+        let minorAlleySeg = SHJunctionLocalSegment(
+            id: 5, frc: 6, widthDecimeters: 1, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "無關細巷弄", points: [CGPoint(x: -30, y: 8), CGPoint(x: 30, y: 8)], localZ: [0, 0]
+        )
+        let yForkGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90,
+            approachHeadingDegrees: 0,
+            segments: [yForkActiveSeg, yForkCompSeg, otherLayerOverpass, highDeltaUnflaggedOverpass, minorAlleySeg],
+            activeRoutePoints: yForkActivePts,
+            forkPoints: [CGPoint(x: 0, y: 0)],
+            activeRouteZ: [0, 0, 0]
+        )
+        let yForkPayload = SHJunctionFallbackPayload(
+            junctionKey: "y-fork-test",
+            maneuver: .slightLeft,
+            roadName: "市民大道高架",
+            signpostText: nil,
+            signpostBoardStyle: 0,
+            laneCount: 3,
+            recommendedLaneMask: 0b001,
+            laneArrowMasks: [0x02, 0x02, 0x02],
+            geometry: yForkGeom
+        )
+        let yLabels = SHJunction3DMath.computeProjectedRoadLabels(
+            payload: yForkPayload,
+            geometry: yForkGeom,
+            viewSize: viewSize,
+            isLandscape: false,
+            hasBottomLeftBadge: true,
+            laneCount: 3
+        )
+        XCTAssertEqual(yLabels.count, 2)
+        let primaryLabel = yLabels.first { $0.isPrimaryRoute }
+        let competingLabel = yLabels.first { !$0.isPrimaryRoute }
+        XCTAssertEqual(primaryLabel?.text, "市民大道高架")
+        XCTAssertEqual(competingLabel?.text, "建國高架道路")
+        // Left exit label lies strictly left of center; right competing label lies strictly right of center
+        XCTAssertLessThan(primaryLabel!.position.x, viewSize.width * 0.5)
+        XCTAssertGreaterThan(competingLabel!.position.x, viewSize.width * 0.5)
+        // Other vertical layer, >3.5m elevation delta, and frc==6 alley MUST be excluded
+        XCTAssertFalse(yLabels.contains { $0.text.contains("上層") || $0.text.contains("高差") || $0.text.contains("細巷") })
+        assertLabelsRespectHudAndMargins(yLabels, size: viewSize, isLandscape: false, hasBottomLeftBadge: true, laneCount: 3)
+
+        // 3. 90-degree right turn: primary label placed on outer convex (+Y / upper) side, never inner corner
+        let turnPts: [CGPoint] = [CGPoint(x: 0, y: -60), CGPoint(x: 0, y: 0), CGPoint(x: 60, y: 0)]
+        let turnActiveSeg = SHJunctionLocalSegment(
+            id: 10, frc: 2, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "忠孝東路四段", points: [CGPoint(x: 0, y: 0), CGPoint(x: 60, y: 0)], localZ: [0, 0]
+        )
+        let turnGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90,
+            approachHeadingDegrees: 0,
+            segments: [turnActiveSeg],
+            activeRoutePoints: turnPts,
+            forkPoints: [CGPoint(x: 0, y: 0)],
+            activeRouteZ: [0, 0, 0]
+        )
+        let turnPayload = SHJunctionFallbackPayload(
+            junctionKey: "turn-90-test",
+            maneuver: .turnRight,
+            roadName: "忠孝東路四段",
+            signpostText: nil,
+            signpostBoardStyle: 0,
+            laneCount: 2,
+            recommendedLaneMask: 0b10,
+            laneArrowMasks: [0x02, 0x08],
+            geometry: turnGeom
+        )
+        let turnLabels = SHJunction3DMath.computeProjectedRoadLabels(
+            payload: turnPayload,
+            geometry: turnGeom,
+            viewSize: viewSize,
+            isLandscape: false,
+            hasBottomLeftBadge: true,
+            laneCount: 2
+        )
+        XCTAssertEqual(turnLabels.count, 1)
+        let turnPose = SHJunction3DMath.computeFirstPersonCameraPose(geometry: turnGeom, userLocalPoint: nil)
+        let exitRoadProj = SHJunction3DMath.projectLocalPointToScreen(x: 14, y: 0, z: 0.12, pose: turnPose, viewSize: viewSize)!
+        // Outer convex (+Y) side projects higher on screen (smaller Y) than the exit centerline
+        XCTAssertLessThan(turnLabels[0].position.y, exitRoadProj.point.y)
+        assertLabelsRespectHudAndMargins(turnLabels, size: viewSize, isLandscape: false, hasBottomLeftBadge: true, laneCount: 2)
+
+        // 4. Deduplication (whitespace-normalized), CJK (>8) & ASCII (>14) truncation, invalid-name filtering
+        let dupCompSeg = SHJunctionLocalSegment(
+            id: 21, frc: 1, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: true, isOtherVerticalLayer: false,
+            roadName: "　市民大道高架 ", points: [CGPoint(x: 0, y: 0), CGPoint(x: 18, y: 60)], localZ: [0, 0]
+        )
+        let dupGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90, approachHeadingDegrees: 0,
+            segments: [yForkActiveSeg, dupCompSeg],
+            activeRoutePoints: yForkActivePts, forkPoints: [CGPoint(x: 0, y: 0)], activeRouteZ: [0, 0, 0]
+        )
+        let dupLabels = SHJunction3DMath.computeProjectedRoadLabels(
+            payload: yForkPayload, geometry: dupGeom, viewSize: viewSize,
+            isLandscape: false, hasBottomLeftBadge: true, laneCount: 3
+        )
+        XCTAssertEqual(dupLabels.count, 1)
+        XCTAssertTrue(dupLabels[0].isPrimaryRoute)
+
+        let longCJKSeg = SHJunctionLocalSegment(
+            id: 22, frc: 1, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "新生北路高架道路南向匝道", points: [CGPoint(x: 0, y: 0), CGPoint(x: -18, y: 60)], localZ: [0, 0]
+        )
+        let longASCIISeg = SHJunctionLocalSegment(
+            id: 23, frc: 1, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: true, isOtherVerticalLayer: false,
+            roadName: "Interstate Highway 280 North", points: [CGPoint(x: 0, y: 0), CGPoint(x: 18, y: 60)], localZ: [0, 0]
+        )
+        let truncGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90, approachHeadingDegrees: 0,
+            segments: [longCJKSeg, longASCIISeg],
+            activeRoutePoints: yForkActivePts, forkPoints: [CGPoint(x: 0, y: 0)], activeRouteZ: [0, 0, 0]
+        )
+        let truncLabels = SHJunction3DMath.computeProjectedRoadLabels(
+            payload: yForkPayload, geometry: truncGeom, viewSize: viewSize,
+            isLandscape: false, hasBottomLeftBadge: true, laneCount: 3
+        )
+        XCTAssertEqual(truncLabels.count, 2)
+        XCTAssertEqual(truncLabels.first(where: \.isPrimaryRoute)?.text, "新生北路高架道…")
+        XCTAssertEqual(truncLabels.first(where: { !$0.isPrimaryRoute })?.text, "Interstate Hi…")
+
+        // Filtered invalid names ("目的地", pure digits, 1-char, empty)
+        for badName in ["", " ", "A", "12345", "目的地"] {
+            let badSeg = SHJunctionLocalSegment(
+                id: 30, frc: 2, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+                isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+                roadName: badName, points: [CGPoint(x: 0, y: 0), CGPoint(x: -18, y: 60)], localZ: [0, 0]
+            )
+            let badGeom = SHJunctionLocalGeometry(
+                radiusMeters: 90, approachHeadingDegrees: 0,
+                segments: [badSeg], activeRoutePoints: yForkActivePts, forkPoints: [CGPoint(x: 0, y: 0)], activeRouteZ: [0, 0, 0]
+            )
+            let badPayload = SHJunctionFallbackPayload(
+                junctionKey: "bad-\(badName)", maneuver: .straight, roadName: badName,
+                signpostText: nil, signpostBoardStyle: 0, laneCount: 2, recommendedLaneMask: 0b01,
+                laneArrowMasks: [], geometry: badGeom
+            )
+            let res = SHJunction3DMath.computeProjectedRoadLabels(
+                payload: badPayload, geometry: badGeom, viewSize: viewSize,
+                isLandscape: false, hasBottomLeftBadge: false, laneCount: 2
+            )
+            XCTAssertTrue(res.isEmpty, "Invalid road name '\(badName)' should never produce a label")
+        }
+
+        // 5. Short viewport height cap (88pt landscape -> <= 1 label) & NaN/Inf safety
+        let shortSize = CGSize(width: 360.0, height: 88.0)
+        let shortLabels = SHJunction3DMath.computeProjectedRoadLabels(
+            payload: yForkPayload, geometry: yForkGeom, viewSize: shortSize,
+            isLandscape: true, hasBottomLeftBadge: true, laneCount: 3
+        )
+        XCTAssertLessThanOrEqual(shortLabels.count, 1)
+        assertLabelsRespectHudAndMargins(shortLabels, size: shortSize, isLandscape: true, hasBottomLeftBadge: true, laneCount: 3)
+
+        XCTAssertTrue(
+            SHJunction3DMath.computeProjectedRoadLabels(
+                payload: yForkPayload, geometry: yForkGeom, viewSize: CGSize(width: CGFloat.nan, height: 184),
+                isLandscape: false, hasBottomLeftBadge: false, laneCount: 2
+            ).isEmpty
+        )
+        XCTAssertTrue(
+            SHJunction3DMath.computeProjectedRoadLabels(
+                payload: yForkPayload, geometry: yForkGeom, viewSize: CGSize(width: 360, height: CGFloat.infinity),
+                isLandscape: false, hasBottomLeftBadge: false, laneCount: 2
+            ).isEmpty
+        )
+
+        // 6. narrowGuidanceRibbonWidth across 1..6 lanes & multi-lane recommendations (never floods full lane)
+        let laneW = SHJunction3DMath.standardLaneWidthMeters
+        let singleLaneRibbon = SHJunction3DMath.narrowGuidanceRibbonWidth(
+            laneWidth: laneW, recommendedLaneCount: 1, exitWidth: laneW
+        )
+        XCTAssertEqual(singleLaneRibbon, 1.60, accuracy: 0.05)
+        XCTAssertLessThan(singleLaneRibbon, laneW * 0.50)
+
+        for totalLanes in 1...6 {
+            let exitW = Float(totalLanes) * laneW
+            for recLanes in 1...totalLanes {
+                let w = SHJunction3DMath.narrowGuidanceRibbonWidth(
+                    laneWidth: laneW, recommendedLaneCount: recLanes, exitWidth: exitW
+                )
+                XCTAssertTrue(w.isFinite)
+                XCTAssertGreaterThanOrEqual(w, 1.45 - 0.001)
+                XCTAssertLessThanOrEqual(w, 2.05 + 0.001)
+                XCTAssertLessThanOrEqual(w, exitW * 0.56 + 0.001)
+                if recLanes >= 2 {
+                    XCTAssertGreaterThanOrEqual(w, 1.80 - 0.001)
+                }
+            }
+        }
+        // Narrow 1-lane road (< 3.55m) must still respect exitWidth * 0.56
+        let narrowExitW: Float = 2.40
+        let narrowRibbon = SHJunction3DMath.narrowGuidanceRibbonWidth(
+            laneWidth: 2.40, recommendedLaneCount: 1, exitWidth: narrowExitW
+        )
+        XCTAssertLessThanOrEqual(narrowRibbon, narrowExitW * 0.56 + 0.001)
+        // Non-finite inputs recover cleanly
+        let safeRibbon = SHJunction3DMath.narrowGuidanceRibbonWidth(
+            laneWidth: .nan, recommendedLaneCount: 2, exitWidth: .infinity
+        )
+        XCTAssertTrue(safeRibbon.isFinite && safeRibbon >= 1.45 && safeRibbon <= 2.05)
+
+        // 7. Non-contiguous mask (0b101) guidance center safety: MUST land on an actual recommended lane (NOT unrecommended middle lane 1!)
+        let roadW3 = Float(3) * laneW
+        let leftBiased0b101 = SHJunction3DMath.guidanceCenterOffset(
+            laneCount: 3, recommendedLaneMask: 0b101, roadWidth: roadW3, preferredSideSign: -1.0
+        )
+        XCTAssertEqual(leftBiased0b101, -laneW, accuracy: 0.01) // Lane 0 center, NOT 0.0!
+
+        let rightBiased0b101 = SHJunction3DMath.guidanceCenterOffset(
+            laneCount: 3, recommendedLaneMask: 0b101, roadWidth: roadW3, preferredSideSign: 1.0
+        )
+        XCTAssertEqual(rightBiased0b101, laneW, accuracy: 0.01) // Lane 2 center, NOT 0.0!
+
+        let neutral0b101 = SHJunction3DMath.guidanceCenterOffset(
+            laneCount: 3, recommendedLaneMask: 0b101, roadWidth: roadW3, preferredSideSign: 0.0
+        )
+        XCTAssertNotEqual(neutral0b101, 0.0, accuracy: 0.5) // Never lands on non-recommended lane 1!
+
+        // Longest contiguous run wins for 0b1101 (lanes 0, 2, 3 -> chooses [2, 3] center = +laneW)
+        let roadW4 = Float(4) * laneW
+        let run0b1101 = SHJunction3DMath.guidanceCenterOffset(
+            laneCount: 4, recommendedLaneMask: 0b1101, roadWidth: roadW4, preferredSideSign: 0.0
+        )
+        XCTAssertEqual(run0b1101, laneW, accuracy: 0.01)
+
+        // Contiguous mask matches recommendedLaneLateralOffset.centerOffset identically
+        let contiguous = SHJunction3DMath.guidanceCenterOffset(
+            laneCount: 3, recommendedLaneMask: 0b011, roadWidth: 12.0
+        )
+        XCTAssertEqual(
+            contiguous,
+            SHJunction3DMath.recommendedLaneLateralOffset(laneCount: 3, recommendedLaneMask: 0b011, roadWidth: 12.0).centerOffset,
+            accuracy: 0.001
+        )
+    }
 }
