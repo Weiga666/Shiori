@@ -1630,6 +1630,30 @@ public enum SHJunction3DMath {
             activePostForkIsRamp: activePostForkIsRamp
         )
 
+        // Apply the exact same `compStartLat` lateral shift as `buildSeamlessCompetingFork` so both
+        // competing road-corridor obstacle quads and Priority 2 anchors match the rendered 3D deck.
+        let shiftedCompPts: [CGPoint]
+        if let comp = primaryCompeting {
+            let compStartLat: Float = layout.isSplit
+                ? layout.competingStartOffset
+                : comp.sideSign * (layout.approachWidth * 0.5 - 0.15)
+            let forkRightX = appTy
+            let forkRightY = -appTx
+            let compStartSample = samplePolyline3D(
+                points: comp.points,
+                zValues: comp.zValues,
+                cumulativeLengths: comp.cumLen,
+                atArcMeters: comp.startS
+            )
+            let targetStartX = forkSample.x + forkRightX * compStartLat
+            let targetStartY = forkSample.y + forkRightY * compStartLat
+            let compShiftX = CGFloat(targetStartX - compStartSample.x)
+            let compShiftY = CGFloat(targetStartY - compStartSample.y)
+            shiftedCompPts = comp.points.map { CGPoint(x: $0.x + compShiftX, y: $0.y + compShiftY) }
+        } else {
+            shiftedCompPts = []
+        }
+
         // Build projected 2D road-corridor obstacle quads for active route + primary competing fork
         var roadCorridors: [ScreenRoadQuad] = []
         roadCorridors.append(
@@ -1646,11 +1670,11 @@ public enum SHJunction3DMath {
                 viewSize: viewSize
             )
         )
-        if let comp = primaryCompeting, let compTotal = comp.cumLen.last, compTotal > 2.0 {
+        if let comp = primaryCompeting, let compTotal = comp.cumLen.last, compTotal > 2.0, shiftedCompPts.count == comp.points.count {
             let compHalfW = layout.competingWidth * 0.5
             roadCorridors.append(
                 contentsOf: buildProjectedRoadCorridorQuads(
-                    points: comp.points,
+                    points: shiftedCompPts,
                     zValues: comp.zValues,
                     cumLen: comp.cumLen,
                     startS: comp.startS,
@@ -1871,7 +1895,6 @@ public enum SHJunction3DMath {
                     guard rawS <= totalLen - 1.5 else { continue }
                     let s = min(totalLen - 1.0, max(sFork + 4.0, rawS))
                     let sample = samplePolyline3D(points: routePts, zValues: routeZ, cumulativeLengths: routeCum, atArcMeters: s)
-                    guard Swift.abs(sample.z - forkZ) <= 3.5 else { continue }
                     let rx = sample.ty
                     let ry = -sample.tx
                     let cx = sample.x + rx * layout.exitCenterOffset
@@ -1900,14 +1923,14 @@ public enum SHJunction3DMath {
         if placedLabels.count < maxLabels,
            let comp = primaryCompeting,
            let compName = cleanRoadLabelName(comp.seg.roadName),
-           let compTotal = comp.cumLen.last {
+           let compTotal = comp.cumLen.last,
+           shiftedCompPts.count == comp.points.count {
             let compHalfW = layout.competingWidth * 0.5
             let compArcs: [Float] = [comp.startS + 18.0, comp.startS + 12.0, comp.startS + 26.0, comp.startS + 32.0]
             var anchors: [RoadLabelAnchor] = []
             for rawS in compArcs {
                 guard rawS <= compTotal - 1.0 else { continue }
-                let sample = samplePolyline3D(points: comp.points, zValues: comp.zValues, cumulativeLengths: comp.cumLen, atArcMeters: rawS)
-                guard Swift.abs(sample.z - forkZ) <= 3.5 else { continue }
+                let sample = samplePolyline3D(points: shiftedCompPts, zValues: comp.zValues, cumulativeLengths: comp.cumLen, atArcMeters: rawS)
                 let rx = sample.ty
                 let ry = -sample.tx
                 anchors.append(
@@ -1977,7 +2000,8 @@ public enum SHJunction3DMath {
                 let crossS = projectPointOntoPolyline(forkAnchor, polyline: segPts, cumulativeLengths: segCum).arcMeters
 
                 let probeOffsets: [Float] = [14.0, -14.0, 22.0, -22.0, 9.0, -9.0]
-                var anchors: [RoadLabelAnchor] = []
+                var primarySideAnchors: [RoadLabelAnchor] = []
+                var secondarySideAnchors: [RoadLabelAnchor] = []
                 for delta in probeOffsets {
                     let s = crossS + delta
                     guard s >= 1.5, s <= segTotal - 1.5 else { continue }
@@ -1988,7 +2012,7 @@ public enum SHJunction3DMath {
                     // Always push cross-street label to its far side (+Y / approach forward side), never the inner corner
                     let dotRightWithFwd = rx * appTx + ry * appTy
                     let farSign: Float = dotRightWithFwd >= 0.0 ? 1.0 : -1.0
-                    anchors.append(
+                    primarySideAnchors.append(
                         RoadLabelAnchor(
                             centerX: sample.x,
                             centerY: sample.y,
@@ -1998,7 +2022,22 @@ public enum SHJunction3DMath {
                             halfWidth: segHalfW
                         )
                     )
+                    // When a connected road runs nearly parallel to the approach (e.g. straight-ahead leg at a 90° turn),
+                    // keep the opposite outer side as a secondary fallback candidate to improve label placement rate.
+                    if Swift.abs(dotRightWithFwd) < 0.3 {
+                        secondarySideAnchors.append(
+                            RoadLabelAnchor(
+                                centerX: sample.x,
+                                centerY: sample.y,
+                                centerZ: sample.z,
+                                outX: rx * (-farSign),
+                                outY: ry * (-farSign),
+                                halfWidth: segHalfW
+                            )
+                        )
+                    }
                 }
+                let anchors = primarySideAnchors + secondarySideAnchors
 
                 let crossCorridors = buildProjectedRoadCorridorQuads(
                     points: segPts,

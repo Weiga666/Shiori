@@ -4241,5 +4241,155 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             SHJunction3DMath.recommendedLaneLateralOffset(laneCount: 3, recommendedLaneMask: 0b011, roadWidth: 12.0).centerOffset,
             accuracy: 0.001
         )
+
+        // 8. Regression (P1-1): 3->2+1 shallow Y-fork (competingStartOffset == +3.55m)
+        //    Competing label MUST be placed strictly outside the shifted rendered competing lane and never overlap it.
+        let shallowActivePts: [CGPoint] = [CGPoint(x: 0, y: -60), CGPoint(x: 0, y: 0), CGPoint(x: -8, y: 60)]
+        let shallowActiveSeg = SHJunctionLocalSegment(
+            id: 41, frc: 1, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "環河快速道路", points: [CGPoint(x: 0, y: 0), CGPoint(x: -8, y: 60)], localZ: [0, 0]
+        )
+        let shallowCompSeg = SHJunctionLocalSegment(
+            id: 42, frc: 1, widthDecimeters: 2, isElevated: false, isRamp: true, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: true, isOtherVerticalLayer: false,
+            roadName: "堤頂大道", points: [CGPoint(x: 0, y: 0), CGPoint(x: 8, y: 60)], localZ: [0, 0]
+        )
+        let shallowGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90,
+            approachHeadingDegrees: 0,
+            segments: [shallowActiveSeg, shallowCompSeg],
+            activeRoutePoints: shallowActivePts,
+            forkPoints: [CGPoint(x: 0, y: 0)],
+            activeRouteZ: [0, 0, 0]
+        )
+        let shallowPayload = SHJunctionFallbackPayload(
+            junctionKey: "shallow-3-to-2plus1",
+            maneuver: .slightLeft,
+            roadName: "環河快速道路",
+            signpostText: nil,
+            signpostBoardStyle: 0,
+            laneCount: 3,
+            recommendedLaneMask: 0b011, // 2 exit lanes left, 1 competing lane right -> competingStartOffset == +3.55m
+            laneArrowMasks: [0x02, 0x02, 0x08],
+            geometry: shallowGeom
+        )
+        let shallowLayout = SHJunction3DMath.resolveForkLaneLayout(
+            approachLaneCount: 3,
+            recommendedLaneMask: 0b011,
+            hasForwardCompetingFork: true,
+            competingSide: 1.0,
+            competingInferredLanes: 1,
+            activePostForkIsRamp: false
+        )
+        XCTAssertEqual(shallowLayout.competingStartOffset, 3.55, accuracy: 0.01)
+
+        let shallowLabels = SHJunction3DMath.computeProjectedRoadLabels(
+            payload: shallowPayload,
+            geometry: shallowGeom,
+            viewSize: viewSize,
+            isLandscape: false,
+            hasBottomLeftBadge: true,
+            laneCount: 3
+        )
+        XCTAssertEqual(shallowLabels.count, 2)
+        let shallowCompLabel = shallowLabels.first { !$0.isPrimaryRoute }
+        XCTAssertEqual(shallowCompLabel?.text, "堤頂大道")
+        assertLabelsRespectHudAndMargins(shallowLabels, size: viewSize, isLandscape: false, hasBottomLeftBadge: true, laneCount: 3)
+
+        // Verify competing label's left edge sits strictly outside the SHIFTED competing outer right curb at s = 18m
+        let shallowPose = SHJunction3DMath.computeFirstPersonCameraPose(geometry: shallowGeom, userLocalPoint: nil)
+        let compDirLen = hypot(Float(8.0), Float(60.0))
+        let compTx = Float(8.0) / compDirLen
+        let compTy = Float(60.0) / compDirLen
+        let compRx = compTy
+        let compRy = -compTx
+        let shiftedCurbX = compTx * 18.0 + shallowLayout.competingStartOffset + compRx * (shallowLayout.competingWidth * 0.5)
+        let shiftedCurbY = compTy * 18.0 + compRy * (shallowLayout.competingWidth * 0.5)
+        let projShiftedCurb = SHJunction3DMath.projectLocalPointToScreen(
+            x: shiftedCurbX, y: shiftedCurbY, z: 0.12, pose: shallowPose, viewSize: viewSize
+        )!
+        let compLabelMinX = shallowCompLabel!.position.x - shallowCompLabel!.estimatedSize.width * 0.5
+        XCTAssertGreaterThan(compLabelMinX, projShiftedCurb.point.x)
+
+        // 9. Regression (P1-2): Steep uphill elevated ramp (+6.5m) & steep downhill underpass (-5.0m)
+        //    Active-route exit labels MUST NOT be suppressed by per-anchor |z - forkZ| > 3.5m filtering.
+        let uphillPts: [CGPoint] = [CGPoint(x: 0, y: -60), CGPoint(x: 0, y: 0), CGPoint(x: -5, y: 12), CGPoint(x: -16, y: 60)]
+        let uphillZ: [Float] = [0.0, 0.0, 4.5, 6.5]
+        let uphillSeg = SHJunctionLocalSegment(
+            id: 51, frc: 1, widthDecimeters: 3, isElevated: true, isRamp: true, isTunnel: false,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "國道三號高架", points: [CGPoint(x: 0, y: 0), CGPoint(x: -5, y: 12), CGPoint(x: -16, y: 60)], localZ: [0.0, 4.5, 6.5]
+        )
+        let uphillGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90,
+            approachHeadingDegrees: 0,
+            segments: [uphillSeg],
+            activeRoutePoints: uphillPts,
+            forkPoints: [CGPoint(x: 0, y: 0)],
+            activeRouteZ: uphillZ
+        )
+        let uphillPayload = SHJunctionFallbackPayload(
+            junctionKey: "steep-uphill-ramp",
+            maneuver: .enterRampLeft,
+            roadName: "國道三號高架",
+            signpostText: nil,
+            signpostBoardStyle: 1,
+            laneCount: 2,
+            recommendedLaneMask: 0b01,
+            laneArrowMasks: [0x02, 0x02],
+            geometry: uphillGeom
+        )
+        let uphillLabels = SHJunction3DMath.computeProjectedRoadLabels(
+            payload: uphillPayload,
+            geometry: uphillGeom,
+            viewSize: viewSize,
+            isLandscape: false,
+            hasBottomLeftBadge: true,
+            laneCount: 2
+        )
+        XCTAssertEqual(uphillLabels.count, 1)
+        XCTAssertTrue(uphillLabels[0].isPrimaryRoute)
+        XCTAssertEqual(uphillLabels[0].text, "國道三號高架")
+        assertLabelsRespectHudAndMargins(uphillLabels, size: viewSize, isLandscape: false, hasBottomLeftBadge: true, laneCount: 2)
+
+        let downhillPts: [CGPoint] = [CGPoint(x: 0, y: -60), CGPoint(x: 0, y: 0), CGPoint(x: 5, y: 12), CGPoint(x: 16, y: 60)]
+        let downhillZ: [Float] = [0.0, 0.0, -4.2, -5.0]
+        let downhillSeg = SHJunctionLocalSegment(
+            id: 52, frc: 2, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: true,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "新生地下道", points: [CGPoint(x: 0, y: 0), CGPoint(x: 5, y: 12), CGPoint(x: 16, y: 60)], localZ: [0.0, -4.2, -5.0]
+        )
+        let downhillGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90,
+            approachHeadingDegrees: 0,
+            segments: [downhillSeg],
+            activeRoutePoints: downhillPts,
+            forkPoints: [CGPoint(x: 0, y: 0)],
+            activeRouteZ: downhillZ
+        )
+        let downhillPayload = SHJunctionFallbackPayload(
+            junctionKey: "steep-downhill-underpass",
+            maneuver: .enterTunnel,
+            roadName: "新生地下道",
+            signpostText: nil,
+            signpostBoardStyle: 0,
+            laneCount: 2,
+            recommendedLaneMask: 0b10,
+            laneArrowMasks: [0x02, 0x02],
+            geometry: downhillGeom
+        )
+        let downhillLabels = SHJunction3DMath.computeProjectedRoadLabels(
+            payload: downhillPayload,
+            geometry: downhillGeom,
+            viewSize: viewSize,
+            isLandscape: false,
+            hasBottomLeftBadge: true,
+            laneCount: 2
+        )
+        XCTAssertEqual(downhillLabels.count, 1)
+        XCTAssertTrue(downhillLabels[0].isPrimaryRoute)
+        XCTAssertEqual(downhillLabels[0].text, "新生地下道")
+        assertLabelsRespectHudAndMargins(downhillLabels, size: viewSize, isLandscape: false, hasBottomLeftBadge: true, laneCount: 2)
     }
 }

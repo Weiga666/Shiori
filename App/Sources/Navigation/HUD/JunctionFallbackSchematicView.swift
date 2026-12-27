@@ -722,7 +722,7 @@ public struct JunctionFallbackSchematicView: View {
                     Spacer(minLength: 0)
 
                     if payload.laneCount > 0 {
-                        compactLaneStrip
+                        compactLaneStrip()
                     } else if hasOtherLayer {
                         HStack(spacing: 4) {
                             Image(systemName: "square.stack.3d.up.fill")
@@ -1499,7 +1499,7 @@ public struct JunctionFallbackSchematicView: View {
 
                 HStack {
                     if payload.laneCount > 0 {
-                        compactLaneStrip
+                        compactLaneStrip()
                     }
                     Spacer()
                     if payload.signpostText?.isEmpty == false && !payload.roadName.isEmpty {
@@ -1539,11 +1539,7 @@ public struct JunctionFallbackSchematicView: View {
         }
     }
 
-    private var compactLaneStrip: some View {
-        compactLaneStrip(lightGlass: false)
-    }
-
-    private func compactLaneStrip(lightGlass: Bool) -> some View {
+    private func compactLaneStrip(lightGlass: Bool = false) -> some View {
         let count = Int(min(payload.laneCount, 8))
         let isDense = count >= 6
         let boxW: CGFloat = isDense ? 17 : 20
