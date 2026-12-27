@@ -940,6 +940,62 @@
       "applies_bigbike": 1,
       "applies_scooter": 1,
       "days": "all"
+    },
+    {
+      "id": "v37_tr_dunhua_sb_fast_no_left_heping_eb_24x7",
+      "enabled": true,
+      "note": "v37 敦化南路二段南下快車道全日 24/7 禁止左轉和平東路三段東行 (+1264979,+1264845,+1264846)",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 25.0247022,
+          "lon": 121.5487116,
+          "heading_deg": 180.6
+        },
+        {
+          "lat": 25.0245742,
+          "lon": 121.5487091,
+          "heading_deg": 180.0
+        },
+        {
+          "lat": 25.024509,
+          "lon": 121.5488334,
+          "heading_deg": 92.3
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v37_tr_dunhua_nb_fast_no_left_heping_wb_24x7",
+      "enabled": true,
+      "note": "v37 敦化南路二段北上快車道全日 24/7 禁止左轉和平東路二段西行 (-1264847,-1264845,+1264844)",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 25.0243682,
+          "lon": 121.5487066,
+          "heading_deg": 0.3
+        },
+        {
+          "lat": 25.0245742,
+          "lon": 121.5487091,
+          "heading_deg": 0.0
+        },
+        {
+          "lat": 25.0246385,
+          "lon": 121.5485936,
+          "heading_deg": 272.5
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
     }
   ],
   "split_links": [],
@@ -6702,9 +6758,101 @@
           ]
         }
       ]
+    },
+    {
+      "id": "v37_lc_dunhua_s_rd_sec2_L1264847_nb_no_left",
+      "enabled": true,
+      "note": "v37 敦化南路二段快車道 L1264847 (oneway=both)：移除過期北上左轉 LC #12130771，完整保全北上直行 (1264845,1264979) 與南下直行 (1264978) 雙向 S|S",
+      "link_id_hint": 1264847,
+      "lat": 25.0243682,
+      "lon": 121.5487066,
+      "heading_deg": 0.3,
+      "radius_m": 15.0,
+      "replace_existing": true,
+      "connections": [
+        {
+          "first_lane": 1,
+          "lane_count": 2,
+          "lane_arrows": "S|S",
+          "to_link_ids_hint": "1264845,1264979",
+          "to_links": [
+            {
+              "link_id_hint": 1264845,
+              "lat": 25.0245742,
+              "lon": 121.5487091,
+              "heading_deg": 0.0
+            },
+            {
+              "link_id_hint": 1264979,
+              "lat": 25.0247022,
+              "lon": 121.5487116,
+              "heading_deg": 0.4
+            }
+          ]
+        },
+        {
+          "first_lane": 1,
+          "lane_count": 2,
+          "lane_arrows": "S|S",
+          "to_link_ids_hint": "1264978",
+          "to_links": [
+            {
+              "link_id_hint": 1264978,
+              "lat": 25.0212329,
+              "lon": 121.5486888,
+              "heading_deg": 179.3
+            }
+          ]
+        }
+      ]
     }
   ],
-  "turn_restriction_removals": [],
+  "turn_restriction_removals": [
+    {
+      "id": "v37_remove_peak_tr_dunhua_sb_heping_eb",
+      "enabled": true,
+      "note": "v37 移除敦化南路二段南下快車道左轉和平東路三段東行舊平日尖峰 07:00-09:00 禁左（改由全日 24/7 no_path 取代，防重編殘留重複列）",
+      "links": [
+        {
+          "lat": 25.0247022,
+          "lon": 121.5487116,
+          "heading_deg": 180.6
+        },
+        {
+          "lat": 25.0245742,
+          "lon": 121.5487091,
+          "heading_deg": 180.0
+        },
+        {
+          "lat": 25.024509,
+          "lon": 121.5488334,
+          "heading_deg": 92.3
+        }
+      ]
+    },
+    {
+      "id": "v37_remove_peak_tr_dunhua_nb_heping_wb",
+      "enabled": true,
+      "note": "v37 移除敦化南路二段北上快車道左轉和平東路二段西行舊平日尖峰 07:00-09:00 禁左（改由全日 24/7 no_path 取代，防重編殘留重複列）",
+      "links": [
+        {
+          "lat": 25.0243682,
+          "lon": 121.5487066,
+          "heading_deg": 0.3
+        },
+        {
+          "lat": 25.0245742,
+          "lon": 121.5487091,
+          "heading_deg": 0.0
+        },
+        {
+          "lat": 25.0246385,
+          "lon": 121.5485936,
+          "heading_deg": 272.5
+        }
+      ]
+    }
+  ],
   "camera_overrides": [
     {
       "id": "cam_del_7226_tainan_zhonghua_e_sec1_sb",
