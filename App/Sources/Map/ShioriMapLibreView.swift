@@ -662,7 +662,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         private var lastAppliedCamNorthUp: Bool?
         private var recenterTask: Task<Void, Never>?
         private var observers: [NSObjectProtocol] = []
-        private var lastQueriedJunctionKey: String? = nil
+        private var buildingFetchState = SHJunctionBuildingFetchStateMachine()
 
         init(parent: ShioriMapLibreRepresentable) {
             self.parent = parent
@@ -1889,12 +1889,14 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         }
 
         // Req #103 (v1.0.54): Once pan/pinch/inertial deceleration finishes, restore configured Settings FPS!
+        // v3.5.7: Also passively retry 3D junction building extraction (throttled >= 1.0s, zero timers) as camera moves/zooms >= 14.8.
         nonisolated func mapView(_ mapView: MLNMapView, regionDidChangeAnimated animated: Bool) {
             MainActor.assumeIsolated {
                 if isMapGestureDecelerating {
                     isMapGestureDecelerating = false
                     endTouchHoldAndScheduleFpsRestore(on: mapView, delayMs: 240)
                 }
+                extractJunctionBuildingsIfNeeded(on: mapView)
             }
         }
 
@@ -2626,32 +2628,44 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             parent.onLongPressCoordinate?(coord)
         }
 
-        // MARK: - One-Shot OSM 3D Building Extraction for SceneKit Junction View
+        // MARK: - Throttled Passive OSM 3D Building Extraction for SceneKit Junction View
 
         func extractJunctionBuildingsIfNeeded(on mapView: MLNMapView) {
             guard let query = parent.junctionBuildingQuery else {
-                lastQueriedJunctionKey = nil
+                buildingFetchState.reset()
                 return
             }
-            guard lastQueriedJunctionKey != query.junctionKey else { return }
-            guard mapView.style != nil,
-                  mapView.bounds.width > 10,
+            guard mapView.bounds.width > 10,
                   mapView.bounds.height > 10 else {
                 return
             }
-            lastQueriedJunctionKey = query.junctionKey
+            let now = CACurrentMediaTime()
+            guard buildingFetchState.shouldQuery(
+                junctionKey: query.junctionKey,
+                zoomLevel: mapView.zoomLevel,
+                now: now,
+                styleLoaded: mapView.style != nil
+            ) else {
+                return
+            }
 
             let features = mapView.visibleFeatures(
                 in: mapView.bounds,
                 styleLayerIdentifiers: Set(["buildings-3d", "buildings-3d-elevated"])
             )
             let extracted = Self.extractLocalBuildings(from: features, request: query)
-            if let callback = parent.onJunctionBuildingsExtracted {
-                let key = query.junctionKey
-                // Defer out of SwiftUI's updateUIView pass to avoid modifying @Observable state mid-update
-                Task { @MainActor in
-                    callback(key, extracted)
-                }
+            buildingFetchState.recordResult(
+                junctionKey: query.junctionKey,
+                zoomLevel: mapView.zoomLevel,
+                extractedCount: extracted.count,
+                now: now
+            )
+
+            guard !extracted.isEmpty, let callback = parent.onJunctionBuildingsExtracted else { return }
+            let key = query.junctionKey
+            // Defer out of SwiftUI's updateUIView pass to avoid modifying @Observable state mid-update
+            Task { @MainActor in
+                callback(key, extracted)
             }
         }
 

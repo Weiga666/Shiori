@@ -3288,7 +3288,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
                 forkLocalXY: CGPoint(x: 0, y: 0),
                 isDark: false
             ),
-            .visible(alpha: 0.36)
+            .visible(alpha: 0.56)
         )
 
         // 5. Bridge pier safety: reject if lower road within 4.5m or deckZ < 3.2m; accept when clear
@@ -5603,6 +5603,344 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(out.speedMps, 0.0)
                 XCTAssertTrue(out.learnedAccessorySpeedRatio.isFinite)
             }
+        }
+    }
+
+    // MARK: - v3.5.7 3D Junction Epoch Gate, Building Retry, Roundabout Fix & Full HUD Frosted Glass
+
+    @MainActor
+    func testV357Junction3DEpochBuildingRoundaboutAndTopBannerGlass() {
+        // 1. Static 3D Render Epoch Gate (Bug 1A & 1C):
+        //    Stale empty frame from epoch 1 finishing AFTER epoch 2 starts MUST NEVER decrement epoch 2 or stop rendering.
+        do {
+            let gate = SHJunction3DStaticRenderGate()
+            let epoch1 = gate.beginRenderPulse(frames: 3)
+            XCTAssertEqual(epoch1, 1)
+            XCTAssertEqual(gate.remainingFrames, 3)
+
+            // Render thread starts empty frame at epoch 1
+            gate.recordWillRenderScene()
+            let staleCompletedEpoch = gate.recordDidRenderScene()
+            XCTAssertEqual(staleCompletedEpoch, epoch1)
+
+            // Main thread commits real road subtree and bumps epoch to 2 BEFORE epoch 1's async callback lands
+            let epoch2 = gate.beginRenderPulse(frames: 3)
+            XCTAssertEqual(epoch2, 2)
+            XCTAssertEqual(gate.remainingFrames, 3)
+
+            // Stale epoch 1 callback arrives on MainActor -> MUST be ignored!
+            let staleResult = gate.completeFrame(forEpoch: staleCompletedEpoch)
+            XCTAssertFalse(staleResult.didDecrement)
+            XCTAssertFalse(staleResult.shouldStopRendering)
+            XCTAssertEqual(gate.remainingFrames, 3)
+
+            // 3 valid epoch 2 frames decrement 3 -> 2 -> 1 -> 0 and stop rendering strictly on frame 3
+            for expectedRemaining in [2, 1, 0] {
+                gate.recordWillRenderScene()
+                let doneEpoch = gate.recordDidRenderScene()
+                XCTAssertEqual(doneEpoch, epoch2)
+                let res = gate.completeFrame(forEpoch: doneEpoch)
+                XCTAssertTrue(res.didDecrement)
+                XCTAssertEqual(gate.remainingFrames, expectedRemaining)
+                XCTAssertEqual(res.shouldStopRendering, expectedRemaining == 0)
+            }
+
+            // Bug 1C: Pending redraw when window == nil or bounds <= 1 is remembered until ready
+            gate.markPendingWhenReady()
+            XCTAssertTrue(gate.hasPendingRenderWhenReady)
+            _ = gate.beginRenderPulse(frames: 3)
+            XCTAssertFalse(gate.hasPendingRenderWhenReady)
+
+            // Background pause mid-pulse clears remaining frames and remembers pending redraw for foreground resume
+            gate.cancelActivePulse(markPendingIfNeeded: true)
+            XCTAssertEqual(gate.remainingFrames, 0)
+            XCTAssertTrue(gate.hasPendingRenderWhenReady)
+        }
+
+        // 2. Passive 3D Building Fetch State Machine:
+        //    zoom < 14.8 skips without locking/counting; empty retries throttle >= 1.0s; locks on success or 6 empty retries at zoom >= 15.0.
+        do {
+            var sm = SHJunctionBuildingFetchStateMachine()
+            let keyA = "junc-renai-01"
+
+            // Below zoom 14.8 -> skip, do NOT lock, do NOT consume retries
+            XCTAssertFalse(sm.shouldQuery(junctionKey: keyA, zoomLevel: 14.2, now: 10.0, styleLoaded: true))
+            XCTAssertEqual(sm.attemptCountForKey, 0)
+            XCTAssertNil(sm.succeededJunctionKey)
+
+            // Style not loaded -> skip without locking
+            XCTAssertFalse(sm.shouldQuery(junctionKey: keyA, zoomLevel: 15.5, now: 10.1, styleLoaded: false))
+            XCTAssertEqual(sm.attemptCountForKey, 0)
+
+            // Cross zoom 15.0 -> immediate query allowed; empty result does NOT lock
+            XCTAssertTrue(sm.shouldQuery(junctionKey: keyA, zoomLevel: 15.2, now: 10.2, styleLoaded: true))
+            sm.recordResult(junctionKey: keyA, zoomLevel: 15.2, extractedCount: 0, now: 10.2)
+            XCTAssertNil(sm.succeededJunctionKey)
+            XCTAssertEqual(sm.attemptCountForKey, 1)
+
+            // Within 1.0s throttle window -> blocked
+            XCTAssertFalse(sm.shouldQuery(junctionKey: keyA, zoomLevel: 15.2, now: 10.8, styleLoaded: true))
+
+            // After 1.0s throttle -> allowed; non-empty buildings lock junction key
+            XCTAssertTrue(sm.shouldQuery(junctionKey: keyA, zoomLevel: 15.4, now: 11.3, styleLoaded: true))
+            sm.recordResult(junctionKey: keyA, zoomLevel: 15.4, extractedCount: 14, now: 11.3)
+            XCTAssertEqual(sm.succeededJunctionKey, keyA)
+            XCTAssertFalse(sm.shouldQuery(junctionKey: keyA, zoomLevel: 15.8, now: 15.0, styleLoaded: true))
+
+            // New rural junction with zero buildings -> stops after maxRetries (6) at zoom >= 15.0
+            let keyRural = "junc-rural-02"
+            var t = 20.0
+            for attempt in 1...6 {
+                XCTAssertTrue(sm.shouldQuery(junctionKey: keyRural, zoomLevel: 15.5, now: t, styleLoaded: true))
+                sm.recordResult(junctionKey: keyRural, zoomLevel: 15.5, extractedCount: 0, now: t)
+                XCTAssertEqual(sm.attemptCountForKey, attempt)
+                t += 1.1
+            }
+            XCTAssertEqual(sm.succeededJunctionKey, keyRural)
+            XCTAssertFalse(sm.shouldQuery(junctionKey: keyRural, zoomLevel: 16.0, now: t + 5.0, styleLoaded: true))
+        }
+
+        // 3. Roundabout Step 4B rollback trim (`roadForm == 1` 128° / >= 18m guard vs general fork 85° invariance):
+        do {
+            // Left-curving circular arc of radius 14m starting along +Y (0, 1) over 0° -> 135° (~33m total arc)
+            let radius: CGFloat = 14.0
+            var arcPts: [CGPoint] = []
+            for deg in stride(from: 0.0, through: 135.0, by: 9.0) {
+                let rad = deg * .pi / 180.0
+                let x = -radius * (1.0 - CGFloat(cos(rad)))
+                let y = radius * CGFloat(sin(rad))
+                arcPts.append(CGPoint(x: x, y: y))
+            }
+
+            let generalTrim = SHJunction3DMath.trimCompetingForkRollbackCount(
+                points: arcPts,
+                forkTangentX: 0.0,
+                forkTangentY: 1.0,
+                isRoundaboutBranch: false
+            )
+            let roundaboutTrim = SHJunction3DMath.trimCompetingForkRollbackCount(
+                points: arcPts,
+                forkTangentX: 0.0,
+                forkTangentY: 1.0,
+                isRoundaboutBranch: true
+            )
+            let generalCum = SHJunction3DMath.cumulativeArcLengths(Array(arcPts.prefix(generalTrim)))
+            let roundaboutCum = SHJunction3DMath.cumulativeArcLengths(Array(arcPts.prefix(roundaboutTrim)))
+            let generalLen = generalCum.last ?? 0.0
+            let roundaboutLen = roundaboutCum.last ?? 0.0
+
+            // Non-roundabout branch MUST still cut strictly near 85° (preserving E02/E06/E08 behavior)
+            XCTAssertLessThan(generalTrim, arcPts.count)
+            XCTAssertLessThan(generalLen, 22.0)
+            // Roundabout ring branch MUST retain >= 18m smooth arc without collapsing into a short flat stub
+            XCTAssertGreaterThan(roundaboutTrim, generalTrim)
+            XCTAssertGreaterThanOrEqual(roundaboutLen, 18.0)
+
+            // Tighter ring reaching 128° early (~12m) MUST invoke the >= 18m minimum arc protection up to 140°
+            var tightArc: [CGPoint] = []
+            let tightR: CGFloat = 9.0
+            for deg in stride(from: 0.0, through: 138.0, by: 6.0) {
+                let rad = deg * .pi / 180.0
+                tightArc.append(CGPoint(x: -tightR * (1.0 - CGFloat(cos(rad))), y: tightR * CGFloat(sin(rad))))
+            }
+            let tightTrim = SHJunction3DMath.trimCompetingForkRollbackCount(
+                points: tightArc,
+                forkTangentX: 0.0,
+                forkTangentY: 1.0,
+                isRoundaboutBranch: true
+            )
+            let tightLen = SHJunction3DMath.cumulativeArcLengths(Array(tightArc.prefix(tightTrim))).last ?? 0.0
+            XCTAssertGreaterThanOrEqual(tightLen, 18.0)
+        }
+
+        // 4. Roundabout label blue-dot attribution & lateral anti-reversal (Ren'ai Roundabout scenario):
+        //    Active route enters short `仁愛敦南圓環` (`roadForm == 1`) then exits RIGHT onto `敦化南路一段` (`roadForm == 5`)
+        //    within <= 40m; competing left branch is `仁愛敦南圓環` (`roadForm == 1`).
+        //    Blue dot `●` MUST label `敦化南路一段` on the RIGHT exit side; `仁愛敦南圓環` MUST be secondary (no blue dot) on LEFT.
+        do {
+            let viewSize = CGSize(width: 360, height: 220)
+            let activePts: [CGPoint] = [
+                CGPoint(x: 0, y: -55),
+                CGPoint(x: 0, y: 0),
+                CGPoint(x: 3, y: 10),
+                CGPoint(x: 16, y: 34),
+                CGPoint(x: 30, y: 58)
+            ]
+            let approachSeg = SHJunctionLocalSegment(
+                id: 901, frc: 2, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+                isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+                roadName: "仁愛路四段",
+                points: [CGPoint(x: 0, y: -55), CGPoint(x: 0, y: 0)],
+                localZ: [0, 0],
+                roadForm: 0, baseTier: 0
+            )
+            let activeRingSeg = SHJunctionLocalSegment(
+                id: 902, frc: 2, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+                isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+                roadName: "仁愛敦南圓環",
+                points: [CGPoint(x: 0, y: 0), CGPoint(x: 3, y: 10)],
+                localZ: [0, 0],
+                roadForm: 1, baseTier: 0
+            )
+            let activeExitSeg = SHJunctionLocalSegment(
+                id: 903, frc: 2, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+                isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+                roadName: "敦化南路一段",
+                points: [CGPoint(x: 3, y: 10), CGPoint(x: 16, y: 34), CGPoint(x: 30, y: 58)],
+                localZ: [0, 0, 0],
+                roadForm: 5, baseTier: 0
+            )
+            let leftRingCompeting = SHJunctionLocalSegment(
+                id: 251412, frc: 2, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+                isOnActiveRoute: false, isCompetingFork: true, isOtherVerticalLayer: false,
+                roadName: "仁愛敦南圓環",
+                points: [CGPoint(x: 0, y: 0), CGPoint(x: -6, y: 14), CGPoint(x: -18, y: 28), CGPoint(x: -32, y: 38)],
+                localZ: [0, 0, 0, 0],
+                roadForm: 1, baseTier: 0
+            )
+            let rightCompeting = SHJunctionLocalSegment(
+                id: 14869, frc: 2, widthDecimeters: 2, isElevated: false, isRamp: false, isTunnel: false,
+                isOnActiveRoute: false, isCompetingFork: true, isOtherVerticalLayer: false,
+                roadName: "敦化南路一段",
+                points: [CGPoint(x: 1, y: 0), CGPoint(x: 14, y: 18), CGPoint(x: 28, y: 36)],
+                localZ: [0, 0, 0],
+                roadForm: 5, baseTier: 0
+            )
+            let renaiGeom = SHJunctionLocalGeometry(
+                radiusMeters: 95,
+                approachHeadingDegrees: 0,
+                segments: [approachSeg, activeRingSeg, activeExitSeg, leftRingCompeting, rightCompeting],
+                activeRoutePoints: activePts,
+                forkPoints: [CGPoint(x: 0, y: 0)],
+                activeRouteZ: [0, 0, 0, 0, 0]
+            )
+            let renaiPayload = SHJunctionFallbackPayload(
+                junctionKey: "renai-roundabout-test",
+                maneuver: .enterRoundabout,
+                roadName: "仁愛敦南圓環",
+                signpostText: nil,
+                signpostBoardStyle: 0,
+                laneCount: 3,
+                recommendedLaneMask: 0b100,
+                laneArrowMasks: [0x02, 0x02, 0x08],
+                geometry: renaiGeom
+            )
+            let labels = SHJunction3DMath.computeProjectedRoadLabels(
+                payload: renaiPayload,
+                geometry: renaiGeom,
+                viewSize: viewSize,
+                isLandscape: false,
+                hasBottomLeftBadge: true,
+                laneCount: 3
+            )
+            let primary = labels.first { $0.isPrimaryRoute }
+            let secondary = labels.first { !$0.isPrimaryRoute }
+            XCTAssertEqual(primary?.text, "敦化南路一段")
+            XCTAssertNotNil(primary)
+            if let primary {
+                // Must lie on the right exit side, never pushed to the left roundabout stub
+                XCTAssertGreaterThan(primary.position.x, viewSize.width * 0.48)
+            }
+            XCTAssertEqual(secondary?.text, "仁愛敦南圓環")
+            if let secondary {
+                XCTAssertFalse(secondary.isPrimaryRoute)
+                XCTAssertLessThan(secondary.position.x, viewSize.width * 0.50)
+            }
+        }
+
+        // 5. TopBannerPalette Light / Dark / Red-Overspeed contrast + 0 Hz transition-only flag on NavSessionController:
+        do {
+            let lightNormal = TopBannerPalette.resolve(effectiveDarkMapMode: false, isRedOverspeed: false)
+            XCTAssertTrue(lightNormal.isDarkText)
+            XCTAssertFalse(lightNormal.usesLightForeground)
+            XCTAssertEqual(lightNormal.primaryTextHex, "#0F172A")
+
+            let darkNormal = TopBannerPalette.resolve(effectiveDarkMapMode: true, isRedOverspeed: false)
+            XCTAssertFalse(darkNormal.isDarkText)
+            XCTAssertTrue(darkNormal.usesLightForeground)
+            XCTAssertEqual(darkNormal.primaryTextHex, "#FFFFFF")
+
+            // Light Glacier White + Red Overspeed MUST force crisp white foreground (NEVER dark text on red!)
+            let lightRedOverspeed = TopBannerPalette.resolve(effectiveDarkMapMode: false, isRedOverspeed: true)
+            XCTAssertFalse(lightRedOverspeed.isDarkText)
+            XCTAssertTrue(lightRedOverspeed.usesLightForeground)
+            XCTAssertEqual(lightRedOverspeed.primaryTextHex, "#FFFFFF")
+
+            // Verify 0 Hz transition-only writes on NavSessionController.isTopBannerRedOverspeedActive
+            let container = ShioriDataContainerFactory.makePreviewContainer()
+            let nav = NavSessionController.makePreviewController(modelContainer: container)
+            nav.themeManager.enableOverspeedWarning = true
+            nav.themeManager.overspeedToleranceKmh = 10
+
+            let cam60 = SHSpeedCameraAlert(
+                id: 777,
+                coordinate: CLLocationCoordinate2D(latitude: 25.0339, longitude: 121.5644),
+                distanceMeters: 120.0,
+                speedLimitKmh: 60,
+                cameraType: .fixedSpeed
+            )
+            nav.approachingCameras = [cam60]
+            nav.currentSpeedKmh = 55.0
+            XCTAssertFalse(nav.syncTopBannerRedOverspeedState())
+            XCTAssertFalse(nav.isTopBannerRedOverspeedActive)
+
+            // Steady sub-threshold speed ticks -> 0 writes (0 Hz redraws!)
+            for spd in [58.0, 62.0, 68.0, 70.0] {
+                nav.currentSpeedKmh = spd
+                XCTAssertFalse(nav.syncTopBannerRedOverspeedState())
+                XCTAssertFalse(nav.isTopBannerRedOverspeedActive)
+            }
+
+            // Cross above 60 + 10 tolerance within TTA <= 10s -> flips ONCE to true
+            nav.currentSpeedKmh = 78.0
+            XCTAssertTrue(nav.syncTopBannerRedOverspeedState())
+            XCTAssertTrue(nav.isTopBannerRedOverspeedActive)
+
+            // Steady overspeed ticks -> 0 redundant writes!
+            for spd in [79.0, 82.0, 85.0] {
+                nav.currentSpeedKmh = spd
+                XCTAssertFalse(nav.syncTopBannerRedOverspeedState())
+                XCTAssertTrue(nav.isTopBannerRedOverspeedActive)
+            }
+
+            // Decelerate back within grace -> flips ONCE back to false
+            nav.currentSpeedKmh = 64.0
+            XCTAssertTrue(nav.syncTopBannerRedOverspeedState())
+            XCTAssertFalse(nav.isTopBannerRedOverspeedActive)
+            XCTAssertFalse(nav.syncTopBannerRedOverspeedState())
+
+            // Pure helper check for Section Speed end-gate overspeed
+            let hotZone = SHSectionSpeedZoneState(
+                startCameraID: 9001,
+                endCameraID: 9002,
+                speedLimitKmh: 70,
+                zoneLengthMeters: 1200,
+                roadName: "自強隧道",
+                traveledMeters: 1050.0,
+                elapsedSeconds: 44.0,
+                averageSpeedKmh: 86.0,
+                remainingMeters: 150.0,
+                recommendedExactSpeedKmh: 60,
+                coordinate: CLLocationCoordinate2D(latitude: 25.090, longitude: 121.555)
+            )
+            XCTAssertTrue(
+                NavSessionController.computeTopBannerRedOverspeedActive(
+                    enableOverspeedWarning: true,
+                    currentSpeedKmh: 80.0,
+                    toleranceKmh: 10,
+                    approachingCameras: [],
+                    activeSectionZone: hotZone
+                )
+            )
+            XCTAssertFalse(
+                NavSessionController.computeTopBannerRedOverspeedActive(
+                    enableOverspeedWarning: false,
+                    currentSpeedKmh: 80.0,
+                    toleranceKmh: 10,
+                    approachingCameras: [],
+                    activeSectionZone: hotZone
+                )
+            )
         }
     }
 }
