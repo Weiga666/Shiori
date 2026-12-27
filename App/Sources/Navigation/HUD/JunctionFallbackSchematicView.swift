@@ -175,6 +175,7 @@ public struct JunctionFallbackSchematicView: View {
 
     @AppStorage(SHJunctionCardSizing.appStorageKeyPortrait) private var storedPortraitHeight: Double = 0
     @AppStorage(SHJunctionCardSizing.appStorageKeyLandscape) private var storedLandscapeHeight: Double = 0
+    @GestureState private var isDraggingResizeHandle: Bool = false
     @State private var isResizing: Bool = false
     @State private var resizeStartHeight: CGFloat? = nil
     @State private var liveResizeHeight: CGFloat? = nil
@@ -269,6 +270,16 @@ public struct JunctionFallbackSchematicView: View {
         }
     }
 
+    private func cancelActiveResize(commitLiveHeight: Bool = false) {
+        if commitLiveHeight, let live = liveResizeHeight {
+            persistCardHeight(live)
+        }
+        isResizing = false
+        resizeStartHeight = nil
+        liveResizeHeight = nil
+        dragOffsetX = 0
+    }
+
     private func togglePresetHeight() {
         guard isResizableCard, !isResizing else { return }
         let nextHeight = SHJunctionCardSizing.toggledPresetHeight(
@@ -355,20 +366,30 @@ public struct JunctionFallbackSchematicView: View {
                     }
                 }
         )
-        .onChange(of: payload.junctionKey) { _, _ in
-            dragOffsetX = 0
-            if isResizing {
-                isResizing = false
-                liveResizeHeight = nil
-                resizeStartHeight = nil
+        .onChange(of: isDraggingResizeHandle) { _, dragging in
+            if !dragging && isResizing {
+                cancelActiveResize(commitLiveHeight: true)
             }
         }
-        .onChange(of: isLandscape) { _, _ in
-            dragOffsetX = 0
-            isResizing = false
-            liveResizeHeight = nil
-            resizeStartHeight = nil
+        .onChange(of: isResizableCard) { _, resizable in
+            if !resizable {
+                cancelActiveResize()
+            }
         }
+        .onChange(of: payload.junctionKey) { _, _ in
+            cancelActiveResize()
+        }
+        .onChange(of: isLandscape) { _, _ in
+            cancelActiveResize()
+        }
+        .onDisappear {
+            cancelActiveResize()
+        }
+        #if canImport(UIKit)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            cancelActiveResize()
+        }
+        #endif
         .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in
             isThermallyThrottled = Self.isThermalSeriousOrCritical()
         }
@@ -384,7 +405,7 @@ public struct JunctionFallbackSchematicView: View {
                 .background(.ultraThinMaterial, in: Circle())
                 .background(Color.black.opacity(0.42), in: Circle())
                 .overlay(Circle().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.65))
-                .contentShape(Rectangle())
+                .shMinimumTouchTarget()
         }
         .buttonStyle(.plain)
         .accessibilityLabel(
@@ -424,6 +445,9 @@ public struct JunctionFallbackSchematicView: View {
         .contentShape(Rectangle())
         .highPriorityGesture(
             DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                .updating($isDraggingResizeHandle) { _, state, _ in
+                    state = true
+                }
                 .onChanged { value in
                     if !isResizing {
                         isResizing = true
@@ -438,13 +462,14 @@ public struct JunctionFallbackSchematicView: View {
                     )
                 }
                 .onEnded { value in
-                    let baseHeight = resizeStartHeight ?? cardHeight
-                    let finalHeight = SHJunctionCardSizing.clampedHeight(
-                        baseHeight + value.translation.height,
-                        isLandscape: isLandscape,
-                        isShortViewport: isShortViewport
-                    )
-                    persistCardHeight(finalHeight)
+                    if let startHeight = resizeStartHeight {
+                        let finalHeight = SHJunctionCardSizing.clampedHeight(
+                            startHeight + value.translation.height,
+                            isLandscape: isLandscape,
+                            isShortViewport: isShortViewport
+                        )
+                        persistCardHeight(finalHeight)
+                    }
                     liveResizeHeight = nil
                     resizeStartHeight = nil
                     isResizing = false
@@ -474,7 +499,7 @@ public struct JunctionFallbackSchematicView: View {
 
             // Minimalist HUD overlay: Top-left maneuver + distance badge; bottom lane strip; unobstructed 3D viewport
             VStack(spacing: 0) {
-                HStack(alignment: .center, spacing: 6) {
+                HStack(alignment: .center, spacing: 2) {
                     HStack(spacing: 5) {
                         Image(systemName: payload.maneuver.sfSymbolName)
                             .font(.system(size: isLandscape ? 12 : 14, weight: .bold))
@@ -494,7 +519,7 @@ public struct JunctionFallbackSchematicView: View {
                     Spacer(minLength: 42)
                 }
                 .padding(.horizontal, 10)
-                .padding(.top, 8)
+                .padding(.top, isLandscape ? 0 : 2)
 
                 Spacer(minLength: 0)
 
@@ -561,13 +586,13 @@ public struct JunctionFallbackSchematicView: View {
 
             // Compact HUD overlays: Top-left Signboard/Road badge + expand button + Bottom tactical bar
             VStack(spacing: 0) {
-                HStack(alignment: .center, spacing: 6) {
+                HStack(alignment: .center, spacing: 2) {
                     signboardBadgePill
                     expandCollapseButton
                     Spacer(minLength: 36)
                 }
                 .padding(.horizontal, 10)
-                .padding(.top, 8)
+                .padding(.top, isLandscape ? 0 : 2)
 
                 Spacer(minLength: 0)
 

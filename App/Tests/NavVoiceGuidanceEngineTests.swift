@@ -3785,9 +3785,14 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         _ = cache.skyImage(isDark: false) { sampleImg }
         XCTAssertEqual(cache.skyCount, 2)
 
+        _ = cache.contextRoadImage(isDark: true) { sampleImg }
+        _ = cache.contextRoadImage(isDark: false) { sampleImg }
+        XCTAssertEqual(cache.contextRoadCount, 2)
+
         cache.clearAll()
         XCTAssertEqual(cache.asphaltCount, 0)
         XCTAssertEqual(cache.skyCount, 0)
+        XCTAssertEqual(cache.contextRoadCount, 0)
         #endif
 
         // 10. E06 Pinglin Interchange overhead sightline-corridor anti-clipping:
@@ -3815,5 +3820,57 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertTrue(pinglinPose.wasOverheadClamped)
         XCTAssertLessThanOrEqual(pinglinPose.eyeZ, 5.0 + 0.01)
         XCTAssertEqual(pinglinPose.eyeZ, 5.0, accuracy: 0.05)
+
+        // 11. Current-junction connected road white-border filter (`isSegmentConnectedToJunction`):
+        //     - Same-level cross-street passing within <= 20m of fork -> connected (true)
+        //     - Same-level competing fork branch -> connected (true)
+        //     - Distant unrelated background road (> 20m, not competing) -> NOT connected (false)
+        //     - Grade-separated overpass directly above fork (|z - forkZ| > 2.2m) -> NOT connected (false)
+        let forkOrigin = CGPoint(x: 0, y: 0)
+        XCTAssertTrue(
+            SHJunction3DMath.isSegmentConnectedToJunction(
+                segmentPoints: [CGPoint(x: -30, y: 12), CGPoint(x: 30, y: 12)],
+                segmentZ: [0.0, 0.0],
+                isCompetingFork: false,
+                forkAnchor: forkOrigin,
+                forkZ: 0.0
+            )
+        )
+        XCTAssertTrue(
+            SHJunction3DMath.isSegmentConnectedToJunction(
+                segmentPoints: [CGPoint(x: 15, y: 22), CGPoint(x: 25, y: 55)],
+                segmentZ: [0.5, 1.0],
+                isCompetingFork: true,
+                forkAnchor: forkOrigin,
+                forkZ: 0.0
+            )
+        )
+        XCTAssertFalse(
+            SHJunction3DMath.isSegmentConnectedToJunction(
+                segmentPoints: [CGPoint(x: -30, y: 35), CGPoint(x: 30, y: 35)],
+                segmentZ: [0.0, 0.0],
+                isCompetingFork: false,
+                forkAnchor: forkOrigin,
+                forkZ: 0.0
+            )
+        )
+        XCTAssertFalse(
+            SHJunction3DMath.isSegmentConnectedToJunction(
+                segmentPoints: [CGPoint(x: -30, y: 0), CGPoint(x: 30, y: 0)],
+                segmentZ: [6.5, 6.5],
+                isCompetingFork: false,
+                forkAnchor: forkOrigin,
+                forkZ: 0.0
+            )
+        )
+        XCTAssertFalse(
+            SHJunction3DMath.isSegmentConnectedToJunction(
+                segmentPoints: [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 40)],
+                segmentZ: [6.5, 6.5],
+                isCompetingFork: true,
+                forkAnchor: forkOrigin,
+                forkZ: 0.0
+            )
+        )
     }
 }
