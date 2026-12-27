@@ -189,6 +189,10 @@ public final class NavSessionController {
     public internal(set) var activeJunctionBuildings: [SHJunctionLocalBuilding] = []
     public internal(set) var approachingCameras: [SHSpeedCameraAlert] = []
     public internal(set) var activeSectionSpeedZone: SHSectionSpeedZoneState?
+    /// Transition-only overspeed red-banner state: mutated strictly on Bool flip so `TopUnifiedNavAndSpeedBannerCard`
+    /// keeps 0 Hz redraws during normal driving (preserving Audit #2 isolation) while instantly forcing high-contrast
+    /// white/yellow foreground whenever the red overspeed backdrop activates in light Glacier White mode.
+    public private(set) var isTopBannerRedOverspeedActive: Bool = false
     public internal(set) var destinationEtaWeather: SHDestinationWeatherSummary?
     /// Spatially sampled hourly forecasts along the active route for instant per-step weather badges.
     public internal(set) var routeWeatherSamples: [SHRouteWeatherSample] = []
@@ -392,6 +396,59 @@ public final class NavSessionController {
         }
         let leadDist = overspeedAlertLeadDistanceMeters(speedKmh: currentSpeedKmh, leadSeconds: leadSeconds)
         return remainingMeters <= leadDist
+    }
+
+    /// Single source of truth for whether the top banner red overspeed alert surface is active.
+    nonisolated public static func computeTopBannerRedOverspeedActive(
+        enableOverspeedWarning: Bool,
+        currentSpeedKmh: Double,
+        toleranceKmh: Int,
+        approachingCameras: [SHSpeedCameraAlert],
+        activeSectionZone: SHSectionSpeedZoneState?,
+        leadSeconds: Double = 10.0
+    ) -> Bool {
+        guard enableOverspeedWarning else { return false }
+        let roundedSpeed = Int(currentSpeedKmh.rounded())
+        let leadDist = overspeedAlertLeadDistanceMeters(speedKmh: currentSpeedKmh, leadSeconds: leadSeconds)
+        let targetCam = approachingCameras.first(where: { $0.speedLimitKmh > 0 && $0.cameraType != .sectionStart })
+            ?? approachingCameras.first
+        if let cam = targetCam,
+           cam.cameraType != .sectionStart,
+           cam.speedLimitKmh > 0,
+           cam.distanceMeters <= leadDist,
+           roundedSpeed > (cam.speedLimitKmh + toleranceKmh) {
+            return true
+        }
+        if let zone = activeSectionZone {
+            return shouldTriggerSectionEndOverspeedAlert(
+                remainingMeters: zone.remainingMeters,
+                traveledMeters: zone.traveledMeters,
+                averageSpeedKmh: zone.averageSpeedKmh,
+                speedLimitKmh: zone.speedLimitKmh,
+                currentSpeedKmh: currentSpeedKmh,
+                toleranceKmh: toleranceKmh,
+                leadSeconds: leadSeconds
+            )
+        }
+        return false
+    }
+
+    /// Updates `isTopBannerRedOverspeedActive` strictly on Bool flip (returns `true` only when a write occurred).
+    @discardableResult
+    public func syncTopBannerRedOverspeedState() -> Bool {
+        let nextRed = Self.computeTopBannerRedOverspeedActive(
+            enableOverspeedWarning: themeManager.enableOverspeedWarning,
+            currentSpeedKmh: currentSpeedKmh,
+            toleranceKmh: themeManager.overspeedToleranceKmh,
+            approachingCameras: approachingCameras,
+            activeSectionZone: activeSectionSpeedZone,
+            leadSeconds: 10.0
+        )
+        if isTopBannerRedOverspeedActive != nextRed {
+            isTopBannerRedOverspeedActive = nextRed
+            return true
+        }
+        return false
     }
 
     private func syncAudioNavigationState() {
@@ -1077,6 +1134,9 @@ public final class NavSessionController {
         activeJunctionBuildings = []
         approachingCameras = []
         activeSectionSpeedZone = nil
+        if isTopBannerRedOverspeedActive {
+            isTopBannerRedOverspeedActive = false
+        }
         pendingSectionStartCam = nil
         sectionStartTimestamp = 0
         sectionTraveledMeters = 0
@@ -1193,6 +1253,7 @@ public final class NavSessionController {
             }()
             if switchedOutOfElevated || switchedOutOfTunnel || switchedIntoElevated || switchedRoadNameChanged || lock != .automatic {
                 cancelActiveSectionSpeedZone()
+                syncTopBannerRedOverspeedState()
             }
         }
 
@@ -1425,6 +1486,7 @@ public final class NavSessionController {
         if isSwitchingRoadLayer {
             rawGPSCoordinate = sample.coordinate
             currentSpeedKmh = sample.speedKmh
+            syncTopBannerRedOverspeedState()
             return
         }
         // Sync preferences.startLayer back to .automatic once SensorFusion auto-releases a temporary elevated/surface lock
@@ -2192,6 +2254,7 @@ public final class NavSessionController {
         }()
         let _ = overspeedLeadDist
         audioManager.setContinuousOverspeedAlarm(active: fixedCamOverspeedBeep || sectionEndOverspeedBeep)
+        syncTopBannerRedOverspeedState()
 
         if !sample.isPredictedSubTick {
             previousSample = sample

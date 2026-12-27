@@ -1014,71 +1014,133 @@ private func normalizedGlassOpacityProgress(_ rawOpacity: Double) -> Double {
     min(1.0, max(0.0, (rawOpacity - 0.25) / (0.92 - 0.25)))
 }
 
-/// Authentic iOS 26 Apple Maps smoked dark frosted glass for the Top Navigation Banner:
-/// high-contrast neutral charcoal glass with pure white foreground over both light & dark maps.
-/// Follows the user's `theme.glassOpacity` setting across the full frosted-glass range without an artificial floor.
+/// Authentic iOS 26 Apple Maps frosted glass for the Top Navigation Banner:
+/// adapts between Glacier White translucent glass (light mode) and smoked charcoal glass (dark/tunnel/red overspeed),
+/// strictly following `theme.glassOpacity` and `theme.isSunlightHighContrast` across iOS 26 & iOS 18.
 public struct SHAppleMapsTopBannerGlassModifier: ViewModifier {
     let theme: ThemeManager
     let cornerRadius: CGFloat
+    let forceDarkSurface: Bool
+
+    public init(
+        theme: ThemeManager,
+        cornerRadius: CGFloat,
+        forceDarkSurface: Bool = false
+    ) {
+        self.theme = theme
+        self.cornerRadius = cornerRadius
+        self.forceDarkSurface = forceDarkSurface
+    }
 
     public func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let smokeColor = theme.isTunnelDarkActive
-            ? Color(red: 0.07, green: 0.08, blue: 0.11)
-            : Color(red: 0.11, green: 0.12, blue: 0.15)
+        let useDark = forceDarkSurface || theme.effectiveDarkMapMode
         let t = normalizedGlassOpacityProgress(theme.glassOpacity)
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            // Follow the exact same user-controlled frosted glass curve as bottom sheet cards (`0.14...0.80`).
-            let tintAlpha = theme.isSunlightHighContrast ? 0.88 : (0.14 + t * 0.66)
-            content
-                .environment(\.colorScheme, .dark)
-                .glassEffect(
-                    .regular.tint(smokeColor.opacity(tintAlpha)),
-                    in: shape
-                )
-                .overlay {
-                    if theme.isSunlightHighContrast {
-                        shape.strokeBorder(Color.white.opacity(0.76), lineWidth: 1.5)
-                            .allowsHitTesting(false)
+            if useDark {
+                let smokeColor = theme.isTunnelDarkActive
+                    ? Color(red: 0.07, green: 0.08, blue: 0.11)
+                    : Color(red: 0.11, green: 0.12, blue: 0.15)
+                let tintAlpha = theme.isSunlightHighContrast ? 0.88 : (0.14 + t * 0.66)
+                content
+                    .environment(\.colorScheme, .dark)
+                    .glassEffect(
+                        .regular.tint(smokeColor.opacity(tintAlpha)),
+                        in: shape
+                    )
+                    .overlay {
+                        if theme.isSunlightHighContrast {
+                            shape.strokeBorder(Color.white.opacity(0.76), lineWidth: 1.5)
+                                .allowsHitTesting(false)
+                        }
                     }
-                }
+            } else {
+                let lightTint = Color(red: 0.96, green: 0.975, blue: 0.995)
+                let tintAlpha = theme.isSunlightHighContrast ? 0.90 : (0.28 + t * 0.50)
+                content
+                    .environment(\.colorScheme, .light)
+                    .glassEffect(
+                        .regular.tint(lightTint.opacity(tintAlpha)),
+                        in: shape
+                    )
+                    .overlay {
+                        shape.strokeBorder(
+                            Color.black.opacity(theme.isSunlightHighContrast ? 0.24 : 0.08),
+                            lineWidth: theme.isSunlightHighContrast ? 1.5 : 0.65
+                        )
+                        .allowsHitTesting(false)
+                    }
+            }
         } else {
-            fallbackTopSmoke(content: content, shape: shape, smokeColor: smokeColor, t: t)
+            fallbackTopGlass(content: content, shape: shape, useDark: useDark, t: t)
         }
         #else
-        fallbackTopSmoke(content: content, shape: shape, smokeColor: smokeColor, t: t)
+        fallbackTopGlass(content: content, shape: shape, useDark: useDark, t: t)
         #endif
     }
 
     @ViewBuilder
-    private func fallbackTopSmoke(content: Content, shape: RoundedRectangle, smokeColor: Color, t: Double) -> some View {
-        let materialAlpha = theme.isSunlightHighContrast ? 1.0 : (0.34 + t * 0.66)
-        let smokeFillAlpha = theme.isSunlightHighContrast ? 0.90 : (0.20 + t * 0.72)
-        content
-            .environment(\.colorScheme, .dark)
-            .background {
-                ZStack {
-                    shape.fill(Material.ultraThinMaterial)
-                        .opacity(materialAlpha)
-                    shape.fill(smokeColor.opacity(smokeFillAlpha))
+    private func fallbackTopGlass(content: Content, shape: RoundedRectangle, useDark: Bool, t: Double) -> some View {
+        if useDark {
+            let smokeColor = theme.isTunnelDarkActive
+                ? Color(red: 0.07, green: 0.08, blue: 0.11)
+                : Color(red: 0.11, green: 0.12, blue: 0.15)
+            let materialAlpha = theme.isSunlightHighContrast ? 1.0 : (0.34 + t * 0.66)
+            let smokeFillAlpha = theme.isSunlightHighContrast ? 0.90 : (0.20 + t * 0.72)
+            content
+                .environment(\.colorScheme, .dark)
+                .background {
+                    ZStack {
+                        shape.fill(Material.ultraThinMaterial)
+                            .opacity(materialAlpha)
+                        shape.fill(smokeColor.opacity(smokeFillAlpha))
+                    }
                 }
-            }
-            .overlay(
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(theme.isSunlightHighContrast ? 0.80 : (0.18 + t * 0.12)),
-                            Color.white.opacity(0.05)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: theme.isSunlightHighContrast ? 1.6 : 0.65
+                .overlay(
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(theme.isSunlightHighContrast ? 0.80 : (0.18 + t * 0.12)),
+                                Color.white.opacity(0.05)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: theme.isSunlightHighContrast ? 1.6 : 0.65
+                    )
+                    .allowsHitTesting(false)
                 )
-                .allowsHitTesting(false)
-            )
-            .shadow(color: .black.opacity(0.16 + t * 0.14), radius: 16, x: 0, y: 7)
+                .shadow(color: .black.opacity(0.16 + t * 0.14), radius: 16, x: 0, y: 7)
+        } else {
+            let lightTint = Color(red: 0.96, green: 0.975, blue: 0.995)
+            let materialAlpha = theme.isSunlightHighContrast ? 1.0 : (0.42 + t * 0.58)
+            let fillAlpha = theme.isSunlightHighContrast ? 0.90 : (0.58 + t * 0.22)
+            content
+                .environment(\.colorScheme, .light)
+                .background {
+                    ZStack {
+                        shape.fill(Material.ultraThinMaterial)
+                            .opacity(materialAlpha)
+                        shape.fill(lightTint.opacity(fillAlpha))
+                    }
+                }
+                .overlay(
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(theme.isSunlightHighContrast ? 0.94 : 0.82),
+                                Color.black.opacity(theme.isSunlightHighContrast ? 0.22 : 0.08)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: theme.isSunlightHighContrast ? 1.6 : 0.75
+                    )
+                    .allowsHitTesting(false)
+                )
+                .shadow(color: .black.opacity(0.14), radius: 14, x: 0, y: 6)
+        }
     }
 }
 
@@ -1376,8 +1438,12 @@ public extension View {
         modifier(SHLiquidGlassModifier(theme: theme, cornerRadius: cornerRadius, prominent: prominent))
     }
 
-    func shAppleMapsTopBannerGlass(_ theme: ThemeManager, cornerRadius: CGFloat = SHLayout.primaryCardRadius(compact: false)) -> some View {
-        modifier(SHAppleMapsTopBannerGlassModifier(theme: theme, cornerRadius: cornerRadius))
+    func shAppleMapsTopBannerGlass(
+        _ theme: ThemeManager,
+        cornerRadius: CGFloat = SHLayout.primaryCardRadius(compact: false),
+        forceDarkSurface: Bool = false
+    ) -> some View {
+        modifier(SHAppleMapsTopBannerGlassModifier(theme: theme, cornerRadius: cornerRadius, forceDarkSurface: forceDarkSurface))
     }
 
     func shAppleMapsOrbGlass(_ theme: ThemeManager, highlightedTint: Color? = nil) -> some View {

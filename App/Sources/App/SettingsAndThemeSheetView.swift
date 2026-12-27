@@ -1365,14 +1365,15 @@ private struct ThemeAppearanceSubView: View {
                         }
                         .stroke(theme.routeGlowColor, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
 
+                        let bannerPreviewInk: Color = theme.effectiveDarkMapMode ? .white : Color(hex: "#0F172A")
                         HStack(spacing: 10) {
                             HStack(spacing: 6) {
                                 Image(systemName: "arrow.turn.up.right")
                                     .font(.caption.bold())
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(bannerPreviewInk)
                                 Text("620 m")
                                     .font(.caption.bold().monospacedDigit())
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(bannerPreviewInk)
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
@@ -1442,18 +1443,20 @@ private struct ThemeAppearanceSubView: View {
                 // Live compact HUD typography & control scale preview
                 let fScale = theme.hudFontScale(compact: false)
                 let uScale = theme.hudControlScale(compact: false)
+                let scalePreviewPrimary: Color = theme.effectiveDarkMapMode ? .white : Color(hex: "#0F172A")
+                let scalePreviewSecondary: Color = theme.effectiveDarkMapMode ? .white.opacity(0.85) : Color(hex: "#334155")
                 HStack(spacing: 10) {
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.turn.up.right")
                             .font(.system(size: 18 * uScale, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(scalePreviewPrimary)
                         VStack(alignment: .leading, spacing: 1) {
                             Text("250 m")
                                 .font(.system(size: min(22, 16 * fScale), weight: .bold, design: .rounded).monospacedDigit())
-                                .foregroundStyle(.white)
+                                .foregroundStyle(scalePreviewPrimary)
                             Text(theme.tr("忠孝東路四段", "Zhongxiao E. Rd.", "忠孝東路四段"))
                                 .font(.system(size: min(16, 12 * fScale), weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.85))
+                                .foregroundStyle(scalePreviewSecondary)
                                 .lineLimit(1)
                         }
                     }

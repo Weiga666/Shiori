@@ -641,10 +641,11 @@ public struct JunctionFallbackSchematicView: View {
         }
         .padding(.horizontal, 6.5)
         .padding(.vertical, 2.5)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         .background(
             isDark
-                ? Color(hex: "#0D1A2E").opacity(0.68)
-                : Color.white.opacity(0.80),
+                ? Color(hex: "#0D1A2E").opacity(0.56)
+                : Color.white.opacity(0.68),
             in: RoundedRectangle(cornerRadius: 6, style: .continuous)
         )
         .overlay(
@@ -709,15 +710,21 @@ public struct JunctionFallbackSchematicView: View {
                     HStack(spacing: 5) {
                         Image(systemName: payload.maneuver.sfSymbolName)
                             .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(Color(hex: "#4CE0FF"))
+                            .foregroundStyle(isDark ? Color(hex: "#4CE0FF") : Color(hex: "#007AFF"))
                         Text(formatDist(distanceMeters))
                             .font(.system(size: 12.5, weight: .heavy, design: .rounded).monospacedDigit())
-                            .foregroundStyle(.white)
+                            .foregroundStyle(isDark ? Color.white : Color(hex: "#0F172A"))
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4.5)
-                    .background(Color.black.opacity(0.72), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6))
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .background(isDark ? Color.black.opacity(0.58) : Color.white.opacity(0.82), in: Capsule())
+                    .overlay(
+                        Capsule().strokeBorder(
+                            isDark ? Color.white.opacity(0.18) : Color(hex: "#0F172A").opacity(0.14),
+                            lineWidth: 0.65
+                        )
+                    )
 
                     Spacer(minLength: 0)
 
@@ -727,14 +734,21 @@ public struct JunctionFallbackSchematicView: View {
                         HStack(spacing: 4) {
                             Image(systemName: "square.stack.3d.up.fill")
                                 .font(.system(size: SHLayout.minReadableFontPt, weight: .bold))
-                                .foregroundStyle(Color(hex: "#5CE6FF"))
+                                .foregroundStyle(isDark ? Color(hex: "#5CE6FF") : Color(hex: "#007AFF"))
                             Text(theme.tr("立體圖層隔離", "Layer Isolated", "立体分離"))
                                 .font(.system(size: SHLayout.minReadableFontPt, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.84))
+                                .foregroundStyle(isDark ? Color.white.opacity(0.88) : Color(hex: "#0F172A").opacity(0.88))
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3.5)
-                        .background(Color.black.opacity(0.54), in: Capsule())
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .background(isDark ? Color.black.opacity(0.52) : Color.white.opacity(0.82), in: Capsule())
+                        .overlay(
+                            Capsule().strokeBorder(
+                                isDark ? Color.white.opacity(0.16) : Color(hex: "#0F172A").opacity(0.14),
+                                lineWidth: 0.65
+                            )
+                        )
                     }
                 }
                 .padding(.horizontal, 10)

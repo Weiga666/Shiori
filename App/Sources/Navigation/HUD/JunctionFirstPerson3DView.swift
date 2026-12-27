@@ -1,5 +1,8 @@
 import SwiftUI
 import CoreLocation
+#if canImport(os)
+import os
+#endif
 #if canImport(Synchronization)
 import Synchronization
 #endif
@@ -60,6 +63,198 @@ public struct SHJunctionBuildingQueryRequest: Sendable, Equatable {
         self.centerLongitude = centerLongitude
         self.approachHeadingDegrees = approachHeadingDegrees
         self.radiusMeters = radiusMeters
+    }
+}
+
+/// Thread-safe monotonic `RenderEpoch` gate for static SceneKit junction rendering.
+/// Eliminates the `didRenderScene` async race (Bug 1A) where a stale empty frame decrements a newly
+/// committed road subtree's render pulse to 0, and preserves `hasPendingRenderWhenReady` when the view
+/// is not yet attached to a window or has zero bounds (Bug 1C).
+public final class SHJunction3DStaticRenderGate: Sendable {
+    private struct State: Sendable {
+        var currentEpoch: UInt64 = 0
+        var inFlightFrameEpoch: UInt64 = 0
+        var remainingFrames: Int = 0
+        var hasPendingRenderWhenReady: Bool = false
+    }
+
+    #if canImport(os)
+    private let lock = OSAllocatedUnfairLock(initialState: State())
+    #else
+    private let lock = Mutex(State())
+    #endif
+
+    public init() {}
+
+    public var currentEpoch: UInt64 {
+        lock.withLock { $0.currentEpoch }
+    }
+
+    public var remainingFrames: Int {
+        lock.withLock { $0.remainingFrames }
+    }
+
+    public var hasPendingRenderWhenReady: Bool {
+        lock.withLock { $0.hasPendingRenderWhenReady }
+    }
+
+    public func markPendingWhenReady() {
+        lock.withLock { state in
+            state.hasPendingRenderWhenReady = true
+        }
+    }
+
+    public func clearPendingWhenReady() {
+        lock.withLock { state in
+            state.hasPendingRenderWhenReady = false
+        }
+    }
+
+    @discardableResult
+    public func beginRenderPulse(frames: Int = 3) -> UInt64 {
+        lock.withLock { state in
+            state.hasPendingRenderWhenReady = false
+            state.currentEpoch &+= 1
+            state.remainingFrames = max(3, frames)
+            return state.currentEpoch
+        }
+    }
+
+    public func recordWillRenderScene() {
+        lock.withLock { state in
+            state.inFlightFrameEpoch = state.currentEpoch
+        }
+    }
+
+    public func recordDidRenderScene() -> UInt64 {
+        lock.withLock { state in
+            state.inFlightFrameEpoch
+        }
+    }
+
+    public func completeFrame(
+        forEpoch completedEpoch: UInt64,
+        forceStop: Bool = false
+    ) -> (shouldStopRendering: Bool, didDecrement: Bool) {
+        lock.withLock { state in
+            if forceStop {
+                state.remainingFrames = 0
+                return (true, false)
+            }
+            guard completedEpoch == state.currentEpoch else {
+                return (false, false)
+            }
+            if state.remainingFrames > 0 {
+                state.remainingFrames -= 1
+                return (state.remainingFrames == 0, true)
+            }
+            return (true, false)
+        }
+    }
+
+    public func cancelActivePulse(markPendingIfNeeded: Bool = false) {
+        lock.withLock { state in
+            let hadWork = state.remainingFrames > 0 || state.hasPendingRenderWhenReady
+            state.remainingFrames = 0
+            if markPendingIfNeeded && hadWork {
+                state.hasPendingRenderWhenReady = true
+            }
+        }
+    }
+
+    public func reset() {
+        lock.withLock { state in
+            state.currentEpoch &+= 1
+            state.inFlightFrameEpoch = 0
+            state.remainingFrames = 0
+            state.hasPendingRenderWhenReady = false
+        }
+    }
+}
+
+/// Passive, zero-timer retry state machine for extracting OSM 3D buildings from MapLibre vector tiles.
+/// - Skips without locking or counting retries when `zoomLevel < 14.8` or style is not loaded.
+/// - Locks a junction key ONLY once non-empty buildings are extracted, OR after `maxRetries` (6)
+///   consecutive empty queries at `zoomLevel >= 15.0`.
+/// - Enforces a `>= 1.0s` throttle between retries so 60fps map rendering is never impacted.
+public struct SHJunctionBuildingFetchStateMachine: Sendable, Equatable {
+    public private(set) var succeededJunctionKey: String? = nil
+    public private(set) var lastAttemptKey: String? = nil
+    public private(set) var lastAttemptTime: Double = -.greatestFiniteMagnitude
+    public private(set) var attemptCountForKey: Int = 0
+    public private(set) var hasAttemptedCurrentKey: Bool = false
+
+    public let minZoom: Double
+    public let retryLockZoom: Double
+    public let minRetryIntervalSeconds: Double
+    public let maxRetries: Int
+
+    public init(
+        minZoom: Double = 14.8,
+        retryLockZoom: Double = 15.0,
+        minRetryIntervalSeconds: Double = 1.0,
+        maxRetries: Int = 6
+    ) {
+        self.minZoom = minZoom
+        self.retryLockZoom = retryLockZoom
+        self.minRetryIntervalSeconds = minRetryIntervalSeconds
+        self.maxRetries = maxRetries
+    }
+
+    public mutating func reset() {
+        succeededJunctionKey = nil
+        lastAttemptKey = nil
+        lastAttemptTime = -.greatestFiniteMagnitude
+        attemptCountForKey = 0
+        hasAttemptedCurrentKey = false
+    }
+
+    public mutating func shouldQuery(
+        junctionKey: String,
+        zoomLevel: Double,
+        now: Double,
+        styleLoaded: Bool
+    ) -> Bool {
+        if lastAttemptKey != junctionKey {
+            lastAttemptKey = junctionKey
+            attemptCountForKey = 0
+            succeededJunctionKey = nil
+            lastAttemptTime = -.greatestFiniteMagnitude
+            hasAttemptedCurrentKey = false
+        }
+        if succeededJunctionKey == junctionKey {
+            return false
+        }
+        guard styleLoaded, zoomLevel.isFinite, zoomLevel >= minZoom else {
+            return false
+        }
+        if hasAttemptedCurrentKey && (now - lastAttemptTime) < minRetryIntervalSeconds {
+            return false
+        }
+        return true
+    }
+
+    public mutating func recordResult(
+        junctionKey: String,
+        zoomLevel: Double,
+        extractedCount: Int,
+        now: Double
+    ) {
+        if lastAttemptKey != junctionKey {
+            lastAttemptKey = junctionKey
+            attemptCountForKey = 0
+            succeededJunctionKey = nil
+        }
+        lastAttemptTime = now
+        hasAttemptedCurrentKey = true
+        if extractedCount > 0 {
+            succeededJunctionKey = junctionKey
+        } else if zoomLevel.isFinite && zoomLevel >= retryLockZoom {
+            attemptCountForKey += 1
+            if attemptCountForKey >= maxRetries {
+                succeededJunctionKey = junctionKey
+            }
+        }
     }
 }
 
@@ -1301,7 +1496,7 @@ public enum SHJunction3DMath {
     /// Line-of-sight guard for 3D OSM buildings:
     /// - Culls any building within `< 6.0m` of `activeRoutePoints`
     /// - Fades buildings inside the camera-to-fork corridor (`±12m` lateral between camera and fork) to `0.10`
-    /// - Renders surrounding context buildings semi-transparently (`0.62` dark / `0.36` light)
+    /// - Renders surrounding context buildings semi-transparently (`0.62` dark / `0.56` light)
     public static func evaluateBuildingVisibility(
         building: SHJunctionLocalBuilding,
         activeRoutePoints: [CGPoint],
@@ -1336,7 +1531,60 @@ public enum SHJunction3DMath {
             }
         }
 
-        return .visible(alpha: isDark ? 0.62 : 0.36)
+        return .visible(alpha: isDark ? 0.62 : 0.56)
+    }
+
+    /// Step 4B rollback trim for seamless competing forks:
+    /// - General Y-forks / ramps (`!isRoundaboutBranch`): trims rollback tails `> 85°` vs fork tangent (unchanged for E02/E06/E08/underpasses).
+    /// - Roundabout rings (`isRoundaboutBranch`, `roadForm == 1`): relaxes rollback limit to `128°` and protects a minimum retained arc length `>= 18.0m`
+    ///   (extending up to `140°` / `>= 22.0m` when available) so circular rings never collapse into flat-topped short stubs.
+    public static func trimCompetingForkRollbackCount(
+        points: [CGPoint],
+        forkTangentX: Float,
+        forkTangentY: Float,
+        isRoundaboutBranch: Bool
+    ) -> Int {
+        guard points.count >= 3 else { return points.count }
+        let maxRollbackDeg: Float = isRoundaboutBranch ? 128.0 : 85.0
+        let maxForwardCos = cos(maxRollbackDeg * .pi / 180.0)
+        var trimCount = points.count
+        for k in 2..<points.count {
+            let sdx = Float(points[k].x - points[k - 1].x)
+            let sdy = Float(points[k].y - points[k - 1].y)
+            let sLen = hypot(sdx, sdy)
+            if sLen > 1e-3 {
+                let cosAng = (sdx / sLen) * forkTangentX + (sdy / sLen) * forkTangentY
+                if cosAng < maxForwardCos {
+                    trimCount = max(2, k)
+                    break
+                }
+            }
+        }
+        if isRoundaboutBranch && trimCount < points.count {
+            let cum = cumulativeArcLengths(points)
+            let trimmedLen = trimCount - 1 < cum.count ? cum[trimCount - 1] : 0.0
+            if trimmedLen < 18.0 {
+                let relaxedCos = cos(Float(140.0 * .pi / 180.0))
+                var extended = trimCount
+                for k in trimCount..<points.count {
+                    let sdx = Float(points[k].x - points[k - 1].x)
+                    let sdy = Float(points[k].y - points[k - 1].y)
+                    let sLen = hypot(sdx, sdy)
+                    if sLen > 1e-3 {
+                        let cosAng = (sdx / sLen) * forkTangentX + (sdy / sLen) * forkTangentY
+                        if cosAng < relaxedCos {
+                            break
+                        }
+                    }
+                    extended = k + 1
+                    if (extended - 1 < cum.count) && cum[extended - 1] >= 22.0 {
+                        break
+                    }
+                }
+                trimCount = extended
+            }
+        }
+        return trimCount
     }
 
     /// Ensures bridge piers only spawn on genuinely elevated decks (`z >= 3.2m`)
@@ -1835,7 +2083,8 @@ public enum SHJunction3DMath {
             cleanedName: String,
             isPrimaryRoute: Bool,
             anchors: [RoadLabelAnchor],
-            extraCorridors: [ScreenRoadQuad] = []
+            extraCorridors: [ScreenRoadQuad] = [],
+            requiredScreenSide: (forkScreenX: CGFloat, exitScreenDx: CGFloat)? = nil
         ) -> Bool {
             guard placedLabels.count < maxLabels else { return false }
             let normKey = normalizedRoadLabelKey(cleanedName)
@@ -1925,6 +2174,12 @@ public enum SHJunction3DMath {
 
                     for center in candidateCenters {
                         guard center.x.isFinite, center.y.isFinite else { continue }
+                        if let reqSide = requiredScreenSide {
+                            let labelDx = center.x - reqSide.forkScreenX
+                            if labelDx * reqSide.exitScreenDx < -2.0 {
+                                continue
+                            }
+                        }
                         let rect = CGRect(
                             x: center.x - estSize.width * 0.5,
                             y: center.y - estSize.height * 0.5,
@@ -1955,8 +2210,56 @@ public enum SHJunction3DMath {
             return false
         }
 
+        // Roundabout-specific label attribution guard (strictly gated to `roadForm == 1` or `.enterRoundabout`
+        // so non-roundabout Y-forks E02/E06/E08 and underpasses remain 100% untouched).
+        let isRoundaboutLabelContext = (payload.maneuver == .enterRoundabout) ||
+            (primaryCompeting?.seg.roadForm == 1) ||
+            competingBranches.contains { $0.seg.roadForm == 1 }
+
+        var roundaboutNormNames: Set<String> = []
+        if isRoundaboutLabelContext {
+            for seg in geometry.segments where seg.roadForm == 1 {
+                if let cleaned = cleanRoadLabelName(seg.roadName) {
+                    let key = normalizedRoadLabelKey(cleaned)
+                    if !key.isEmpty { roundaboutNormNames.insert(key) }
+                }
+            }
+        }
+
         // Priority 1: Primary active-route exit road name
+        var roundaboutExitStartS: Float? = nil
         let primaryRoadName: String? = {
+            if isRoundaboutLabelContext {
+                // Prefer the named exit road leaving the roundabout within <= 40m of sFork
+                var bestExitName: String? = nil
+                var bestExitS: Float = .greatestFiniteMagnitude
+                for seg in geometry.segments where seg.isOnActiveRoute && seg.roadForm != 1 && seg.points.count >= 2 {
+                    guard let cleaned = cleanRoadLabelName(seg.roadName) else { continue }
+                    let normKey = normalizedRoadLabelKey(cleaned)
+                    guard !normKey.isEmpty, !roundaboutNormNames.contains(normKey) else { continue }
+                    let s0 = projectPointOntoPolyline(seg.points.first!, polyline: routePts, cumulativeLengths: routeCum).arcMeters
+                    let s1 = projectPointOntoPolyline(seg.points.last!, polyline: routePts, cumulativeLengths: routeCum).arcMeters
+                    let maxS = max(s0, s1)
+                    let minS = min(s0, s1)
+                    if maxS > sFork + 2.0 && minS <= sFork + 40.0 {
+                        let scoreS = max(sFork, minS)
+                        if scoreS < bestExitS {
+                            bestExitS = scoreS
+                            bestExitName = cleaned
+                        }
+                    }
+                }
+                if let bestExitName {
+                    roundaboutExitStartS = bestExitS
+                    return bestExitName
+                }
+                if let payloadCleaned = cleanRoadLabelName(payload.roadName) {
+                    let payloadKey = normalizedRoadLabelKey(payloadCleaned)
+                    if !payloadKey.isEmpty && !roundaboutNormNames.contains(payloadKey) {
+                        return payloadCleaned
+                    }
+                }
+            }
             var bestPostForkName: String? = nil
             var bestPostForkS: Float = .greatestFiniteMagnitude
             for seg in geometry.segments where seg.isOnActiveRoute && seg.points.count >= 2 {
@@ -1979,7 +2282,39 @@ public enum SHJunction3DMath {
         if let primaryName = primaryRoadName {
             let primaryArcs: [Float]
             let sideSigns: [Float]
-            if isSharpTurn {
+            var requiredScreenSide: (forkScreenX: CGFloat, exitScreenDx: CGFloat)? = nil
+            if isRoundaboutLabelContext {
+                let exitProbeS = min(totalLen - 1.0, max(sFork + 12.0, sFork + 24.0))
+                let exitSample = samplePolyline3D(points: routePts, zValues: routeZ, cumulativeLengths: routeCum, atArcMeters: exitProbeS)
+                let projFork = projectLocalPointToScreen(
+                    x: forkSample.x,
+                    y: forkSample.y,
+                    z: forkSample.z + 0.12,
+                    pose: pose,
+                    viewSize: viewSize
+                )
+                let projExit = projectLocalPointToScreen(
+                    x: exitSample.x,
+                    y: exitSample.y,
+                    z: exitSample.z + 0.12,
+                    pose: pose,
+                    viewSize: viewSize
+                )
+                let baseExitS = max(sFork + 14.0, (roundaboutExitStartS ?? sFork) + 6.0)
+                primaryArcs = [baseExitS, sFork + 24.0, sFork + 18.0, sFork + 30.0, sFork + 12.0]
+                if let pf = projFork, let pe = projExit, Swift.abs(pe.point.x - pf.point.x) > 4.0 {
+                    let dx = pe.point.x - pf.point.x
+                    let exitScreenSign: Float = dx >= 0.0 ? 1.0 : -1.0
+                    sideSigns = [exitScreenSign]
+                    requiredScreenSide = (forkScreenX: pf.point.x, exitScreenDx: dx)
+                } else if let rbComp = competingBranches.first(where: { $0.seg.roadForm == 1 }) {
+                    sideSigns = [-rbComp.sideSign]
+                } else if let comp = primaryCompeting {
+                    sideSigns = [-comp.sideSign]
+                } else {
+                    sideSigns = [1.0, -1.0]
+                }
+            } else if isSharpTurn {
                 // 90° turn: push strictly to the outer convex side of the bend (never the inner corner)
                 let turnCross = appTx * exitDirSample.ty - appTy * exitDirSample.tx
                 let outerSide: Float = turnCross >= 0.0 ? 1.0 : -1.0
@@ -2022,41 +2357,79 @@ public enum SHJunction3DMath {
                 id: "primary-\(normalizedRoadLabelKey(primaryName))",
                 cleanedName: primaryName,
                 isPrimaryRoute: true,
-                anchors: anchors
+                anchors: anchors,
+                requiredScreenSide: requiredScreenSide
             )
         }
 
-        // Priority 2: Primary forward competing fork road name
-        if placedLabels.count < maxLabels,
-           let comp = primaryCompeting,
-           let compName = cleanRoadLabelName(comp.seg.roadName),
-           let compTotal = comp.cumLen.last,
-           shiftedCompPts.count == comp.points.count {
-            let compHalfW = layout.competingWidth * 0.5
-            let compArcs: [Float] = [comp.startS + 18.0, comp.startS + 12.0, comp.startS + 26.0, comp.startS + 32.0]
-            var anchors: [RoadLabelAnchor] = []
-            for rawS in compArcs {
-                guard rawS <= compTotal - 1.0 else { continue }
-                let sample = samplePolyline3D(points: shiftedCompPts, zValues: comp.zValues, cumulativeLengths: comp.cumLen, atArcMeters: rawS)
-                let rx = sample.ty
-                let ry = -sample.tx
-                anchors.append(
-                    RoadLabelAnchor(
-                        centerX: sample.x,
-                        centerY: sample.y,
-                        centerZ: sample.z,
-                        outX: rx * comp.sideSign,
-                        outY: ry * comp.sideSign,
-                        halfWidth: compHalfW
+        // Priority 2: Primary forward competing fork road name (and roundabout ring secondary label without blue dot)
+        if placedLabels.count < maxLabels {
+            let candidatesForP2: [CompetingBranchInfo] = {
+                if isRoundaboutLabelContext {
+                    return competingBranches.sorted { lhs, rhs in
+                        let lRing = lhs.seg.roadForm == 1 ? 0 : 1
+                        let rRing = rhs.seg.roadForm == 1 ? 0 : 1
+                        if lRing != rRing { return lRing < rRing }
+                        return lhs.minForkDist < rhs.minForkDist
+                    }
+                }
+                return primaryCompeting.map { [$0] } ?? []
+            }()
+
+            for comp in candidatesForP2 {
+                guard placedLabels.count < maxLabels else { break }
+                guard let compName = cleanRoadLabelName(comp.seg.roadName),
+                      let compTotal = comp.cumLen.last else {
+                    continue
+                }
+                let isPrimaryComp = (comp.seg.id == primaryCompeting?.seg.id)
+                let ptsToSample: [CGPoint]
+                if isPrimaryComp && shiftedCompPts.count == comp.points.count {
+                    ptsToSample = shiftedCompPts
+                } else {
+                    let compStartLat: Float = comp.sideSign * (layout.approachWidth * 0.5 - 0.15)
+                    let forkRightX = appTy
+                    let forkRightY = -appTx
+                    let compStartSample = samplePolyline3D(
+                        points: comp.points,
+                        zValues: comp.zValues,
+                        cumulativeLengths: comp.cumLen,
+                        atArcMeters: comp.startS
                     )
-                )
+                    let shiftX = CGFloat((forkSample.x + forkRightX * compStartLat) - compStartSample.x)
+                    let shiftY = CGFloat((forkSample.y + forkRightY * compStartLat) - compStartSample.y)
+                    ptsToSample = comp.points.map { CGPoint(x: $0.x + shiftX, y: $0.y + shiftY) }
+                }
+                let compHalfW = isPrimaryComp
+                    ? layout.competingWidth * 0.5
+                    : Float(max(1, min(6, comp.inferredLanes))) * standardLaneWidthMeters * 0.5
+                let compArcs: [Float] = [comp.startS + 18.0, comp.startS + 12.0, comp.startS + 26.0, comp.startS + 32.0]
+                var anchors: [RoadLabelAnchor] = []
+                for rawS in compArcs {
+                    guard rawS <= compTotal - 1.0 else { continue }
+                    let sample = samplePolyline3D(points: ptsToSample, zValues: comp.zValues, cumulativeLengths: comp.cumLen, atArcMeters: rawS)
+                    let rx = sample.ty
+                    let ry = -sample.tx
+                    anchors.append(
+                        RoadLabelAnchor(
+                            centerX: sample.x,
+                            centerY: sample.y,
+                            centerZ: sample.z,
+                            outX: rx * comp.sideSign,
+                            outY: ry * comp.sideSign,
+                            halfWidth: compHalfW
+                        )
+                    )
+                }
+                if tryPlaceCandidate(
+                    id: "competing-\(comp.seg.id)-\(normalizedRoadLabelKey(compName))",
+                    cleanedName: compName,
+                    isPrimaryRoute: false,
+                    anchors: anchors
+                ) {
+                    break
+                }
             }
-            _ = tryPlaceCandidate(
-                id: "competing-\(comp.seg.id)-\(normalizedRoadLabelKey(compName))",
-                cleanedName: compName,
-                isPrimaryRoute: false,
-                anchors: anchors
-            )
         }
 
         // Priority 3: Same-level connected cross-street major roads (frc <= 5, |dz| <= 3.5m)
@@ -3575,6 +3948,7 @@ public final class SHJunction3DTextureCache: Sendable {
 
 private final class StaticJunctionSCNView: SCNView {
     var onNeedsStaticRedraw: (() -> Void)?
+    var hasPendingRedrawCheck: (() -> Bool)?
     var isResizing: Bool = false
     private var lastLaidOutSize: CGSize = .zero
     private var hasDeferredRedrawWhileResizing: Bool = false
@@ -3609,7 +3983,8 @@ private final class StaticJunctionSCNView: SCNView {
         }
         let dw = Swift.abs(bounds.width - lastLaidOutSize.width)
         let dh = Swift.abs(bounds.height - lastLaidOutSize.height)
-        if dw > 0.5 || dh > 0.5 {
+        let pendingReady = hasPendingRedrawCheck?() ?? false
+        if dw > 0.5 || dh > 0.5 || pendingReady {
             if isResizing {
                 hasDeferredRedrawWhileResizing = true
                 return
@@ -3801,6 +4176,7 @@ public final class SHJunction3DViewPool {
 
     private func configureView(_ scnView: StaticJunctionSCNView, isDark: Bool) {
         scnView.onNeedsStaticRedraw = nil
+        scnView.hasPendingRedrawCheck = nil
         scnView.isResizing = false
         scnView.resetLayoutTracking()
         scnView.delegate = nil
@@ -3808,7 +4184,7 @@ public final class SHJunction3DViewPool {
             ? UIColor(shioriHex: "#182C4D")
             : UIColor(shioriHex: "#DCE9F7")
         scnView.preferredFramesPerSecond = 30
-        scnView.antialiasingMode = .multisampling4X
+        scnView.antialiasingMode = .multisampling2X
         scnView.allowsCameraControl = false
         scnView.autoenablesDefaultLighting = false
         scnView.rendersContinuously = false
@@ -3821,6 +4197,7 @@ public final class SHJunction3DViewPool {
     private func scrubView(_ scnView: SCNView) {
         if let staticView = scnView as? StaticJunctionSCNView {
             staticView.onNeedsStaticRedraw = nil
+            staticView.hasPendingRedrawCheck = nil
             staticView.isResizing = false
             staticView.resetLayoutTracking()
         }
@@ -3837,6 +4214,20 @@ public final class SHJunction3DViewPool {
     }
 }
 
+private struct GuidanceBuildSpec: Sendable {
+    let fullPts: [CGPoint]
+    let fullZ: [Float]
+    let fullCum: [Float]
+    let sFork: Float
+    let totalRouteLen: Float
+    let mainTurnAngleDeg: Float
+    let layout: SHJunctionForkLaneLayout
+    let laneCount: UInt8
+    let recommendedLaneMask: UInt8
+    let isDark: Bool
+    let routeGlowHex: String
+}
+
 private struct RoadBuildResult: Sendable {
     let generation: UInt64
     let roadSignature: String
@@ -3844,6 +4235,7 @@ private struct RoadBuildResult: Sendable {
     let groundY: Float
     let roadNodes: DetachedSceneNodeTransfer
     let skyImage: SendableImageBox
+    let guidanceSpec: GuidanceBuildSpec?
 }
 
 private struct BuildingsBuildResult: Sendable {
@@ -3912,11 +4304,12 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
 
         private var lastRequestedRoadSignature: String?
         private var lastAppliedRoadSignature: String?
+        private var lastAppliedBuildingsRoadSignature: String?
         private var lastIsDark: Bool?
         private var lastRequestedBuildings: [SHJunctionLocalBuilding] = []
         private var isPausedForLifecycle: Bool = false
         private var isResizing: Bool = false
-        private var pendingStaticRenderFrames: Int = 0
+        nonisolated private let renderGate = SHJunction3DStaticRenderGate()
 
         private struct DeferredSyncRequest {
             let payload: SHJunctionFallbackPayload
@@ -3939,7 +4332,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
         func attach(scnView: SCNView) {
             SHJunction3DTextureCache.shared.installMemoryWarningObserverIfNeeded()
             scnViewRef = scnView
-            pendingStaticRenderFrames = 0
+            renderGate.reset()
             isResizing = false
 
             let newScene = SCNScene()
@@ -4001,13 +4394,19 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             if let staticView = scnView as? StaticJunctionSCNView {
                 staticView.isResizing = false
                 staticView.resetLayoutTracking()
+                staticView.hasPendingRedrawCheck = { [weak self] in
+                    self?.renderGate.hasPendingRenderWhenReady ?? false
+                }
                 staticView.onNeedsStaticRedraw = { [weak self, weak staticView] in
                     guard let self, let staticView else { return }
                     guard !self.isResizing else {
+                        self.renderGate.markPendingWhenReady()
                         staticView.markDeferredRedraw()
                         return
                     }
-                    self.requestStaticFrameRender(on: staticView, frames: 2)
+                    if self.renderGate.hasPendingRenderWhenReady || self.lastAppliedRoadSignature != nil {
+                        self.requestStaticFrameRender(on: staticView, frames: 3)
+                    }
                 }
             }
 
@@ -4021,20 +4420,23 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             }
         }
 
-        /// Deterministic 2-frame Metal render pulse: guarantees CAMetalLayer commits & presents
-        /// the updated static frame on initial attach, resize finish, or foreground resume, then drops
-        /// immediately back to `rendersContinuously = false` (0% ongoing GPU/CPU load).
-        private func requestStaticFrameRender(on scnView: SCNView, frames: Int = 2) {
+        /// Deterministic epoch-guarded 3-frame Metal render pulse: guarantees CAMetalLayer compiles PSOs,
+        /// commits & presents the latest static road/guidance frame, prevents stale empty frames from
+        /// cancelling new pulses (Bug 1A), remembers `hasPendingRenderWhenReady` if not yet attached (Bug 1C),
+        /// then drops back to `rendersContinuously = false` (0% idle GPU/CPU load).
+        private func requestStaticFrameRender(on scnView: SCNView, frames: Int = 3) {
             guard UIApplication.shared.applicationState == .active,
                   !isPausedForLifecycle,
                   !isResizing,
                   scnView.window != nil,
                   scnView.bounds.width > 1,
                   scnView.bounds.height > 1 else {
+                renderGate.markPendingWhenReady()
                 return
             }
-            pendingStaticRenderFrames = max(pendingStaticRenderFrames, frames)
+            _ = renderGate.beginRenderPulse(frames: max(3, frames))
             scnView.scene?.isPaused = false
+            scnView.isPlaying = true
             scnView.rendersContinuously = true
             SCNTransaction.flush()
         }
@@ -4044,28 +4446,32 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             isResizing = resizing
             if let staticView = scnView as? StaticJunctionSCNView {
                 staticView.isResizing = resizing
-                if wasResizing && !resizing {
+                if (wasResizing && !resizing) || (!resizing && renderGate.hasPendingRenderWhenReady) {
                     _ = staticView.consumeDeferredRedraw()
-                    requestStaticFrameRender(on: staticView, frames: 2)
+                    requestStaticFrameRender(on: staticView, frames: 3)
                 }
-            } else if wasResizing && !resizing {
-                requestStaticFrameRender(on: scnView, frames: 2)
+            } else if (wasResizing && !resizing) || (!resizing && renderGate.hasPendingRenderWhenReady) {
+                requestStaticFrameRender(on: scnView, frames: 3)
             }
+        }
+
+        nonisolated func renderer(_ renderer: any SCNSceneRenderer, willRenderScene scene: SCNScene, atTime time: TimeInterval) {
+            renderGate.recordWillRenderScene()
         }
 
         nonisolated func renderer(_ renderer: any SCNSceneRenderer, didRenderScene scene: SCNScene, atTime time: TimeInterval) {
+            let completedEpoch = renderGate.recordDidRenderScene()
             Task { @MainActor [weak self] in
-                self?.handleStaticFrameRendered()
+                self?.handleStaticFrameRendered(completedEpoch: completedEpoch)
             }
         }
 
-        private func handleStaticFrameRendered() {
-            pendingStaticRenderFrames = max(0, pendingStaticRenderFrames - 1)
-            if pendingStaticRenderFrames == 0
-                || isPausedForLifecycle
+        private func handleStaticFrameRendered(completedEpoch: UInt64) {
+            let forceStop = isPausedForLifecycle
                 || isResizing
-                || UIApplication.shared.applicationState != .active {
-                pendingStaticRenderFrames = 0
+                || UIApplication.shared.applicationState != .active
+            let result = renderGate.completeFrame(forEpoch: completedEpoch, forceStop: forceStop)
+            if result.shouldStopRendering {
                 scnViewRef?.rendersContinuously = false
                 scnViewRef?.isPlaying = false
             }
@@ -4113,7 +4519,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
 
         private func pauseForBackground() {
             isPausedForLifecycle = true
-            pendingStaticRenderFrames = 0
+            renderGate.cancelActivePulse(markPendingIfNeeded: true)
             scnViewRef?.rendersContinuously = false
             scnViewRef?.isPlaying = false
             scene?.isPaused = true
@@ -4160,7 +4566,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 applyBuiltBuildingsSubtree(pendingBuildings)
             }
             if let scnView = scnViewRef {
-                requestStaticFrameRender(on: scnView, frames: 2)
+                requestStaticFrameRender(on: scnView, frames: 3)
             }
         }
 
@@ -4168,7 +4574,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             removeLifecycleObservers()
             isPausedForLifecycle = true
             isResizing = false
-            pendingStaticRenderFrames = 0
+            renderGate.reset()
 
             roadBuildGeneration &+= 1
             buildingsBuildGeneration &+= 1
@@ -4182,6 +4588,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
 
             if let staticView = scnView as? StaticJunctionSCNView {
                 staticView.onNeedsStaticRedraw = nil
+                staticView.hasPendingRedrawCheck = nil
                 staticView.isResizing = false
             }
             scnView.rendersContinuously = false
@@ -4204,6 +4611,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             lastRequestedBuildings = []
             lastRequestedRoadSignature = nil
             lastAppliedRoadSignature = nil
+            lastAppliedBuildingsRoadSignature = nil
             lastIsDark = nil
 
             SHJunction3DViewPool.shared.recycleView(scnView)
@@ -4230,7 +4638,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                     isDark: isDark,
                     routeGlowHex: routeGlowHex
                 )
-                pendingStaticRenderFrames = 0
+                renderGate.cancelActivePulse(markPendingIfNeeded: true)
                 scnView.isPlaying = false
                 scnView.rendersContinuously = false
                 scene?.isPaused = true
@@ -4248,6 +4656,9 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
 
             // Zero-cost static early-out: nothing structural changed -> 0% GPU work!
             guard needsAtmosphereRebuild || needsRoadRebuild || needsBuildingsRebuild else {
+                if renderGate.hasPendingRenderWhenReady && lastAppliedRoadSignature != nil && !isResizing {
+                    requestStaticFrameRender(on: scnView, frames: 3)
+                }
                 return
             }
 
@@ -4256,7 +4667,8 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 configureAtmosphere(on: scene, scnView: scnView, isDark: isDark)
             }
 
-            // Stage 1 (High Priority): Off-main road network, procedural textures & 3D vector guidance.
+            // Stage 1 (High Priority): Off-main road network & procedural textures; guidance mounts synchronously on @MainActor.
+            // Bug 1B Fix: NEVER purge `roadRoot` early before the new subtree finishes — swap atomically inside `applyBuiltRoadSubtree`!
             if needsRoadRebuild {
                 lastRequestedRoadSignature = roadSignature
                 roadBuildGeneration &+= 1
@@ -4268,16 +4680,6 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 buildingsBuildGeneration &+= 1
                 buildingsBuildTask?.cancel()
                 pendingBuildingsResult = nil
-
-                // Clear stale previous-junction nodes immediately on junction switch so old geometry never lingers.
-                if lastAppliedRoadSignature != nil && lastAppliedRoadSignature != roadSignature {
-                    if let roadRoot = roadRootNode {
-                        SHJunction3DSceneBuilder.purgeChildren(of: roadRoot)
-                    }
-                    if let bldRoot = buildingsRootNode {
-                        SHJunction3DSceneBuilder.purgeChildren(of: bldRoot)
-                    }
-                }
 
                 let payloadSnapshot = payload
                 let geometrySnapshot = geometry
@@ -4301,7 +4703,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 }
             }
 
-            // Stage 2 (Independent Background Pass): Extruded 3D OSM buildings mount asynchronously after roads.
+            // Stage 2 (Independent Background Pass): Extruded 3D OSM buildings mount incrementally without rebuilding roads.
             if needsBuildingsRebuild {
                 lastRequestedBuildings = buildings
                 buildingsBuildGeneration &+= 1
@@ -4310,11 +4712,16 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 pendingBuildingsResult = nil
 
                 if buildings.isEmpty {
-                    if let bldRoot = buildingsRootNode {
-                        SHJunction3DSceneBuilder.purgeChildren(of: bldRoot)
-                    }
                     if !needsRoadRebuild {
-                        requestStaticFrameRender(on: scnView, frames: 2)
+                        if let bldRoot = buildingsRootNode {
+                            SCNTransaction.begin()
+                            SCNTransaction.disableActions = true
+                            SCNTransaction.animationDuration = 0.0
+                            SHJunction3DSceneBuilder.purgeChildren(of: bldRoot)
+                            SCNTransaction.commit()
+                            lastAppliedBuildingsRoadSignature = roadSignature
+                        }
+                        requestStaticFrameRender(on: scnView, frames: 3)
                     }
                 } else {
                     let buildingsSnapshot = buildings
@@ -4352,10 +4759,22 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             }
 
             SCNTransaction.begin()
+            SCNTransaction.disableActions = true
             SCNTransaction.animationDuration = 0.0
             SHJunction3DSceneBuilder.purgeChildren(of: roadRoot)
+            if let bldRoot = buildingsRootNode,
+               lastAppliedRoadSignature != nil,
+               lastAppliedRoadSignature != built.roadSignature,
+               lastAppliedBuildingsRoadSignature != built.roadSignature {
+                SHJunction3DSceneBuilder.purgeChildren(of: bldRoot)
+                lastAppliedBuildingsRoadSignature = nil
+            }
             for child in built.roadNodes.containerNode.childNodes {
                 roadRoot.addChildNode(child)
+            }
+            // Build lightweight 3D guidance ribbon & vector arrows synchronously on @MainActor to avoid Metal cross-thread drops.
+            if let guidanceSpec = built.guidanceSpec {
+                SHJunction3DSceneBuilder.addPure3DVectorGuidance(to: roadRoot, spec: guidanceSpec)
             }
             groundNode?.position = SCNVector3(0, built.groundY, 0)
             scene.background.contents = built.skyImage.image
@@ -4364,9 +4783,10 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
 
             lastAppliedRoadSignature = built.roadSignature
             if isResizing {
+                renderGate.markPendingWhenReady()
                 (scnView as? StaticJunctionSCNView)?.markDeferredRedraw()
             } else {
-                requestStaticFrameRender(on: scnView, frames: 2)
+                requestStaticFrameRender(on: scnView, frames: 3)
             }
         }
 
@@ -4383,6 +4803,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             }
 
             SCNTransaction.begin()
+            SCNTransaction.disableActions = true
             SCNTransaction.animationDuration = 0.0
             SHJunction3DSceneBuilder.purgeChildren(of: bldRoot)
             for child in built.buildingNodes.containerNode.childNodes {
@@ -4390,11 +4811,13 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             }
             SCNTransaction.commit()
 
+            lastAppliedBuildingsRoadSignature = built.roadSignature
             if lastAppliedRoadSignature == built.roadSignature {
                 if isResizing {
+                    renderGate.markPendingWhenReady()
                     (scnView as? StaticJunctionSCNView)?.markDeferredRedraw()
                 } else {
-                    requestStaticFrameRender(on: scnView, frames: 2)
+                    requestStaticFrameRender(on: scnView, frames: 3)
                 }
             }
         }
@@ -4650,6 +5073,7 @@ private enum SHJunction3DSceneBuilder {
         let minForkVertDist: Float
         let divergenceAngleDeg: Float
         let isElevated: Bool
+        let roadForm: UInt8
     }
 
     private static func cachedAsphaltMaterial(
@@ -5165,7 +5589,8 @@ private enum SHJunction3DSceneBuilder {
                                 sideSign: compSide,
                                 minForkVertDist: minForkVertDist,
                                 divergenceAngleDeg: divAngleDeg,
-                                isElevated: segIsElevated
+                                isElevated: segIsElevated,
+                                roadForm: seg.roadForm
                             )
                         )
                         continue
@@ -5226,6 +5651,9 @@ private enum SHJunction3DSceneBuilder {
                 ? UIColor(shioriHex: "#1E2F4A").withAlphaComponent(0.30)
                 : UIColor(shioriHex: "#CAD8E8").withAlphaComponent(0.34)
             overheadFadeMat.lightingModel = .lambert
+            overheadFadeMat.blendMode = .alpha
+            overheadFadeMat.transparencyMode = .aOne
+            overheadFadeMat.readsFromDepthBuffer = true
             overheadFadeMat.writesToDepthBuffer = false
             overheadFadeMat.isDoubleSided = false
 
@@ -5284,7 +5712,7 @@ private enum SHJunction3DSceneBuilder {
                     ) {
                         topGeom.materials = [overheadFadeMat]
                         let node = SCNNode(geometry: topGeom)
-                        node.renderingOrder = 7
+                        node.renderingOrder = 70
                         roadRoot.addChildNode(node)
                     }
                 } else if isConnectedToCurrentJunction {
@@ -5447,7 +5875,8 @@ private enum SHJunction3DSceneBuilder {
                     compStartLat: compStartLat,
                     exitCenterOffset: layout.exitCenterOffset,
                     exitWidth: layout.exitWidth,
-                    isOneLaneExpansion: isOneLaneExpansion
+                    isOneLaneExpansion: isOneLaneExpansion,
+                    isRoundaboutBranch: cand.roadForm == 1
                 ) {
                     let compMat = cachedAsphaltMaterial(
                         laneCount: compLanes,
@@ -5649,6 +6078,7 @@ private enum SHJunction3DSceneBuilder {
             }
 
             // 4. Active Route Pavement (`localZ + 0.12m`), zero 10m narrowing distortion, unified asphalt base
+            var guidanceSpec: GuidanceBuildSpec? = nil
             if fullPts.count >= 2 {
                 let routeElevated = activeHasElevated || (fullZ.max() ?? 0.0) >= 1.5
 
@@ -5882,7 +6312,7 @@ private enum SHJunction3DSceneBuilder {
                         }
                     }
 
-                    // 5A. Coordinated smooth guidance band (+0.18m, renderingOrder = 4) & 3D vector arrows (+0.245m):
+                    // 5A. Coordinated smooth guidance band (+0.22m, order 40) & 3D vector arrows (+0.29m, order 60):
                     //     filleted with `cleanBox.guidanceFilletRadius` so the ribbon runs straight to the stop line
                     //     before curving cleanly across the open intersection plaza.
                     let guideFilleted = SHJunction3DMath.filletPolyline3D(
@@ -5915,8 +6345,9 @@ private enum SHJunction3DSceneBuilder {
                         exitCenterOffset: 0.0,
                         competingStartOffset: 0.0
                     )
-                    addPure3DVectorGuidance(
-                        to: roadRoot,
+                    // 5A. Defer lightweight 3D vector guidance build to @MainActor `applyBuiltRoadSubtree`
+                    //     (band +0.22m order 40, outline +0.26m order 50, white arrows +0.29m order 60).
+                    guidanceSpec = GuidanceBuildSpec(
                         fullPts: guideResampled.points,
                         fullZ: guideZ,
                         fullCum: guideCum,
@@ -6364,9 +6795,9 @@ private enum SHJunction3DSceneBuilder {
                         }
                     }
 
-                    // 5. Razor-Sharp Pure-3D Vector Guidance Band (`+0.18m`, renderingOrder = 4) + Rigid Local-Frame 3D Chevrons & Terminal Arrow (`+0.245m`)
-                    addPure3DVectorGuidance(
-                        to: roadRoot,
+                    // 5. Defer Razor-Sharp Pure-3D Vector Guidance Band (+0.22m, order 40) + Outline (+0.26m, order 50)
+                    //    + Solid White 3D Chevrons & Terminal Arrow (+0.29m, order 60) to @MainActor `applyBuiltRoadSubtree`.
+                    guidanceSpec = GuidanceBuildSpec(
                         fullPts: fullPts,
                         fullZ: fullZ,
                         fullCum: fullCum,
@@ -6392,7 +6823,8 @@ private enum SHJunction3DSceneBuilder {
                 pose: pose,
                 groundY: groundY,
                 roadNodes: DetachedSceneNodeTransfer(containerNode: roadRoot),
-                skyImage: SendableImageBox(image: skyImage)
+                skyImage: SendableImageBox(image: skyImage),
+                guidanceSpec: guidanceSpec
             )
         }
 
@@ -6414,7 +6846,8 @@ private enum SHJunction3DSceneBuilder {
             compStartLat: Float,
             exitCenterOffset: Float,
             exitWidth: Float,
-            isOneLaneExpansion: Bool
+            isOneLaneExpansion: Bool,
+            isRoundaboutBranch: Bool = false
         ) -> (points: [CGPoint], zValues: [Float], widths: [Float], nominalWidth: Float)? {
             guard rawPoints.count >= 2, rawZ.count == rawPoints.count,
                   activePts.count >= 2, splitIdx < activePts.count else {
@@ -6486,7 +6919,9 @@ private enum SHJunction3DSceneBuilder {
             let shiftY = compStartY - Float(basePts[0].y)
             let deltaZ0 = forkZ - baseZ[0]
 
-            // 3. C¹ blend over 0...22m from fork-section orthogonal tangent (forkTx, forkTy) into translated real OSM trajectory
+            // 3. C¹ blend from fork-section orthogonal tangent (forkTx, forkTy) into translated real OSM trajectory.
+            //    Roundabout ring branches (`roadForm == 1`) use a shorter blend to preserve natural ring curvature.
+            let blendLen: Float = isRoundaboutBranch ? min(10.0, max(4.0, branchLen * 0.35)) : 22.0
             var blendedPts: [CGPoint] = []
             var blendedZ: [Float] = []
             var widths: [Float] = []
@@ -6501,7 +6936,7 @@ private enum SHJunction3DSceneBuilder {
                 let tanX = compStartX + forkTx * d
                 let tanY = compStartY + forkTy * d
 
-                let uBlend = min(1.0, max(0.0, d / 22.0))
+                let uBlend = min(1.0, max(0.0, d / blendLen))
                 let smoothBlend = uBlend * uBlend * (3.0 - 2.0 * uBlend)
                 var px = tanX + (shX - tanX) * smoothBlend
                 var py = tanY + (shY - tanY) * smoothBlend
@@ -6569,7 +7004,8 @@ private enum SHJunction3DSceneBuilder {
             // artificial lateral push (keep `antiOverlapPush` >= 0.0 zero-overlap floor only).
             // Otherwise apply smooth monotonic V-separation up to 2.4m over 42m whenever natural OSM gap < 2.4m.
             let isWideMainlineCompeting = (compLanes >= 3 || compLanes > exitLanes)
-            let targetMinGap: Float = isWideMainlineCompeting ? 0.0 : max(0.0, 2.4 - max(0.0, naturalGap34))
+            let rawTargetMinGap: Float = isWideMainlineCompeting ? 0.0 : max(0.0, 2.4 - max(0.0, naturalGap34))
+            let targetMinGap: Float = isRoundaboutBranch ? min(rawTargetMinGap, 1.4) : rawTargetMinGap
 
             for k in 1..<blendedPts.count {
                 let d = blendedCum[k]
@@ -6581,7 +7017,8 @@ private enum SHJunction3DSceneBuilder {
                     let smoothExp = uExp * uExp * (3.0 - 2.0 * uExp)
                     return 0.30 * (1.0 - smoothExp)
                 }()
-                let antiOverlapPush = max(0.0, -(clearGaps[k] + tuckAllowance))
+                let rawAntiOverlap = max(0.0, -(clearGaps[k] + tuckAllowance))
+                let antiOverlapPush: Float = isRoundaboutBranch ? min(2.6, rawAntiOverlap) : rawAntiOverlap
                 let push = antiOverlapPush + targetMinGap * smoothSep
                 if push > 1e-4 {
                     let r = actRights[k]
@@ -6592,24 +7029,13 @@ private enum SHJunction3DSceneBuilder {
                 }
             }
 
-            // 4B. Trim rollback tails (> 85° turn vs fork approach direction) so short roundabout / connector
-            //     stubs never fold back and knot the competing branch.
-            let maxForwardCos = cos(Float(85.0 * .pi / 180.0))
-            var trimCount = blendedPts.count
-            if blendedPts.count >= 3 {
-                for k in 2..<blendedPts.count {
-                    let sdx = Float(blendedPts[k].x - blendedPts[k - 1].x)
-                    let sdy = Float(blendedPts[k].y - blendedPts[k - 1].y)
-                    let sLen = hypot(sdx, sdy)
-                    if sLen > 1e-3 {
-                        let cosAng = (sdx / sLen) * forkTx + (sdy / sLen) * forkTy
-                        if cosAng < maxForwardCos {
-                            trimCount = max(2, k)
-                            break
-                        }
-                    }
-                }
-            }
+            // 4B. Trim rollback tails (> 85° for general ramps/forks; 128° + >= 18m arc guard for roundabout rings).
+            let trimCount = SHJunction3DMath.trimCompetingForkRollbackCount(
+                points: blendedPts,
+                forkTangentX: forkTx,
+                forkTangentY: forkTy,
+                isRoundaboutBranch: isRoundaboutBranch
+            )
             if trimCount < blendedPts.count {
                 blendedPts = Array(blendedPts.prefix(trimCount))
                 blendedZ = Array(blendedZ.prefix(trimCount))
@@ -6635,6 +7061,26 @@ private enum SHJunction3DSceneBuilder {
             }
 
             return (blendedPts, blendedZ, widths, compW)
+        }
+
+        static func addPure3DVectorGuidance(
+            to root: SCNNode,
+            spec: GuidanceBuildSpec
+        ) {
+            addPure3DVectorGuidance(
+                to: root,
+                fullPts: spec.fullPts,
+                fullZ: spec.fullZ,
+                fullCum: spec.fullCum,
+                sFork: spec.sFork,
+                totalRouteLen: spec.totalRouteLen,
+                mainTurnAngleDeg: spec.mainTurnAngleDeg,
+                layout: spec.layout,
+                laneCount: spec.laneCount,
+                recommendedLaneMask: spec.recommendedLaneMask,
+                isDark: spec.isDark,
+                routeGlowHex: spec.routeGlowHex
+            )
         }
 
         private static func addPure3DVectorGuidance(
@@ -6741,24 +7187,27 @@ private enum SHJunction3DSceneBuilder {
 
             let accent = UIColor(shioriHex: routeGlowHex)
 
-            // 1. Sleek, borderless narrow guidance band (localZ + 0.18m, boosted opacity for crisp readability)
+            // 1. Sleek, borderless narrow guidance band (localZ + 0.22m, renderingOrder = 40)
             let bandMat = SCNMaterial()
             bandMat.diffuse.contents = accent.withAlphaComponent(isDark ? 0.82 : 0.80)
             bandMat.lightingModel = .constant
+            bandMat.blendMode = .alpha
+            bandMat.transparencyMode = .aOne
+            bandMat.isDoubleSided = true
+            bandMat.readsFromDepthBuffer = true
             bandMat.writesToDepthBuffer = false
-            bandMat.isDoubleSided = false
 
             if let bandGeom = Self.makeRibbonGeometry(
                 points: bandPts,
                 zValues: bandZ,
-                zOffset: 0.18,
+                zOffset: 0.22,
                 width: baseBandW,
                 uvRepeatMeters: 10.0,
                 lateralOffsets: bandOffsets
             ) {
                 bandGeom.materials = [bandMat]
                 let bandNode = SCNNode(geometry: bandGeom)
-                bandNode.renderingOrder = 4
+                bandNode.renderingOrder = 40
                 root.addChildNode(bandNode)
             }
 
@@ -6779,14 +7228,17 @@ private enum SHJunction3DSceneBuilder {
             let stemW = baseBandW * 0.54
             let stemL = headL * 0.58
 
-            // Crisp dark-navy contrast border underlay (localZ + 0.225m) proportioned for slim chevrons
+            // Crisp dark-navy contrast border underlay (localZ + 0.26m, renderingOrder = 50)
             let outlineMat = SCNMaterial()
             outlineMat.diffuse.contents = isDark
                 ? UIColor(shioriHex: "#08172E").withAlphaComponent(0.70)
                 : UIColor(shioriHex: "#0B2545").withAlphaComponent(0.48)
             outlineMat.lightingModel = .constant
+            outlineMat.blendMode = .alpha
+            outlineMat.transparencyMode = .aOne
+            outlineMat.isDoubleSided = true
+            outlineMat.readsFromDepthBuffer = true
             outlineMat.writesToDepthBuffer = false
-            outlineMat.isDoubleSided = false
 
             if let outlineGeom = Self.makeCrisp3DChevronMesh(
                 points: fullPts,
@@ -6802,20 +7254,23 @@ private enum SHJunction3DSceneBuilder {
                 terminalHeadLength: headL + 0.14,
                 terminalStemWidth: stemW + 0.14,
                 terminalStemLength: stemL + 0.10,
-                zOffset: 0.225
+                zOffset: 0.26
             ) {
                 outlineGeom.materials = [outlineMat]
                 let oNode = SCNNode(geometry: outlineGeom)
-                oNode.renderingOrder = 5
+                oNode.renderingOrder = 50
                 root.addChildNode(oNode)
             }
 
-            // Razor-sharp pure-white 3D vector chevrons & terminal arrow (localZ + 0.245m)
+            // Razor-sharp pure-white 3D vector chevrons & terminal arrow (localZ + 0.29m, renderingOrder = 60, writesToDepthBuffer = true)
             let whiteArrowMat = SCNMaterial()
             whiteArrowMat.diffuse.contents = UIColor.white
             whiteArrowMat.lightingModel = .constant
-            whiteArrowMat.writesToDepthBuffer = false
-            whiteArrowMat.isDoubleSided = false
+            whiteArrowMat.blendMode = .alpha
+            whiteArrowMat.transparencyMode = .aOne
+            whiteArrowMat.isDoubleSided = true
+            whiteArrowMat.readsFromDepthBuffer = true
+            whiteArrowMat.writesToDepthBuffer = true
 
             if let arrowGeom = Self.makeCrisp3DChevronMesh(
                 points: fullPts,
@@ -6831,11 +7286,11 @@ private enum SHJunction3DSceneBuilder {
                 terminalHeadLength: headL,
                 terminalStemWidth: stemW,
                 terminalStemLength: stemL,
-                zOffset: 0.245
+                zOffset: 0.29
             ) {
                 arrowGeom.materials = [whiteArrowMat]
                 let aNode = SCNNode(geometry: arrowGeom)
-                aNode.renderingOrder = 6
+                aNode.renderingOrder = 60
                 root.addChildNode(aNode)
             }
         }
@@ -6916,8 +7371,8 @@ private enum SHJunction3DSceneBuilder {
             let forkXY = SHJunction3DMath.primaryForkPoint(in: geometry.forkPoints)
             let routePts = geometry.activeRoutePoints
 
-            let wallColor = isDark ? UIColor(shioriHex: "#324E78") : UIColor(shioriHex: "#B8C7D9")
-            let roofColor = isDark ? UIColor(shioriHex: "#4E74AB") : UIColor(shioriHex: "#DCE5F0")
+            let wallColor = isDark ? UIColor(shioriHex: "#324E78") : UIColor(shioriHex: "#8FA6C2")
+            let roofColor = isDark ? UIColor(shioriHex: "#4E74AB") : UIColor(shioriHex: "#C2D4E8")
 
             for b in buildings {
                 if Task.isCancelled {
@@ -6956,11 +7411,17 @@ private enum SHJunction3DSceneBuilder {
                 let roofMat = SCNMaterial()
                 roofMat.diffuse.contents = roofColor.withAlphaComponent(CGFloat(alpha))
                 roofMat.lightingModel = .lambert
+                roofMat.blendMode = .alpha
+                roofMat.transparencyMode = .aOne
+                roofMat.readsFromDepthBuffer = true
                 roofMat.writesToDepthBuffer = false
 
                 let sideMat = SCNMaterial()
                 sideMat.diffuse.contents = wallColor.withAlphaComponent(CGFloat(alpha))
                 sideMat.lightingModel = .lambert
+                sideMat.blendMode = .alpha
+                sideMat.transparencyMode = .aOne
+                sideMat.readsFromDepthBuffer = true
                 sideMat.writesToDepthBuffer = false
 
                 // SCNShape materials order: [front (+Z -> roof after -90° X rot), back (-Z -> floor), side]
@@ -6970,7 +7431,7 @@ private enum SHJunction3DSceneBuilder {
                 // Rotate -90° around X: (x, y, z) -> (x, +z, -y) == exact localToSceneKit(x, y, z)!
                 node.eulerAngles.x = -.pi * 0.5
                 node.position = SCNVector3(0, b.minHeightMeters + extrudeH * 0.5, 0)
-                node.renderingOrder = 5
+                node.renderingOrder = 25
                 bldRoot.addChildNode(node)
             }
 
