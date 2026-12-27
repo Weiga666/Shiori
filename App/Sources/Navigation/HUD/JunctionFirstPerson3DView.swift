@@ -4822,13 +4822,13 @@ private enum SHJunction3DSceneBuilder {
             let renderer = makePixelExactRenderer(size: size, opaque: true)
             return renderer.image { ctx in
                 let cg = ctx.cgContext
-                let bg = isDark ? UIColor(shioriHex: "#243652") : UIColor(shioriHex: "#B8C8DA")
+                let bg = isDark ? UIColor(shioriHex: "#243652") : UIColor(shioriHex: "#76879C")
                 cg.setFillColor(bg.cgColor)
                 cg.fill(CGRect(origin: .zero, size: size))
 
                 let edgeWidth: CGFloat = 22.0
                 let edgeMargin: CGFloat = 4.0
-                let borderColor = UIColor.white.withAlphaComponent(isDark ? 0.72 : 0.84)
+                let borderColor = UIColor.white.withAlphaComponent(isDark ? 0.72 : 0.90)
                 cg.setFillColor(borderColor.cgColor)
                 cg.fill(CGRect(x: edgeMargin, y: 0, width: edgeWidth, height: size.height))
                 cg.fill(CGRect(x: size.width - edgeMargin - edgeWidth, y: 0, width: edgeWidth, height: size.height))
