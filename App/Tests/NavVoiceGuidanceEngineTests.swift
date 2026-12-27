@@ -4891,6 +4891,84 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             )
         )
 
+        // 10. Regression (P1-1, P2-1 & P2-2):
+        //     (a) When `forkAnchor` sits 2.5m off `activeRoutePoints`, the plaza center MUST remain
+        //         strictly anchored to `forkSample` on the active route (`(0, 0)`), never shifted by 2.5m.
+        let offTurnForkGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90,
+            approachHeadingDegrees: 0,
+            segments: [zfActiveApp, zfActiveEx, zfWestLeg, zfNorthLeg],
+            activeRoutePoints: zfRoutePts,
+            forkPoints: [CGPoint(x: -2.5, y: 0.0)],
+            activeRouteZ: [0, 0, 0]
+        )
+        let offTurnBox = SHJunction3DMath.computeCleanIntersectionBox(
+            geometry: offTurnForkGeom,
+            hasForwardCompetingFork: false,
+            approachWidth: app4W,
+            exitWidth: ex3W,
+            filletMinRadius: max(7.5, app4W * 0.5 + 2.5)
+        )
+        XCTAssertNotNil(offTurnBox)
+        if let box = offTurnBox {
+            let centerX = (box.cornerXY[0].x + box.cornerXY[1].x + box.cornerXY[2].x + box.cornerXY[3].x) * 0.25
+            let centerY = (box.cornerXY[0].y + box.cornerXY[1].y + box.cornerXY[2].y + box.cornerXY[3].y) * 0.25
+            XCTAssertEqual(Double(centerX), 0.0, accuracy: 0.01)
+            XCTAssertEqual(Double(centerY), 0.0, accuracy: 0.01)
+            XCTAssertEqual(Double(box.cornerXY[0].x), -Double(app4W * 0.5), accuracy: 0.01)
+            XCTAssertEqual(Double(box.cornerXY[1].x), Double(app4W * 0.5), accuracy: 0.01)
+        }
+
+        let offStraightForkGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90,
+            approachHeadingDegrees: 0,
+            segments: [straightActive, straightCross],
+            activeRoutePoints: straightRoutePts,
+            forkPoints: [CGPoint(x: 2.5, y: 0.0)],
+            activeRouteZ: [0, 0, 0]
+        )
+        let offStraightBox = SHJunction3DMath.computeCleanIntersectionBox(
+            geometry: offStraightForkGeom,
+            hasForwardCompetingFork: false,
+            approachWidth: road2W,
+            exitWidth: road2W,
+            filletMinRadius: 7.5
+        )
+        XCTAssertNotNil(offStraightBox)
+        if let box = offStraightBox {
+            let centerX = (box.cornerXY[0].x + box.cornerXY[1].x + box.cornerXY[2].x + box.cornerXY[3].x) * 0.25
+            let centerY = (box.cornerXY[0].y + box.cornerXY[1].y + box.cornerXY[2].y + box.cornerXY[3].y) * 0.25
+            XCTAssertEqual(Double(centerX), 0.0, accuracy: 0.01)
+            XCTAssertEqual(Double(centerY), 0.0, accuracy: 0.01)
+        }
+
+        //     (b) Isolated 90° bend with only an unrelated parallel street 15m away (`distToFork > 8.0m`) MUST return nil.
+        let distantParallelStreet = SHJunctionLocalSegment(
+            id: 910, frc: 3, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "遠處平行街", points: [CGPoint(x: -15, y: -60), CGPoint(x: -15, y: 60)], localZ: [0, 0]
+        )
+        let isolatedWithDistantParallelGeom = SHJunctionLocalGeometry(
+            radiusMeters: 90,
+            approachHeadingDegrees: 0,
+            segments: [zfActiveApp, zfActiveEx, distantParallelStreet],
+            activeRoutePoints: zfRoutePts,
+            forkPoints: [forkOrigin],
+            activeRouteZ: [0, 0, 0]
+        )
+        XCTAssertNil(
+            SHJunction3DMath.computeCleanIntersectionBox(
+                geometry: isolatedWithDistantParallelGeom,
+                hasForwardCompetingFork: false,
+                approachWidth: app4W,
+                exitWidth: ex3W,
+                filletMinRadius: 9.6
+            )
+        )
+
+        //     (c) Closed-side curb stripe elevation sits +5mm above plaza (+0.137m vs +0.132m).
+        XCTAssertEqual(SHJunction3DMath.cleanPlazaEdgeZOffsetMeters, 0.137, accuracy: 1e-4)
+
         #if canImport(UIKit) && canImport(SceneKit)
         // Plaza texture cache lives independently of the 24-entry asphalt LRU and clears on clearAll()
         let plazaCache = SHJunction3DTextureCache(maxAsphaltEntries: 24, observeMemoryWarnings: false)

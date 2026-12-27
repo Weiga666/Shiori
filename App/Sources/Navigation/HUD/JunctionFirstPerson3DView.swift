@@ -278,7 +278,7 @@ public struct SHJunctionCleanIntersectionBoxSpec: Sendable, Equatable {
 public enum SHJunction3DMath {
     public static let standardLaneWidthMeters: Float = 3.55
     public static let cleanPlazaZOffsetMeters: Float = 0.132
-    public static let cleanPlazaEdgeZOffsetMeters: Float = 0.135
+    public static let cleanPlazaEdgeZOffsetMeters: Float = 0.137
     public static let asphaltTextureRepeatMeters: Float = 18.0
     public static let defaultCameraFovDegrees: CGFloat = 54.0
     public static let defaultCameraZNear: Double = 0.8
@@ -2468,10 +2468,17 @@ public enum SHJunction3DMath {
         let forkZ = forkSample.z
 
         // Hard Exclusion (2a): Non-planar / elevated / subterranean fork elevation.
-        guard forkZ.isFinite && Swift.abs(forkZ) < 1.5 else { return nil }
+        guard forkZ.isFinite && Swift.abs(forkZ) < 1.5,
+              forkSample.x.isFinite && forkSample.y.isFinite else {
+            return nil
+        }
 
-        let fx = Float(forkAnchor.x)
-        let fy = Float(forkAnchor.y)
+        // Keep `forkAnchor` for nearby-segment filtering, while anchoring the plaza quad,
+        // ray-exit intersection, and local slope plane strictly on `forkCenter` (projected onto `activeRoutePoints`)
+        // so `appDeck` / `exDeck` / `plaza` remain millimeter-aligned even if `forkAnchor` sits 1–3m off centerline.
+        let forkCenter = CGPoint(x: CGFloat(forkSample.x), y: CGFloat(forkSample.y))
+        let fx = forkSample.x
+        let fy = forkSample.y
 
         // Hard Exclusion (2b), (3), and (4) scan over all geometry segments.
         var nearApproachActiveSegs: [SHJunctionLocalSegment] = []
@@ -2623,7 +2630,7 @@ public enum SHJunction3DMath {
             }
 
             if isSharpTurn {
-                if angleToAppDeg >= 45.0 || (angleToExitDeg >= 45.0 && maxAlong > 2.0) {
+                if angleToAppDeg >= 45.0 || (angleToExitDeg >= 45.0 && maxAlong > 2.0 && distToFork <= 8.0) {
                     hasQualifyingCrossLeg = true
                 }
             } else {
@@ -2834,7 +2841,7 @@ public enum SHJunction3DMath {
         // Exact exit intersection along `T_exit` with the 4 quad edges (equals `boxHalfFront` on straight,
         // `boxHalfRight/Left` on 90° turns, and `halfAcross / sin θ` on oblique turns -> zero gap).
         let rayExitDist = rayExitDistanceFromConvexQuad(
-            origin: forkAnchor,
+            origin: forkCenter,
             dirX: exTx,
             dirY: exTy,
             ccwQuad: cornerXY
@@ -2862,7 +2869,7 @@ public enum SHJunction3DMath {
             .filter { $0.distToFork <= 6.0 }
             .map { (points: $0.seg.points, zValues: $0.zValues) }
         let (gx, gy) = estimateLocalSlopeGradient(
-            forkAnchor: forkAnchor,
+            forkAnchor: forkCenter,
             forkZ: forkZ,
             rawRoutePoints: rawPts,
             rawRouteZ: rawRouteZ,
@@ -5146,7 +5153,7 @@ private enum SHJunction3DSceneBuilder {
                     routeGlowHex: routeGlowHex
                 )
 
-                let cleanExitLanes = inferredExitLanes > 0 ? inferredExitLanes : layout.exitLanes
+                let cleanExitLanes = (isSharpTurn && inferredExitLanes > 0) ? inferredExitLanes : layout.exitLanes
                 let cleanExitWidth = Float(cleanExitLanes) * SHJunction3DMath.standardLaneWidthMeters
                 let safeApproachCenterForBox = SHJunction3DMath.guidanceCenterOffset(
                     laneCount: payload.laneCount,
@@ -5182,7 +5189,7 @@ private enum SHJunction3DSceneBuilder {
                     // 4A. Clean Surface Urban Intersection Mode:
                     //     Trim unfilleted straight approach/exit decks at the plaza stop-lines (0.25m overlap bite),
                     //     cover the intersection interior with a ΔRGB=0 sloped clean asphalt plaza (+0.132m, renderingOrder=3),
-                    //     and draw continuous outer edge stripes along any closed T-junction side (+0.135m, renderingOrder=3).
+                    //     and draw continuous outer edge stripes along any closed T-junction side (+0.137m, renderingOrder=3).
                     let appSlice = Self.slicePolyline3D(
                         points: geometry.activeRoutePoints,
                         zValues: rawRouteZ,
@@ -6470,7 +6477,7 @@ private enum SHJunction3DSceneBuilder {
         }
 
         /// Draws continuous outer curb/edge striping along closed sides of a clean intersection plaza
-        /// (e.g. top bar of a T-junction) at `z(x, y) + 0.135m`, `renderingOrder = 3`, `writesToDepthBuffer = true`.
+        /// (e.g. top bar of a T-junction) at `z(x, y) + 0.137m`, `renderingOrder = 3`, `writesToDepthBuffer = true`.
         private static func addCleanPlazaClosedEdges(
             to root: SCNNode,
             edges: [SHJunctionCleanBoxEdgeSegment],
