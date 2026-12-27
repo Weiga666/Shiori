@@ -1026,6 +1026,143 @@ int main(int argc, char** argv) {
                         snap_cruise->global_link_id, rg.link(snap_cruise->global_link_id).frc,
                         snap_enter->global_link_id, snap_enter->distance_m);
         }
+
+        // 14. Surface Slip Lane Alignment & Grade-Separated Ramp Friction Regression (v34 / Gate 1)
+        {
+            auto midWgs = [&](uint32_t lid) -> shiori::Wgs84Coord {
+                const auto poly = rg.linkPolyline(lid);
+                if (poly.empty()) return {0.0, 0.0};
+                const auto& pt = poly[poly.size() / 2];
+                return shiori::GeoProjection::twd97ToWgs84(pt.x, pt.y);
+            };
+            auto hasLinkId = [](const std::vector<uint32_t>& lids, uint32_t target) -> bool {
+                for (uint32_t x : lids) if (x == target) return true;
+                return false;
+            };
+
+            // Positive 1 (Tainan aligned single mainline on v34, when L861643 is removed from graph):
+            // L60323 -> L60324 -> L383133 -> L383134 + 4-lane directional LC (L/S|S/R) + CAM 7259 present!
+            if (861643u < rg.linkCount() && rg.link(861643u).length_m == 0u) {
+                shiori::RouteOptions opts{};
+                opts.vehicle = shiori::VehicleType::Car;
+                opts.has_pinned_origin_link = true;
+                opts.pinned_origin_link_id = 60323u;
+                opts.use_offline_traffic = true;
+                opts.has_eval_time = true;
+                opts.eval_mmdd = 1228;
+                opts.eval_hhmm = 1200;
+                opts.eval_weekday_bit = static_cast<uint8_t>(1u << 1);
+
+                const auto r_tn = ctx.calculateRoute(midWgs(60323u), midWgs(383135u), opts);
+                ASSERT_TRUE(r_tn.success, "Test 14-Pos1 Tainan Yonghua -> Zhonghua W route failed");
+                ASSERT_TRUE(hasLinkId(r_tn.link_ids, 60324u) && hasLinkId(r_tn.link_ids, 383133u) &&
+                            !hasLinkId(r_tn.link_ids, 861643u),
+                            "Test 14-Pos1 Tainan aligned route must use single mainline L60324 -> L383133 (no L861643)");
+
+                const uint32_t next_r[2] = {383133u, 383134u};
+                const uint32_t next_s[2] = {295065u, 383150u};
+                const uint32_t next_l[2] = {295065u, 383132u};
+                const uint32_t next_u[3] = {295065u, 383132u, 299777u};
+                const auto lg_r = rg.queryLaneGuidance(60324u, next_r, 2, 1, 1);
+                const auto lg_s = rg.queryLaneGuidance(60324u, next_s, 2, 1, 1);
+                const auto lg_l = rg.queryLaneGuidance(60324u, next_l, 2, 1, 1);
+                const auto lg_u = rg.queryLaneGuidance(60324u, next_u, 3, 1, 1);
+                ASSERT_TRUE(lg_r.lane_count == 4u && lg_r.recommended_mask == 0x08u,
+                            "Test 14-Pos1 L60324 right turn must highlight lane 4 (0b1000)");
+                ASSERT_TRUE(lg_s.lane_count == 4u && lg_s.recommended_mask == 0x06u,
+                            "Test 14-Pos1 L60324 straight must highlight lanes 2-3 (0b0110)");
+                ASSERT_TRUE(lg_l.lane_count == 4u && lg_l.recommended_mask == 0x01u,
+                            "Test 14-Pos1 L60324 left turn must highlight lane 1 (0b0001)");
+                ASSERT_TRUE(lg_u.lane_count == 4u && lg_u.recommended_mask == 0x01u,
+                            "Test 14-Pos1 L60324 U-turn must highlight lane 1 (0b0001)");
+                ASSERT_TRUE(lg_r.lane_arrows[0] == shiori::kLaneMaskLeft &&
+                            lg_r.lane_arrows[1] == shiori::kLaneMaskStraight &&
+                            lg_r.lane_arrows[2] == shiori::kLaneMaskStraight &&
+                            lg_r.lane_arrows[3] == shiori::kLaneMaskRight,
+                            "Test 14-Pos1 L60324 lane arrows must be [L, S, S, R]");
+
+                shiori::SqliteAlertEngine ae_tn;
+                ASSERT_TRUE(ae_tn.open(paths.alerts_sqlite, &rg), "Test 14-Pos1 alert engine open failed");
+                const auto cam7259 = ae_tn.findCameraById(7259u);
+                ASSERT_TRUE(cam7259.has_value() && cam7259->global_link_id == 60324u,
+                            "Test 14-Pos1 CAM 7259 must remain bound to L60324");
+                std::printf("[PASS] Test 14-Pos1 Tainan Aligned Mainline: L60324->L383133 (%.0fm), LC R=0x%x S=0x%x L=0x%x U=0x%x, CAM 7259 OK\n",
+                            r_tn.total_distance_m, lg_r.recommended_mask, lg_s.recommended_mask,
+                            lg_l.recommended_mask, lg_u.recommended_mask);
+            }
+
+            // Positive 2 (Physical channelizing island slip lane): Yongkang Fuxing Rd -> Gaosu 2nd St MUST use L1058628!
+            {
+                shiori::RouteOptions opts{};
+                opts.vehicle = shiori::VehicleType::Car;
+                opts.has_pinned_origin_link = true;
+                opts.pinned_origin_link_id = 1263232u;
+                opts.use_offline_traffic = true;
+                opts.has_eval_time = true;
+                opts.eval_mmdd = 1228;
+                opts.eval_hhmm = 1200;
+                opts.eval_weekday_bit = static_cast<uint8_t>(1u << 1);
+                const auto r_yk = ctx.calculateRoute(midWgs(1263232u), midWgs(1102332u), opts);
+                ASSERT_TRUE(r_yk.success && hasLinkId(r_yk.link_ids, 1058628u) && !hasLinkId(r_yk.link_ids, 1102334u),
+                            "Test 14-Pos2 physical channelizing slip L1058628 must be chosen over mainline L1102334");
+                std::printf("[PASS] Test 14-Pos2 Physical Slip Lane L1058628: %.0fm/%.0fs\n",
+                            r_yk.total_distance_m, r_yk.total_duration_sec);
+            }
+
+            // Negative 1 (Surface bridge zero false +20s penalty): Zhongxiao Bridge (L53060, elev=1, ramp=0, frc=2)
+            {
+                shiori::RouteOptions opts{};
+                opts.vehicle = shiori::VehicleType::Car;
+                opts.use_offline_traffic = false;
+                // Taipei Zhongxiao W Rd -> Sanchong Chongxin Rd via Zhongxiao Bridge (L53060)
+                const auto r_br = ctx.calculateRoute({121.5090, 25.0480}, {121.4910, 25.0585}, opts);
+                ASSERT_TRUE(r_br.success && hasLinkId(r_br.link_ids, 53060u),
+                            "Test 14-Neg1 Zhongxiao Bridge (elev=1, ramp=0) must NOT incur false +20s penalty or detour");
+                std::printf("[PASS] Test 14-Neg1 Surface Bridge Zero Penalty (Zhongxiao Bridge L53060): %.0fm/%.0fs\n",
+                            r_br.total_distance_m, r_br.total_duration_sec);
+            }
+
+            // Negative 2 (Surface expressway approach anti-ping-pong): Jiuzong Rd Sec 2 (L20428) -> Tiding/Huandong
+            {
+                shiori::RouteOptions opts{};
+                opts.vehicle = shiori::VehicleType::Car;
+                opts.use_offline_traffic = true;
+                opts.has_eval_time = true;
+                opts.eval_mmdd = 1228;
+                opts.eval_hhmm = 1800;
+                opts.eval_weekday_bit = static_cast<uint8_t>(1u << 1);
+                // Tiding Blvd expressway corridor near Jiuzong Rd Sec 2 (L20428/L20429): zero expressway ping-pong!
+                const auto r_jz = ctx.calculateRoute({121.5680, 25.0805}, {121.5820, 25.0595}, opts);
+                ASSERT_TRUE(r_jz.success, "Test 14-Neg2 Jiuzong/Tiding route failed");
+                int fwy_exits = 0, fwy_reentries = 0;
+                bool on_hi = false, ever_hi = false;
+                for (uint32_t lid : r_jz.link_ids) {
+                    const bool hi = (rg.link(lid).frc <= 1u);
+                    if (hi && !on_hi && ever_hi) ++fwy_reentries;
+                    if (!hi && on_hi) ++fwy_exits;
+                    if (hi) ever_hi = true;
+                    on_hi = hi;
+                }
+                ASSERT_TRUE(fwy_reentries == 0,
+                            "Test 14-Neg2 Jiuzong/Tiding corridor must have 0 expressway exit->re-entry ping-pong");
+                std::printf("[PASS] Test 14-Neg2 Surface Expressway Approach Anti-Ping-Pong (Jiuzong/Tiding): %.0fm, reentries=%d\n",
+                            r_jz.total_distance_m, fwy_reentries);
+            }
+
+            // Negative 3 (Through-traffic never dives into side slip lane): Ruifang L402843 -> L402848 stays on L182058!
+            {
+                shiori::RouteOptions opts{};
+                opts.vehicle = shiori::VehicleType::Car;
+                opts.has_pinned_origin_link = true;
+                opts.pinned_origin_link_id = 402843u;
+                opts.use_offline_traffic = true;
+                const auto r_rf = ctx.calculateRoute(midWgs(402843u), midWgs(402848u), opts);
+                ASSERT_TRUE(r_rf.success && hasLinkId(r_rf.link_ids, 182058u) && !hasLinkId(r_rf.link_ids, 402842u),
+                            "Test 14-Neg3 straight traffic on Ruishuang Hwy must stay on mainline L182058 (not L402842)");
+                std::printf("[PASS] Test 14-Neg3 Straight Traffic Stays on Mainline (Ruifang L182058, no L402842): %.0fm\n",
+                            r_rf.total_distance_m);
+            }
+        }
     }
 
     ctx.close();

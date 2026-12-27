@@ -1295,7 +1295,169 @@
     }
   ],
   "geometry_overrides": [],
-  "deleted_links": [],
+  "deleted_links": [
+    {
+      "id": "v34_align_tainan_yonghua_sec1_right_slip",
+      "enabled": true,
+      "note": "台南永華路一段×中華西路二段：NLSC 航照確認為純平面柏油白實線右彎車道（無實體分隔島／槽化島），收斂回單一主線並配合右轉車道指引",
+      "link_id_hint": 861643,
+      "lat": 22.988997,
+      "lon": 120.187764,
+      "heading_deg": 283.0,
+      "radius_m": 15.0,
+      "remove_from_graph": true,
+      "require_is_ramp": true,
+      "max_length_m": 175
+    },
+    {
+      "id": "v34_align_taoyuan_guanyin_chenggong_sec1_slip",
+      "enabled": true,
+      "note": "桃園觀音成功路一段×忠孝路：NLSC 航照確認為純平面柏油無實體島假平行右轉道，收斂回單一主線",
+      "link_id_hint": 866860,
+      "lat": 25.055097,
+      "lon": 121.138475,
+      "heading_deg": 300.1,
+      "radius_m": 15.0,
+      "remove_from_graph": true,
+      "require_is_ramp": true,
+      "max_length_m": 75
+    },
+    {
+      "id": "v34_align_miaoli_dahu_zhongfeng_slip",
+      "enabled": true,
+      "note": "苗栗大湖中豐公路：NLSC 航照確認為純平面柏油無實體島假平行右轉道，收斂回單一主線",
+      "link_id_hint": 208671,
+      "lat": 24.429431,
+      "lon": 120.868106,
+      "heading_deg": 188.7,
+      "radius_m": 15.0,
+      "remove_from_graph": true,
+      "require_is_ramp": true,
+      "max_length_m": 45
+    },
+    {
+      "id": "v34_align_kaohsiung_fengshan_ruilong_slip",
+      "enabled": true,
+      "note": "高雄鳳山瑞隆路×保泰路：NLSC 航照確認為純平面柏油無實體島假平行右轉道，收斂回單一主線",
+      "link_id_hint": 507404,
+      "lat": 22.605939,
+      "lon": 120.338712,
+      "heading_deg": 173.4,
+      "radius_m": 15.0,
+      "remove_from_graph": true,
+      "require_is_ramp": true,
+      "max_length_m": 40
+    },
+    {
+      "id": "v34_align_hualien_xiulin_kenibu_slip",
+      "enabled": true,
+      "note": "花蓮秀林克尼布路×克尼布東路：NLSC 航照確認為純平面柏油無實體島假平行右轉道，收斂回單一主線",
+      "link_id_hint": 870704,
+      "lat": 24.314084,
+      "lon": 121.745594,
+      "heading_deg": 62.7,
+      "radius_m": 15.0,
+      "remove_from_graph": true,
+      "require_is_ramp": true,
+      "max_length_m": 40
+    },
+    {
+      "id": "v34_align_chiayi_budai_houliao_slip",
+      "enabled": true,
+      "note": "嘉義布袋後寮路路口：NLSC 航照確認為純平面柏油無實體島假平行右轉道，收斂回單一主線",
+      "link_id_hint": 967562,
+      "lat": 23.381493,
+      "lon": 120.158552,
+      "heading_deg": 298.9,
+      "radius_m": 15.0,
+      "remove_from_graph": true,
+      "require_is_ramp": true,
+      "max_length_m": 38
+    },
+    {
+      "id": "v34_align_newtaipei_sanchong_guozhen_slip",
+      "enabled": true,
+      "note": "新北三重過圳街×重陽路一段13巷：NLSC 航照確認為純平面柏油無實體島假平行右轉道，收斂回單一主線",
+      "link_id_hint": 1086079,
+      "lat": 25.059957,
+      "lon": 121.4881,
+      "heading_deg": 185.4,
+      "radius_m": 15.0,
+      "remove_from_graph": true,
+      "require_is_ramp": true,
+      "max_length_m": 32
+    },
+    {
+      "id": "v34_align_kinmen_jinlie_cihu_slip",
+      "enabled": true,
+      "note": "金門金烈大道×慈湖路二段：NLSC 航照確認為純平面柏油無實體島假平行右轉道，收斂回單一主線",
+      "link_id_hint": 1100246,
+      "lat": 24.452114,
+      "lon": 118.307886,
+      "heading_deg": 116.5,
+      "radius_m": 15.0,
+      "remove_from_graph": true,
+      "require_is_ramp": true,
+      "max_length_m": 38
+    },
+    {
+      "id": "v34_align_tainan_qigu_xibin_slip",
+      "enabled": true,
+      "note": "台南七股西部濱海公路：NLSC 航照確認為純平面柏油無實體島假平行右轉道，收斂回單一主線",
+      "link_id_hint": 1200993,
+      "lat": 23.095803,
+      "lon": 120.131399,
+      "heading_deg": 202.5,
+      "radius_m": 15.0,
+      "remove_from_graph": true,
+      "require_is_ramp": true,
+      "max_length_m": 35
+    }
+  ],
+  "lane_connection_overrides": [
+    {
+      "id": "v34_lc_tainan_yonghua_sec1_wb",
+      "enabled": true,
+      "note": "台南永華路一段西行（近中華西路二段）：收斂假平行右轉道後補齊 4 車道標準分向指引（左轉 L / 直行 S|S / 右轉 R）",
+      "link_id_hint": 60324,
+      "lat": 22.988964,
+      "lon": 120.187617,
+      "heading_deg": 281.2,
+      "radius_m": 25.0,
+      "replace_existing": true,
+      "connections": [
+        {
+          "first_lane": 1,
+          "lane_count": 1,
+          "lane_arrows": "L",
+          "to_link_ids_hint": "295065,383132",
+          "to_links": [
+            { "lat": 22.98912, "lon": 120.186919, "heading_deg": 280.1 },
+            { "lat": 22.989009, "lon": 120.186902, "heading_deg": 188.6 }
+          ]
+        },
+        {
+          "first_lane": 2,
+          "lane_count": 2,
+          "lane_arrows": "S|S",
+          "to_link_ids_hint": "295065,383150",
+          "to_links": [
+            { "lat": 22.98912, "lon": 120.186919, "heading_deg": 280.1 },
+            { "lat": 22.989134, "lon": 120.186812, "heading_deg": 277.9 }
+          ]
+        },
+        {
+          "first_lane": 4,
+          "lane_count": 1,
+          "lane_arrows": "R",
+          "to_link_ids_hint": "383133",
+          "to_links": [
+            { "lat": 22.989195, "lon": 120.187039, "heading_deg": 5.3 }
+          ]
+        }
+      ]
+    }
+  ],
   "turn_restriction_removals": [],
   "camera_overrides": [
     {

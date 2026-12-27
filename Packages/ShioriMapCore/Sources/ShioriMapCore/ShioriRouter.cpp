@@ -574,11 +574,18 @@ inline float turnTransitionPenaltySec(const SnetRoadGraph& net,
             routing_extra += 20.0f;
         }
     }
-    if (!same_deck_viaduct_bridge && in_cl.frc >= 2 && !in_cl.isRamp() && (out_cl.isRamp() || out_cl.frc <= 1)) {
+    const bool in_is_grade_sep =
+        (in_cl.frc <= 1 || in_cl.isFreewayConnected() || (in_cl.isRamp() && in_cl.isElevated()));
+    const bool out_enters_grade_sep =
+        (out_cl.frc <= 1 || out_cl.isFreewayConnected() || (out_cl.isRamp() && out_cl.isElevated()));
+    if (!same_deck_viaduct_bridge && !in_is_grade_sep && out_enters_grade_sep) {
         routing_extra += 20.0f;
     }
-    // Gentle straight-corridor tie-breaker when turning onto a different street name
-    if (in_cl.name_str_off != 0 && in_cl.name_str_off != out_cl.name_str_off && abs_d >= 25.0) {
+    // Gentle straight-corridor tie-breaker when turning onto a different street name.
+    // Exempt entering a surface channelized slip lane (entry-only so through-traffic never dives into side slip lanes).
+    const bool out_is_surface_slip =
+        (out_cl.isRamp() && out_cl.frc >= 2 && !out_cl.isElevated() && !out_cl.isFreewayConnected());
+    if (!out_is_surface_slip && in_cl.name_str_off != 0 && in_cl.name_str_off != out_cl.name_str_off && abs_d >= 25.0) {
         routing_extra += 2.0f;
     }
 

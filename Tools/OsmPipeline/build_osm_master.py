@@ -1433,6 +1433,10 @@ class OsmSpatialIndex:
         forbid_classes: set[str] | None = None,
         prefer_elevated: bool | None = None,
         prefer_tunnel: bool | None = None,
+        require_is_ramp: bool | None = None,
+        max_length_m: int | None = None,
+        min_length_m: int | None = None,
+        skip_removed: bool = True,
     ) -> tuple[int, str, float, float] | None:
         """Returns (link_id, 'forward'|'backward', offset_m, dist_m) or None."""
         inv = 1.0 / self.cell_m
@@ -1454,11 +1458,19 @@ class OsmSpatialIndex:
                         continue
                     seen.add(lid)
                     l = self.links[lid]
+                    if skip_removed and l.get("_removed_from_graph"):
+                        continue
                     if allowed_classes is not None and l["road_class"] not in allowed_classes:
                         continue
                     if forbid_classes is not None and l["road_class"] in forbid_classes:
                         continue
                     if require_scooter is not None and bool(l["allow_scooter"]) != require_scooter:
+                        continue
+                    if require_is_ramp is not None and bool(l.get("is_ramp", 0)) != require_is_ramp:
+                        continue
+                    if max_length_m is not None and int(l.get("length_m", 0)) > max_length_m:
+                        continue
+                    if min_length_m is not None and int(l.get("length_m", 0)) < min_length_m:
                         continue
                     dist, off_fwd, brg_fwd = self._project_point_to_link(x, y, l["pts97"])
                     if dist > max_dist_m:
@@ -3971,24 +3983,70 @@ def apply_custom_overrides(
         sidx.add_link(l)
         applied += 1
 
-    # 4. Deleted / closed links
+    # 4. Deleted / closed links (with require_is_ramp / max_length_m / min_length_m / remove_from_graph guards)
+    def _match_guarded_link(rule: dict, default_radius_m: float = 30.0) -> int | None:
+        req_ramp = rule.get("require_is_ramp")
+        if req_ramp is not None:
+            req_ramp = bool(req_ramp)
+        max_len = int(rule["max_length_m"]) if rule.get("max_length_m") is not None else None
+        min_len = int(rule["min_length_m"]) if rule.get("min_length_m") is not None else None
+        max_ang = float(rule.get("max_angle_deg", 45.0))
+        rad_m = float(rule.get("radius_m", default_radius_m))
+        hdg = float(rule["heading_deg"]) if rule.get("heading_deg") is not None else None
+        has_xy = rule.get("lon") is not None and rule.get("lat") is not None
+        x97, y97 = wgs84_to_twd97(float(rule["lon"]), float(rule["lat"])) if has_xy else (0.0, 0.0)
+
+        hint = rule.get("link_id_hint")
+        if hint is not None:
+            h_idx = int(hint)
+            if 0 <= h_idx < len(links):
+                cand = links[h_idx]
+                if not cand.get("_removed_from_graph"):
+                    ok = True
+                    if req_ramp is not None and bool(cand.get("is_ramp", 0)) != req_ramp:
+                        ok = False
+                    if max_len is not None and int(cand.get("length_m", 0)) > max_len:
+                        ok = False
+                    if min_len is not None and int(cand.get("length_m", 0)) < min_len:
+                        ok = False
+                    if ok and has_xy and cand.get("pts97"):
+                        dist, _off, brg_fwd = sidx._project_point_to_link(x97, y97, cand["pts97"])
+                        if dist > rad_m:
+                            ok = False
+                        elif hdg is not None:
+                            ad_fwd = angle_diff_deg(hdg, brg_fwd)
+                            ad_bwd = angle_diff_deg(hdg, (brg_fwd + 180.0) % 360.0) if cand.get("oneway") != "forward" else 999.0
+                            if min(ad_fwd, ad_bwd) > max_ang:
+                                ok = False
+                    if ok:
+                        return h_idx
+
+        if not has_xy:
+            return None
+        m = sidx.match_link(
+            x97, y97,
+            heading=hdg,
+            max_dist_m=rad_m,
+            max_angle_deg=max_ang,
+            require_is_ramp=req_ramp,
+            max_length_m=max_len,
+            min_length_m=min_len,
+        )
+        return m[0] if m else None
+
     for rule in cfg.get("deleted_links", []):
         if not rule.get("enabled", True):
             continue
-        x97, y97 = wgs84_to_twd97(float(rule["lon"]), float(rule["lat"]))
-        m = sidx.match_link(
-            x97, y97,
-            heading=float(rule["heading_deg"]) if rule.get("heading_deg") is not None else None,
-            max_dist_m=float(rule.get("radius_m", 30.0)),
-            max_angle_deg=45.0,
-        )
-        if not m:
+        lid = _match_guarded_link(rule, default_radius_m=30.0)
+        if lid is None:
             continue
-        l = links[m[0]]
+        l = links[lid]
         l["oneway"] = "closed"
         l["allow_car"] = 0
         l["allow_bigbike"] = 0
         l["allow_scooter"] = 0
+        if rule.get("remove_from_graph", False):
+            l["_removed_from_graph"] = True
         applied += 1
 
     # 5. Link attribute overrides
@@ -4151,6 +4209,104 @@ def apply_custom_overrides(
 
     print(f"[Overrides] Applied {applied} active rules from {overrides_path}", flush=True)
     return hooks_out, tr_work, applied
+
+
+def apply_lane_connection_overrides(
+    overrides_path: str,
+    links: list[dict],
+    sidx: OsmSpatialIndex,
+    lanes_rows: list[tuple],
+) -> tuple[list[tuple], int]:
+    """Prune lane_connections belonging to remove_from_graph links and apply lane_connection_overrides."""
+    removed_lids = {l["link_id"] for l in links if l.get("_removed_from_graph")}
+    out_lanes = [r for r in lanes_rows if int(r[0]) not in removed_lids]
+    if not overrides_path or not os.path.exists(overrides_path):
+        return out_lanes, 0
+    with open(overrides_path, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+
+    rules = [r for r in cfg.get("lane_connection_overrides", []) if r.get("enabled", True)]
+    if not rules:
+        return out_lanes, 0
+
+    def _resolve_link_ref(spec: dict, default_rad: float = 25.0) -> int | None:
+        has_xy = spec.get("lon") is not None and spec.get("lat") is not None
+        rad_m = float(spec.get("radius_m", default_rad))
+        hdg = float(spec["heading_deg"]) if spec.get("heading_deg") is not None else None
+        max_ang = float(spec.get("max_angle_deg", 45.0))
+        x97, y97 = wgs84_to_twd97(float(spec["lon"]), float(spec["lat"])) if has_xy else (0.0, 0.0)
+
+        hint = spec.get("link_id_hint")
+        if hint is not None:
+            h_idx = int(hint)
+            if 0 <= h_idx < len(links) and not links[h_idx].get("_removed_from_graph"):
+                cand = links[h_idx]
+                ok = True
+                if has_xy and cand.get("pts97"):
+                    dist, _off, brg_fwd = sidx._project_point_to_link(x97, y97, cand["pts97"])
+                    if dist > rad_m:
+                        ok = False
+                    elif hdg is not None:
+                        ad_fwd = angle_diff_deg(hdg, brg_fwd)
+                        ad_bwd = angle_diff_deg(hdg, (brg_fwd + 180.0) % 360.0) if cand.get("oneway") != "forward" else 999.0
+                        if min(ad_fwd, ad_bwd) > max_ang:
+                            ok = False
+                if ok:
+                    return h_idx
+
+        if not has_xy:
+            return None
+        m = sidx.match_link(x97, y97, heading=hdg, max_dist_m=rad_m, max_angle_deg=max_ang)
+        return m[0] if m else None
+
+    applied = 0
+    for rule in rules:
+        from_lid = _resolve_link_ref(rule, default_rad=25.0)
+        if from_lid is None:
+            continue
+        conns_spec = rule.get("connections") or []
+        resolved_rows = []
+        for cspec in conns_spec:
+            to_ids: list[int] = []
+            to_pts = cspec.get("to_links") or []
+            hint_csv = str(cspec.get("to_link_ids_hint") or cspec.get("to_link_ids") or "").strip()
+            hint_ids = [int(x.strip()) for x in hint_csv.split(",") if x.strip().isdigit()]
+
+            if to_pts:
+                for idx, tp in enumerate(to_pts):
+                    tp_spec = dict(tp)
+                    if idx < len(hint_ids) and "link_id_hint" not in tp_spec:
+                        tp_spec["link_id_hint"] = hint_ids[idx]
+                    tlid = _resolve_link_ref(tp_spec, default_rad=25.0)
+                    if tlid is None:
+                        to_ids = []
+                        break
+                    to_ids.append(tlid)
+            elif hint_ids:
+                if all(0 <= x < len(links) and not links[x].get("_removed_from_graph") for x in hint_ids):
+                    to_ids = hint_ids
+
+            if not to_ids:
+                continue
+            resolved_rows.append((
+                from_lid,
+                int(cspec["first_lane"]),
+                int(cspec["lane_count"]),
+                str(cspec["lane_arrows"]),
+                ",".join(str(x) for x in to_ids),
+                "custom_override",
+            ))
+
+        if not resolved_rows:
+            continue
+        if rule.get("replace_existing", True):
+            out_lanes = [r for r in out_lanes if int(r[0]) != from_lid]
+        out_lanes.extend(resolved_rows)
+        applied += 1
+
+    if applied:
+        print(f"[Overrides] Applied {applied} lane_connection_overrides from {overrides_path}", flush=True)
+    return out_lanes, applied
 
 
 def _camera_matches_override_rule(
@@ -20225,7 +20381,8 @@ def main() -> None:
     )
     mig["cameras"], cam_ov_count = apply_camera_overrides(args.overrides, mig["cameras"])
     ov_count += cam_ov_count
-    lanes_final = mig["lanes"]
+    lanes_final, lc_ov_count = apply_lane_connection_overrides(args.overrides, links, sidx, mig["lanes"])
+    ov_count += lc_ov_count
 
     # -------------------------------------------------------------------------
     # Pass 4: Write ShioriOsmMaster.gpkg + Merge Overture 3D + Re-bind Addresses
@@ -20269,6 +20426,8 @@ def main() -> None:
     # Links
     def link_row_gen():
         for l in links:
+            if l.get("_removed_from_graph"):
+                continue
             yield (
                 l["link_id"], l["from_node"], l["to_node"], l["name"], l["route_ref"],
                 l["road_class"], l["road_form"], l["oneway"], l["length_m"],

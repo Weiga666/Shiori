@@ -260,5 +260,145 @@ class TestBarrierAndCampusGuardsGate1(unittest.TestCase):
         self.assertEqual(stats["tagged_total"], 4)
 
 
+class TestSlipLaneOverridesGate1(unittest.TestCase):
+    """Gate 1 Condition #4: deleted_links remove_from_graph + require_is_ramp/max_length_m guards + lane_connection_overrides."""
+
+    def _make_link(self, lid, u, v, name, coords, is_ramp=0, length_m=150, rc="minor_road", rf="normal"):
+        pts97 = [bom.wgs84_to_twd97(lon, lat) for lon, lat in coords]
+        return {
+            "link_id": lid,
+            "from_node": u,
+            "to_node": v,
+            "name": name,
+            "name_norm": bom.norm_road_name(name),
+            "route_ref": "",
+            "road_class": rc,
+            "road_form": rf,
+            "oneway": "forward",
+            "length_m": length_m,
+            "speed_fwd_kmh": 40,
+            "speed_bwd_kmh": 40,
+            "allow_car": 1,
+            "allow_bigbike": 1,
+            "allow_scooter": 1,
+            "is_elevated": 0,
+            "is_tunnel": 0,
+            "is_ramp": is_ramp,
+            "signal_fwd": 0,
+            "signal_bwd": 0,
+            "freeway_connected": 0,
+            "coords": coords,
+            "pts97": pts97,
+        }
+
+    def test_deleted_links_require_is_ramp_and_max_length_never_hit_mainline(self):
+        import json
+        import tempfile
+
+        # Mainline M (link 0) sits only ~1.0m from query point, while slip S (link 1) sits ~5m away!
+        # Without require_is_ramp, spatial match would wrongly delete M!
+        m_coords = [(120.18850, 22.98884), (120.18703, 22.98910)]
+        s_coords = [(120.18850, 22.98889), (120.18704, 22.98915)]
+        links = [
+            self._make_link(0, 10, 11, "永華路一段", m_coords, is_ramp=0, length_m=154, rf="normal"),
+            self._make_link(1, 10, 12, "右彎專用車道", s_coords, is_ramp=1, length_m=155, rf="interchange_ramp"),
+            self._make_link(2, 11, 13, "永華路二段", [(120.18703, 22.98910), (120.18680, 22.98914)], is_ramp=0, length_m=24),
+            self._make_link(3, 13, 14, "中華西路二段", [(120.18680, 22.98914), (120.18678, 22.98895)], is_ramp=0, length_m=20),
+            self._make_link(4, 13, 15, "永華路二段", [(120.18680, 22.98914), (120.18610, 22.98924)], is_ramp=0, length_m=85),
+            self._make_link(5, 11, 12, "中華西路二段", [(120.18703, 22.98910), (120.18704, 22.98920)], is_ramp=0, length_m=11),
+        ]
+        sidx = bom.OsmSpatialIndex(links, cell_m=100.0)
+
+        # Query point placed 0.5m from M (link 0) with stale link_id_hint=0!
+        # Guard MUST reject link 0 (is_ramp=0) and remove ONLY link 1 (is_ramp=1, len<=175).
+        cfg = {
+            "deleted_links": [
+                {
+                    "id": "test_guard_no_mainline_hit",
+                    "enabled": True,
+                    "link_id_hint": 0,  # deliberately stale hint pointing to mainline M!
+                    "lat": 22.98897,
+                    "lon": 120.18776,
+                    "heading_deg": 281.0,
+                    "radius_m": 15.0,
+                    "remove_from_graph": True,
+                    "require_is_ramp": True,
+                    "max_length_m": 175,
+                },
+                {
+                    "id": "test_max_length_blocks_too_long_ramp",
+                    "enabled": True,
+                    "lat": 22.98902,
+                    "lon": 120.18776,
+                    "heading_deg": 281.0,
+                    "radius_m": 15.0,
+                    "remove_from_graph": True,
+                    "require_is_ramp": True,
+                    "max_length_m": 50,  # too short -> must not match anything
+                },
+            ],
+            "lane_connection_overrides": [
+                {
+                    "id": "test_lc_override_tainan",
+                    "enabled": True,
+                    "link_id_hint": 999999,  # stale hint -> tests spatial fallback!
+                    "lat": 22.98897,
+                    "lon": 120.18776,
+                    "heading_deg": 281.0,
+                    "radius_m": 20.0,
+                    "replace_existing": True,
+                    "connections": [
+                        {
+                            "first_lane": 1, "lane_count": 1, "lane_arrows": "L",
+                            "to_links": [
+                                {"lat": 22.98912, "lon": 120.18691, "heading_deg": 280.0},
+                                {"lat": 22.98904, "lon": 120.18679, "heading_deg": 185.0},
+                            ],
+                        },
+                        {
+                            "first_lane": 2, "lane_count": 2, "lane_arrows": "S|S",
+                            "to_links": [
+                                {"lat": 22.98912, "lon": 120.18691, "heading_deg": 280.0},
+                                {"lat": 22.98919, "lon": 120.18645, "heading_deg": 278.0},
+                            ],
+                        },
+                        {
+                            "first_lane": 4, "lane_count": 1, "lane_arrows": "R",
+                            "to_links": [
+                                {"lat": 22.98915, "lon": 120.187035, "heading_deg": 5.0},
+                            ],
+                        },
+                    ],
+                }
+            ],
+        }
+
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+            json.dump(cfg, tf, ensure_ascii=False)
+            ov_path = tf.name
+
+        try:
+            _hooks, _trs, ov_cnt = bom.apply_custom_overrides(ov_path, links, sidx, [], [])
+            self.assertEqual(ov_cnt, 1, "Only the guarded slip-link deletion should apply")
+            self.assertFalse(links[0].get("_removed_from_graph", False), "Mainline M MUST NOT be removed!")
+            self.assertEqual(links[0]["allow_car"], 1, "Mainline M MUST remain open!")
+            self.assertTrue(links[1].get("_removed_from_graph", False), "Slip S MUST be marked _removed_from_graph!")
+            self.assertEqual(links[1]["allow_car"], 0)
+
+            orig_lanes = [
+                (0, 1, 4, "LS|S|S|R", "2,3", "migrated"),
+                (1, 1, 1, "R", "5", "migrated"),  # should be pruned because link 1 is removed
+            ]
+            new_lanes, lc_cnt = bom.apply_lane_connection_overrides(ov_path, links, sidx, orig_lanes)
+            self.assertEqual(lc_cnt, 1)
+            self.assertEqual(len(new_lanes), 3, "Old LC on M replaced + removed S LC pruned -> 3 standard rows")
+            self.assertEqual(
+                [(r[0], r[1], r[2], r[3], r[4]) for r in new_lanes],
+                [(0, 1, 1, "L", "2,3"), (0, 2, 2, "S|S", "2,4"), (0, 4, 1, "R", "5")],
+            )
+        finally:
+            os.remove(ov_path)
+
+
 if __name__ == "__main__":
     unittest.main()
