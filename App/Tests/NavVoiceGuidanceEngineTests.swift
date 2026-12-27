@@ -3789,5 +3789,31 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(cache.asphaltCount, 0)
         XCTAssertEqual(cache.skyCount, 0)
         #endif
+
+        // 10. E06 Pinglin Interchange overhead sightline-corridor anti-clipping:
+        //     Cross-viaduct at y = -14m (16m ahead of camXY at y = -30m, well outside old 8m radius) with z = 6.5m
+        //     MUST clamp camera eyeZ <= 5.0m (6.5 - 1.5) and flag wasOverheadClamped == true!
+        let flatApproachPts: [CGPoint] = [
+            CGPoint(x: 0, y: -60),
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: 0, y: 60)
+        ]
+        let flatApproachZ: [Float] = [0.0, 0.0, 0.0]
+        let midCorridorViaduct = SHJunction3DSegmentElevationProfile(
+            points: [CGPoint(x: -25, y: -14), CGPoint(x: 25, y: -14)],
+            zValues: [6.5, 6.5],
+            isElevated: true,
+            isOnActiveRoute: false
+        )
+        let pinglinPose = SHJunction3DMath.computeFirstPersonCameraPose(
+            activeRoutePoints: flatApproachPts,
+            activeRouteZ: flatApproachZ,
+            forkPoints: [CGPoint(x: 0, y: 0)],
+            userLocalPoint: nil,
+            overheadCandidates: [midCorridorViaduct]
+        )
+        XCTAssertTrue(pinglinPose.wasOverheadClamped)
+        XCTAssertLessThanOrEqual(pinglinPose.eyeZ, 5.0 + 0.01)
+        XCTAssertEqual(pinglinPose.eyeZ, 5.0, accuracy: 0.05)
     }
 }

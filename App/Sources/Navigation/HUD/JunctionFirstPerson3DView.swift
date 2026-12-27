@@ -985,21 +985,43 @@ public enum SHJunction3DMath {
         let deckZ = camSample.z
         var eyeZ = max(deckZ + 8.5, maxForkAheadZ + 5.2)
         var lowestOverheadZ: Float = .greatestFiniteMagnitude
-        let camXY = CGPoint(x: CGFloat(camSample.x), y: CGFloat(camSample.y))
+
+        // Scan the entire camera -> fork sightline corridor every 4.0m (including sFork endpoint)
+        // so overhead cross-viaducts spanning 12–20m ahead of the camera (e.g. Pinglin Interchange)
+        // are caught and never occlude the lower roadway.
+        var scanArcs: [Float] = []
+        var sScan = sCam
+        while sScan < sFork - 0.1 {
+            scanArcs.append(sScan)
+            sScan += 4.0
+        }
+        scanArcs.append(sFork)
+
+        let scanSamples = scanArcs.map { arc in
+            let sample = samplePolyline3D(
+                points: activeRoutePoints,
+                zValues: safeRouteZ,
+                cumulativeLengths: cumLen,
+                atArcMeters: arc
+            )
+            return (xy: CGPoint(x: CGFloat(sample.x), y: CGFloat(sample.y)), z: sample.z)
+        }
 
         for seg in overheadCandidates where !seg.isOnActiveRoute && seg.points.count >= 2 {
             let segZ = resolvedSegmentZ(pointsCount: seg.points.count, localZ: seg.zValues, isElevated: seg.isElevated, isTunnel: false)
-            if let hitZ = nearestZWithinRadius(point: camXY, radius: 8.0, polyline: seg.points, zValues: segZ),
-               hitZ > deckZ + 1.5 {
-                if hitZ < lowestOverheadZ {
-                    lowestOverheadZ = hitZ
+            for station in scanSamples {
+                if let hitZ = nearestZWithinRadius(point: station.xy, radius: 8.5, polyline: seg.points, zValues: segZ),
+                   hitZ > station.z + 2.2 {
+                    if hitZ < lowestOverheadZ {
+                        lowestOverheadZ = hitZ
+                    }
                 }
             }
         }
 
         var wasClamped = false
         if lowestOverheadZ < .greatestFiniteMagnitude {
-            let clamped = max(deckZ + 1.8, min(eyeZ, lowestOverheadZ - 1.5))
+            let clamped = max(deckZ + 2.0, min(eyeZ, lowestOverheadZ - 1.5))
             if clamped < eyeZ - 1e-4 {
                 wasClamped = true
             }
@@ -2790,8 +2812,62 @@ private enum SHJunction3DSceneBuilder {
                 activePostForkIsRamp: activePostForkIsRamp
             )
 
-            // 3A. Render flat context / cross-street roads (zOffset = 0.00, renderingOrder = 0)
+            // 3A. Render flat context / cross-street roads (zOffset = 0.00, renderingOrder = 0).
+            //     Overhead elevated context viaducts crossing the camera -> fork sightline corridor are
+            //     faded semi-transparently without opaque side skirts or piers so lower lanes stay clear.
+            let camXY = CGPoint(x: CGFloat(pose.eyeX), y: CGFloat(pose.eyeY))
+            let corDx = Float(forkAnchor.x - camXY.x)
+            let corDy = Float(forkAnchor.y - camXY.y)
+            let corLen = hypot(corDx, corDy)
+            let corUx: Float = corLen > 1e-3 ? corDx / corLen : 0.0
+            let corUy: Float = corLen > 1e-3 ? corDy / corLen : 1.0
+            let forkZ: Float = (splitIdx < fullZ.count) ? fullZ[splitIdx] : (rawRouteZ.first ?? 0.0)
+            let overheadFadeMinZ: Float = max(pose.userZ, forkZ) + 2.0
+
+            let overheadFadeMat = SCNMaterial()
+            overheadFadeMat.diffuse.contents = isDark
+                ? UIColor(shioriHex: "#1E2F4A").withAlphaComponent(0.30)
+                : UIColor(shioriHex: "#C4D1E0").withAlphaComponent(0.34)
+            overheadFadeMat.lightingModel = .lambert
+            overheadFadeMat.writesToDepthBuffer = false
+            overheadFadeMat.isDoubleSided = false
+
             for item in contextSegments {
+                let blocksSightlineCorridor: Bool = {
+                    guard item.isElevated, corLen > 1e-3 else { return false }
+                    let count = min(item.points.count, item.zValues.count)
+                    guard count >= 1 else { return false }
+                    func isBlocking(_ pt: CGPoint, z: Float) -> Bool {
+                        guard z > overheadFadeMinZ else { return false }
+                        let vx = Float(pt.x - camXY.x)
+                        let vy = Float(pt.y - camXY.y)
+                        let along = vx * corUx + vy * corUy
+                        let lat = Swift.abs(-vx * corUy + vy * corUx)
+                        return along >= -4.0 && along <= corLen + 12.0 && lat <= 14.0
+                    }
+                    for k in 0..<count {
+                        if isBlocking(item.points[k], z: item.zValues[k]) { return true }
+                        if k + 1 < count {
+                            let a = item.points[k]
+                            let b = item.points[k + 1]
+                            let segLen = Float(hypot(b.x - a.x, b.y - a.y))
+                            if segLen.isFinite && segLen > 5.0 {
+                                let steps = min(64, max(2, Int(ceil(segLen / 5.0))))
+                                for s in 1..<steps {
+                                    let t = Float(s) / Float(steps)
+                                    let pt = CGPoint(
+                                        x: a.x + (b.x - a.x) * CGFloat(t),
+                                        y: a.y + (b.y - a.y) * CGFloat(t)
+                                    )
+                                    let z = item.zValues[k] + (item.zValues[k + 1] - item.zValues[k]) * t
+                                    if isBlocking(pt, z: z) { return true }
+                                }
+                            }
+                        }
+                    }
+                    return false
+                }()
+
                 if let topGeom = Self.makeRibbonGeometry(
                     points: item.points,
                     zValues: item.zValues,
@@ -2799,21 +2875,23 @@ private enum SHJunction3DSceneBuilder {
                     width: item.width,
                     uvRepeatMeters: 16.0
                 ) {
-                    topGeom.materials = [contextMat]
+                    topGeom.materials = [blocksSightlineCorridor ? overheadFadeMat : contextMat]
                     let node = SCNNode(geometry: topGeom)
-                    node.renderingOrder = 0
+                    node.renderingOrder = blocksSightlineCorridor ? 1 : 0
                     roadRoot.addChildNode(node)
                 }
                 if item.isElevated {
-                    if let slabGeom = Self.makeDeckSideSkirtGeometry(
-                        points: item.points,
-                        zValues: item.zValues,
-                        zOffset: 0.00,
-                        width: item.width,
-                        thickness: 0.65
-                    ) {
-                        slabGeom.materials = [girderMat]
-                        roadRoot.addChildNode(SCNNode(geometry: slabGeom))
+                    if !blocksSightlineCorridor {
+                        if let slabGeom = Self.makeDeckSideSkirtGeometry(
+                            points: item.points,
+                            zValues: item.zValues,
+                            zOffset: 0.00,
+                            width: item.width,
+                            thickness: 0.65
+                        ) {
+                            slabGeom.materials = [girderMat]
+                            roadRoot.addChildNode(SCNNode(geometry: slabGeom))
+                        }
                     }
                     if let shadowGeom = Self.makeElevatedShadowRibbonGeometry(
                         points: item.points,
@@ -2826,13 +2904,15 @@ private enum SHJunction3DSceneBuilder {
                         sNode.renderingOrder = -5
                         roadRoot.addChildNode(sNode)
                     }
-                    addSafeBridgePiers(
-                        to: roadRoot,
-                        points: item.points,
-                        zValues: item.zValues,
-                        allProfiles: allProfiles,
-                        pierMat: pierMat
-                    )
+                    if !blocksSightlineCorridor {
+                        addSafeBridgePiers(
+                            to: roadRoot,
+                            points: item.points,
+                            zValues: item.zValues,
+                            allProfiles: allProfiles,
+                            pierMat: pierMat
+                        )
+                    }
                 }
             }
 
@@ -2911,6 +2991,7 @@ private enum SHJunction3DSceneBuilder {
                     appTangent: (tx: appTx, ty: appTy),
                     compSide: cand.sideSign,
                     compLanes: compLanes,
+                    exitLanes: layout.exitLanes,
                     compStartLat: compStartLat,
                     exitCenterOffset: layout.exitCenterOffset,
                     exitWidth: layout.exitWidth,
@@ -3288,7 +3369,7 @@ private enum SHJunction3DSceneBuilder {
         }
 
         /// Builds a C¹ tangent-continuous competing fork anchored seamlessly at `sFork` with zero step/gap,
-        /// preserving straight highway mainlines and applying smooth monotonic V-separation only when parallel (`naturalGap34 < 2.2m`).
+        /// preserving wide straight highway mainlines and applying smooth monotonic V-separation only when parallel (`naturalGap34 < 2.4m`).
         private static func buildSeamlessCompetingFork(
             rawPoints: [CGPoint],
             rawZ: [Float],
@@ -3301,6 +3382,7 @@ private enum SHJunction3DSceneBuilder {
             appTangent: (tx: Float, ty: Float),
             compSide: Float,
             compLanes: Int,
+            exitLanes: Int,
             compStartLat: Float,
             exitCenterOffset: Float,
             exitWidth: Float,
@@ -3455,8 +3537,11 @@ private enum SHJunction3DSceneBuilder {
                 }
             }
 
-            // Apply smooth monotonic V-separation up to 2.4m over 42m whenever natural OSM gap < 2.4m.
-            let targetMinGap: Float = max(0.0, 2.4 - max(0.0, naturalGap34))
+            // Preserve wide straight freeway mainlines (`compLanes >= 3 || compLanes > exitLanes`) without
+            // artificial lateral push (keep `antiOverlapPush` >= 0.0 zero-overlap floor only).
+            // Otherwise apply smooth monotonic V-separation up to 2.4m over 42m whenever natural OSM gap < 2.4m.
+            let isWideMainlineCompeting = (compLanes >= 3 || compLanes > exitLanes)
+            let targetMinGap: Float = isWideMainlineCompeting ? 0.0 : max(0.0, 2.4 - max(0.0, naturalGap34))
 
             for k in 1..<blendedPts.count {
                 let d = blendedCum[k]
@@ -3479,10 +3564,34 @@ private enum SHJunction3DSceneBuilder {
                 }
             }
 
-            // 5. 2-pass 3-point XY smoothing on interior vertices k = 2 ..< count - 1
-            //    (strictly locking k = 0 and k = 1 so the sFork C¹ seam stays exact)
+            // 4B. Trim rollback tails (> 85° turn vs fork approach direction) so short roundabout / connector
+            //     stubs never fold back and knot the competing branch.
+            let maxForwardCos = cos(Float(85.0 * .pi / 180.0))
+            var trimCount = blendedPts.count
+            if blendedPts.count >= 3 {
+                for k in 2..<blendedPts.count {
+                    let sdx = Float(blendedPts[k].x - blendedPts[k - 1].x)
+                    let sdy = Float(blendedPts[k].y - blendedPts[k - 1].y)
+                    let sLen = hypot(sdx, sdy)
+                    if sLen > 1e-3 {
+                        let cosAng = (sdx / sLen) * forkTx + (sdy / sLen) * forkTy
+                        if cosAng < maxForwardCos {
+                            trimCount = max(3, k)
+                            break
+                        }
+                    }
+                }
+            }
+            if trimCount < blendedPts.count {
+                blendedPts = Array(blendedPts.prefix(trimCount))
+                blendedZ = Array(blendedZ.prefix(trimCount))
+                widths = Array(widths.prefix(trimCount))
+            }
+
+            // 5. 3-pass 3-point XY smoothing on interior vertices k = 2 ..< count - 1
+            //    (strictly locking k = 0, k = 1, and tail so the sFork C¹ seam stays exact)
             if blendedPts.count >= 4 {
-                for _ in 0..<2 {
+                for _ in 0..<3 {
                     var nextPts = blendedPts
                     for k in 2..<(blendedPts.count - 1) {
                         let prev = blendedPts[k - 1]
@@ -4059,6 +4168,11 @@ private enum SHJunction3DSceneBuilder {
             texCoords.reserveCapacity(n * 2)
             indices.reserveCapacity((n - 1) * 6)
 
+            var prevLx: Float = 0.0
+            var prevLy: Float = 0.0
+            var prevRx: Float = 0.0
+            var prevRy: Float = 0.0
+
             for i in 0..<n {
                 let latOff: Float = useOffsets ? lateralOffsets![i] : 0.0
                 let halfW: Float = (useWidths ? widths![i] : width) * 0.5
@@ -4067,10 +4181,34 @@ private enum SHJunction3DSceneBuilder {
                 let py = Float(points[i].y) + r.ry * latOff
                 let pz = zValues[i] + zOffset
 
-                let lx = px - r.rx * halfW
-                let ly = py - r.ry * halfW
-                let rx = px + r.rx * halfW
-                let ry = py + r.ry * halfW
+                var lx = px - r.rx * halfW
+                var ly = py - r.ry * halfW
+                var rx = px + r.rx * halfW
+                var ry = py + r.ry * halfW
+
+                // Universal inner-edge anti-foldback guard: prevent sharp bends or short segments
+                // from folding left/right edges backward into bowtie knots.
+                if i > 0 {
+                    let fdx = Float(points[i].x - points[i - 1].x)
+                    let fdy = Float(points[i].y - points[i - 1].y)
+                    let fLen = hypot(fdx, fdy)
+                    if fLen > 1e-4 {
+                        let ftx = fdx / fLen
+                        let fty = fdy / fLen
+                        if (lx - prevLx) * ftx + (ly - prevLy) * fty < 0.0 {
+                            lx = prevLx
+                            ly = prevLy
+                        }
+                        if (rx - prevRx) * ftx + (ry - prevRy) * fty < 0.0 {
+                            rx = prevRx
+                            ry = prevRy
+                        }
+                    }
+                }
+                prevLx = lx
+                prevLy = ly
+                prevRx = rx
+                prevRy = ry
 
                 let scnL = SHJunction3DMath.localToSceneKit(x: lx, y: ly, z: pz)
                 let scnR = SHJunction3DMath.localToSceneKit(x: rx, y: ry, z: pz)
