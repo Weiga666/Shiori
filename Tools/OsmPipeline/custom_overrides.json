@@ -15,6 +15,902 @@
         "road_form": "fast_lane",
         "speed_fwd_kmh": 50
       }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L50467",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（台17線，arterial/fast_lane，L50467，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 50467,
+      "lat": 24.220084,
+      "lon": 120.510146,
+      "heading_deg": 21.7,
+      "radius_m": 12.0,
+      "require_road_form": "fast_lane",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L266495",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（中清路七段，arterial/fast_lane，L266495，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 266495,
+      "lat": 24.249981,
+      "lon": 120.586711,
+      "heading_deg": 89.7,
+      "radius_m": 12.0,
+      "require_road_form": "fast_lane",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L616001",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（南澳南溪橋，arterial/bridge，L616001，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 616001,
+      "lat": 24.439901,
+      "lon": 121.774146,
+      "heading_deg": 353.4,
+      "radius_m": 12.0,
+      "require_road_form": "bridge",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L418172",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（武塔隧道，arterial/tunnel，L418172，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 418172,
+      "lat": 24.444899,
+      "lon": 121.774401,
+      "heading_deg": 201.1,
+      "radius_m": 12.0,
+      "require_road_form": "tunnel",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L61390",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（智慧科學大道一段，arterial/bridge，L61390，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 61390,
+      "lat": 22.933794,
+      "lon": 120.282002,
+      "heading_deg": 335.8,
+      "radius_m": 12.0,
+      "require_road_form": "bridge",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L616009",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（武塔隧道，arterial/tunnel，L616009，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 616009,
+      "lat": 24.444772,
+      "lon": 121.774665,
+      "heading_deg": 20.1,
+      "radius_m": 12.0,
+      "require_road_form": "tunnel",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L959534",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（智慧科學大道一段，arterial/fast_lane，L959534，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 959534,
+      "lat": 22.936015,
+      "lon": 120.280606,
+      "heading_deg": 157.3,
+      "radius_m": 12.0,
+      "require_road_form": "fast_lane",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L235365",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（西部濱海公路，arterial/under_viaduct，L235365，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 235365,
+      "lat": 23.854243,
+      "lon": 120.296108,
+      "heading_deg": 15.3,
+      "radius_m": 12.0,
+      "require_road_form": "under_viaduct",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L1260880",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（西部濱海公路，arterial/under_viaduct，L1260880，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 1260880,
+      "lat": 23.854315,
+      "lon": 120.295928,
+      "heading_deg": 193.8,
+      "radius_m": 12.0,
+      "require_road_form": "under_viaduct",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L15973",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（南青路，arterial/fast_lane，L15973，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 15973,
+      "lat": 25.051004,
+      "lon": 121.256288,
+      "heading_deg": 235.7,
+      "radius_m": 12.0,
+      "require_road_form": "fast_lane",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L616115",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（鼓音橋，arterial/bridge，L616115，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 616115,
+      "lat": 24.36787,
+      "lon": 121.779895,
+      "heading_deg": 24.0,
+      "radius_m": 12.0,
+      "require_road_form": "bridge",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L418164",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（鼓音橋，arterial/bridge，L418164，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 418164,
+      "lat": 24.368003,
+      "lon": 121.779503,
+      "heading_deg": 202.9,
+      "radius_m": 12.0,
+      "require_road_form": "bridge",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L50492",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（臨港路二段，arterial/lane_connector，L50492，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 50492,
+      "lat": 24.213933,
+      "lon": 120.507377,
+      "heading_deg": 201.0,
+      "radius_m": 12.0,
+      "require_road_form": "lane_connector",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L493018",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（新五路二段，major_road/fast_lane，L493018，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 493018,
+      "lat": 25.076375,
+      "lon": 121.437455,
+      "heading_deg": 17.8,
+      "radius_m": 12.0,
+      "require_road_form": "fast_lane",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L618085",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（安吉路三段，arterial/normal，L618085，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 618085,
+      "lat": 23.073501,
+      "lon": 120.191911,
+      "heading_deg": 196.2,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L956387",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（東大路一段，minor_road/normal，L956387，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 956387,
+      "lat": 24.208223,
+      "lon": 120.611855,
+      "heading_deg": 193.7,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L1224127",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（內山公路，arterial/normal，L1224127，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 1224127,
+      "lat": 22.908734,
+      "lon": 120.473982,
+      "heading_deg": 306.9,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L1224126",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（內山公路，arterial/normal，L1224126，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 1224126,
+      "lat": 22.908659,
+      "lon": 120.473941,
+      "heading_deg": 130.9,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L439857",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（興安路一段，minor_road/normal，L439857，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 439857,
+      "lat": 22.787927,
+      "lon": 121.127663,
+      "heading_deg": 175.0,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L572552",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（成功路一段，arterial/normal，L572552，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 572552,
+      "lat": 23.979137,
+      "lon": 120.680664,
+      "heading_deg": 12.2,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L600717",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（沿海路二段，arterial/normal，L600717，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 600717,
+      "lat": 22.500713,
+      "lon": 120.398578,
+      "heading_deg": 84.3,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L435477",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（西濱路三段，minor_road/under_viaduct，L435477，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 435477,
+      "lat": 24.211492,
+      "lon": 120.519973,
+      "heading_deg": 19.8,
+      "radius_m": 12.0,
+      "require_road_form": "under_viaduct",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L439858",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（興安路一段，minor_road/normal，L439858，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 439858,
+      "lat": 22.786674,
+      "lon": 121.127782,
+      "heading_deg": 174.8,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L1285622",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（新五路二段，major_road/fast_lane，L1285622，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 1285622,
+      "lat": 25.071714,
+      "lon": 121.436834,
+      "heading_deg": 163.6,
+      "radius_m": 12.0,
+      "require_road_form": "fast_lane",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L435547",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（L435547，minor_road/normal，L435547，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 435547,
+      "lat": 24.231377,
+      "lon": 120.528399,
+      "heading_deg": 31.1,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L399187",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（橋子頭橋，arterial/bridge，L399187，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 399187,
+      "lat": 22.767592,
+      "lon": 120.305577,
+      "heading_deg": 333.0,
+      "radius_m": 12.0,
+      "require_road_form": "bridge",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L399181",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（橋子頭橋，arterial/bridge，L399181，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 399181,
+      "lat": 22.767559,
+      "lon": 120.305452,
+      "heading_deg": 152.3,
+      "radius_m": 12.0,
+      "require_road_form": "bridge",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L782217",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（故宮大道，minor_road/normal，L782217，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 782217,
+      "lat": 23.466925,
+      "lon": 120.312888,
+      "heading_deg": 101.4,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L336127",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（民族一路，arterial/normal，L336127，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 336127,
+      "lat": 22.67566,
+      "lon": 120.318518,
+      "heading_deg": 10.7,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L435387",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（中央路一段，collector/normal，L435387，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 435387,
+      "lat": 24.221647,
+      "lon": 120.529128,
+      "heading_deg": 109.2,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L838207",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（港埠路三段，minor_road/under_viaduct，L838207，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 838207,
+      "lat": 24.275349,
+      "lon": 120.547314,
+      "heading_deg": 22.2,
+      "radius_m": 12.0,
+      "require_road_form": "under_viaduct",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L243614",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（龜山橋，minor_road/bridge，L243614，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 243614,
+      "lat": 24.536669,
+      "lon": 120.815624,
+      "heading_deg": 163.8,
+      "radius_m": 12.0,
+      "require_road_form": "bridge",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L1110938",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（水管路，minor_road/normal，L1110938，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 1110938,
+      "lat": 22.706061,
+      "lon": 120.33675,
+      "heading_deg": 93.0,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L403755",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（水管路，minor_road/normal，L403755，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 403755,
+      "lat": 22.706003,
+      "lon": 120.340714,
+      "heading_deg": 272.3,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L568981",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（慶安北路，minor_road/normal，L568981，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 568981,
+      "lat": 24.158615,
+      "lon": 120.457947,
+      "heading_deg": 88.9,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L191511",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（沿海三路，arterial/normal，L191511，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 191511,
+      "lat": 22.51409,
+      "lon": 120.361216,
+      "heading_deg": 18.6,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L1204480",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（思源路，major_road/under_viaduct，L1204480，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 1204480,
+      "lat": 25.056785,
+      "lon": 121.45972,
+      "heading_deg": 179.8,
+      "radius_m": 12.0,
+      "require_road_form": "under_viaduct",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L149771",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（承德路五段，arterial/fast_lane，L149771，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 149771,
+      "lat": 25.091266,
+      "lon": 121.516012,
+      "heading_deg": 139.7,
+      "radius_m": 12.0,
+      "require_road_form": "fast_lane",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L842553",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（彌陀路，minor_road/normal，L842553，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 842553,
+      "lat": 23.472182,
+      "lon": 120.463783,
+      "heading_deg": 330.0,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L476886",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（彌陀路，minor_road/normal，L476886，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 476886,
+      "lat": 23.472575,
+      "lon": 120.463418,
+      "heading_deg": 150.7,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L701645",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（西庄一號橋，major_road/bridge，L701645，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 701645,
+      "lat": 23.183811,
+      "lon": 120.301289,
+      "heading_deg": 101.8,
+      "radius_m": 12.0,
+      "require_road_form": "bridge",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L598559",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（中山北路五段，arterial/normal，L598559，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 598559,
+      "lat": 25.092362,
+      "lon": 121.527693,
+      "heading_deg": 188.6,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L72300",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（德照橋，arterial/bridge，L72300，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 72300,
+      "lat": 24.656846,
+      "lon": 120.866969,
+      "heading_deg": 176.0,
+      "radius_m": 12.0,
+      "require_road_form": "bridge",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L806336",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（環湖路，minor_road/normal，L806336，核准分離快車道／高架／隧道禁機且 SCC 零孤島）",
+      "link_id_hint": 806336,
+      "lat": 22.703995,
+      "lon": 120.360796,
+      "heading_deg": 57.0,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L444008",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（高雄民族陸橋高架汽車主線走廊鏈：民族二路，L444008，航照與 PBF motorcycle=no 雙重確證）",
+      "link_id_hint": 444008,
+      "lat": 22.63553,
+      "lon": 120.313743,
+      "heading_deg": 4.2,
+      "radius_m": 12.0,
+      "require_road_form": "underpass_surface",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L6215",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（高雄民族陸橋高架汽車主線走廊鏈：民族陸橋，L6215，航照與 PBF motorcycle=no 雙重確證）",
+      "link_id_hint": 6215,
+      "lat": 22.637971,
+      "lon": 120.313909,
+      "heading_deg": 4.1,
+      "radius_m": 12.0,
+      "require_road_form": "overpass",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L971737",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（高雄民族陸橋高架汽車主線走廊鏈：民族陸橋，L971737，航照與 PBF motorcycle=no 雙重確證）",
+      "link_id_hint": 971737,
+      "lat": 22.640278,
+      "lon": 120.314102,
+      "heading_deg": 9.2,
+      "radius_m": 12.0,
+      "require_road_form": "fast_lane",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L444011",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（高雄民族陸橋高架汽車主線走廊鏈：民族一路，L444011，航照與 PBF motorcycle=no 雙重確證）",
+      "link_id_hint": 444011,
+      "lat": 22.637295,
+      "lon": 120.313926,
+      "heading_deg": 0.5,
+      "radius_m": 12.0,
+      "require_road_form": "fast_lane",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L6225",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（高雄民族陸橋高架汽車主線走廊鏈：民族陸橋，L6225，航照與 PBF motorcycle=no 雙重確證）",
+      "link_id_hint": 6225,
+      "lat": 22.638759,
+      "lon": 120.314035,
+      "heading_deg": 4.0,
+      "radius_m": 12.0,
+      "require_road_form": "overpass",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L6406",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（高雄民族陸橋高架汽車主線走廊鏈：民族陸橋，L6406，航照與 PBF motorcycle=no 雙重確證）",
+      "link_id_hint": 6406,
+      "lat": 22.640279,
+      "lon": 120.314126,
+      "heading_deg": 356.3,
+      "radius_m": 12.0,
+      "require_road_form": "fast_lane",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L290924",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（高雄民族陸橋高架汽車主線走廊鏈：民族陸橋，L290924，航照與 PBF motorcycle=no 雙重確證）",
+      "link_id_hint": 290924,
+      "lat": 22.640289,
+      "lon": 120.313987,
+      "heading_deg": 183.6,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L6405",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（高雄民族陸橋高架汽車主線走廊鏈：民族陸橋，L6405，航照與 PBF motorcycle=no 雙重確證）",
+      "link_id_hint": 6405,
+      "lat": 22.64004,
+      "lon": 120.313969,
+      "heading_deg": 184.6,
+      "radius_m": 12.0,
+      "require_road_form": "overpass",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L6211",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（高雄民族陸橋高架汽車主線走廊鏈：民族陸橋，L6211，航照與 PBF motorcycle=no 雙重確證）",
+      "link_id_hint": 6211,
+      "lat": 22.638643,
+      "lon": 120.313823,
+      "heading_deg": 184.2,
+      "radius_m": 12.0,
+      "require_road_form": "overpass",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L6481",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（高雄民族陸橋高架汽車主線走廊鏈：民族一路，L6481，航照與 PBF motorcycle=no 雙重確證）",
+      "link_id_hint": 6481,
+      "lat": 22.637303,
+      "lon": 120.313713,
+      "heading_deg": 192.7,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L6226",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（高雄民族陸橋高架汽車主線走廊鏈：民族陸橋，L6226，航照與 PBF motorcycle=no 雙重確證）",
+      "link_id_hint": 6226,
+      "lat": 22.637832,
+      "lon": 120.313813,
+      "heading_deg": 184.4,
+      "radius_m": 12.0,
+      "require_road_form": "overpass",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p01_scooter_ban_L6212",
+      "enabled": true,
+      "note": "v35 P0-1 白牌禁行（高雄民族陸橋高架汽車主線走廊鏈：民族二路，L6212，航照與 PBF motorcycle=no 雙重確證）",
+      "link_id_hint": 6212,
+      "lat": 22.635519,
+      "lon": 120.313628,
+      "heading_deg": 185.3,
+      "radius_m": 12.0,
+      "require_road_form": "normal",
+      "set": {
+        "allow_scooter": 0
+      }
+    },
+    {
+      "id": "v35_p03_restore_twoway_L585059",
+      "enabled": true,
+      "note": "v35 P0-3 雙黃線雙向幹道還原（沿山公路四段(市道185線)，L585059，NLSC 航照與 PBF 雙重確證誤標單行道）",
+      "link_id_hint": 585059,
+      "lat": 22.75896,
+      "lon": 120.640359,
+      "heading_deg": 359.5,
+      "radius_m": 15.0,
+      "require_road_form": "divided_road",
+      "set": {
+        "oneway": "both"
+      }
+    },
+    {
+      "id": "v35_p03_restore_twoway_L1214",
+      "enabled": true,
+      "note": "v35 P0-3 雙黃線雙向幹道還原（八德路(市道114線)，L1214，NLSC 航照與 PBF 雙重確證誤標單行道）",
+      "link_id_hint": 1214,
+      "lat": 24.949215,
+      "lon": 121.337297,
+      "heading_deg": 316.3,
+      "radius_m": 15.0,
+      "require_road_form": "normal",
+      "set": {
+        "oneway": "both"
+      }
+    },
+    {
+      "id": "v35_p03_restore_twoway_L447970",
+      "enabled": true,
+      "note": "v35 P0-3 雙黃線雙向幹道還原（樂德公路(市道193線)，L447970，NLSC 航照與 PBF 雙重確證誤標單行道）",
+      "link_id_hint": 447970,
+      "lat": 23.373425,
+      "lon": 121.350128,
+      "heading_deg": 185.3,
+      "radius_m": 15.0,
+      "require_road_form": "normal",
+      "set": {
+        "oneway": "both"
+      }
+    },
+    {
+      "id": "v35_p03_restore_twoway_L961371",
+      "enabled": true,
+      "note": "v35 P0-3 雙黃線雙向幹道還原（樂德公路(市道193線)，L961371，NLSC 航照與 PBF 雙重確證誤標單行道）",
+      "link_id_hint": 961371,
+      "lat": 23.382171,
+      "lon": 121.352426,
+      "heading_deg": 10.7,
+      "radius_m": 15.0,
+      "require_road_form": "normal",
+      "set": {
+        "oneway": "both"
+      }
+    },
+    {
+      "id": "v35_p03_restore_twoway_L961372",
+      "enabled": true,
+      "note": "v35 P0-3 雙黃線雙向幹道還原（樂德公路(市道193線)，L961372，NLSC 航照與 PBF 雙重確證誤標單行道）",
+      "link_id_hint": 961372,
+      "lat": 23.38121,
+      "lon": 121.352219,
+      "heading_deg": 192.3,
+      "radius_m": 15.0,
+      "require_road_form": "normal",
+      "set": {
+        "oneway": "both"
+      }
+    },
+    {
+      "id": "v35_p03_restore_twoway_L50547",
+      "enabled": true,
+      "note": "v35 P0-3 雙黃線雙向幹道還原（鹽興橋(南25)，L50547，NLSC 航照與 PBF 雙重確證誤標單行道）",
+      "link_id_hint": 50547,
+      "lat": 23.210755,
+      "lon": 120.09174,
+      "heading_deg": 100.3,
+      "radius_m": 15.0,
+      "require_road_form": "bridge",
+      "set": {
+        "oneway": "both"
+      }
+    },
+    {
+      "id": "v35_p03_restore_twoway_L804693",
+      "enabled": true,
+      "note": "v35 P0-3 雙黃線雙向幹道還原（文化路，L804693，NLSC 航照與 PBF 雙重確證誤標單行道）",
+      "link_id_hint": 804693,
+      "lat": 23.507677,
+      "lon": 120.436283,
+      "heading_deg": 331.7,
+      "radius_m": 15.0,
+      "require_road_form": "normal",
+      "set": {
+        "oneway": "both"
+      }
+    },
+    {
+      "id": "v35_p03_restore_twoway_L804694",
+      "enabled": true,
+      "note": "v35 P0-3 雙黃線雙向幹道還原（文化路，L804694，NLSC 航照與 PBF 雙重確證誤標單行道）",
+      "link_id_hint": 804694,
+      "lat": 23.508531,
+      "lon": 120.43578,
+      "heading_deg": 143.7,
+      "radius_m": 15.0,
+      "require_road_form": "normal",
+      "set": {
+        "oneway": "both"
+      }
     }
   ],
   "two_stage_left_turns": [
@@ -1432,8 +2328,16 @@
           "lane_arrows": "L",
           "to_link_ids_hint": "295065,383132",
           "to_links": [
-            { "lat": 22.98912, "lon": 120.186919, "heading_deg": 280.1 },
-            { "lat": 22.989009, "lon": 120.186902, "heading_deg": 188.6 }
+            {
+              "lat": 22.98912,
+              "lon": 120.186919,
+              "heading_deg": 280.1
+            },
+            {
+              "lat": 22.989009,
+              "lon": 120.186902,
+              "heading_deg": 188.6
+            }
           ]
         },
         {
@@ -1442,8 +2346,16 @@
           "lane_arrows": "S|S",
           "to_link_ids_hint": "295065,383150",
           "to_links": [
-            { "lat": 22.98912, "lon": 120.186919, "heading_deg": 280.1 },
-            { "lat": 22.989134, "lon": 120.186812, "heading_deg": 277.9 }
+            {
+              "lat": 22.98912,
+              "lon": 120.186919,
+              "heading_deg": 280.1
+            },
+            {
+              "lat": 22.989134,
+              "lon": 120.186812,
+              "heading_deg": 277.9
+            }
           ]
         },
         {
@@ -1452,7 +2364,11 @@
           "lane_arrows": "R",
           "to_link_ids_hint": "383133",
           "to_links": [
-            { "lat": 22.989195, "lon": 120.187039, "heading_deg": 5.3 }
+            {
+              "lat": 22.989195,
+              "lon": 120.187039,
+              "heading_deg": 5.3
+            }
           ]
         }
       ]
@@ -1471,6 +2387,1176 @@
       "radius_m": 25,
       "lat": 22.993,
       "lon": 120.234089
+    },
+    {
+      "id": "v35_p02_rebind_cam_344",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（surface_rc_to_fwy_exp）：沙崙交流道 cam#344 (ai_enforcement) L8900→L153145 (arterial/under_viaduct, forward, off=11m)",
+      "camera_id": 344,
+      "camera_type": "ai_enforcement",
+      "lat": 25.105467,
+      "lon": 121.217483,
+      "heading_deg": 70.7,
+      "link_id_hint": 153145,
+      "require_road_form": "under_viaduct",
+      "target_radius_m": 15.4,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_1236",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（surface_rc_to_fwy_exp）：新莊二交流道 cam#1236 (ai_enforcement) L1299024→L502092 (minor_road/under_viaduct, forward, off=27m)",
+      "camera_id": 1236,
+      "camera_type": "ai_enforcement",
+      "lat": 25.034304,
+      "lon": 121.441996,
+      "heading_deg": 187.3,
+      "link_id_hint": 502092,
+      "require_road_form": "under_viaduct",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_4372",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（surface_rc_to_fwy_exp）：西屯三交流道 cam#4372 (ai_enforcement) L247496→L505385 (minor_road/interchange_ramp, forward, off=74m)",
+      "camera_id": 4372,
+      "camera_type": "ai_enforcement",
+      "lat": 24.182826,
+      "lon": 120.635701,
+      "heading_deg": 205.2,
+      "link_id_hint": 505385,
+      "require_road_form": "interchange_ramp",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_4395",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（surface_rc_to_fwy_exp）：西屯三交流道 cam#4395 (ai_enforcement) L572562→L505368 (minor_road/interchange_ramp, forward, off=58m)",
+      "camera_id": 4395,
+      "camera_type": "ai_enforcement",
+      "lat": 24.181471,
+      "lon": 120.635557,
+      "heading_deg": 19.5,
+      "link_id_hint": 505368,
+      "require_road_form": "interchange_ramp",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_4672",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（航照人工複驗精準重綁）：南屯二交流道 cam#4672 (red_light_speed) L393459→L1060621 (expressway/interchange_ramp, forward, off=23m)",
+      "camera_id": 4672,
+      "camera_type": "red_light_speed",
+      "lat": 24.150128,
+      "lon": 120.623326,
+      "heading_deg": 191.7,
+      "link_id_hint": 1060621,
+      "require_road_form": "interchange_ramp",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_1420",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（航照人工複驗精準重綁）：辛亥路入口匝道 cam#1420 (ai_enforcement) L1265083→L1265058 (expressway/interchange_ramp, forward, off=94m)",
+      "camera_id": 1420,
+      "camera_type": "ai_enforcement",
+      "lat": 25.022636,
+      "lon": 121.53663,
+      "heading_deg": 262.6,
+      "link_id_hint": 1265058,
+      "require_road_form": "interchange_ramp",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_1422",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（航照人工複驗精準重綁）：辛亥路出口匝道 cam#1422 (ai_enforcement) L470411→L21948 (expressway/interchange_ramp, forward, off=91m)",
+      "camera_id": 1422,
+      "camera_type": "ai_enforcement",
+      "lat": 25.022515,
+      "lon": 121.537531,
+      "heading_deg": 72.8,
+      "link_id_hint": 21948,
+      "require_road_form": "interchange_ramp",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_648",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：中山北路三段 cam#648 (ai_enforcement) L765775→L765766 (arterial/fast_lane, backward, off=149m)",
+      "camera_id": 648,
+      "camera_type": "ai_enforcement",
+      "lat": 25.068132,
+      "lon": 121.522852,
+      "heading_deg": 13.5,
+      "link_id_hint": 765766,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.1,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_1003",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（slow_to_fast）：中山北路一段 cam#1003 (ai_enforcement) L765823→L602587 (arterial/slow_lane, forward, off=13m)",
+      "camera_id": 1003,
+      "camera_type": "ai_enforcement",
+      "lat": 25.047845,
+      "lon": 121.520685,
+      "heading_deg": 24.0,
+      "link_id_hint": 602587,
+      "require_road_form": "slow_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_1090",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：中山南路 cam#1090 (fixed_speed) L765843→L765853 (arterial/fast_lane, forward, off=42m)",
+      "camera_id": 1090,
+      "camera_type": "fixed_speed",
+      "lat": 25.042967,
+      "lon": 121.518741,
+      "heading_deg": 194.2,
+      "link_id_hint": 765853,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 16.2,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_1147",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：中山南路 cam#1147 (ai_enforcement) L498641→L24884 (arterial/fast_lane, forward, off=135m)",
+      "camera_id": 1147,
+      "camera_type": "ai_enforcement",
+      "lat": 25.039567,
+      "lon": 121.517736,
+      "heading_deg": 194.7,
+      "link_id_hint": 24884,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 16.8,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_1151",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（航照人工複驗精準重綁）：仁愛路一段 cam#1151 (ai_enforcement) L82573→L82570 (major_road/fast_lane, forward, off=351m)",
+      "camera_id": 1151,
+      "camera_type": "ai_enforcement",
+      "lat": 25.039286,
+      "lon": 121.518171,
+      "heading_deg": 277.1,
+      "link_id_hint": 82570,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.4,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_1170",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（slow_to_fast）：仁愛路二段 cam#1170 (ai_enforcement) L1067845→L1067843 (major_road/slow_lane, forward, off=13m)",
+      "camera_id": 1170,
+      "camera_type": "ai_enforcement",
+      "lat": 25.038292,
+      "lon": 121.528572,
+      "heading_deg": 270.0,
+      "link_id_hint": 1067843,
+      "require_road_form": "slow_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_1172",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（slow_to_fast）：仁愛路二段 cam#1172 (fixed_speed) L1067862→L1067851 (major_road/slow_lane, forward, off=51m)",
+      "camera_id": 1172,
+      "camera_type": "fixed_speed",
+      "lat": 25.038268,
+      "lon": 121.530138,
+      "heading_deg": 270.9,
+      "link_id_hint": 1067851,
+      "require_road_form": "slow_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_1179",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（slow_to_fast）：仁愛路四段 cam#1179 (ai_enforcement) L767329→L767328 (major_road/slow_lane, forward, off=132m)",
+      "camera_id": 1179,
+      "camera_type": "ai_enforcement",
+      "lat": 25.037962,
+      "lon": 121.549886,
+      "heading_deg": 271.5,
+      "link_id_hint": 767328,
+      "require_road_form": "slow_lane",
+      "target_radius_m": 15.5,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_1188",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（slow_to_fast）：仁愛路四段 cam#1188 (ai_enforcement) L20309→L20311 (major_road/slow_lane, forward, off=44m)",
+      "camera_id": 1188,
+      "camera_type": "ai_enforcement",
+      "lat": 25.037848,
+      "lon": 121.54394,
+      "heading_deg": 271.8,
+      "link_id_hint": 20311,
+      "require_road_form": "slow_lane",
+      "target_radius_m": 15.6,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_1901",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow+speed_mismatch_ge20）：高鐵南路三段 cam#1901 (fixed_speed) L638654→L454269 (arterial/fast_lane, forward, off=297m)",
+      "camera_id": 1901,
+      "camera_type": "fixed_speed",
+      "lat": 24.988777,
+      "lon": 121.190333,
+      "heading_deg": 222.4,
+      "link_id_hint": 454269,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_3499",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（slow_to_fast）：純精路一段 cam#3499 (ai_enforcement) L23730→L1218345 (arterial/slow_lane, forward, off=32m)",
+      "camera_id": 3499,
+      "camera_type": "ai_enforcement",
+      "lat": 24.6739,
+      "lon": 121.763793,
+      "heading_deg": 356.2,
+      "link_id_hint": 1218345,
+      "require_road_form": "slow_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_4008",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow+speed_mismatch_ge20）：臨港路六段 cam#4008 (fixed_speed) L287500→L287506 (arterial/fast_lane, forward, off=104m)",
+      "camera_id": 4008,
+      "camera_type": "fixed_speed",
+      "lat": 24.293524,
+      "lon": 120.551621,
+      "heading_deg": 73.9,
+      "link_id_hint": 287506,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_4121",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow+speed_mismatch_ge20）：台灣大道九段 cam#4121 (mobile_speed) L540982→L541854 (arterial/fast_lane, forward, off=108m)",
+      "camera_id": 4121,
+      "camera_type": "mobile_speed",
+      "lat": 24.250826,
+      "lon": 120.533523,
+      "heading_deg": 112.1,
+      "link_id_hint": 541854,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 17.8,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_4162",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（slow_to_fast）：台灣大道七段 cam#4162 (ai_enforcement) L224413→L541557 (arterial/slow_lane, forward, off=7m)",
+      "camera_id": 4162,
+      "camera_type": "ai_enforcement",
+      "lat": 24.237757,
+      "lon": 120.569019,
+      "heading_deg": 143.3,
+      "link_id_hint": 541557,
+      "require_road_form": "slow_lane",
+      "target_radius_m": 21.1,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_4165",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（slow_to_fast）：台灣大道七段 cam#4165 (ai_enforcement) L836775→L836824 (arterial/slow_lane, forward, off=135m)",
+      "camera_id": 4165,
+      "camera_type": "ai_enforcement",
+      "lat": 24.236838,
+      "lon": 120.56985,
+      "heading_deg": 332.9,
+      "link_id_hint": 836824,
+      "require_road_form": "slow_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_4369",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（slow_to_fast）：台灣大道四段 cam#4369 (ai_enforcement) L827412→L827403 (arterial/slow_lane, forward, off=33m)",
+      "camera_id": 4369,
+      "camera_type": "ai_enforcement",
+      "lat": 24.183289,
+      "lon": 120.614863,
+      "heading_deg": 118.7,
+      "link_id_hint": 827403,
+      "require_road_form": "slow_lane",
+      "target_radius_m": 22.7,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_4480",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow+speed_mismatch_ge20）：台灣大道三段 cam#4480 (mobile_speed) L550966→L1214285 (arterial/fast_lane, forward, off=104m)",
+      "camera_id": 4480,
+      "camera_type": "mobile_speed",
+      "lat": 24.16848,
+      "lon": 120.6402,
+      "heading_deg": 309.3,
+      "link_id_hint": 1214285,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_4561",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（slow_to_fast）：台灣大道二段 cam#4561 (ai_enforcement) L553408→L791820 (arterial/slow_lane, forward, off=18m)",
+      "camera_id": 4561,
+      "camera_type": "ai_enforcement",
+      "lat": 24.162543,
+      "lon": 120.650008,
+      "heading_deg": 302.1,
+      "link_id_hint": 791820,
+      "require_road_form": "slow_lane",
+      "target_radius_m": 15.6,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_4618",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow+speed_mismatch_ge20）：台灣大道二段 cam#4618 (mobile_speed) L491808→L553411 (arterial/fast_lane, forward, off=59m)",
+      "camera_id": 4618,
+      "camera_type": "mobile_speed",
+      "lat": 24.15516,
+      "lon": 120.662959,
+      "heading_deg": 121.0,
+      "link_id_hint": 553411,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 18.3,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_4674",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：台灣大道二段 cam#4674 (mobile_speed) L826360→L826362 (arterial/fast_lane, forward, off=137m)",
+      "camera_id": 4674,
+      "camera_type": "mobile_speed",
+      "lat": 24.149967,
+      "lon": 120.671022,
+      "heading_deg": 313.1,
+      "link_id_hint": 826362,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.5,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_7725",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：四維路二段 cam#7725 (red_light_speed) L1405→L10913 (minor_road/fast_lane, backward, off=40m)",
+      "camera_id": 7725,
+      "camera_type": "red_light_speed",
+      "lat": 22.765876,
+      "lon": 121.149491,
+      "heading_deg": 269.2,
+      "link_id_hint": 10913,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_7727",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：四維路三段 cam#7727 (red_light_speed) L10687→L10695 (minor_road/fast_lane, forward, off=45m)",
+      "camera_id": 7727,
+      "camera_type": "red_light_speed",
+      "lat": 22.765673,
+      "lon": 121.143638,
+      "heading_deg": 90.0,
+      "link_id_hint": 10695,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 17.9,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_7728",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：四維路三段 cam#7728 (ai_enforcement) L467226→L10691 (minor_road/fast_lane, backward, off=144m)",
+      "camera_id": 7728,
+      "camera_type": "ai_enforcement",
+      "lat": 22.765578,
+      "lon": 121.139003,
+      "heading_deg": 254.8,
+      "link_id_hint": 10691,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 20.6,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_7733",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：四維路三段 cam#7733 (ai_enforcement) L10681→L10690 (minor_road/fast_lane, forward, off=88m)",
+      "camera_id": 7733,
+      "camera_type": "ai_enforcement",
+      "lat": 22.765109,
+      "lon": 121.138739,
+      "heading_deg": 47.4,
+      "link_id_hint": 10690,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.8,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_7985",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow+speed_mismatch_ge20）：鳳仁路 cam#7985 (red_light_speed) L83456→L5815 (major_road/fast_lane, forward, off=89m)",
+      "camera_id": 7985,
+      "camera_type": "red_light_speed",
+      "lat": 22.701324,
+      "lon": 120.344955,
+      "heading_deg": 150.8,
+      "link_id_hint": 5815,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.8,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8005",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（slow_to_fast+speed_mismatch_ge20）：高楠公路 cam#8005 (mobile_speed) L6394→L1268813 (arterial/slow_lane, forward, off=171m)",
+      "camera_id": 8005,
+      "camera_type": "mobile_speed",
+      "lat": 22.69321,
+      "lon": 120.321976,
+      "heading_deg": 10.4,
+      "link_id_hint": 1268813,
+      "require_road_form": "slow_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8023",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow+speed_mismatch_ge20）：民族一路 cam#8023 (red_light_speed) L806477→L165452 (arterial/fast_lane, forward, off=82m)",
+      "camera_id": 8023,
+      "camera_type": "red_light_speed",
+      "lat": 22.687389,
+      "lon": 120.320847,
+      "heading_deg": 10.2,
+      "link_id_hint": 165452,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 16.8,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8051",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（slow_to_fast）：民族一路 cam#8051 (ai_enforcement) L299913→L806472 (arterial/slow_lane, forward, off=53m)",
+      "camera_id": 8051,
+      "camera_type": "ai_enforcement",
+      "lat": 22.681496,
+      "lon": 120.319708,
+      "heading_deg": 10.7,
+      "link_id_hint": 806472,
+      "require_road_form": "slow_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8063",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：民族一路 cam#8063 (ai_enforcement) L836437→L165455 (arterial/fast_lane, forward, off=107m)",
+      "camera_id": 8063,
+      "camera_type": "ai_enforcement",
+      "lat": 22.679453,
+      "lon": 120.319115,
+      "heading_deg": 192.4,
+      "link_id_hint": 165455,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8064",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow+speed_mismatch_ge20）：民族一路 cam#8064 (fixed_speed) L836437→L165455 (arterial/fast_lane, forward, off=107m)",
+      "camera_id": 8064,
+      "camera_type": "fixed_speed",
+      "lat": 22.679453,
+      "lon": 120.319115,
+      "heading_deg": 192.4,
+      "link_id_hint": 165455,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8066",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow+speed_mismatch_ge20）：民族一路 cam#8066 (fixed_speed) L836437→L165455 (arterial/fast_lane, forward, off=109m)",
+      "camera_id": 8066,
+      "camera_type": "fixed_speed",
+      "lat": 22.679435,
+      "lon": 120.319115,
+      "heading_deg": 192.4,
+      "link_id_hint": 165455,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8082",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow+speed_mismatch_ge20）：民族一路 cam#8082 (red_light_speed) L836478→L336129 (arterial/fast_lane, forward, off=153m)",
+      "camera_id": 8082,
+      "camera_type": "red_light_speed",
+      "lat": 22.678423,
+      "lon": 120.31911,
+      "heading_deg": 10.2,
+      "link_id_hint": 336129,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8085",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow+speed_mismatch_ge20）：翠華路 cam#8085 (fixed_speed) L5923→L369503 (arterial/fast_lane, forward, off=141m)",
+      "camera_id": 8085,
+      "camera_type": "fixed_speed",
+      "lat": 22.67773,
+      "lon": 120.296575,
+      "heading_deg": 224.8,
+      "link_id_hint": 369503,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.3,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8096",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow+speed_mismatch_ge20）：翠華路 cam#8096 (red_light_speed) L5925→L369505 (arterial/fast_lane, forward, off=170m)",
+      "camera_id": 8096,
+      "camera_type": "red_light_speed",
+      "lat": 22.675979,
+      "lon": 120.294813,
+      "heading_deg": 221.9,
+      "link_id_hint": 369505,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 17.3,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8119",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：新莊一路 cam#8119 (ai_enforcement) L925731→L898538 (minor_road/fast_lane, backward, off=61m)",
+      "camera_id": 8119,
+      "camera_type": "ai_enforcement",
+      "lat": 22.672796,
+      "lon": 120.297875,
+      "heading_deg": 127.5,
+      "link_id_hint": 898538,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 17.1,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8126",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（slow_to_fast+speed_mismatch_ge20）：翠華路 cam#8126 (red_light_speed) L925568→L925565 (local/slow_lane, forward, off=180m)",
+      "camera_id": 8126,
+      "camera_type": "red_light_speed",
+      "lat": 22.672325,
+      "lon": 120.291377,
+      "heading_deg": 221.6,
+      "link_id_hint": 925565,
+      "require_road_form": "slow_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8138",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：新莊一路 cam#8138 (red_light_speed) L925737→L1260446 (minor_road/fast_lane, forward, off=61m)",
+      "camera_id": 8138,
+      "camera_type": "red_light_speed",
+      "lat": 22.670673,
+      "lon": 120.301924,
+      "heading_deg": 106.9,
+      "link_id_hint": 1260446,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 18.2,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8174",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow+speed_mismatch_ge20）：民族一路 cam#8174 (red_light_speed) L806523→L9791 (arterial/fast_lane, forward, off=59m)",
+      "camera_id": 8174,
+      "camera_type": "red_light_speed",
+      "lat": 22.663907,
+      "lon": 120.316097,
+      "heading_deg": 190.0,
+      "link_id_hint": 9791,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8176",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（slow_to_fast+speed_mismatch_ge20）：民族一路 cam#8176 (red_light_speed) L891255→L891270 (arterial/slow_lane, forward, off=90m)",
+      "camera_id": 8176,
+      "camera_type": "red_light_speed",
+      "lat": 22.663257,
+      "lon": 120.316188,
+      "heading_deg": 7.0,
+      "link_id_hint": 891270,
+      "require_road_form": "slow_lane",
+      "target_radius_m": 15.3,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8183",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow+speed_mismatch_ge20）：民族一路 cam#8183 (mobile_speed) L806525→L336125 (arterial/fast_lane, forward, off=194m)",
+      "camera_id": 8183,
+      "camera_type": "mobile_speed",
+      "lat": 22.661874,
+      "lon": 120.315786,
+      "heading_deg": 185.0,
+      "link_id_hint": 336125,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 23.3,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8201",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：大埤路 cam#8201 (fixed_speed) L290943→L343677 (major_road/fast_lane, forward, off=91m)",
+      "camera_id": 8201,
+      "camera_type": "fixed_speed",
+      "lat": 22.658947,
+      "lon": 120.363829,
+      "heading_deg": 81.6,
+      "link_id_hint": 343677,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 17.1,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8232",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：中華一路 cam#8232 (ai_enforcement) L385032→L1246585 (arterial/fast_lane, forward, off=92m)",
+      "camera_id": 8232,
+      "camera_type": "ai_enforcement",
+      "lat": 22.655224,
+      "lon": 120.292049,
+      "heading_deg": 181.9,
+      "link_id_hint": 1246585,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 16.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8252",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：中華一路 cam#8252 (ai_enforcement) L1067910→L162507 (arterial/fast_lane, forward, off=110m)",
+      "camera_id": 8252,
+      "camera_type": "ai_enforcement",
+      "lat": 22.65424,
+      "lon": 120.292297,
+      "heading_deg": 3.8,
+      "link_id_hint": 162507,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 17.6,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8261",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow+speed_mismatch_ge20）：中華一路 cam#8261 (fixed_speed) L1067908→L69790 (arterial/fast_lane, forward, off=161m)",
+      "camera_id": 8261,
+      "camera_type": "fixed_speed",
+      "lat": 22.652669,
+      "lon": 120.292237,
+      "heading_deg": 2.4,
+      "link_id_hint": 69790,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 20.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8303",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow+speed_mismatch_ge20）：中華二路 cam#8303 (red_light_speed) L895087→L223925 (arterial/fast_lane, forward, off=119m)",
+      "camera_id": 8303,
+      "camera_type": "red_light_speed",
+      "lat": 22.645885,
+      "lon": 120.291922,
+      "heading_deg": 2.2,
+      "link_id_hint": 223925,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 17.4,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8311",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow+speed_mismatch_ge20）：民族一路 cam#8311 (red_light_speed) L237570→L5055 (arterial/fast_lane, forward, off=77m)",
+      "camera_id": 8311,
+      "camera_type": "red_light_speed",
+      "lat": 22.643879,
+      "lon": 120.314494,
+      "heading_deg": 5.4,
+      "link_id_hint": 5055,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 17.7,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8520",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow+speed_mismatch_ge20）：民權一路 cam#8520 (red_light_speed) L25013→L1246195 (major_road/fast_lane, forward, off=126m)",
+      "camera_id": 8520,
+      "camera_type": "red_light_speed",
+      "lat": 22.621594,
+      "lon": 120.312892,
+      "heading_deg": 340.2,
+      "link_id_hint": 1246195,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 16.2,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8553",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：中華四路 cam#8553 (red_light_speed) L325627→L298161 (major_road/fast_lane, forward, off=135m)",
+      "camera_id": 8553,
+      "camera_type": "red_light_speed",
+      "lat": 22.615845,
+      "lon": 120.30119,
+      "heading_deg": 342.1,
+      "link_id_hint": 298161,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.3,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8561",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow+speed_mismatch_ge20）：國泰路一段 cam#8561 (fixed_speed) L1246302→L334635 (minor_road/fast_lane, forward, off=184m)",
+      "camera_id": 8561,
+      "camera_type": "fixed_speed",
+      "lat": 22.614437,
+      "lon": 120.362127,
+      "heading_deg": 87.5,
+      "link_id_hint": 334635,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8569",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：五甲一路 cam#8569 (ai_enforcement) L740115→L74768 (major_road/fast_lane, forward, off=63m)",
+      "camera_id": 8569,
+      "camera_type": "ai_enforcement",
+      "lat": 22.611897,
+      "lon": 120.350194,
+      "heading_deg": 41.0,
+      "link_id_hint": 74768,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 17.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8590",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：五甲一路 cam#8590 (red_light_speed) L740128→L740133 (major_road/fast_lane, forward, off=36m)",
+      "camera_id": 8590,
+      "camera_type": "red_light_speed",
+      "lat": 22.606374,
+      "lon": 120.346719,
+      "heading_deg": 31.0,
+      "link_id_hint": 740133,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8592",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：中華五路 cam#8592 (red_light_speed) L111363→L295282 (major_road/fast_lane, forward, off=125m)",
+      "camera_id": 8592,
+      "camera_type": "red_light_speed",
+      "lat": 22.606198,
+      "lon": 120.304935,
+      "heading_deg": 340.9,
+      "link_id_hint": 295282,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 17.1,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8593",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：中華五路 cam#8593 (ai_enforcement) L111363→L295282 (major_road/fast_lane, forward, off=118m)",
+      "camera_id": 8593,
+      "camera_type": "ai_enforcement",
+      "lat": 22.606135,
+      "lon": 120.304954,
+      "heading_deg": 340.9,
+      "link_id_hint": 295282,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 16.8,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8603",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow+speed_mismatch_ge20）：中山三路 cam#8603 (red_light_speed) L298860→L453785 (arterial/fast_lane, forward, off=43m)",
+      "camera_id": 8603,
+      "camera_type": "red_light_speed",
+      "lat": 22.60441,
+      "lon": 120.309175,
+      "heading_deg": 143.7,
+      "link_id_hint": 453785,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8615",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：中華五路 cam#8615 (red_light_speed) L111359→L111356 (major_road/fast_lane, forward, off=90m)",
+      "camera_id": 8615,
+      "camera_type": "red_light_speed",
+      "lat": 22.601591,
+      "lon": 120.306699,
+      "heading_deg": 340.5,
+      "link_id_hint": 111356,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 16.4,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8879",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（slow_to_fast）：中門路 cam#8879 (fixed_speed) L602100→L602115 (local/slow_lane, forward, off=173m)",
+      "camera_id": 8879,
+      "camera_type": "fixed_speed",
+      "lat": 22.510279,
+      "lon": 120.362985,
+      "heading_deg": 307.5,
+      "link_id_hint": 602115,
+      "require_road_form": "slow_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8895",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（fast_to_slow）：沿海路四段 cam#8895 (ai_enforcement) L600730→L602164 (arterial/fast_lane, forward, off=37m)",
+      "camera_id": 8895,
+      "camera_type": "ai_enforcement",
+      "lat": 22.503267,
+      "lon": 120.382845,
+      "heading_deg": 316.4,
+      "link_id_hint": 602164,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_1941",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（speed_mismatch_ge20）：建國東路 cam#1941 (fixed_speed) L1235753→L2486 (collector/normal, forward, off=0m)",
+      "camera_id": 1941,
+      "camera_type": "fixed_speed",
+      "lat": 24.987011,
+      "lon": 121.324068,
+      "heading_deg": 250.8,
+      "link_id_hint": 2486,
+      "require_road_form": "normal",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_3546",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（speed_mismatch_ge20）：中山高速公路 cam#3546 (mobile_speed) L1019299→L10095 (freeway/normal, forward, off=488m)",
+      "camera_id": 3546,
+      "camera_type": "mobile_speed",
+      "lat": 24.644495,
+      "lon": 120.873534,
+      "heading_deg": 45.6,
+      "link_id_hint": 10095,
+      "require_road_form": "normal",
+      "target_radius_m": 22.4,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_4007",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（speed_mismatch_ge20）：鎮平橋 cam#4007 (fixed_speed) L46614→L1105421 (arterial/fast_lane, forward, off=12m)",
+      "camera_id": 4007,
+      "camera_type": "fixed_speed",
+      "lat": 24.293951,
+      "lon": 120.552516,
+      "heading_deg": 254.7,
+      "link_id_hint": 1105421,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_5040",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（speed_mismatch_ge20）：環河路一段 cam#5040 (mobile_speed) L564918→L564926 (local/slow_lane, forward, off=512m)",
+      "camera_id": 5040,
+      "camera_type": "mobile_speed",
+      "lat": 24.088118,
+      "lon": 120.680514,
+      "heading_deg": 54.8,
+      "link_id_hint": 564926,
+      "require_road_form": "slow_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_6814",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（speed_mismatch_ge20）：鱉溪橋 cam#6814 (fixed_speed) L462976→L462975 (arterial/normal, forward, off=130m)",
+      "camera_id": 6814,
+      "camera_type": "fixed_speed",
+      "lat": 23.173561,
+      "lon": 121.24275,
+      "heading_deg": 29.6,
+      "link_id_hint": 462975,
+      "require_road_form": "normal",
+      "target_radius_m": 16.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_6815",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（speed_mismatch_ge20）：鱉溪橋 cam#6815 (fixed_speed) L462940→L462941 (arterial/normal, forward, off=0m)",
+      "camera_id": 6815,
+      "camera_type": "fixed_speed",
+      "lat": 23.173552,
+      "lon": 121.24276,
+      "heading_deg": 209.6,
+      "link_id_hint": 462941,
+      "require_road_form": "normal",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_7354",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（speed_mismatch_ge20）：中華路三段 cam#7354 (mobile_speed) L654288→L1287478 (arterial/normal, forward, off=47m)",
+      "camera_id": 7354,
+      "camera_type": "mobile_speed",
+      "lat": 22.968308,
+      "lon": 121.133533,
+      "heading_deg": 199.3,
+      "link_id_hint": 1287478,
+      "require_road_form": "normal",
+      "target_radius_m": 18.4,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_7574",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（speed_mismatch_ge20）：南科高雄園區中山高聯絡道 cam#7574 (fixed_speed) L26053→L1286091 (expressway/normal, forward, off=159m)",
+      "camera_id": 7574,
+      "camera_type": "fixed_speed",
+      "lat": 22.829581,
+      "lon": 120.263229,
+      "heading_deg": 62.9,
+      "link_id_hint": 1286091,
+      "require_road_form": "normal",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_7663",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（speed_mismatch_ge20）：吉林路二段 cam#7663 (mobile_speed) L10721→L1607 (arterial/interchange_ramp, forward, off=91m)",
+      "camera_id": 7663,
+      "camera_type": "mobile_speed",
+      "lat": 22.777724,
+      "lon": 121.176286,
+      "heading_deg": 239.8,
+      "link_id_hint": 1607,
+      "require_road_form": "interchange_ramp",
+      "target_radius_m": 15.5,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_7679",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（speed_mismatch_ge20）：岡山南路 cam#7679 (mobile_speed) L1086221→L399184 (arterial/fast_lane, forward, off=188m)",
+      "camera_id": 7679,
+      "camera_type": "mobile_speed",
+      "lat": 22.774831,
+      "lon": 120.301659,
+      "heading_deg": 333.2,
+      "link_id_hint": 399184,
+      "require_road_form": "fast_lane",
+      "target_radius_m": 15.8,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8203",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（speed_mismatch_ge20）：金鼎路 cam#8203 (red_light_speed) L439137→L8395 (minor_road/turn_bay, backward, off=152m)",
+      "camera_id": 8203,
+      "camera_type": "red_light_speed",
+      "lat": 22.658806,
+      "lon": 120.331389,
+      "heading_deg": 166.7,
+      "link_id_hint": 8395,
+      "require_road_form": "turn_bay",
+      "target_radius_m": 16.7,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8679",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（speed_mismatch_ge20）：中山四路 cam#8679 (mobile_speed) L600680→L207106 (collector/slow_lane, forward, off=230m)",
+      "camera_id": 8679,
+      "camera_type": "mobile_speed",
+      "lat": 22.590265,
+      "lon": 120.321003,
+      "heading_deg": 322.4,
+      "link_id_hint": 207106,
+      "require_road_form": "slow_lane",
+      "target_radius_m": 15.0,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8761",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（speed_mismatch_ge20）：中山四路 cam#8761 (mobile_speed) L384188→L207094 (collector/slow_lane, forward, off=570m)",
+      "camera_id": 8761,
+      "camera_type": "mobile_speed",
+      "lat": 22.572598,
+      "lon": 120.335442,
+      "heading_deg": 142.2,
+      "link_id_hint": 207094,
+      "require_road_form": "slow_lane",
+      "target_radius_m": 16.6,
+      "target_max_angle_deg": 35.0
+    },
+    {
+      "id": "v35_p02_rebind_cam_8833",
+      "enabled": true,
+      "action": "rebind",
+      "note": "v35 P0-2/P1-4 測速重綁（speed_mismatch_ge20）：屏75 cam#8833 (mobile_speed) L916646→L770462 (minor_road/under_viaduct, forward, off=0m)",
+      "camera_id": 8833,
+      "camera_type": "mobile_speed",
+      "lat": 22.547959,
+      "lon": 120.520152,
+      "heading_deg": 199.1,
+      "link_id_hint": 770462,
+      "require_road_form": "under_viaduct",
+      "target_radius_m": 19.0,
+      "target_max_angle_deg": 35.0
     }
   ]
 }

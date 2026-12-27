@@ -400,5 +400,195 @@ class TestSlipLaneOverridesGate1(unittest.TestCase):
             os.remove(ov_path)
 
 
+class TestV35LinkAndCameraOverrides(unittest.TestCase):
+    """v35 P0 overrides: link_overrides link_id_hint + require_road_form anti-cross-snap & camera_overrides action='rebind'."""
+
+    def _make_link(self, lid, u, v, name, coords, ow="forward", length_m=200, rc="arterial", rf="fast_lane", sc=1):
+        pts97 = [bom.wgs84_to_twd97(lon, lat) for lon, lat in coords]
+        return {
+            "link_id": lid,
+            "from_node": u,
+            "to_node": v,
+            "name": name,
+            "name_norm": bom.norm_road_name(name),
+            "route_ref": "",
+            "road_class": rc,
+            "road_form": rf,
+            "oneway": ow,
+            "length_m": length_m,
+            "speed_fwd_kmh": 60 if rf == "fast_lane" else 40,
+            "speed_bwd_kmh": 60 if rf == "fast_lane" else 40,
+            "allow_car": 1,
+            "allow_bigbike": 1,
+            "allow_scooter": sc,
+            "is_elevated": 0,
+            "is_tunnel": 0,
+            "is_ramp": 1 if rf == "interchange_ramp" else 0,
+            "signal_fwd": 0,
+            "signal_bwd": 0,
+            "freeway_connected": 0,
+            "coords": coords,
+            "pts97": pts97,
+        }
+
+    def test_link_overrides_hint_and_require_road_form_prevent_fast_slow_cross_snap(self):
+        import json
+        import tempfile
+
+        # Fast lane (link 0) and slow lane (link 1) separated by ~8m laterally, same northbound heading (0 deg).
+        fast_coords = [(121.52280, 25.06750), (121.52280, 25.06930)]
+        slow_coords = [(121.52288, 25.06750), (121.52288, 25.06930)]
+        # Bidirectional link (link 2) mis-marked backward to restore to both
+        bwd_coords = [(121.35000, 23.37300), (121.35000, 23.37480)]
+        links = [
+            self._make_link(0, 1, 2, "中山北路三段", fast_coords, ow="forward", length_m=200, rf="fast_lane", sc=1),
+            self._make_link(1, 3, 4, "中山北路三段", slow_coords, ow="forward", length_m=200, rf="slow_lane", sc=1),
+            self._make_link(2, 5, 6, "樂德公路", bwd_coords, ow="backward", length_m=200, rc="major_road", rf="normal", sc=1),
+        ]
+        sidx = bom.OsmSpatialIndex(links, cell_m=100.0)
+
+        # Place query point 1m from slow_lane (link 1) & 7m from fast_lane (link 0):
+        # 1) Stale link_id_hint=1 with require_road_form='fast_lane' MUST reject link 1 and fall back to link 0!
+        # 2) Tightened radius_m=4.0 with require_road_form='fast_lane' from slow_lane point MUST match nothing!
+        # 3) Exact link_id_hint=2 restores oneway='both'.
+        cfg = {
+            "link_overrides": [
+                {
+                    "id": "test_fast_lane_guard_rejects_slow_hint",
+                    "enabled": True,
+                    "link_id_hint": 1,  # deliberately points to slow_lane!
+                    "lat": 25.06840,
+                    "lon": 121.52287,   # 1m from slow_lane, ~7m from fast_lane
+                    "heading_deg": 0.0,
+                    "radius_m": 12.0,
+                    "require_road_form": "fast_lane",
+                    "set": {"allow_scooter": 0},
+                },
+                {
+                    "id": "test_tight_radius_blocks_far_fast_lane",
+                    "enabled": True,
+                    "lat": 25.06840,
+                    "lon": 121.52287,
+                    "heading_deg": 0.0,
+                    "radius_m": 4.0,
+                    "require_road_form": "fast_lane",
+                    "set": {"speed_fwd_kmh": 99},
+                },
+                {
+                    "id": "test_p03_restore_both",
+                    "enabled": True,
+                    "link_id_hint": 2,
+                    "lat": 23.37390,
+                    "lon": 121.35000,
+                    "heading_deg": 180.0,
+                    "radius_m": 15.0,
+                    "require_road_form": "normal",
+                    "set": {"oneway": "both"},
+                },
+            ]
+        }
+
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+            json.dump(cfg, tf, ensure_ascii=False)
+            ov_path = tf.name
+
+        try:
+            _h, _t, ov_cnt = bom.apply_custom_overrides(ov_path, links, sidx, [], [])
+            self.assertEqual(ov_cnt, 2, "Exactly 2 link_overrides should apply (tight-radius rule must skip)")
+            self.assertEqual(links[0]["allow_scooter"], 0, "Fast lane MUST be set allow_scooter=0")
+            self.assertEqual(links[0]["speed_fwd_kmh"], 60, "Tight-radius rule MUST NOT modify fast lane")
+            self.assertEqual(links[1]["allow_scooter"], 1, "Slow lane MUST NOT be cross-snapped!")
+            self.assertEqual(links[2]["oneway"], "both", "P0-3 link MUST be restored to oneway='both'")
+        finally:
+            os.remove(ov_path)
+
+    def test_camera_overrides_rebind_updates_link_direction_and_offset_fwd_and_bwd(self):
+        import json
+        import tempfile
+
+        # Link 0: northbound fast_lane (200m, u=south -> v=north), oneway='forward'
+        # Link 1: northbound slow_lane (200m, u=south -> v=north), oneway='forward'
+        # Link 2: bidirectional road (200m, u=south -> v=north), oneway='both'
+        fast_coords = [(121.52280, 25.06750), (121.52280, 25.06930)]
+        slow_coords = [(121.52288, 25.06750), (121.52288, 25.06930)]
+        bi_coords = [(121.53000, 25.06750), (121.53000, 25.06930)]
+        links = [
+            self._make_link(0, 1, 2, "中山北路三段", fast_coords, ow="forward", length_m=200, rf="fast_lane"),
+            self._make_link(1, 3, 4, "中山北路三段", slow_coords, ow="forward", length_m=200, rf="slow_lane"),
+            self._make_link(2, 5, 6, "承德路", bi_coords, ow="both", length_m=200, rf="normal"),
+        ]
+        sidx = bom.OsmSpatialIndex(links, cell_m=100.0)
+
+        # Camera 101 at ~1/4 from south end (off_from_u ~ 50m), heading=0 (north), currently wrongly bound to slow_lane (1)
+        # Camera 102 at ~1/4 from south end (off_from_u ~ 50m -> off_from_v ~ 150m!), heading=180 (south), wrongly on link 0
+        # Camera 103 to be deleted
+        cam101_pt = bom.wkb_point(121.52286, 25.06795)
+        cam102_pt = bom.wkb_point(121.53001, 25.06795)
+        cam103_pt = bom.wkb_point(121.54000, 25.06795)
+        cameras = [
+            (101, "fixed_speed", 1, "forward", 48, 50, 0, 0, 0.0, "中山北路三段", "", "", "migrated", "2026-12-28", cam101_pt),
+            (102, "fixed_speed", 0, "forward", 10, 50, 0, 0, 180.0, "承德路", "", "", "migrated", "2026-12-28", cam102_pt),
+            (103, "red_light_speed", 1, "forward", 20, 50, 0, 0, 0.0, "測試路", "", "", "migrated", "2026-12-28", cam103_pt),
+        ]
+
+        cfg = {
+            "camera_overrides": [
+                {
+                    "id": "rebind_cam_101_spatial_fallback_fast_lane",
+                    "enabled": True,
+                    "action": "rebind",
+                    "camera_id": 101,
+                    "link_id_hint": 1,  # deliberately stale slow_lane hint -> require_road_form must redirect to fast_lane 0!
+                    "lat": 25.06795,
+                    "lon": 121.52286,
+                    "heading_deg": 0.0,
+                    "require_road_form": "fast_lane",
+                    "target_radius_m": 20.0,
+                },
+                {
+                    "id": "rebind_cam_102_backward_offset_from_to_node",
+                    "enabled": True,
+                    "action": "rebind",
+                    "camera_id": 102,
+                    "link_id_hint": 2,
+                    "lat": 25.06795,
+                    "lon": 121.53001,
+                    "heading_deg": 180.0,
+                    "require_road_form": "normal",
+                    "target_radius_m": 15.0,
+                },
+                {
+                    "id": "delete_cam_103",
+                    "enabled": True,
+                    "action": "delete",
+                    "camera_id_hint": 103,
+                    "lat": 25.06795,
+                    "lon": 121.54000,
+                    "radius_m": 25.0,
+                },
+            ]
+        }
+
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+            json.dump(cfg, tf, ensure_ascii=False)
+            ov_path = tf.name
+
+        try:
+            out_cams, applied = bom.apply_camera_overrides(ov_path, cameras, links=links, sidx=sidx)
+            self.assertEqual(applied, 3, "1 delete + 2 rebinds should apply")
+            self.assertEqual(len(out_cams), 2)
+            by_id = {r[0]: r for r in out_cams}
+            # cam 101 -> link 0 (fast_lane), forward, offset ~50m from south (from_node)
+            self.assertEqual(by_id[101][2], 0)
+            self.assertEqual(by_id[101][3], "forward")
+            self.assertTrue(40 <= by_id[101][4] <= 60, f"Unexpected forward offset_m={by_id[101][4]}")
+            # cam 102 -> link 2 (normal), backward, offset ~150m from north (to_node, SqliteAlertEngine convention!)
+            self.assertEqual(by_id[102][2], 2)
+            self.assertEqual(by_id[102][3], "backward")
+            self.assertTrue(140 <= by_id[102][4] <= 160, f"Unexpected backward offset_m={by_id[102][4]}")
+        finally:
+            os.remove(ov_path)
+
+
 if __name__ == "__main__":
     unittest.main()

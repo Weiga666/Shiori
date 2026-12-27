@@ -1434,6 +1434,7 @@ class OsmSpatialIndex:
         prefer_elevated: bool | None = None,
         prefer_tunnel: bool | None = None,
         require_is_ramp: bool | None = None,
+        require_road_form: str | set[str] | list[str] | tuple[str, ...] | None = None,
         max_length_m: int | None = None,
         min_length_m: int | None = None,
         skip_removed: bool = True,
@@ -1447,6 +1448,12 @@ class OsmSpatialIndex:
         best = None
         best_score = 1e18
         pref_norm = norm_road_name(prefer_name) if prefer_name else ""
+        req_forms: set[str] | None = None
+        if require_road_form:
+            if isinstance(require_road_form, str):
+                req_forms = {require_road_form}
+            else:
+                req_forms = {str(rf) for rf in require_road_form if rf}
 
         for dx in range(-rad, rad + 1):
             for dy in range(-rad, rad + 1):
@@ -1467,6 +1474,8 @@ class OsmSpatialIndex:
                     if require_scooter is not None and bool(l["allow_scooter"]) != require_scooter:
                         continue
                     if require_is_ramp is not None and bool(l.get("is_ramp", 0)) != require_is_ramp:
+                        continue
+                    if req_forms is not None and l.get("road_form") not in req_forms:
                         continue
                     if max_length_m is not None and int(l.get("length_m", 0)) > max_length_m:
                         continue
@@ -3983,15 +3992,22 @@ def apply_custom_overrides(
         sidx.add_link(l)
         applied += 1
 
-    # 4. Deleted / closed links (with require_is_ramp / max_length_m / min_length_m / remove_from_graph guards)
+    # 4. Deleted / closed links (with require_is_ramp / require_road_form / max_length_m / min_length_m / remove_from_graph guards)
     def _match_guarded_link(rule: dict, default_radius_m: float = 30.0) -> int | None:
         req_ramp = rule.get("require_is_ramp")
         if req_ramp is not None:
             req_ramp = bool(req_ramp)
+        raw_rf = rule.get("require_road_form")
+        req_forms: set[str] | None = None
+        if isinstance(raw_rf, str) and raw_rf.strip():
+            req_forms = {raw_rf.strip()}
+        elif isinstance(raw_rf, (list, tuple, set)) and raw_rf:
+            req_forms = {str(x).strip() for x in raw_rf if str(x).strip()}
         max_len = int(rule["max_length_m"]) if rule.get("max_length_m") is not None else None
         min_len = int(rule["min_length_m"]) if rule.get("min_length_m") is not None else None
         max_ang = float(rule.get("max_angle_deg", 45.0))
-        rad_m = float(rule.get("radius_m", default_radius_m))
+        eff_default_rad = min(default_radius_m, 15.0) if req_forms is not None else default_radius_m
+        rad_m = float(rule.get("radius_m", eff_default_rad))
         hdg = float(rule["heading_deg"]) if rule.get("heading_deg") is not None else None
         has_xy = rule.get("lon") is not None and rule.get("lat") is not None
         x97, y97 = wgs84_to_twd97(float(rule["lon"]), float(rule["lat"])) if has_xy else (0.0, 0.0)
@@ -4004,6 +4020,8 @@ def apply_custom_overrides(
                 if not cand.get("_removed_from_graph"):
                     ok = True
                     if req_ramp is not None and bool(cand.get("is_ramp", 0)) != req_ramp:
+                        ok = False
+                    if req_forms is not None and cand.get("road_form") not in req_forms:
                         ok = False
                     if max_len is not None and int(cand.get("length_m", 0)) > max_len:
                         ok = False
@@ -4029,6 +4047,7 @@ def apply_custom_overrides(
             max_dist_m=rad_m,
             max_angle_deg=max_ang,
             require_is_ramp=req_ramp,
+            require_road_form=req_forms,
             max_length_m=max_len,
             min_length_m=min_len,
         )
@@ -4049,7 +4068,7 @@ def apply_custom_overrides(
             l["_removed_from_graph"] = True
         applied += 1
 
-    # 5. Link attribute overrides
+    # 5. Link attribute overrides (supports link_id_hint + require_road_form + tightened radius_m guard)
     _ALLOWED_LINK_FIELDS = {
         "name", "route_ref",
         "allow_car", "allow_bigbike", "allow_scooter",
@@ -4062,16 +4081,10 @@ def apply_custom_overrides(
     for rule in cfg.get("link_overrides", []):
         if not rule.get("enabled", True):
             continue
-        x97, y97 = wgs84_to_twd97(float(rule["lon"]), float(rule["lat"]))
-        m = sidx.match_link(
-            x97, y97,
-            heading=float(rule["heading_deg"]) if rule.get("heading_deg") is not None else None,
-            max_dist_m=float(rule.get("radius_m", 35.0)),
-            max_angle_deg=45.0,
-        )
-        if not m:
+        lid = _match_guarded_link(rule, default_radius_m=35.0)
+        if lid is None:
             continue
-        l = links[m[0]]
+        l = links[lid]
         for k, v in rule.get("set", {}).items():
             if k in _ALLOWED_LINK_FIELDS:
                 l[k] = v
@@ -4335,11 +4348,44 @@ def _camera_matches_override_rule(
     return hint is not None and int(cid) == int(hint)
 
 
+def _project_camera_point_to_pts97(x: float, y: float, pts: list[tuple[float, float]]) -> tuple[float, float, float, float]:
+    """Returns (dist_m, offset_from_u_m, fwd_bearing_deg, total_geom_len_m)."""
+    best_d2 = 1e18
+    best_off = 0.0
+    best_brg = 0.0
+    acc = 0.0
+    for i in range(len(pts) - 1):
+        x0, y0 = pts[i]
+        x1, y1 = pts[i + 1]
+        dx = x1 - x0
+        dy = y1 - y0
+        l2 = dx * dx + dy * dy
+        if l2 < 1e-6:
+            continue
+        sl = math.sqrt(l2)
+        t = ((x - x0) * dx + (y - y0) * dy) / l2
+        if t < 0.0:
+            t = 0.0
+        elif t > 1.0:
+            t = 1.0
+        px = x0 + t * dx
+        py = y0 + t * dy
+        d2 = (x - px) ** 2 + (y - py) ** 2
+        if d2 < best_d2:
+            best_d2 = d2
+            best_off = acc + t * sl
+            best_brg = bearing_deg(x0, y0, x1, y1)
+        acc += sl
+    return math.sqrt(best_d2), best_off, best_brg, acc
+
+
 def apply_camera_overrides(
     overrides_path: str,
     cameras_rows: list[tuple],
+    links: list[dict] | None = None,
+    sidx: OsmSpatialIndex | None = None,
 ) -> tuple[list[tuple], int]:
-    """Apply `camera_overrides` (schema v2) to in-memory `enforcement_cameras` tuples before DB write."""
+    """Apply `camera_overrides` (schema v2: delete & rebind) to in-memory `enforcement_cameras` tuples before DB write."""
     if not overrides_path or not os.path.exists(overrides_path) or not cameras_rows:
         return cameras_rows, 0
     with open(overrides_path, "r", encoding="utf-8") as f:
@@ -4349,11 +4395,129 @@ def apply_camera_overrides(
         return cameras_rows, 0
 
     delete_rules = [r for r in rules if str(r.get("action", "")).lower() == "delete"]
-    if not delete_rules:
+    rebind_rules = [r for r in rules if str(r.get("action", "")).lower() == "rebind"]
+    if not delete_rules and not rebind_rules:
         return cameras_rows, 0
+
+    def _norm_str_set(val) -> set[str] | None:
+        if isinstance(val, str) and val.strip():
+            return {val.strip()}
+        if isinstance(val, (list, tuple, set)) and val:
+            return {str(x).strip() for x in val if str(x).strip()}
+        return None
+
+    def _project_cam_on_cand(
+        cx: float,
+        cy: float,
+        cam_hdg: float | None,
+        cand: dict,
+        max_ang: float,
+    ) -> tuple[float, str, int, float] | None:
+        ow = str(cand.get("oneway", "both"))
+        if ow == "closed" or cand.get("_removed_from_graph"):
+            return None
+        pts97 = cand.get("pts97")
+        if not pts97 or len(pts97) < 2:
+            coords = cand.get("coords") or []
+            if len(coords) < 2:
+                return None
+            pts97 = [wgs84_to_twd97(p[0], p[1]) for p in coords]
+        dist, off_u, brg_fwd, geom_len = _project_camera_point_to_pts97(cx, cy, pts97)
+        link_len = int(cand.get("length_m", max(1, int(round(geom_len)))))
+        eff_len = geom_len if geom_len > 0.5 else float(link_len)
+        brg_bwd = (brg_fwd + 180.0) % 360.0
+        ad_fwd = angle_diff_deg(float(cam_hdg), brg_fwd) if cam_hdg is not None else 0.0
+        ad_bwd = angle_diff_deg(float(cam_hdg), brg_bwd) if cam_hdg is not None else 0.0
+
+        # Offset convention matches SqliteAlertEngine.cpp: forward from from_node, backward from to_node.
+        if ow == "forward":
+            d_str, ad, raw_off = "forward", ad_fwd, off_u
+        elif ow == "backward":
+            d_str, ad, raw_off = "backward", ad_bwd, max(0.0, eff_len - off_u)
+        else:
+            if ad_fwd <= ad_bwd:
+                d_str, ad, raw_off = "forward", ad_fwd, off_u
+            else:
+                d_str, ad, raw_off = "backward", ad_bwd, max(0.0, eff_len - off_u)
+        if cam_hdg is not None and ad > max_ang:
+            return None
+        clamped_off = max(0, min(link_len, int(round(raw_off))))
+        return dist, d_str, clamped_off, ad
+
+    def _matches_rebind_cam(cid: int, ctype: str, hdg: float | None, lon: float, lat: float, rule: dict) -> bool:
+        exact_cid = rule.get("camera_id")
+        if exact_cid is not None:
+            if int(cid) != int(exact_cid):
+                return False
+            if rule.get("lat") is not None and rule.get("lon") is not None:
+                rx, ry = wgs84_to_twd97(float(rule["lon"]), float(rule["lat"]))
+                cx, cy = wgs84_to_twd97(float(lon), float(lat))
+                if math.hypot(cx - rx, cy - ry) > max(50.0, float(rule.get("radius_m", 25.0))):
+                    return False
+            return True
+        return _camera_matches_override_rule(cid, ctype, hdg, lon, lat, rule)
+
+    def _resolve_rebind_target(lon: float, lat: float, hdg: float | None, rule: dict) -> tuple[int, str, int] | None:
+        if not links:
+            return None
+        cx, cy = wgs84_to_twd97(float(lon), float(lat))
+        q_lon = float(rule.get("target_lon", rule.get("lon", lon)))
+        q_lat = float(rule.get("target_lat", rule.get("lat", lat)))
+        qx, qy = wgs84_to_twd97(q_lon, q_lat)
+        eff_hdg = float(rule["target_heading_deg"]) if rule.get("target_heading_deg") is not None else (
+            float(hdg) if hdg is not None else (float(rule["heading_deg"]) if rule.get("heading_deg") is not None else None)
+        )
+        max_dist = float(rule.get("target_radius_m", rule.get("radius_m", 25.0)))
+        max_ang = float(rule.get("target_max_angle_deg", rule.get("max_angle_deg", 35.0)))
+        req_forms = _norm_str_set(rule.get("require_road_form"))
+        req_classes = _norm_str_set(rule.get("require_road_class"))
+        req_ramp = bool(rule["require_is_ramp"]) if rule.get("require_is_ramp") is not None else None
+        req_elev = bool(rule["require_is_elevated"]) if rule.get("require_is_elevated") is not None else None
+
+        hint = rule.get("link_id_hint", rule.get("target_link_id_hint"))
+        if hint is not None:
+            h_idx = int(hint)
+            if 0 <= h_idx < len(links):
+                cand = links[h_idx]
+                ok = not cand.get("_removed_from_graph")
+                if ok and req_forms is not None and cand.get("road_form") not in req_forms:
+                    ok = False
+                if ok and req_classes is not None and cand.get("road_class") not in req_classes:
+                    ok = False
+                if ok and req_ramp is not None and bool(cand.get("is_ramp", 0)) != req_ramp:
+                    ok = False
+                if ok and req_elev is not None and bool(cand.get("is_elevated", 0)) != req_elev:
+                    ok = False
+                if ok:
+                    proj = _project_cam_on_cand(cx, cy, eff_hdg, cand, max_ang)
+                    if proj is not None and proj[0] <= max_dist:
+                        return h_idx, proj[1], proj[2]
+
+        if sidx is None:
+            return None
+        m = sidx.match_link(
+            qx, qy,
+            heading=eff_hdg,
+            max_dist_m=max_dist,
+            max_angle_deg=max_ang,
+            allowed_classes=req_classes,
+            prefer_elevated=req_elev,
+            require_is_ramp=req_ramp,
+            require_road_form=req_forms,
+        )
+        if not m:
+            return None
+        cand = links[m[0]]
+        if req_elev is not None and bool(cand.get("is_elevated", 0)) != req_elev:
+            return None
+        proj = _project_cam_on_cand(cx, cy, eff_hdg, cand, max_ang)
+        if proj is None:
+            return None
+        return m[0], proj[1], proj[2]
 
     kept: list[tuple] = []
     removed = 0
+    rebound = 0
     for row in cameras_rows:
         # Tuple layout: (cid, ctype, lid, dir, off, spd, slen, paired, hdg, rname, tags, label, src, upd, gblob)
         cid, ctype = int(row[0]), str(row[1] or "")
@@ -4363,18 +4527,37 @@ def apply_camera_overrides(
             kept.append(row)
             continue
         lon, lat = pt
-        should_delete = any(
+        if delete_rules and any(
             _camera_matches_override_rule(cid, ctype, hdg, lon, lat, rule)
             for rule in delete_rules
-        )
-        if should_delete:
+        ):
             removed += 1
-        else:
-            kept.append(row)
+            continue
 
-    if removed > 0:
-        print(f"[Overrides] Applied camera_overrides: removed {removed} camera(s) via {len(delete_rules)} delete rule(s)", flush=True)
-    return kept, removed
+        if rebind_rules:
+            for rule in rebind_rules:
+                if _matches_rebind_cam(cid, ctype, hdg, lon, lat, rule):
+                    target = _resolve_rebind_target(lon, lat, hdg, rule)
+                    if target is not None:
+                        new_lid, new_dir, new_off = target
+                        row_list = list(row)
+                        row_list[2] = int(new_lid)
+                        row_list[3] = str(new_dir)
+                        row_list[4] = int(new_off)
+                        row = tuple(row_list)
+                        rebound += 1
+                    break
+
+        kept.append(row)
+
+    total_applied = removed + rebound
+    if total_applied > 0:
+        print(
+            f"[Overrides] Applied camera_overrides: removed={removed} ({len(delete_rules)} delete rules), "
+            f"rebound={rebound} ({len(rebind_rules)} rebind rules)",
+            flush=True,
+        )
+    return kept, total_applied
 
 
 # =============================================================================
@@ -9060,7 +9243,88 @@ def fix_tr_shadow_and_uturns_in_gpkg(gpkg_path: str, legacy_path: str) -> dict:
     return res
 
 
-def harden_safety_audit_v23_in_gpkg(gpkg_path: str, legacy_path: str) -> dict:
+def _resolve_pbf_for_oneway_guard(gpkg_path: str, pbf_path: str | None) -> str | None:
+    if pbf_path and os.path.exists(pbf_path):
+        return pbf_path
+    cand = os.path.join(os.path.dirname(os.path.abspath(gpkg_path)), "taiwan-latest.osm.pbf")
+    return cand if os.path.exists(cand) else None
+
+
+def _load_pbf_explicit_oneway_no_grid(pbf_path: str | None) -> dict[tuple[int, int], list[tuple[float, float, float, float, float]]]:
+    """Index PBF highway ways explicitly tagged `oneway=no` as (lat0, lon0, lat1, lon1, bearing) on a 0.002-deg grid."""
+    grid: dict[tuple[int, int], list[tuple[float, float, float, float, float]]] = collections.defaultdict(list)
+    if not pbf_path or not os.path.exists(pbf_path):
+        return grid
+    try:
+        class _OnewayNoHandler(osmium.SimpleHandler):
+            def way(self, w):
+                t = w.tags
+                if "highway" not in t:
+                    return
+                if str(t.get("oneway", "")).strip().lower() not in ("no", "false", "0"):
+                    return
+                pts = []
+                for nd in w.nodes:
+                    if nd.location.valid():
+                        pts.append((nd.location.lat, nd.location.lon))
+                for i in range(len(pts) - 1):
+                    lat0, lon0 = pts[i]
+                    lat1, lon1 = pts[i + 1]
+                    dx = (lon1 - lon0) * math.cos(math.radians(0.5 * (lat0 + lat1))) * 111320.0
+                    dy = (lat1 - lat0) * 110540.0
+                    if dx * dx + dy * dy < 4.0:
+                        continue
+                    brg = (math.degrees(math.atan2(dx, dy)) + 360.0) % 360.0
+                    mlat = 0.5 * (lat0 + lat1)
+                    mlon = 0.5 * (lon0 + lon1)
+                    grid[(int(mlat * 500), int(mlon * 500))].append((lat0, lon0, lat1, lon1, brg))
+
+        _OnewayNoHandler().apply_file(pbf_path, locations=True)
+    except Exception as exc:
+        print(f"[OnewayGuard] Skipping PBF oneway=no index ({exc})", flush=True)
+    return grid
+
+
+def _pt_to_seg_dist_latlon_m(
+    plat: float, plon: float,
+    alat: float, alon: float,
+    blat: float, blon: float,
+) -> float:
+    cos_lat = math.cos(math.radians(plat))
+    ax = (alon - plon) * cos_lat * 111320.0
+    ay = (alat - plat) * 110540.0
+    bx = (blon - plon) * cos_lat * 111320.0
+    by = (blat - plat) * 110540.0
+    dx = bx - ax
+    dy = by - ay
+    l2 = dx * dx + dy * dy
+    if l2 < 1e-6:
+        return math.hypot(ax, ay)
+    t = max(0.0, min(1.0, (-(ax * dx + ay * dy)) / l2))
+    return math.hypot(ax + t * dx, ay + t * dy)
+
+
+def _is_pbf_explicit_oneway_no(
+    mid_lat: float,
+    mid_lon: float,
+    brg_deg: float,
+    pbf_no_grid: dict[tuple[int, int], list[tuple[float, float, float, float, float]]],
+) -> bool:
+    if not pbf_no_grid:
+        return False
+    cx, cy = int(mid_lat * 500), int(mid_lon * 500)
+    opp_brg = (brg_deg + 180.0) % 360.0
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for lat0, lon0, lat1, lon1, sbrg in pbf_no_grid.get((cx + dx, cy + dy), ()):
+                if min(angle_diff_deg(brg_deg, sbrg), angle_diff_deg(opp_brg, sbrg)) > 18.0:
+                    continue
+                if _pt_to_seg_dist_latlon_m(mid_lat, mid_lon, lat0, lon0, lat1, lon1) <= 12.0:
+                    return True
+    return False
+
+
+def harden_safety_audit_v23_in_gpkg(gpkg_path: str, legacy_path: str, pbf_path: str | None = None) -> dict:
     """
     Comprehensive island-wide safety hardening pass (`v23`):
       1. Detach mid-freeway / elevated-expressway ghost intersections (`n_fwy_main >= 2`) and seal maintenance gates.
@@ -9273,12 +9537,15 @@ def harden_safety_audit_v23_in_gpkg(gpkg_path: str, legacy_path: str) -> dict:
         )
         leg_grid[(int(lmid[0] * 500), int(lmid[1] * 500))].append(llid)
 
-    def _has_leg_opp_twin(l: tuple, max_dist: float = 45.0) -> bool:
-        llid, _, _, _, low, lelev, ltun, _, _, _, _, _, _, _, lmid, lb = l
+    def _has_leg_opp_twin(l: tuple, max_dist: float = 45.0, osm_o: list | None = None) -> bool:
+        llid, _, _, _, low, lelev, ltun, _, _, _, _, _, lp0, lp1, lmid, lb = l
         if low == "both":
             return True
         eff_b = lb if low == "forward" else (lb + 180.0) % 360.0
         opp_b = (eff_b + 180.0) % 360.0
+        probe_pts = [lmid, lp0, lp1]
+        if osm_o is not None:
+            probe_pts.extend([osm_o[19], osm_o[17], osm_o[18]])
         cx, cy = int(lmid[0] * 500), int(lmid[1] * 500)
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
@@ -9288,17 +9555,25 @@ def harden_safety_audit_v23_in_gpkg(gpkg_path: str, legacy_path: str) -> dict:
                     o = leg_links[oid]
                     if o[5] != lelev or o[6] != ltun:
                         continue
-                    if _hav(lmid[0], lmid[1], o[14][0], o[14][1]) > max_dist:
-                        continue
                     if o[4] == "both":
-                        return True
+                        if _hav(lmid[0], lmid[1], o[14][0], o[14][1]) <= max_dist:
+                            return True
+                        continue
                     ob = o[15] if o[4] == "forward" else (o[15] + 180.0) % 360.0
-                    if angle_diff_deg(opp_b, ob) <= 28.0:
+                    if angle_diff_deg(opp_b, ob) > 28.0:
+                        continue
+                    if _hav(lmid[0], lmid[1], o[14][0], o[14][1]) <= max_dist:
                         return True
+                    # Catch staggered dual-carriageway opposite twins whose midpoints are 45..85m apart longitudinally
+                    # but whose polylines run laterally parallel within <= 32m!
+                    if _hav(lmid[0], lmid[1], o[14][0], o[14][1]) <= 95.0:
+                        for pp in probe_pts:
+                            if _pt_to_seg_dist_latlon_m(pp[0], pp[1], o[12][0], o[12][1], o[13][0], o[13][1]) <= 32.0:
+                                return True
         return False
 
     def _has_osm_opp_twin(o: list, target_ow: str, max_dist: float = 45.0) -> bool:
-        olid, _, _, _, _, _, _, _, oelev, otun, _, _, _, _, _, _, _, _, _, omid, ob, _, _ = o
+        olid, _, _, _, _, _, _, _, oelev, otun, _, _, _, _, _, _, _, op0, op1, omid, ob, _, _ = o
         eff_b = ob if target_ow == "forward" else (ob + 180.0) % 360.0
         opp_b = (eff_b + 180.0) % 360.0
         cx, cy = int(omid[0] * 500), int(omid[1] * 500)
@@ -9311,15 +9586,19 @@ def harden_safety_audit_v23_in_gpkg(gpkg_path: str, legacy_path: str) -> dict:
                     if o2[8] != oelev or o2[9] != otun or o2[11] == 0:
                         continue
                     dm = _hav(omid[0], omid[1], o2[19][0], o2[19][1])
-                    if dm < 3.0 or dm > max_dist:
+                    if dm < 3.0 or dm > 95.0:
                         continue
                     if o2[5] == "both":
-                        if min(angle_diff_deg(eff_b, o2[20]), angle_diff_deg(opp_b, o2[20])) <= 28.0:
+                        if dm <= max_dist and min(angle_diff_deg(eff_b, o2[20]), angle_diff_deg(opp_b, o2[20])) <= 28.0:
                             return True
                     else:
                         ob2 = o2[20] if o2[5] == "forward" else (o2[20] + 180.0) % 360.0
                         if angle_diff_deg(opp_b, ob2) <= 28.0:
-                            return True
+                            if dm <= max_dist:
+                                return True
+                            for pp in (omid, op0, op1):
+                                if _pt_to_seg_dist_latlon_m(pp[0], pp[1], o2[17][0], o2[17][1], o2[18][0], o2[18][1]) <= 32.0:
+                                    return True
         return False
 
     def _has_osm_parallel_scooter_lane(o: list, max_dist: float = 28.0) -> bool:
@@ -9362,6 +9641,7 @@ def harden_safety_audit_v23_in_gpkg(gpkg_path: str, legacy_path: str) -> dict:
                     outdeg += 1
         return indeg, outdeg
 
+    pbf_no_grid = _load_pbf_explicit_oneway_no_grid(_resolve_pbf_for_oneway_guard(gpkg_path, pbf_path))
     car_banned_ref = 0
     scooter_banned_ref = 0
     oneway_flipped_opp = 0
@@ -9416,12 +9696,14 @@ def harden_safety_audit_v23_in_gpkg(gpkg_path: str, legacy_path: str) -> dict:
                 access_updates[olid] = (o[11], o[12], 0)
                 scooter_banned_ref += 1
 
-        # Pass 5: True One-Way / Opposite One-Way (with 45m double-twin + no-dead-end graph invariant!)
+        # Pass 5: True One-Way / Opposite One-Way (with staggered dual-carriageway + PBF oneway=no + no-dead-end guards!)
         if low in ("forward", "backward") and o[3] not in ("freeway", "expressway") and dm <= 4.5 and llen >= 20.0 and o[16] >= 20.0:
+            if o[5] == "both" and (o[4] == "divided_road" or _is_pbf_explicit_oneway_no(o[19][0], o[19][1], o[20], pbf_no_grid)):
+                continue
             a_min = min(angle_diff_deg(lb, o[20]), angle_diff_deg((lb + 180.0) % 360.0, o[20]))
             if a_min <= 12.0:
                 want_ow = low if same_dir else ("backward" if low == "forward" else "forward")
-                if o[5] != want_ow and not _has_leg_opp_twin(l, 45.0) and not _has_osm_opp_twin(o, want_ow, 45.0):
+                if o[5] != want_ow and not _has_leg_opp_twin(l, 45.0, osm_o=o) and not _has_osm_opp_twin(o, want_ow, 45.0):
                     # Verify no-dead-end invariant on both endpoints BEFORE changing oneway!
                     u, v = o[6], o[7]
                     u_in0, u_out0 = _node_car_deg(u)
@@ -9716,7 +9998,7 @@ def harden_safety_audit_v23_in_gpkg(gpkg_path: str, legacy_path: str) -> dict:
     return res
 
 
-def harden_hook_speed_prohibitions_v25_in_gpkg(gpkg_path: str, legacy_path: str) -> dict:
+def harden_hook_speed_prohibitions_v25_in_gpkg(gpkg_path: str, legacy_path: str, pbf_path: str | None = None) -> dict:
     """Island-wide non-overfitting v25 data fix pass against Reference ground truth:
     1. Rebuild scooter_two_stage_turns un-flipping the inverted bit31 on all 7,217 two-way links
        (+ parallel scooter-legal slow-lane/crosswalk-stub alignment & stripping allow_scooter=0).
@@ -10178,26 +10460,33 @@ def harden_hook_speed_prohibitions_v25_in_gpkg(gpkg_path: str, legacy_path: str)
         if o[7] in ("both", "backward"):
             car_out[o[2]] += 1; car_in[o[1]] += 1
 
+    pbf_no_grid = _load_pbf_explicit_oneway_no_grid(_resolve_pbf_for_oneway_guard(gpkg_path, pbf_path))
     ow_updates = []
     for lid, o in osm_links.items():
         if o[7] != "both" or o[14] or o[15] or o[16] or not o[11]:
+            continue
+        if o[6] == "divided_road":
             continue
         if o[5] not in ("arterial", "major_road", "minor_road", "collector", "local") or not o[4]:
             continue
         mid, ob = o[19], o[22]
         if ob < 0:
             continue
+        if _is_pbf_explicit_oneway_no(mid[1], mid[0], ob, pbf_no_grid):
+            continue
         gx, gy = int(mid[0] * 1000), int(mid[1] * 1000)
-        # Check REF links within 45m: must have same-name oneway match <=10m and ZERO opposite REF twin within 45m!
+        # Check REF links within 95m: must have same-name oneway match <=10m and ZERO opposite REF twin
+        # (including staggered dual-carriageway twins within <=32m laterally along endpoints/midpoint!).
         best_r, best_d, best_sd = None, 999.0, True
         has_ref_fwd, has_ref_bwd = False, False
+        probe_o = (mid, o[17], o[18])
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
                 for r in ref_mid_grid.get((gx + dx, gy + dy), ()):
                     if r[9] != 0 or r[10] != 0:
                         continue
                     d = _hav(mid, r[14])
-                    if d > 45.0:
+                    if d > 95.0:
                         continue
                     ad = angle_diff_deg(ob, r[17])
                     if ad <= 22.0:
@@ -10206,6 +10495,13 @@ def harden_hook_speed_prohibitions_v25_in_gpkg(gpkg_path: str, legacy_path: str)
                         sd = False
                     else:
                         continue
+                    if d > 45.0:
+                        lat_hit = any(
+                            _pt_to_seg_dist_latlon_m(pp[1], pp[0], r[12][1], r[12][0], r[13][1], r[13][0]) <= 32.0
+                            for pp in probe_o
+                        )
+                        if not lat_hit:
+                            continue
                     eff_ow = r[5] if sd else ("backward" if r[5] == "forward" else ("forward" if r[5] == "backward" else "both"))
                     if eff_ow in ("both", "forward"):
                         has_ref_fwd = True
@@ -10216,7 +10512,7 @@ def harden_hook_speed_prohibitions_v25_in_gpkg(gpkg_path: str, legacy_path: str)
         if not best_r or (has_ref_fwd and has_ref_bwd):
             continue
         target_ow = best_r[5] if best_sd else ("backward" if best_r[5] == "forward" else "forward")
-        # Also verify NO parallel OSM twin within 45m
+        # Also verify NO parallel OSM twin within 45m midpoint or <=32m laterally within 95m
         has_osm_twin = False
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
@@ -10226,9 +10522,16 @@ def harden_hook_speed_prohibitions_v25_in_gpkg(gpkg_path: str, legacy_path: str)
                     o2 = osm_links[ol2]
                     if o2[14] != 0 or o2[15] != 0 or o2[4] != o[4]:
                         continue
-                    if _hav(mid, o2[19]) <= 45.0 and (angle_diff_deg(ob, o2[22]) <= 22.0 or angle_diff_deg(ob, o2[22]) >= 158.0):
-                        has_osm_twin = True
-                        break
+                    dm2 = _hav(mid, o2[19])
+                    if dm2 > 95.0:
+                        continue
+                    if angle_diff_deg(ob, o2[22]) <= 22.0 or angle_diff_deg(ob, o2[22]) >= 158.0:
+                        if dm2 <= 45.0 or any(
+                            _pt_to_seg_dist_latlon_m(pp[1], pp[0], o2[17][1], o2[17][0], o2[18][1], o2[18][0]) <= 32.0
+                            for pp in probe_o
+                        ):
+                            has_osm_twin = True
+                            break
                 if has_osm_twin:
                     break
             if has_osm_twin:
@@ -20143,7 +20446,7 @@ def main() -> None:
     if args.harden_v25:
         if not os.path.exists(args.out) or not args.legacy or not os.path.exists(args.legacy):
             raise SystemExit("--harden-v25 requires existing --out (ShioriOsmMaster.gpkg) and --legacy (ShioriMaster.gpkg)")
-        res = harden_hook_speed_prohibitions_v25_in_gpkg(args.out, args.legacy)
+        res = harden_hook_speed_prohibitions_v25_in_gpkg(args.out, args.legacy, pbf_path=args.osm)
         if args.stats_json:
             with open(args.stats_json, "w", encoding="utf-8") as f:
                 json.dump(res, f, ensure_ascii=False, indent=2)
@@ -20152,7 +20455,7 @@ def main() -> None:
     if args.harden_safety_audit_v23:
         if not os.path.exists(args.out) or not args.legacy or not os.path.exists(args.legacy):
             raise SystemExit("--harden-safety-audit-v23 requires existing --out (ShioriOsmMaster.gpkg) and --legacy (ShioriMaster.gpkg)")
-        res = harden_safety_audit_v23_in_gpkg(args.out, args.legacy)
+        res = harden_safety_audit_v23_in_gpkg(args.out, args.legacy, pbf_path=args.osm)
         if args.stats_json:
             with open(args.stats_json, "w", encoding="utf-8") as f:
                 json.dump(res, f, ensure_ascii=False, indent=2)
@@ -20379,7 +20682,7 @@ def main() -> None:
         args.overrides, links, sidx, mig["hooks"], mig["turn_restrictions"],
         nodes=nodes, time_windows=mig["time_windows"],
     )
-    mig["cameras"], cam_ov_count = apply_camera_overrides(args.overrides, mig["cameras"])
+    mig["cameras"], cam_ov_count = apply_camera_overrides(args.overrides, mig["cameras"], links=links, sidx=sidx)
     ov_count += cam_ov_count
     lanes_final, lc_ov_count = apply_lane_connection_overrides(args.overrides, links, sidx, mig["lanes"])
     ov_count += lc_ov_count
