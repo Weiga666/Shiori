@@ -116,6 +116,566 @@ public final class SHPreviewTelemetryService: SHTelemetryProviding {
     public func clearUnderpassBarometerLatch() {}
 }
 
+// MARK: - v3.5.6 CarPlay 3s Raw GPS Displacement Speed Source Resolver (Pure Value Type, Unit-Testable)
+
+internal enum SHSpeedSourceKind: Sendable, Equatable {
+    case rawSystemSpeed
+    case gpsDisplacement
+    case calibratedAccessorySpeed
+    case zeroSnapped
+}
+
+internal struct SHRawGPSLocationSample: Sendable, Equatable {
+    let timestamp: TimeInterval
+    let latitude: Double
+    let longitude: Double
+    let horizontalAccuracy: Double
+    let rawSpeedMps: Double
+    let speedAccuracy: Double
+    let isProducedByAccessory: Bool
+
+    init(
+        timestamp: TimeInterval,
+        latitude: Double,
+        longitude: Double,
+        horizontalAccuracy: Double,
+        rawSpeedMps: Double,
+        speedAccuracy: Double,
+        isProducedByAccessory: Bool
+    ) {
+        self.timestamp = timestamp
+        self.latitude = latitude
+        self.longitude = longitude
+        self.horizontalAccuracy = horizontalAccuracy
+        self.rawSpeedMps = rawSpeedMps
+        self.speedAccuracy = speedAccuracy
+        self.isProducedByAccessory = isProducedByAccessory
+    }
+}
+
+internal struct SHResolvedSpeedOutput: Sendable, Equatable {
+    let speedMps: Double
+    let source: SHSpeedSourceKind
+    let learnedAccessorySpeedRatio: Double
+    let isAccessoryRatioCalibrated: Bool
+    let isWirelessBiasOverrideActive: Bool
+    let wasOutlierHeld: Bool
+    let windowSpanSeconds: Double
+    let straightness: Double
+}
+
+/// Resolves vehicle speed by prioritizing 3-second raw GPS coordinate displacement whenever connected
+/// to a CarPlay head unit (`isProducedByAccessory`) or wireless CarPlay adapter exhibiting sustained
+/// high-speed speedometer bias, while seamlessly falling back to learned-ratio-calibrated head-unit
+/// speed inside tunnels / degraded GPS — with strict urban-canyon outlier, tortuosity, and discontinuity guards.
+internal struct SHSpeedSourceResolver: Sendable {
+    internal static let maxQueueWindowSeconds: TimeInterval = 4.0
+    internal static let targetSpeedWindowSeconds: TimeInterval = 3.0
+    internal static let maxCleanHorizontalAccuracyMeters: Double = 20.0
+    internal static let maxPhysicalSpeedMps: Double = 60.0
+    internal static let minRatioClamp: Double = 0.70
+    internal static let maxRatioClamp: Double = 1.40
+    internal static let zeroSnapThresholdMps: Double = 0.70
+
+    private struct CleanRawPoint: Sendable {
+        let timestamp: TimeInterval
+        let latitude: Double
+        let longitude: Double
+        let horizontalAccuracy: Double
+        var distFromPrevMeters: Double
+    }
+
+    private var rawQueue: [CleanRawPoint] = []
+    private var pendingOutlier: SHRawGPSLocationSample?
+    private var lastProcessedTimestamp: TimeInterval?
+    private var lastValidSpeedMps: Double = 0.0
+    private var lastInTunnel: Bool = false
+    private var lastIsProducedByAccessory: Bool = false
+
+    internal private(set) var learnedAccessorySpeedRatio: Double = 1.0
+    internal private(set) var calibrationSampleCount: Int = 0
+    internal private(set) var isWirelessBiasOverrideActive: Bool = false
+
+    private var consecutiveBiasSamples: Int = 0
+    private var lastBiasSign: Int = 0
+    private var consecutiveNormalSamples: Int = 0
+
+    internal init() {}
+
+    internal var isAccessoryRatioCalibrated: Bool {
+        calibrationSampleCount >= 5
+    }
+
+    internal var effectiveCalibrationRatio: Double {
+        isAccessoryRatioCalibrated ? learnedAccessorySpeedRatio : 1.0
+    }
+
+    internal var rawQueueCount: Int {
+        rawQueue.count
+    }
+
+    internal static func haversineDistanceMeters(
+        lat1: Double,
+        lon1: Double,
+        lat2: Double,
+        lon2: Double
+    ) -> Double {
+        let earthRadius = 6_371_000.0
+        let dLat = (lat2 - lat1) * (.pi / 180.0)
+        let dLon = (lon2 - lon1) * (.pi / 180.0)
+        let sinHalfLat = sin(dLat * 0.5)
+        let sinHalfLon = sin(dLon * 0.5)
+        let a = sinHalfLat * sinHalfLat
+            + cos(lat1 * .pi / 180.0) * cos(lat2 * .pi / 180.0) * sinHalfLon * sinHalfLon
+        let clampedA = min(1.0, max(0.0, a))
+        let c = 2.0 * atan2(sqrt(clampedA), sqrt(max(0.0, 1.0 - clampedA)))
+        return earthRadius * c
+    }
+
+    internal mutating func clearRawQueue() {
+        rawQueue.removeAll(keepingCapacity: true)
+        pendingOutlier = nil
+    }
+
+    internal mutating func notifyMultipathRejection() {
+        clearRawQueue()
+    }
+
+    internal mutating func resetAll() {
+        clearRawQueue()
+        lastProcessedTimestamp = nil
+        lastValidSpeedMps = 0.0
+        lastInTunnel = false
+        lastIsProducedByAccessory = false
+        resetCalibrationAndWirelessOverride()
+    }
+
+    private mutating func resetCalibrationAndWirelessOverride() {
+        learnedAccessorySpeedRatio = 1.0
+        calibrationSampleCount = 0
+        isWirelessBiasOverrideActive = false
+        consecutiveBiasSamples = 0
+        lastBiasSign = 0
+        consecutiveNormalSamples = 0
+    }
+
+    private func makeOutput(
+        speedMps: Double,
+        source: SHSpeedSourceKind,
+        wasOutlierHeld: Bool = false,
+        windowSpanSeconds: Double = 0.0,
+        straightness: Double = 1.0
+    ) -> SHResolvedSpeedOutput {
+        let safeSpeed = (speedMps.isFinite && speedMps >= 0.0) ? speedMps : 0.0
+        return SHResolvedSpeedOutput(
+            speedMps: safeSpeed,
+            source: source,
+            learnedAccessorySpeedRatio: learnedAccessorySpeedRatio,
+            isAccessoryRatioCalibrated: isAccessoryRatioCalibrated,
+            isWirelessBiasOverrideActive: isWirelessBiasOverrideActive,
+            wasOutlierHeld: wasOutlierHeld,
+            windowSpanSeconds: windowSpanSeconds,
+            straightness: straightness
+        )
+    }
+
+    /// Calibrates degraded tunnel/underpass GPS speed (`horizontalAccuracy > 22m && <= 50m`)
+    /// so uncalibrated +15% CarPlay head-unit speed is never locked into tunnel dead-reckoning.
+    internal mutating func resolveDegradedTunnelSpeed(
+        rawSpeedMps: Double,
+        speedAccuracy: Double,
+        horizontalAccuracy: Double,
+        isProducedByAccessory: Bool
+    ) -> Double? {
+        clearRawQueue()
+        lastInTunnel = true
+
+        if lastIsProducedByAccessory && !isProducedByAccessory {
+            resetCalibrationAndWirelessOverride()
+        }
+        lastIsProducedByAccessory = isProducedByAccessory
+
+        guard rawSpeedMps.isFinite, rawSpeedMps >= 0.0,
+              speedAccuracy.isFinite, speedAccuracy >= 0.0, speedAccuracy <= 4.5,
+              horizontalAccuracy.isFinite, horizontalAccuracy >= 0.0, horizontalAccuracy <= 50.0 else {
+            return nil
+        }
+
+        let shouldCalibrate = isProducedByAccessory || isWirelessBiasOverrideActive
+        let adjusted = shouldCalibrate ? (rawSpeedMps / effectiveCalibrationRatio) : rawSpeedMps
+        let clamped = adjusted < Self.zeroSnapThresholdMps ? 0.0 : adjusted
+        lastValidSpeedMps = clamped
+        return clamped
+    }
+
+    internal mutating func resolve(
+        sample: SHRawGPSLocationSample,
+        inTunnel: Bool
+    ) -> SHResolvedSpeedOutput {
+        // 0. Strict NaN / Inf / out-of-range coordinate & timestamp guard
+        guard sample.timestamp.isFinite,
+              sample.latitude.isFinite, sample.longitude.isFinite,
+              Swift.abs(sample.latitude) <= 90.0,
+              Swift.abs(sample.longitude) <= 180.0 else {
+            let held = (lastValidSpeedMps.isFinite && lastValidSpeedMps >= Self.zeroSnapThresholdMps) ? lastValidSpeedMps : 0.0
+            return makeOutput(speedMps: held, source: held == 0.0 ? .zeroSnapped : .rawSystemSpeed)
+        }
+
+        // 1. Discontinuity (1): Tunnel state transition clears raw coordinate queue immediately
+        if inTunnel != lastInTunnel {
+            clearRawQueue()
+            lastInTunnel = inTunnel
+        }
+
+        // 2. Accessory disconnect (`true -> false`) exits override & resets learned ratio to 1.0
+        if lastIsProducedByAccessory && !sample.isProducedByAccessory {
+            resetCalibrationAndWirelessOverride()
+        }
+        lastIsProducedByAccessory = sample.isProducedByAccessory
+
+        // 3. Guard (2a): Strict timestamp deduplication & monotonic order (`ts > lastTs + 0.05`)
+        if let lastTs = lastProcessedTimestamp, sample.timestamp <= lastTs + 0.05 {
+            let held = (lastValidSpeedMps.isFinite && lastValidSpeedMps >= Self.zeroSnapThresholdMps) ? lastValidSpeedMps : 0.0
+            let fallbackSource: SHSpeedSourceKind = {
+                if held == 0.0 { return .zeroSnapped }
+                return (sample.isProducedByAccessory || isWirelessBiasOverrideActive) ? .gpsDisplacement : .rawSystemSpeed
+            }()
+            return makeOutput(speedMps: held, source: fallbackSource)
+        }
+        lastProcessedTimestamp = sample.timestamp
+
+        let validRawSpeed: Double? = (sample.rawSpeedMps.isFinite && sample.rawSpeedMps >= 0.0) ? sample.rawSpeedMps : nil
+        let validSpeedAcc: Double = sample.speedAccuracy.isFinite ? sample.speedAccuracy : -1.0
+        let hasAcceptableRawSpeed: Bool = (validRawSpeed != nil) && (validSpeedAcc < 0.0 || validSpeedAcc <= 5.0)
+        let accValid: Bool = sample.horizontalAccuracy.isFinite && sample.horizontalAccuracy >= 0.0
+        let cleanOpenSkyGPS: Bool = !inTunnel && accValid && sample.horizontalAccuracy <= Self.maxCleanHorizontalAccuracyMeters
+
+        // 4. Update 4.0-second sliding raw GPS queue with 2-sample outlier confirm & discontinuity resets
+        var wasOutlierHeld = false
+        if !cleanOpenSkyGPS {
+            clearRawQueue()
+        } else if rawQueue.isEmpty {
+            pendingOutlier = nil
+            rawQueue.append(
+                CleanRawPoint(
+                    timestamp: sample.timestamp,
+                    latitude: sample.latitude,
+                    longitude: sample.longitude,
+                    horizontalAccuracy: sample.horizontalAccuracy,
+                    distFromPrevMeters: 0.0
+                )
+            )
+        } else if let prev = rawQueue.last {
+            let dt = sample.timestamp - prev.timestamp
+            if dt > 2.5 {
+                // Discontinuity (3): >2.5s GPS gap -> flush stale coordinates and re-seed cleanly
+                clearRawQueue()
+                rawQueue.append(
+                    CleanRawPoint(
+                        timestamp: sample.timestamp,
+                        latitude: sample.latitude,
+                        longitude: sample.longitude,
+                        horizontalAccuracy: sample.horizontalAccuracy,
+                        distFromPrevMeters: 0.0
+                    )
+                )
+            } else {
+                let stepDist = Self.haversineDistanceMeters(
+                    lat1: prev.latitude, lon1: prev.longitude,
+                    lat2: sample.latitude, lon2: sample.longitude
+                )
+                let rawStepMps = stepDist / dt
+                let outlierThreshold = max(lastValidSpeedMps + 6.5 * dt + 4.0, 12.0)
+
+                if let pending = pendingOutlier {
+                    let dtPending = sample.timestamp - pending.timestamp
+                    if rawStepMps <= min(Self.maxPhysicalSpeedMps, outlierThreshold) {
+                        // New sample agrees with prior clean track -> discard single-point multipath spike
+                        pendingOutlier = nil
+                        rawQueue.append(
+                            CleanRawPoint(
+                                timestamp: sample.timestamp,
+                                latitude: sample.latitude,
+                                longitude: sample.longitude,
+                                horizontalAccuracy: sample.horizontalAccuracy,
+                                distFromPrevMeters: stepDist
+                            )
+                        )
+                    } else if dtPending > 0.05 && dtPending <= 2.5 {
+                        let distFromPending = Self.haversineDistanceMeters(
+                            lat1: pending.latitude, lon1: pending.longitude,
+                            lat2: sample.latitude, lon2: sample.longitude
+                        )
+                        let speedFromPending = distFromPending / dtPending
+                        let dtPrevToPending = max(0.05, pending.timestamp - prev.timestamp)
+                        let distPrevToPending = Self.haversineDistanceMeters(
+                            lat1: prev.latitude, lon1: prev.longitude,
+                            lat2: pending.latitude, lon2: pending.longitude
+                        )
+                        let speedPrevToPending = distPrevToPending / dtPrevToPending
+
+                        // Require forward directional consistency (prev -> pending -> sample) so out-and-back / 90° bounces never confirm
+                        let dLat1 = pending.latitude - prev.latitude
+                        let dLon1 = pending.longitude - prev.longitude
+                        let dLat2 = sample.latitude - pending.latitude
+                        let dLon2 = sample.longitude - pending.longitude
+                        let cosLat = cos(prev.latitude * .pi / 180.0)
+                        let forwardDot = dLat1 * dLat2 + (dLon1 * cosLat) * (dLon2 * cosLat)
+
+                        if forwardDot > 0.0 &&
+                           stepDist > max(distPrevToPending, distFromPending) * 0.7 &&
+                           speedFromPending <= Self.maxPhysicalSpeedMps &&
+                           speedPrevToPending <= Self.maxPhysicalSpeedMps &&
+                           Swift.abs(speedFromPending - speedPrevToPending) <= max(6.5 * dtPending + 4.0, 8.0) {
+                            // 2-sample confirm succeeded: adopt confirmed pair cleanly
+                            pendingOutlier = nil
+                            rawQueue = [
+                                CleanRawPoint(
+                                    timestamp: pending.timestamp,
+                                    latitude: pending.latitude,
+                                    longitude: pending.longitude,
+                                    horizontalAccuracy: pending.horizontalAccuracy,
+                                    distFromPrevMeters: 0.0
+                                ),
+                                CleanRawPoint(
+                                    timestamp: sample.timestamp,
+                                    latitude: sample.latitude,
+                                    longitude: sample.longitude,
+                                    horizontalAccuracy: sample.horizontalAccuracy,
+                                    distFromPrevMeters: distFromPending
+                                )
+                            ]
+                        } else if rawStepMps > Self.maxPhysicalSpeedMps {
+                            // Discontinuity (4): Exceeds physical teleport limit -> clear queue
+                            clearRawQueue()
+                            wasOutlierHeld = true
+                        } else {
+                            pendingOutlier = sample
+                            wasOutlierHeld = true
+                        }
+                    } else {
+                        pendingOutlier = nil
+                        if rawStepMps > Self.maxPhysicalSpeedMps {
+                            clearRawQueue()
+                            wasOutlierHeld = true
+                        } else {
+                            pendingOutlier = sample
+                            wasOutlierHeld = true
+                        }
+                    }
+                } else {
+                    if rawStepMps > Self.maxPhysicalSpeedMps {
+                        // Discontinuity (4): Physical teleport (> 60 m/s) -> clear queue immediately
+                        clearRawQueue()
+                        wasOutlierHeld = true
+                    } else if rawStepMps > outlierThreshold {
+                        // Guard (2b): Hold single-point multipath spike for 2-sample confirmation
+                        pendingOutlier = sample
+                        wasOutlierHeld = true
+                    } else {
+                        rawQueue.append(
+                            CleanRawPoint(
+                                timestamp: sample.timestamp,
+                                latitude: sample.latitude,
+                                longitude: sample.longitude,
+                                horizontalAccuracy: sample.horizontalAccuracy,
+                                distFromPrevMeters: stepDist
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Prune points older than 4.0 seconds
+            while rawQueue.count > 1 && (sample.timestamp - rawQueue[0].timestamp) > Self.maxQueueWindowSeconds {
+                rawQueue.removeFirst()
+            }
+            if !rawQueue.isEmpty {
+                rawQueue[0].distFromPrevMeters = 0.0
+            }
+        }
+
+        // 5. Compute 3-second raw GPS displacement window & tortuosity gate
+        var hasValidGPSDisplacement = false
+        var gpsDisplacementSpeedMps: Double = 0.0
+        var windowSpeed3s: Double = 0.0
+        var stepSpeed1s: Double = 0.0
+        var windowSpan: Double = 0.0
+        var straightness: Double = 1.0
+        var isZigzagStationary = false
+
+        if !wasOutlierHeld && cleanOpenSkyGPS && rawQueue.count >= 2 {
+            let lastPt = rawQueue[rawQueue.count - 1]
+            let prevPt = rawQueue[rawQueue.count - 2]
+
+            // Anchor 3.0s window to the most recent point at least 3.0s behind `lastPt` (or index 0 if span < 3.0s)
+            var startIdx = 0
+            while startIdx + 1 < rawQueue.count - 1 &&
+                  (lastPt.timestamp - rawQueue[startIdx + 1].timestamp) >= Self.targetSpeedWindowSeconds {
+                startIdx += 1
+            }
+
+            let startPt = rawQueue[startIdx]
+            windowSpan = lastPt.timestamp - startPt.timestamp
+            let stepDt = lastPt.timestamp - prevPt.timestamp
+
+            if windowSpan > 0.05 && stepDt > 0.05 {
+                hasValidGPSDisplacement = true
+                var polylineDist = 0.0
+                for k in (startIdx + 1)..<rawQueue.count {
+                    polylineDist += rawQueue[k].distFromPrevMeters
+                }
+                let chordDist = Self.haversineDistanceMeters(
+                    lat1: startPt.latitude, lon1: startPt.longitude,
+                    lat2: lastPt.latitude, lon2: lastPt.longitude
+                )
+                straightness = polylineDist > 1e-3 ? min(1.0, chordDist / polylineDist) : 1.0
+
+                let stepDist = lastPt.distFromPrevMeters
+                stepSpeed1s = stepDist / stepDt
+
+                let effectiveWindowDist = (straightness < 0.75) ? chordDist : polylineDist
+                windowSpeed3s = effectiveWindowDist / windowSpan
+
+                // Guard (2c): Urban-canyon / red-light zigzag tortuosity gate
+                if rawQueue.count >= 3 &&
+                   chordDist < max(2.2, sample.horizontalAccuracy * 0.22) &&
+                   straightness < 0.72 {
+                    isZigzagStationary = true
+                    gpsDisplacementSpeedMps = 0.0
+                } else if windowSpan < 2.0 {
+                    // Cold start / post-clear (< 2.0s span, >= 2 clean points): use 1s step speed directly
+                    gpsDisplacementSpeedMps = stepSpeed1s
+                } else if stepSpeed1s < windowSpeed3s - 2.0 || stepSpeed1s < Self.zeroSnapThresholdMps {
+                    // Fast braking / immediate stop: zero lag
+                    gpsDisplacementSpeedMps = stepSpeed1s
+                } else if straightness >= 0.72 &&
+                          (stepSpeed1s > windowSpeed3s + 1.5 ||
+                           (stepSpeed1s >= 0.9 && stepDist > max(1.2, sample.horizontalAccuracy * 0.25) && windowSpeed3s < 1.5)) {
+                    // Red-light launch / brisk acceleration: never held at 0 by old stationary queue
+                    gpsDisplacementSpeedMps = 0.75 * stepSpeed1s + 0.25 * windowSpeed3s
+                } else {
+                    // Steady cruise blend
+                    gpsDisplacementSpeedMps = 0.65 * windowSpeed3s + 0.35 * stepSpeed1s
+                }
+            }
+        }
+
+        // 6. Steady high-speed cruise detection: wireless CarPlay bias trigger/auto-exit & EMA ratio learning
+        let isSteadyHighSpeedCruise = hasValidGPSDisplacement &&
+            !isZigzagStationary &&
+            windowSpan >= 2.0 &&
+            windowSpeed3s >= 8.0 &&
+            accValid && sample.horizontalAccuracy <= 10.0 &&
+            straightness >= 0.96 &&
+            Swift.abs(stepSpeed1s - windowSpeed3s) <= 1.0
+
+        if isSteadyHighSpeedCruise, let rawSpd = validRawSpeed {
+            if !sample.isProducedByAccessory {
+                let diff = rawSpd - windowSpeed3s
+                let absDiff = Swift.abs(diff)
+                let relErr = absDiff / max(windowSpeed3s, 1.0)
+                let sign = diff >= 0.0 ? 1 : -1
+
+                if !isWirelessBiasOverrideActive {
+                    if relErr > 0.08 && absDiff >= 1.2 {
+                        if sign == lastBiasSign {
+                            consecutiveBiasSamples += 1
+                        } else {
+                            lastBiasSign = sign
+                            consecutiveBiasSamples = 1
+                        }
+                        if consecutiveBiasSamples >= 4 {
+                            isWirelessBiasOverrideActive = true
+                            consecutiveNormalSamples = 0
+                        }
+                    } else {
+                        consecutiveBiasSamples = 0
+                        lastBiasSign = 0
+                    }
+                } else {
+                    if relErr <= 0.04 {
+                        consecutiveNormalSamples += 1
+                        if consecutiveNormalSamples >= 5 {
+                            resetCalibrationAndWirelessOverride()
+                        }
+                    } else {
+                        consecutiveNormalSamples = 0
+                    }
+                }
+            }
+
+            // Learn accessory calibration ratio in background (only under steady high-speed cruise with crisp speedAccuracy)
+            if (sample.isProducedByAccessory || isWirelessBiasOverrideActive) &&
+               validSpeedAcc >= 0.0 && validSpeedAcc <= 2.5 {
+                let instRatio = min(Self.maxRatioClamp, max(Self.minRatioClamp, rawSpd / windowSpeed3s))
+                if calibrationSampleCount < 5 {
+                    let countD = Double(calibrationSampleCount)
+                    learnedAccessorySpeedRatio = (learnedAccessorySpeedRatio * countD + instRatio) / (countD + 1.0)
+                    if calibrationSampleCount == 0 {
+                        learnedAccessorySpeedRatio = instRatio
+                    }
+                } else {
+                    learnedAccessorySpeedRatio = learnedAccessorySpeedRatio * 0.82 + instRatio * 0.18
+                }
+                learnedAccessorySpeedRatio = min(Self.maxRatioClamp, max(Self.minRatioClamp, learnedAccessorySpeedRatio))
+                calibrationSampleCount += 1
+            }
+        }
+
+        // 7. Final speed selection & zero-snap
+        let useGPSDisplacementPrimary = sample.isProducedByAccessory || isWirelessBiasOverrideActive
+        var finalSpeed: Double
+        var sourceKind: SHSpeedSourceKind
+
+        if useGPSDisplacementPrimary {
+            if !inTunnel && hasValidGPSDisplacement {
+                finalSpeed = gpsDisplacementSpeedMps
+                sourceKind = .gpsDisplacement
+            } else if !inTunnel && wasOutlierHeld {
+                finalSpeed = lastValidSpeedMps
+                sourceKind = .gpsDisplacement
+            } else if hasAcceptableRawSpeed, let rawSpd = validRawSpeed {
+                finalSpeed = rawSpd / effectiveCalibrationRatio
+                sourceKind = .calibratedAccessorySpeed
+            } else {
+                finalSpeed = 0.0
+                sourceKind = .zeroSnapped
+            }
+        } else {
+            if hasAcceptableRawSpeed, let rawSpd = validRawSpeed {
+                finalSpeed = rawSpd
+                sourceKind = .rawSystemSpeed
+                if isZigzagStationary ||
+                   (hasValidGPSDisplacement && stepSpeed1s < 0.45 && accValid && sample.horizontalAccuracy <= 20.0 && finalSpeed < 2.2) {
+                    finalSpeed = 0.0
+                    sourceKind = .zeroSnapped
+                }
+            } else if hasValidGPSDisplacement {
+                finalSpeed = gpsDisplacementSpeedMps
+                sourceKind = .gpsDisplacement
+            } else {
+                finalSpeed = 0.0
+                sourceKind = .zeroSnapped
+            }
+        }
+
+        if !finalSpeed.isFinite || finalSpeed < Self.zeroSnapThresholdMps {
+            finalSpeed = 0.0
+            sourceKind = .zeroSnapped
+        }
+
+        lastValidSpeedMps = finalSpeed
+        return makeOutput(
+            speedMps: finalSpeed,
+            source: sourceKind,
+            wasOutlierHeld: wasOutlierHeld,
+            windowSpanSeconds: windowSpan,
+            straightness: straightness
+        )
+    }
+}
+
 /// Fuses GPS (`CLLocationManager`), Compass (`CLHeading`), Barometer (`CMAltimeter`), and 6-axis IMU (`CMDeviceMotion`).
 /// Stage 4 + Stage 5 Hardening:
 /// - DEF-05 Fix: Filters low-speed `< 1.5 m/s` GPS Doppler course noise & blends compass heading when stopped at lights!
@@ -190,6 +750,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
     private var ekfSpeedMps: Double = 0.0
     private var ekfHeadingDeg: Double = 0.0
     private var tunnelEntrySpeedMps: Double?
+    private var speedResolver = SHSpeedSourceResolver()
     private var deadReckoningTask: Task<Void, Never>?
     public var currentRoadIsTunnel: Bool = false
     public var tunnelReferenceHeadingDeg: Double?
@@ -321,6 +882,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
     /// Foreground-only GPS & compass tracking for Browse mode so the map immediately centers on the user's real position
     /// with responsive 1Hz speed updates (Bug #12 fix: kCLDistanceFilterNone so stopping drops speed to 0 immediately!).
     public func startBrowseLocation() {
+        speedResolver.clearRawQueue()
         installOrientationObserversIfNeeded()
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
@@ -374,6 +936,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
     }
 
     public func start() {
+        speedResolver.clearRawQueue()
         configureLocationManagerIfNeeded()
         motionState.mutex.withLock { $0.baselineMountPitchDeg = nil }
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
@@ -516,6 +1079,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
     }
 
     public func stop() {
+        speedResolver.resetAll()
         locationManager.stopUpdatingLocation()
         setCompassRunning(false)
         #if canImport(CoreMotion)
@@ -749,8 +1313,10 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         let speedAccuracy = loc.speedAccuracy
         let course = loc.course
         let courseAccuracy = loc.courseAccuracy
+        let rawLocationTimestamp = loc.timestamp.timeIntervalSince1970
+        let isProducedByAccessory = loc.sourceInformation?.isProducedByAccessory ?? false
         let now = Date().timeIntervalSince1970
-        let fixAgeSeconds = max(0.0, min(0.95, now - loc.timestamp.timeIntervalSince1970))
+        let fixAgeSeconds = max(0.0, min(0.95, now - rawLocationTimestamp))
 
         Task { @MainActor [weak self] in
             self?.ingestExtractedLocation(
@@ -762,6 +1328,8 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
                 course: course,
                 courseAccuracy: courseAccuracy,
                 timestamp: now,
+                rawLocationTimestamp: rawLocationTimestamp,
+                isProducedByAccessory: isProducedByAccessory,
                 fixAgeSeconds: fixAgeSeconds
             )
         }
@@ -776,17 +1344,24 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         course: Double,
         courseAccuracy: Double,
         timestamp: TimeInterval,
+        rawLocationTimestamp: TimeInterval,
+        isProducedByAccessory: Bool,
         fixAgeSeconds: TimeInterval
     ) {
         let preMetrics = currentMotionMetrics()
         let inUnderpassOrTunnel = currentRoadIsTunnel || hmmLockedOnUnderpass
         if inUnderpassOrTunnel && horizontalAccuracy > 22.0 {
             // Strict underpass/tunnel multipath rejection: discard severely degraded GPS (>22m accuracy)
-            // so concrete reflections cannot fling the vehicle onto surface lanes above, while NOT starving
-            // real surface urban-canyon/rain GPS (15–22m) into 180s blind tunnel dead-reckoning!
-            if speed >= 0.0 && speedAccuracy >= 0.0 && speedAccuracy <= 4.5 && horizontalAccuracy <= 50.0 {
-                let clampedSpeed = speed < 0.7 ? 0.0 : speed
-                ekfSpeedMps = ekfSpeedMps * 0.35 + clampedSpeed * 0.65
+            // so concrete reflections cannot fling the vehicle onto surface lanes above, while routing
+            // usable head-unit speed through `SHSpeedSourceResolver` calibration so uncalibrated +15%
+            // CarPlay speeds NEVER lock into tunnel dead-reckoning!
+            if let calibratedSpeed = speedResolver.resolveDegradedTunnelSpeed(
+                rawSpeedMps: speed,
+                speedAccuracy: speedAccuracy,
+                horizontalAccuracy: horizontalAccuracy,
+                isProducedByAccessory: isProducedByAccessory
+            ) {
+                ekfSpeedMps = ekfSpeedMps * 0.35 + calibratedSpeed * 0.65
                 tunnelEntrySpeedMps = ekfSpeedMps
             }
             return
@@ -811,6 +1386,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
 
             if (gyroGoingStraight && crossTrackMeters > 9.5) || totalJumpMeters > maxPlausibleStep {
                 consecutiveTunnelMultipathOutliers += 1
+                speedResolver.notifyMultipathRejection()
                 // Require 3 consecutive solid open-sky fixes (<=16m) before overriding an underpass trajectory
                 if consecutiveTunnelMultipathOutliers < 3 || horizontalAccuracy > 16.0 {
                     return
@@ -827,36 +1403,22 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, SHT
         }
         lastHorizontalAccuracyMeters = horizontalAccuracy
 
-        // Bug #12 Fix: Compute displacement-checked instantaneous speed & snap stationary jitter (< 2.5 km/h) cleanly to 0!
-        let prevTimestamp = lastGPSTimestamp
-        let prevLat = ekfLat
-        let prevLon = ekfLon
-        let dt = prevTimestamp > 0 ? (timestamp - prevTimestamp) : 0.0
-
-        var displacementMps: Double? = nil
-        if dt >= 0.4 && dt <= 6.0 {
-            let d = CLLocation(latitude: prevLat, longitude: prevLon)
-                .distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
-            displacementMps = d / dt
-        }
-
-        var resolvedSpeedMps: Double
-        if speed >= 0.0 && (speedAccuracy < 0 || speedAccuracy <= 5.0) {
-            resolvedSpeedMps = speed
-        } else if let dMps = displacementMps {
-            resolvedSpeedMps = dMps
-        } else {
-            resolvedSpeedMps = 0.0
-        }
-
-        // If displacement over the last second is tiny (< 0.5m) AND GPS accuracy is decent, the vehicle is stopped.
-        if let dMps = displacementMps, dMps < 0.45 && horizontalAccuracy <= 20.0 && resolvedSpeedMps < 2.2 {
-            resolvedSpeedMps = 0.0
-        }
-        // Zero-snap below 0.7 m/s (~2.5 km/h) so stopped vehicles show crisp 0 km/h instead of creeping 3-5 km/h.
-        if resolvedSpeedMps < 0.7 {
-            resolvedSpeedMps = 0.0
-        }
+        // v3.5.6: Resolve speed strictly from raw unmodified `CLLocation` coordinates & `loc.timestamp`
+        // (never EKF forward-predicted coordinates / 4 Hz sub-ticks!). Prioritizes 3s raw GPS displacement
+        // on CarPlay / biased wireless adapters and seamlessly falls back to learned-ratio-calibrated speed in tunnels.
+        let rawSpeedSample = SHRawGPSLocationSample(
+            timestamp: rawLocationTimestamp,
+            latitude: coordinate.latitude,
+            longitude: coordinate.longitude,
+            horizontalAccuracy: horizontalAccuracy,
+            rawSpeedMps: speed,
+            speedAccuracy: speedAccuracy,
+            isProducedByAccessory: isProducedByAccessory
+        )
+        let resolvedSpeedMps = speedResolver.resolve(
+            sample: rawSpeedSample,
+            inTunnel: inUnderpassOrTunnel
+        ).speedMps
 
         // Fast-braking response: drop immediately when decelerating, light smoothing only on acceleration.
         if resolvedSpeedMps == 0.0 || resolvedSpeedMps < ekfSpeedMps {

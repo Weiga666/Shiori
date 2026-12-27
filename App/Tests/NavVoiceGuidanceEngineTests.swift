@@ -4981,4 +4981,584 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(plazaCache.plazaCount, 0)
         #endif
     }
+
+    /// v3.5.6 Task A: Verifies Two-Pass asymmetric inset width & `isOneLaneExpansion` anti-negative-width guard,
+    /// Pass 1 far-distance anti-dotting fade factor (`40m -> 75m`), roundabout `sRoundaboutEntry` stop-line truncation,
+    /// and 3+ lane dashed divider / arrow U-coordinate calibration onto `(roadWidth - 2 * borderW)`.
+    func testV356TwoPassBordersFadeRoundaboutAndLaneCalibration() {
+        let laneW = SHJunction3DMath.standardLaneWidthMeters
+        let borderW = SHJunction3DMath.borderWidthMeters
+        XCTAssertEqual(borderW, 0.24, accuracy: 1e-4)
+        XCTAssertEqual(SHJunction3DMath.lightOuterCasingInsetMeters, 0.12, accuracy: 1e-4)
+
+        // 1. Fork inner Pass 2 inset smoothstep transition (`d = 0 -> 6m`: `0.0 -> 0.24m`)
+        XCTAssertEqual(SHJunction3DMath.forkInnerPass2Inset(distanceFromForkMeters: 0.0), 0.0, accuracy: 1e-5)
+        XCTAssertEqual(SHJunction3DMath.forkInnerPass2Inset(distanceFromForkMeters: 3.0), borderW * 0.5, accuracy: 1e-4)
+        XCTAssertEqual(SHJunction3DMath.forkInnerPass2Inset(distanceFromForkMeters: 6.0), borderW, accuracy: 1e-5)
+        XCTAssertEqual(SHJunction3DMath.forkInnerPass2Inset(distanceFromForkMeters: 15.0), borderW, accuracy: 1e-5)
+        XCTAssertEqual(SHJunction3DMath.forkInnerPass2Inset(distanceFromForkMeters: .nan), 0.0, accuracy: 1e-5)
+
+        // 2. `isOneLaneExpansion` (`wK = 0.30m -> 3.55m`) anti-negative-width & face-flip guard
+        let startRightExp = SHJunction3DMath.resolvePass2RibbonInsets(
+            roadWidth: 0.30,
+            requestedLeftInset: borderW,
+            requestedRightInset: borderW,
+            isOneLaneExpansion: true,
+            expansionSideSign: 1.0,
+            distanceFromForkMeters: 0.0
+        )
+        XCTAssertEqual(startRightExp.insetLeft, 0.0, accuracy: 1e-5)
+        XCTAssertEqual(startRightExp.insetRight, 0.05, accuracy: 1e-5)
+        XCTAssertEqual(startRightExp.effectiveWidth, 0.25, accuracy: 1e-5)
+        XCTAssertGreaterThanOrEqual(startRightExp.effectiveWidth, 0.20)
+
+        let startLeftExp = SHJunction3DMath.resolvePass2RibbonInsets(
+            roadWidth: 0.30,
+            requestedLeftInset: borderW,
+            requestedRightInset: borderW,
+            isOneLaneExpansion: true,
+            expansionSideSign: -1.0,
+            distanceFromForkMeters: 0.0
+        )
+        XCTAssertEqual(startLeftExp.insetRight, 0.0, accuracy: 1e-5)
+        XCTAssertEqual(startLeftExp.insetLeft, 0.05, accuracy: 1e-5)
+        XCTAssertEqual(startLeftExp.effectiveWidth, 0.25, accuracy: 1e-5)
+
+        let ultraNarrow = SHJunction3DMath.resolvePass2RibbonInsets(
+            roadWidth: 0.10,
+            requestedLeftInset: borderW,
+            requestedRightInset: borderW,
+            isOneLaneExpansion: true,
+            expansionSideSign: 1.0,
+            distanceFromForkMeters: 0.0
+        )
+        XCTAssertEqual(ultraNarrow.insetLeft, 0.0, accuracy: 1e-5)
+        XCTAssertEqual(ultraNarrow.insetRight, 0.0, accuracy: 1e-5)
+        XCTAssertEqual(ultraNarrow.effectiveWidth, 0.20, accuracy: 1e-5)
+
+        let midExpanded = SHJunction3DMath.resolvePass2RibbonInsets(
+            roadWidth: 3.55,
+            requestedLeftInset: borderW,
+            requestedRightInset: borderW,
+            isOneLaneExpansion: true,
+            expansionSideSign: 1.0,
+            distanceFromForkMeters: 10.0
+        )
+        XCTAssertEqual(midExpanded.insetLeft, 0.0, accuracy: 1e-5)
+        XCTAssertEqual(midExpanded.insetRight, borderW, accuracy: 1e-5)
+        XCTAssertEqual(midExpanded.effectiveWidth, 3.55 - borderW, accuracy: 1e-4)
+
+        let separatedExpanded = SHJunction3DMath.resolvePass2RibbonInsets(
+            roadWidth: 3.55,
+            requestedLeftInset: borderW,
+            requestedRightInset: borderW,
+            isOneLaneExpansion: true,
+            expansionSideSign: 1.0,
+            distanceFromForkMeters: 20.0
+        )
+        XCTAssertEqual(separatedExpanded.insetLeft, borderW, accuracy: 1e-5)
+        XCTAssertEqual(separatedExpanded.insetRight, borderW, accuracy: 1e-5)
+        XCTAssertEqual(separatedExpanded.effectiveWidth, 3.55 - 2.0 * borderW, accuracy: 1e-4)
+
+        // Asymmetric standard split fork inset clamping guard
+        let asymSplit = SHJunction3DMath.resolvePass2RibbonInsets(
+            roadWidth: laneW * 2.0,
+            requestedLeftInset: borderW,
+            requestedRightInset: 0.0
+        )
+        XCTAssertEqual(asymSplit.insetLeft, borderW, accuracy: 1e-5)
+        XCTAssertEqual(asymSplit.insetRight, 0.0, accuracy: 1e-5)
+        XCTAssertEqual(asymSplit.effectiveWidth, laneW * 2.0 - borderW, accuracy: 1e-4)
+
+        // 3. Pass 1 far-distance anti-dotting smoothstep fade (`<= 40m -> 0.0`, `>= 75m -> 1.0`)
+        XCTAssertEqual(SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 0.0), 0.0, accuracy: 1e-6)
+        XCTAssertEqual(SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 25.0), 0.0, accuracy: 1e-6)
+        XCTAssertEqual(SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 40.0), 0.0, accuracy: 1e-6)
+        let midFade = SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 57.5)
+        XCTAssertEqual(midFade, 0.5, accuracy: 1e-6)
+        let q1Fade = SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 48.75)
+        let q3Fade = SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 66.25)
+        XCTAssertGreaterThan(q1Fade, 0.0)
+        XCTAssertLessThan(q1Fade, midFade)
+        XCTAssertGreaterThan(q3Fade, midFade)
+        XCTAssertLessThan(q3Fade, 1.0)
+        XCTAssertEqual(SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 75.0), 1.0, accuracy: 1e-6)
+        XCTAssertEqual(SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 120.0), 1.0, accuracy: 1e-6)
+        XCTAssertEqual(SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: .infinity), 1.0, accuracy: 1e-6)
+        XCTAssertEqual(SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: .nan), 0.0, accuracy: 1e-6)
+
+        // 4. Roundabout `sRoundaboutEntry` truncation + integer-V stop-line alignment + `< 3.0m` safety guard
+        let rbRoutePts: [CGPoint] = [CGPoint(x: 0, y: -40), CGPoint(x: 0, y: 0), CGPoint(x: 20, y: 20), CGPoint(x: 40, y: 0)]
+        let rbRouteZ: [Float] = [0, 0, 0, 0]
+        let rbCum = SHJunction3DMath.cumulativeArcLengths(rbRoutePts)
+        let rbRingSeg = SHJunctionLocalSegment(
+            id: 950, frc: 2, widthDecimeters: 3, isElevated: false, isRamp: false, isTunnel: false,
+            isOnActiveRoute: true, isCompetingFork: false, isOtherVerticalLayer: false,
+            roadName: "仁愛圓環",
+            points: [CGPoint(x: 0, y: 0), CGPoint(x: 20, y: 20), CGPoint(x: 40, y: 0)],
+            localZ: [0, 0, 0],
+            roadForm: 1, baseTier: 0
+        )
+        let rbEntry = SHJunction3DMath.computeRoundaboutEntryArc(
+            routePoints: rbRoutePts,
+            routeZ: rbRouteZ,
+            routeCumulativeLengths: rbCum,
+            sFork: 40.0,
+            forkAnchor: CGPoint(x: 0, y: 0),
+            segments: [rbRingSeg]
+        )
+        XCTAssertNotNil(rbEntry)
+        if let rb = rbEntry {
+            XCTAssertGreaterThanOrEqual(rb.sEntry, 3.0)
+            XCTAssertEqual(rb.sEntry, 38.5, accuracy: 0.05)
+            let vStop = (rb.sEntry + rb.approachUVVOffsetMeters) / SHJunction3DMath.asphaltTextureRepeatMeters
+            XCTAssertEqual(vStop, round(vStop), accuracy: 1e-4)
+        }
+
+        // Short approach (`sFork = 3.5m` -> `sEntry = 2.0m < 3.0m`) MUST safely return nil
+        let shortRbPts: [CGPoint] = [CGPoint(x: 0, y: -3.5), CGPoint(x: 0, y: 0), CGPoint(x: 20, y: 20)]
+        let shortRbCum = SHJunction3DMath.cumulativeArcLengths(shortRbPts)
+        XCTAssertNil(
+            SHJunction3DMath.computeRoundaboutEntryArc(
+                routePoints: shortRbPts,
+                routeZ: [0, 0, 0],
+                routeCumulativeLengths: shortRbCum,
+                sFork: 3.5,
+                forkAnchor: CGPoint(x: 0, y: 0),
+                segments: [rbRingSeg]
+            )
+        )
+
+        // Grade-separated elevated roundabout (`z = 6.5m` vs `forkZ = 0m`) MUST return nil
+        let elevatedRbSeg = SHJunctionLocalSegment(
+            id: 951, frc: 2, widthDecimeters: 3, isElevated: true, isRamp: false, isTunnel: false,
+            isOnActiveRoute: false, isCompetingFork: false, isOtherVerticalLayer: true,
+            roadName: "高架圓環",
+            points: [CGPoint(x: -10, y: 0), CGPoint(x: 10, y: 0)],
+            localZ: [6.5, 6.5],
+            roadForm: 1, baseTier: 1
+        )
+        XCTAssertNil(
+            SHJunction3DMath.computeRoundaboutEntryArc(
+                routePoints: rbRoutePts,
+                routeZ: rbRouteZ,
+                routeCumulativeLengths: rbCum,
+                sFork: 40.0,
+                forkAnchor: CGPoint(x: 0, y: 0),
+                segments: [elevatedRbSeg]
+            )
+        )
+
+        // 5. 3+ lane dashed divider & lane-center U-coordinate calibration onto inset Pass 2 width `(roadW - 2 * borderW)`
+        XCTAssertEqual(SHJunction3DMath.calibratedPass2LaneDividerU(dividerIndex: 1, laneCount: 2), 0.5, accuracy: 1e-5)
+
+        for lanes in [3, 4, 5] {
+            let fullRoadW = Float(lanes) * laneW
+            let pass2W = fullRoadW - 2.0 * borderW
+            for divIdx in 1..<lanes {
+                let u = SHJunction3DMath.calibratedPass2LaneDividerU(dividerIndex: divIdx, laneCount: lanes)
+                let physicalXFromLeftCurb = borderW + u * pass2W
+                XCTAssertEqual(physicalXFromLeftCurb, Float(divIdx) * laneW, accuracy: 1e-4)
+            }
+            for laneIdx in 0..<lanes {
+                let uCenter = SHJunction3DMath.calibratedPass2LaneCenterU(laneIndex: laneIdx, laneCount: lanes)
+                let physicalCenterFromLeftCurb = borderW + uCenter * pass2W
+                let expectedCenterFromLeftCurb = (Float(laneIdx) + 0.5) * laneW
+                XCTAssertEqual(physicalCenterFromLeftCurb, expectedCenterFromLeftCurb, accuracy: 1e-4)
+
+                // Verify exact millimeter alignment against 3D blue guidance ribbon `guidanceCenterOffset`
+                let mask = UInt8(1 << laneIdx)
+                let guidanceOffsetFromCenter = SHJunction3DMath.guidanceCenterOffset(
+                    laneCount: UInt8(lanes),
+                    recommendedLaneMask: mask,
+                    roadWidth: fullRoadW
+                )
+                let pass2OffsetFromCenter = physicalCenterFromLeftCurb - fullRoadW * 0.5
+                XCTAssertEqual(pass2OffsetFromCenter, guidanceOffsetFromCenter, accuracy: 1e-4)
+            }
+        }
+    }
+
+    /// v3.5.6 Task B: Verifies all 8 core scenarios of `SHSpeedSourceResolver` (pure iPhone pass-through,
+    /// CarPlay 3s raw GPS displacement + ratio learning, wireless adapter bias trigger/auto-exit,
+    /// hard braking & red-light launch, urban canyon 15m jump + zigzag zero-snap, tunnel seamless calibration
+    /// including degraded GPS path, post-tunnel queue clear, and duplicate/backward/NaN safety).
+    func testV356CarPlayRawGPSSpeedSourceResolver() {
+        let baseLat = 25.033964
+        let baseLon = 121.564468
+        let metersPerDegLat = 6_371_000.0 * (.pi / 180.0)
+        func latAt(northMeters: Double) -> Double {
+            baseLat + northMeters / metersPerDegLat
+        }
+
+        // (1) Pure iPhone unbiased pass-through
+        do {
+            var resolver = SHSpeedSourceResolver()
+            let speed60 = 60.0 / 3.6 // 16.6667 m/s
+            var north = 0.0
+            for t in 0...5 {
+                let sample = SHRawGPSLocationSample(
+                    timestamp: Double(t),
+                    latitude: latAt(northMeters: north),
+                    longitude: baseLon,
+                    horizontalAccuracy: 5.0,
+                    rawSpeedMps: speed60,
+                    speedAccuracy: 0.6,
+                    isProducedByAccessory: false
+                )
+                let out = resolver.resolve(sample: sample, inTunnel: false)
+                XCTAssertEqual(out.source, .rawSystemSpeed)
+                XCTAssertEqual(out.speedMps, speed60, accuracy: 1e-4)
+                XCTAssertFalse(out.isWirelessBiasOverrideActive)
+                north += speed60
+            }
+        }
+
+        // (2) CarPlay 75 km/h true GPS vs 86 km/h head-unit steady convergence & EMA ratio learning
+        do {
+            var resolver = SHSpeedSourceResolver()
+            let true75 = 75.0 / 3.6 // 20.8333 m/s
+            let carplay86 = 86.0 / 3.6 // 23.8889 m/s
+            var north = 0.0
+            var lastOut: SHResolvedSpeedOutput?
+            for t in 0...7 {
+                let sample = SHRawGPSLocationSample(
+                    timestamp: Double(t),
+                    latitude: latAt(northMeters: north),
+                    longitude: baseLon,
+                    horizontalAccuracy: 5.0,
+                    rawSpeedMps: carplay86,
+                    speedAccuracy: 0.8,
+                    isProducedByAccessory: true
+                )
+                let out = resolver.resolve(sample: sample, inTunnel: false)
+                lastOut = out
+                if t >= 1 {
+                    XCTAssertEqual(out.source, .gpsDisplacement)
+                    XCTAssertEqual(out.speedMps * 3.6, 75.0, accuracy: 0.5)
+                }
+                north += true75
+            }
+            XCTAssertNotNil(lastOut)
+            XCTAssertTrue(lastOut?.isAccessoryRatioCalibrated == true)
+            XCTAssertEqual(lastOut?.learnedAccessorySpeedRatio ?? 0.0, 86.0 / 75.0, accuracy: 0.02)
+        }
+
+        // (3) Wireless CarPlay adapter high-speed bias trigger & unplug auto-exit (low speed 10 km/h must NOT false-trigger)
+        do {
+            var resolver = SHSpeedSourceResolver()
+            var ts = 0.0
+            var north = 0.0
+
+            // Low-speed 10 km/h (`2.78 m/s`) vs biased `4.5 m/s` -> MUST NOT trigger wireless override
+            let true10 = 10.0 / 3.6
+            for _ in 0..<7 {
+                let out = resolver.resolve(
+                    sample: SHRawGPSLocationSample(
+                        timestamp: ts,
+                        latitude: latAt(northMeters: north),
+                        longitude: baseLon,
+                        horizontalAccuracy: 5.0,
+                        rawSpeedMps: 4.5,
+                        speedAccuracy: 0.8,
+                        isProducedByAccessory: false
+                    ),
+                    inTunnel: false
+                )
+                XCTAssertFalse(out.isWirelessBiasOverrideActive)
+                XCTAssertEqual(out.source, .rawSystemSpeed)
+                ts += 1.0
+                north += true10
+            }
+
+            // Transition to steady highway 75 km/h vs 86 km/h (+14.7% > 8%, +3.06 m/s >= 1.2 m/s) -> triggers after >= 4 steady ticks
+            let true75 = 75.0 / 3.6
+            let biased86 = 86.0 / 3.6
+            var triggeredAtLeastOnce = false
+            for _ in 0..<10 {
+                let out = resolver.resolve(
+                    sample: SHRawGPSLocationSample(
+                        timestamp: ts,
+                        latitude: latAt(northMeters: north),
+                        longitude: baseLon,
+                        horizontalAccuracy: 5.0,
+                        rawSpeedMps: biased86,
+                        speedAccuracy: 0.8,
+                        isProducedByAccessory: false
+                    ),
+                    inTunnel: false
+                )
+                if out.isWirelessBiasOverrideActive {
+                    triggeredAtLeastOnce = true
+                    XCTAssertEqual(out.source, .gpsDisplacement)
+                    XCTAssertEqual(out.speedMps * 3.6, 75.0, accuracy: 0.6)
+                }
+                ts += 1.0
+                north += true75
+            }
+            XCTAssertTrue(triggeredAtLeastOnce)
+            XCTAssertTrue(resolver.isWirelessBiasOverrideActive)
+
+            // Unplug wireless adapter -> phone reports accurate 75 km/h (0% error <= 4%) for 5 steady ticks -> auto-exit & ratio reset
+            var finalOut: SHResolvedSpeedOutput?
+            for _ in 0..<6 {
+                finalOut = resolver.resolve(
+                    sample: SHRawGPSLocationSample(
+                        timestamp: ts,
+                        latitude: latAt(northMeters: north),
+                        longitude: baseLon,
+                        horizontalAccuracy: 5.0,
+                        rawSpeedMps: true75,
+                        speedAccuracy: 0.5,
+                        isProducedByAccessory: false
+                    ),
+                    inTunnel: false
+                )
+                ts += 1.0
+                north += true75
+            }
+            XCTAssertFalse(resolver.isWirelessBiasOverrideActive)
+            XCTAssertEqual(resolver.learnedAccessorySpeedRatio, 1.0, accuracy: 1e-6)
+            XCTAssertFalse(resolver.isAccessoryRatioCalibrated)
+            XCTAssertEqual(finalOut?.source, .rawSystemSpeed)
+        }
+
+        // (4) Hard braking immediate zero-snap & red-light launch never stuck at 0
+        do {
+            var resolver = SHSpeedSourceResolver()
+            let cruise = 16.0 // ~57.6 km/h
+            var north = 0.0
+            var ts = 0.0
+            for idx in 0..<5 {
+                if idx > 0 {
+                    ts += 1.0
+                    north += cruise
+                }
+                _ = resolver.resolve(
+                    sample: SHRawGPSLocationSample(
+                        timestamp: ts, latitude: latAt(northMeters: north), longitude: baseLon,
+                        horizontalAccuracy: 5.0, rawSpeedMps: 18.5, speedAccuracy: 0.8, isProducedByAccessory: true
+                    ),
+                    inTunnel: false
+                )
+            }
+            // Sudden stop: only 0.2m displacement in 1s -> MUST drop immediately to 0.0 without 3s tail lag
+            ts += 1.0
+            north += 0.2
+            let brakeOut = resolver.resolve(
+                sample: SHRawGPSLocationSample(
+                    timestamp: ts, latitude: latAt(northMeters: north), longitude: baseLon,
+                    horizontalAccuracy: 5.0, rawSpeedMps: 0.0, speedAccuracy: 0.8, isProducedByAccessory: true
+                ),
+                inTunnel: false
+            )
+            XCTAssertEqual(brakeOut.speedMps, 0.0, accuracy: 1e-6)
+            XCTAssertEqual(brakeOut.source, .zeroSnapped)
+
+            // Wait stationary at red light for 4 seconds
+            for _ in 0..<4 {
+                ts += 1.0
+                let stopOut = resolver.resolve(
+                    sample: SHRawGPSLocationSample(
+                        timestamp: ts, latitude: latAt(northMeters: north), longitude: baseLon,
+                        horizontalAccuracy: 5.0, rawSpeedMps: 0.0, speedAccuracy: 0.8, isProducedByAccessory: true
+                    ),
+                    inTunnel: false
+                )
+                XCTAssertEqual(stopOut.speedMps, 0.0, accuracy: 1e-6)
+            }
+
+            // Green-light launch: moves 2.5m in 1s (`stepSpeed1s = 2.5 m/s`, `stepDist > max(1.2, 5*0.25)`)
+            ts += 1.0
+            north += 2.5
+            let launchOut = resolver.resolve(
+                sample: SHRawGPSLocationSample(
+                    timestamp: ts, latitude: latAt(northMeters: north), longitude: baseLon,
+                    horizontalAccuracy: 5.0, rawSpeedMps: 3.0, speedAccuracy: 0.8, isProducedByAccessory: true
+                ),
+                inTunnel: false
+            )
+            XCTAssertEqual(launchOut.source, .gpsDisplacement)
+            XCTAssertGreaterThan(launchOut.speedMps, 1.8)
+        }
+
+        // (5) Urban canyon 15m single-point jump & back-and-forth zigzag zero-snap
+        do {
+            var resolver = SHSpeedSourceResolver()
+            for t in 0...2 {
+                let out = resolver.resolve(
+                    sample: SHRawGPSLocationSample(
+                        timestamp: Double(t), latitude: latAt(northMeters: 0.0), longitude: baseLon,
+                        horizontalAccuracy: 8.0, rawSpeedMps: 0.0, speedAccuracy: 1.0, isProducedByAccessory: true
+                    ),
+                    inTunnel: false
+                )
+                XCTAssertEqual(out.speedMps, 0.0, accuracy: 1e-6)
+            }
+            // Single-sample 15m multipath jump -> MUST be held, speed stays 0.0
+            let spikeOut = resolver.resolve(
+                sample: SHRawGPSLocationSample(
+                    timestamp: 3.0, latitude: latAt(northMeters: 15.0), longitude: baseLon,
+                    horizontalAccuracy: 8.0, rawSpeedMps: 0.0, speedAccuracy: 1.0, isProducedByAccessory: true
+                ),
+                inTunnel: false
+            )
+            XCTAssertTrue(spikeOut.wasOutlierHeld)
+            XCTAssertEqual(spikeOut.speedMps, 0.0, accuracy: 1e-6)
+
+            // Returns to origin at t=4 -> spike discarded, speed remains 0.0
+            let recoverOut = resolver.resolve(
+                sample: SHRawGPSLocationSample(
+                    timestamp: 4.0, latitude: latAt(northMeters: 0.0), longitude: baseLon,
+                    horizontalAccuracy: 8.0, rawSpeedMps: 0.0, speedAccuracy: 1.0, isProducedByAccessory: true
+                ),
+                inTunnel: false
+            )
+            XCTAssertFalse(recoverOut.wasOutlierHeld)
+            XCTAssertEqual(recoverOut.speedMps, 0.0, accuracy: 1e-6)
+
+            // Back-and-forth red-light zigzag (`0 -> 1.8 -> 0 -> 1.8 -> 0`, acc = 10m) -> straightness < 0.72 -> 0.0
+            var zigzagResolver = SHSpeedSourceResolver()
+            let zigzagOffsets: [Double] = [0.0, 1.8, 0.0, 1.8, 0.0]
+            for (idx, off) in zigzagOffsets.enumerated() {
+                let out = zigzagResolver.resolve(
+                    sample: SHRawGPSLocationSample(
+                        timestamp: Double(idx), latitude: latAt(northMeters: off), longitude: baseLon,
+                        horizontalAccuracy: 10.0, rawSpeedMps: 2.0, speedAccuracy: 1.0, isProducedByAccessory: true
+                    ),
+                    inTunnel: false
+                )
+                if idx >= 2 {
+                    XCTAssertEqual(out.speedMps, 0.0, accuracy: 1e-6)
+                    XCTAssertEqual(out.source, .zeroSnapped)
+                }
+            }
+        }
+
+        // (6) Enter tunnel seamless switch to calibrated accessory speed (including degraded GPS branch)
+        //     & (7) Exit tunnel clears queue with zero residual jump
+        do {
+            var resolver = SHSpeedSourceResolver()
+            let true75 = 75.0 / 3.6
+            let carplay86 = 86.0 / 3.6
+            var north = 0.0
+            var ts = 0.0
+
+            // Learn 86/75 ratio in open sky
+            for _ in 0..<8 {
+                _ = resolver.resolve(
+                    sample: SHRawGPSLocationSample(
+                        timestamp: ts, latitude: latAt(northMeters: north), longitude: baseLon,
+                        horizontalAccuracy: 5.0, rawSpeedMps: carplay86, speedAccuracy: 0.8, isProducedByAccessory: true
+                    ),
+                    inTunnel: false
+                )
+                ts += 1.0
+                north += true75
+            }
+            XCTAssertTrue(resolver.isAccessoryRatioCalibrated)
+
+            // (6a) Enter tunnel -> queue cleared, falls back to calibrated 75 km/h (NOT 86 km/h!)
+            let tunnelOut = resolver.resolve(
+                sample: SHRawGPSLocationSample(
+                    timestamp: ts, latitude: latAt(northMeters: north), longitude: baseLon,
+                    horizontalAccuracy: 12.0, rawSpeedMps: carplay86, speedAccuracy: 1.0, isProducedByAccessory: true
+                ),
+                inTunnel: true
+            )
+            XCTAssertEqual(resolver.rawQueueCount, 0)
+            XCTAssertEqual(tunnelOut.source, .calibratedAccessorySpeed)
+            XCTAssertEqual(tunnelOut.speedMps * 3.6, 75.0, accuracy: 1.0)
+
+            // (6b) Degraded tunnel GPS (`horizontalAccuracy = 35m`, `<= 50m`) -> MUST ALSO be calibrated to ~75 km/h
+            let degradedTunnelSpeed = resolver.resolveDegradedTunnelSpeed(
+                rawSpeedMps: carplay86,
+                speedAccuracy: 1.5,
+                horizontalAccuracy: 35.0,
+                isProducedByAccessory: true
+            )
+            XCTAssertNotNil(degradedTunnelSpeed)
+            XCTAssertEqual((degradedTunnelSpeed ?? 0.0) * 3.6, 75.0, accuracy: 1.0)
+
+            // (7) Exit tunnel 10s & 208m later -> queue cleared, ZERO 200m cross-tunnel surge
+            ts += 10.0
+            north += true75 * 10.0
+            let exit0 = resolver.resolve(
+                sample: SHRawGPSLocationSample(
+                    timestamp: ts, latitude: latAt(northMeters: north), longitude: baseLon,
+                    horizontalAccuracy: 6.0, rawSpeedMps: carplay86, speedAccuracy: 0.8, isProducedByAccessory: true
+                ),
+                inTunnel: false
+            )
+            XCTAssertEqual(resolver.rawQueueCount, 1)
+            XCTAssertEqual(exit0.speedMps * 3.6, 75.0, accuracy: 1.0)
+
+            // Next open-sky fix 1s later -> cold-start 1s step speed immediately outputs ~75 km/h
+            ts += 1.0
+            north += true75
+            let exit1 = resolver.resolve(
+                sample: SHRawGPSLocationSample(
+                    timestamp: ts, latitude: latAt(northMeters: north), longitude: baseLon,
+                    horizontalAccuracy: 6.0, rawSpeedMps: carplay86, speedAccuracy: 0.8, isProducedByAccessory: true
+                ),
+                inTunnel: false
+            )
+            XCTAssertEqual(resolver.rawQueueCount, 2)
+            XCTAssertEqual(exit1.source, .gpsDisplacement)
+            XCTAssertEqual(exit1.speedMps * 3.6, 75.0, accuracy: 0.6)
+        }
+
+        // (8) Duplicate / backward timestamp & NaN / Inf safety
+        do {
+            var resolver = SHSpeedSourceResolver()
+            let v15 = 15.0
+            let s0 = SHRawGPSLocationSample(
+                timestamp: 10.0, latitude: latAt(northMeters: 0.0), longitude: baseLon,
+                horizontalAccuracy: 5.0, rawSpeedMps: v15, speedAccuracy: 0.5, isProducedByAccessory: true
+            )
+            let s1 = SHRawGPSLocationSample(
+                timestamp: 11.0, latitude: latAt(northMeters: v15), longitude: baseLon,
+                horizontalAccuracy: 5.0, rawSpeedMps: v15, speedAccuracy: 0.5, isProducedByAccessory: true
+            )
+            _ = resolver.resolve(sample: s0, inTunnel: false)
+            let out1 = resolver.resolve(sample: s1, inTunnel: false)
+            XCTAssertEqual(out1.speedMps, v15, accuracy: 0.2)
+
+            // Duplicate timestamp (`dt == 0.0`) & backward timestamp (`dt == -2.0`) -> finite, no NaN, queue untouched
+            let dupOut = resolver.resolve(
+                sample: SHRawGPSLocationSample(
+                    timestamp: 11.0, latitude: latAt(northMeters: 50.0), longitude: baseLon,
+                    horizontalAccuracy: 5.0, rawSpeedMps: v15, speedAccuracy: 0.5, isProducedByAccessory: true
+                ),
+                inTunnel: false
+            )
+            XCTAssertTrue(dupOut.speedMps.isFinite)
+            XCTAssertEqual(dupOut.speedMps, v15, accuracy: 0.2)
+            XCTAssertEqual(resolver.rawQueueCount, 2)
+
+            let backOut = resolver.resolve(
+                sample: SHRawGPSLocationSample(
+                    timestamp: 9.0, latitude: latAt(northMeters: 0.0), longitude: baseLon,
+                    horizontalAccuracy: 5.0, rawSpeedMps: v15, speedAccuracy: 0.5, isProducedByAccessory: true
+                ),
+                inTunnel: false
+            )
+            XCTAssertTrue(backOut.speedMps.isFinite)
+            XCTAssertEqual(resolver.rawQueueCount, 2)
+
+            // NaN / Inf coordinate, timestamp, speed, accuracy -> finite, non-negative, never corrupts state
+            let nanSamples: [SHRawGPSLocationSample] = [
+                SHRawGPSLocationSample(timestamp: .nan, latitude: baseLat, longitude: baseLon, horizontalAccuracy: 5.0, rawSpeedMps: 10.0, speedAccuracy: 0.5, isProducedByAccessory: true),
+                SHRawGPSLocationSample(timestamp: 12.0, latitude: .nan, longitude: baseLon, horizontalAccuracy: 5.0, rawSpeedMps: 10.0, speedAccuracy: 0.5, isProducedByAccessory: true),
+                SHRawGPSLocationSample(timestamp: 12.0, latitude: baseLat, longitude: .infinity, horizontalAccuracy: 5.0, rawSpeedMps: 10.0, speedAccuracy: 0.5, isProducedByAccessory: true),
+                SHRawGPSLocationSample(timestamp: 12.0, latitude: latAt(northMeters: v15 * 2.0), longitude: baseLon, horizontalAccuracy: .nan, rawSpeedMps: .nan, speedAccuracy: .nan, isProducedByAccessory: true)
+            ]
+            for bad in nanSamples {
+                let out = resolver.resolve(sample: bad, inTunnel: false)
+                XCTAssertTrue(out.speedMps.isFinite)
+                XCTAssertGreaterThanOrEqual(out.speedMps, 0.0)
+                XCTAssertTrue(out.learnedAccessorySpeedRatio.isFinite)
+            }
+        }
+    }
 }
