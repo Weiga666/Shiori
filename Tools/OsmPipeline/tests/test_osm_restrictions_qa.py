@@ -590,5 +590,159 @@ class TestV35LinkAndCameraOverrides(unittest.TestCase):
             os.remove(ov_path)
 
 
+class TestV36P1LaneJvTrafficOverrides(unittest.TestCase):
+    """v36 Wave 2 P1 overrides: not_adjacent LC auto-prune + delete_only, junction_view_overrides, traffic_time_overrides."""
+
+    def _make_link(self, lid, u, v, name, coords, ow="forward", length_m=80, rc="arterial", rf="normal"):
+        pts97 = [bom.wgs84_to_twd97(lon, lat) for lon, lat in coords]
+        return {
+            "link_id": lid,
+            "from_node": u,
+            "to_node": v,
+            "name": name,
+            "name_norm": bom.norm_road_name(name),
+            "route_ref": "",
+            "road_class": rc,
+            "road_form": rf,
+            "oneway": ow,
+            "length_m": length_m,
+            "speed_fwd_kmh": 50,
+            "speed_bwd_kmh": 50,
+            "allow_car": 1,
+            "allow_bigbike": 1,
+            "allow_scooter": 1,
+            "is_elevated": 0,
+            "is_tunnel": 0,
+            "is_ramp": 0,
+            "signal_fwd": 0,
+            "signal_bwd": 0,
+            "freeway_connected": 0,
+            "coords": coords,
+            "pts97": pts97,
+        }
+
+    def test_not_adjacent_auto_prune_and_delete_only_lane_override(self):
+        import json
+        import tempfile
+
+        # Link 0 (10->11) connects cleanly to Link 1 (11->12); Link 2 (99->100) is disconnected by a barrier split at 0.0m!
+        links = [
+            self._make_link(0, 10, 11, "承德路二段", [(121.5180, 25.0565), (121.5180, 25.0573)], ow="forward"),
+            self._make_link(1, 11, 12, "承德路二段", [(121.5180, 25.0573), (121.5180, 25.0581)], ow="forward"),
+            self._make_link(2, 99, 100, "台糖街", [(120.4939, 22.6613), (120.4945, 22.6613)], ow="forward"),
+            self._make_link(3, 12, 13, "測試路", [(121.5180, 25.0581), (121.5180, 25.0589)], ow="forward"),
+        ]
+        sidx = bom.OsmSpatialIndex(links, cell_m=100.0)
+        lanes = [
+            (0, 1, 2, "S|S", "1", "migrated"),      # valid adjacent
+            (0, 1, 1, "R", "2", "migrated"),        # not_adjacent (10/11 vs 99/100) -> MUST be auto-pruned!
+            (1, 1, 2, "S|S", "3", "migrated"),      # targeted by delete_only=True -> MUST be deleted!
+        ]
+        cfg = {
+            "lane_connection_overrides": [
+                {
+                    "id": "test_delete_only_link1",
+                    "enabled": True,
+                    "link_id_hint": 1,
+                    "lat": 25.0577,
+                    "lon": 121.5180,
+                    "radius_m": 20.0,
+                    "delete_only": True,
+                }
+            ]
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+            json.dump(cfg, tf, ensure_ascii=False)
+            ov_path = tf.name
+        try:
+            out_lanes, applied = bom.apply_lane_connection_overrides(ov_path, links, sidx, lanes)
+            self.assertEqual(applied, 1)
+            self.assertEqual(out_lanes, [(0, 1, 2, "S|S", "1", "migrated")])
+        finally:
+            os.remove(ov_path)
+
+    def test_junction_view_overrides_continuity_and_dedup_guards(self):
+        import json
+        import tempfile
+
+        links = [
+            self._make_link(10, 1, 2, "國道3號", [(120.5190, 24.1460), (120.5191, 24.1465)], ow="forward", rc="freeway"),
+            self._make_link(11, 2, 3, "和美交流道", [(120.5191, 24.1465), (120.5195, 24.1470)], ow="forward", rc="freeway"),
+            self._make_link(12, 4, 3, "逆向匝道", [(120.5200, 24.1470), (120.5195, 24.1470)], ow="forward", rc="freeway"),
+            self._make_link(13, 3, 5, "出口段", [(120.5195, 24.1470), (120.5200, 24.1475)], ow="forward", rc="freeway"),
+        ]
+        sidx = bom.OsmSpatialIndex(links, cell_m=100.0)
+        existing_jvs = [
+            ("approach", "10,11", "j_existing_0001", "", "migrated"),
+        ]
+        cfg = {
+            "junction_view_overrides": [
+                # Valid new continuous chain 10->11->13 -> MUST apply!
+                {"id": "jv_valid", "enabled": True, "view_kind": "approach", "image_key": "j_fwy_1039", "link_ids_hint": "10,11,13"},
+                # Duplicate image_key -> MUST skip!
+                {"id": "jv_dup_key", "enabled": True, "view_kind": "approach", "image_key": "j_existing_0001", "link_ids_hint": "11,13"},
+                # Duplicate (in, out) pair (10,11) -> MUST skip!
+                {"id": "jv_dup_inout", "enabled": True, "view_kind": "approach", "image_key": "j_new_dup_path", "link_ids_hint": "10,11"},
+                # Illegal wrong-way / broken chain 11->12 (link 12 is 4->3 forward!) -> MUST reject!
+                {"id": "jv_wrong_way", "enabled": True, "view_kind": "approach", "image_key": "j_bad_dir", "link_ids_hint": "11,12"},
+            ]
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+            json.dump(cfg, tf, ensure_ascii=False)
+            ov_path = tf.name
+        try:
+            out_jv, applied = bom.apply_junction_view_overrides(ov_path, links, sidx, existing_jvs)
+            self.assertEqual(applied, 1)
+            self.assertEqual(len(out_jv), 2)
+            self.assertEqual(out_jv[1], ("approach", "10,11,13", "j_fwy_1039", "", "custom_override"))
+        finally:
+            os.remove(ov_path)
+
+    def test_traffic_time_overrides_no_weekday_double_rotation_and_oneway_guard(self):
+        import json
+        import tempfile
+
+        links = [
+            self._make_link(100, 1, 2, "三爪子坑路", [(121.8140, 25.1076), (121.8144, 25.1078)], ow="both", rc="local"),
+            self._make_link(101, 3, 4, "東勢大橋", [(120.8210, 24.2612), (120.8220, 24.2614)], ow="forward", rc="arterial"),
+        ]
+        sidx = bom.OsmSpatialIndex(links, cell_m=100.0)
+        existing_tto = [
+            (100, "backward", 50, "01-01", "12-31", "00:00", "06:00", "mon,tue,wed,thu,fri", 0),
+        ]
+        cfg = {
+            "traffic_time_overrides": [
+                # Duplicate of existing -> MUST skip
+                {"id": "tto_dup", "enabled": True, "link_id_hint": 100, "lat": 25.1077, "lon": 121.8142, "direction": "backward",
+                 "speed_kmh": 50, "date_from": "01-01", "date_to": "12-31", "time_from": "00:00", "time_to": "06:00", "days": "mon,tue,wed,thu,fri", "extra_day_flags": 0},
+                # Weekday rule -> days MUST stay mon,tue,wed,thu,fri (NO double rotation to tue..sat!)
+                {"id": "tto_wkday", "enabled": True, "link_id_hint": 100, "lat": 25.1077, "lon": 121.8142, "direction": "backward",
+                 "speed_kmh": 50, "date_from": "01-01", "date_to": "12-31", "time_from": "08:30", "time_to": "16:00", "days": "mon,tue,wed,thu,fri", "extra_day_flags": 0},
+                # Weekend holiday rule -> days MUST stay sun,sat & extra_day_flags=128
+                {"id": "tto_wkend", "enabled": True, "link_id_hint": 100, "lat": 25.1077, "lon": 121.8142, "direction": "backward",
+                 "speed_kmh": 50, "date_from": "01-01", "date_to": "12-31", "time_from": "00:00", "time_to": "24:00", "days": "sun,sat", "extra_day_flags": 128},
+                # Illegal backward on oneway='forward' -> MUST reject!
+                {"id": "tto_bad_ow", "enabled": True, "link_id_hint": 101, "lat": 24.2613, "lon": 120.8215, "direction": "backward",
+                 "speed_kmh": 50, "date_from": "01-01", "date_to": "12-31", "time_from": "00:00", "time_to": "24:00", "days": "all", "extra_day_flags": 0},
+                # Legal forward on oneway='forward' -> MUST apply!
+                {"id": "tto_good_ow", "enabled": True, "link_id_hint": 101, "lat": 24.2613, "lon": 120.8215, "direction": "forward",
+                 "speed_kmh": 50, "date_from": "01-01", "date_to": "12-31", "time_from": "00:00", "time_to": "24:00", "days": "all", "extra_day_flags": 0},
+            ]
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+            json.dump(cfg, tf, ensure_ascii=False)
+            ov_path = tf.name
+        try:
+            out_tto, applied = bom.apply_traffic_time_overrides(ov_path, links, sidx, existing_tto)
+            self.assertEqual(applied, 3)
+            self.assertEqual(len(out_tto), 4)
+            self.assertEqual(out_tto[1][7], "mon,tue,wed,thu,fri", "days MUST NOT be double-rotated!")
+            self.assertEqual(out_tto[2][7], "sun,sat", "weekend days MUST NOT be double-rotated!")
+            self.assertEqual(out_tto[2][8], 128, "extra_day_flags=128 MUST be preserved!")
+            self.assertEqual((out_tto[3][0], out_tto[3][1], out_tto[3][2]), (101, "forward", 50))
+        finally:
+            os.remove(ov_path)
+
+
 if __name__ == "__main__":
     unittest.main()

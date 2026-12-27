@@ -4224,102 +4224,302 @@ def apply_custom_overrides(
     return hooks_out, tr_work, applied
 
 
+def _resolve_override_link_ref(
+    spec: dict,
+    links: list[dict],
+    link_by_id: dict[int, dict],
+    sidx: OsmSpatialIndex,
+    default_rad: float = 25.0,
+) -> int | None:
+    has_xy = spec.get("lon") is not None and spec.get("lat") is not None
+    rad_m = float(spec.get("radius_m", default_rad))
+    hdg = float(spec["heading_deg"]) if spec.get("heading_deg") is not None else None
+    max_ang = float(spec.get("max_angle_deg", 45.0))
+    x97, y97 = wgs84_to_twd97(float(spec["lon"]), float(spec["lat"])) if has_xy else (0.0, 0.0)
+
+    hint = spec.get("link_id_hint")
+    if hint is not None:
+        h_idx = int(hint)
+        cand = link_by_id.get(h_idx)
+        if cand is not None and not cand.get("_removed_from_graph"):
+            ok = True
+            if has_xy and cand.get("pts97"):
+                dist, _off, brg_fwd = sidx._project_point_to_link(x97, y97, cand["pts97"])
+                if dist > rad_m:
+                    ok = False
+                elif hdg is not None:
+                    ad_fwd = angle_diff_deg(hdg, brg_fwd)
+                    ad_bwd = angle_diff_deg(hdg, (brg_fwd + 180.0) % 360.0) if cand.get("oneway") != "forward" else 999.0
+                    if min(ad_fwd, ad_bwd) > max_ang:
+                        ok = False
+            if ok:
+                return h_idx
+
+    if not has_xy:
+        return None
+    m = sidx.match_link(x97, y97, heading=hdg, max_dist_m=rad_m, max_angle_deg=max_ang)
+    return m[0] if m else None
+
+
+def prune_not_adjacent_lane_connections(
+    links: list[dict],
+    lanes_rows: list[tuple],
+) -> tuple[list[tuple], int]:
+    """Drop stale lane_connections whose from_link_id and to_link_ids[0] do not share a node (e.g. post-barrier split)."""
+    link_by_id = {int(l["link_id"]): l for l in links if not l.get("_removed_from_graph")}
+    kept: list[tuple] = []
+    pruned = 0
+    for r in lanes_rows:
+        flid = int(r[0])
+        lf = link_by_id.get(flid)
+        if lf is None:
+            pruned += 1
+            continue
+        to_csv = str(r[4] or "").strip()
+        first_tok = to_csv.split(",", 1)[0].strip() if to_csv else ""
+        if not first_tok.isdigit():
+            pruned += 1
+            continue
+        lt = link_by_id.get(int(first_tok))
+        if lt is None:
+            pruned += 1
+            continue
+        if not ({lf["from_node"], lf["to_node"]} & {lt["from_node"], lt["to_node"]}):
+            pruned += 1
+            continue
+        kept.append(r)
+    return kept, pruned
+
+
 def apply_lane_connection_overrides(
     overrides_path: str,
     links: list[dict],
     sidx: OsmSpatialIndex,
     lanes_rows: list[tuple],
 ) -> tuple[list[tuple], int]:
-    """Prune lane_connections belonging to remove_from_graph links and apply lane_connection_overrides."""
-    removed_lids = {l["link_id"] for l in links if l.get("_removed_from_graph")}
+    """Prune lane_connections belonging to remove_from_graph links, apply lane_connection_overrides (including delete_only), and purge not_adjacent dead rows."""
+    link_by_id = {int(l["link_id"]): l for l in links}
+    removed_lids = {int(l["link_id"]) for l in links if l.get("_removed_from_graph")}
     out_lanes = [r for r in lanes_rows if int(r[0]) not in removed_lids]
+    applied = 0
+    if overrides_path and os.path.exists(overrides_path):
+        with open(overrides_path, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+
+        rules = [r for r in cfg.get("lane_connection_overrides", []) if r.get("enabled", True)]
+        for rule in rules:
+            from_lid = _resolve_override_link_ref(rule, links, link_by_id, sidx, default_rad=25.0)
+            if from_lid is None:
+                continue
+            if rule.get("delete_only", False):
+                before_n = len(out_lanes)
+                out_lanes = [r for r in out_lanes if int(r[0]) != from_lid]
+                if len(out_lanes) < before_n:
+                    applied += 1
+                continue
+
+            conns_spec = rule.get("connections") or []
+            resolved_rows = []
+            for cspec in conns_spec:
+                to_ids: list[int] = []
+                to_pts = cspec.get("to_links") or []
+                hint_csv = str(cspec.get("to_link_ids_hint") or cspec.get("to_link_ids") or "").strip()
+                hint_ids = [int(x.strip()) for x in hint_csv.split(",") if x.strip().isdigit()]
+
+                if to_pts:
+                    for idx, tp in enumerate(to_pts):
+                        tp_spec = dict(tp)
+                        if idx < len(hint_ids) and "link_id_hint" not in tp_spec:
+                            tp_spec["link_id_hint"] = hint_ids[idx]
+                        tlid = _resolve_override_link_ref(tp_spec, links, link_by_id, sidx, default_rad=25.0)
+                        if tlid is None:
+                            to_ids = []
+                            break
+                        to_ids.append(tlid)
+                elif hint_ids:
+                    if all(x in link_by_id and not link_by_id[x].get("_removed_from_graph") for x in hint_ids):
+                        to_ids = hint_ids
+
+                if not to_ids:
+                    continue
+                resolved_rows.append((
+                    from_lid,
+                    int(cspec["first_lane"]),
+                    int(cspec["lane_count"]),
+                    str(cspec["lane_arrows"]),
+                    ",".join(str(x) for x in to_ids),
+                    "custom_override",
+                ))
+
+            if not resolved_rows:
+                continue
+            if rule.get("replace_existing", True):
+                out_lanes = [r for r in out_lanes if int(r[0]) != from_lid]
+            out_lanes.extend(resolved_rows)
+            applied += 1
+
+    out_lanes, pruned_na = prune_not_adjacent_lane_connections(links, out_lanes)
+    if applied or pruned_na:
+        print(
+            f"[Overrides] Applied {applied} lane_connection_overrides, pruned {pruned_na} not_adjacent dead rows",
+            flush=True,
+        )
+    return out_lanes, applied
+
+
+def apply_junction_view_overrides(
+    overrides_path: str,
+    links: list[dict],
+    sidx: OsmSpatialIndex,
+    jv_rows: list[tuple],
+) -> tuple[list[tuple], int]:
+    """Apply declarative junction_view_overrides with strict continuous directed path & image_key/path deduplication guards."""
+    out_jv = list(jv_rows)
     if not overrides_path or not os.path.exists(overrides_path):
-        return out_lanes, 0
+        return out_jv, 0
     with open(overrides_path, "r", encoding="utf-8") as f:
         cfg = json.load(f)
 
-    rules = [r for r in cfg.get("lane_connection_overrides", []) if r.get("enabled", True)]
+    rules = [r for r in cfg.get("junction_view_overrides", []) if r.get("enabled", True)]
     if not rules:
-        return out_lanes, 0
+        return out_jv, 0
 
-    def _resolve_link_ref(spec: dict, default_rad: float = 25.0) -> int | None:
-        has_xy = spec.get("lon") is not None and spec.get("lat") is not None
-        rad_m = float(spec.get("radius_m", default_rad))
-        hdg = float(spec["heading_deg"]) if spec.get("heading_deg") is not None else None
-        max_ang = float(spec.get("max_angle_deg", 45.0))
-        x97, y97 = wgs84_to_twd97(float(spec["lon"]), float(spec["lat"])) if has_xy else (0.0, 0.0)
+    link_by_id = {int(l["link_id"]): l for l in links if not l.get("_removed_from_graph")}
+    seen_keys: set[str] = {str(r[2]) for r in out_jv}
+    seen_seqs: set[str] = {str(r[1]) for r in out_jv}
+    seen_in_out: set[tuple[int, int]] = set()
+    for r in out_jv:
+        toks = [int(x) for x in str(r[1]).split(",") if x.strip().isdigit()]
+        if len(toks) >= 2:
+            seen_in_out.add((toks[0], toks[-1]))
 
-        hint = spec.get("link_id_hint")
-        if hint is not None:
-            h_idx = int(hint)
-            if 0 <= h_idx < len(links) and not links[h_idx].get("_removed_from_graph"):
-                cand = links[h_idx]
-                ok = True
-                if has_xy and cand.get("pts97"):
-                    dist, _off, brg_fwd = sidx._project_point_to_link(x97, y97, cand["pts97"])
-                    if dist > rad_m:
-                        ok = False
-                    elif hdg is not None:
-                        ad_fwd = angle_diff_deg(hdg, brg_fwd)
-                        ad_bwd = angle_diff_deg(hdg, (brg_fwd + 180.0) % 360.0) if cand.get("oneway") != "forward" else 999.0
-                        if min(ad_fwd, ad_bwd) > max_ang:
-                            ok = False
-                if ok:
-                    return h_idx
-
-        if not has_xy:
-            return None
-        m = sidx.match_link(x97, y97, heading=hdg, max_dist_m=rad_m, max_angle_deg=max_ang)
-        return m[0] if m else None
+    def _is_legal_continuous_chain(seq: list[int]) -> bool:
+        if len(seq) < 2 or any(lid not in link_by_id for lid in seq):
+            return False
+        l0 = link_by_id[seq[0]]
+        for start_fwd in (True, False):
+            if start_fwd and l0.get("oneway") == "backward":
+                continue
+            if (not start_fwd) and l0.get("oneway") == "forward":
+                continue
+            cur_node = l0["to_node"] if start_fwd else l0["from_node"]
+            ok = True
+            for lid in seq[1:]:
+                ln = link_by_id[lid]
+                if ln["from_node"] == cur_node and ln.get("oneway") in ("both", "forward"):
+                    cur_node = ln["to_node"]
+                elif ln["to_node"] == cur_node and ln.get("oneway") in ("both", "backward"):
+                    cur_node = ln["from_node"]
+                else:
+                    ok = False
+                    break
+            if ok:
+                return True
+        return False
 
     applied = 0
     for rule in rules:
-        from_lid = _resolve_link_ref(rule, default_rad=25.0)
-        if from_lid is None:
+        img_key = str(rule.get("image_key") or "").strip()
+        if not img_key:
             continue
-        conns_spec = rule.get("connections") or []
-        resolved_rows = []
-        for cspec in conns_spec:
-            to_ids: list[int] = []
-            to_pts = cspec.get("to_links") or []
-            hint_csv = str(cspec.get("to_link_ids_hint") or cspec.get("to_link_ids") or "").strip()
-            hint_ids = [int(x.strip()) for x in hint_csv.split(",") if x.strip().isdigit()]
-
-            if to_pts:
-                for idx, tp in enumerate(to_pts):
-                    tp_spec = dict(tp)
-                    if idx < len(hint_ids) and "link_id_hint" not in tp_spec:
-                        tp_spec["link_id_hint"] = hint_ids[idx]
-                    tlid = _resolve_link_ref(tp_spec, default_rad=25.0)
-                    if tlid is None:
-                        to_ids = []
-                        break
-                    to_ids.append(tlid)
-            elif hint_ids:
-                if all(0 <= x < len(links) and not links[x].get("_removed_from_graph") for x in hint_ids):
-                    to_ids = hint_ids
-
-            if not to_ids:
-                continue
-            resolved_rows.append((
-                from_lid,
-                int(cspec["first_lane"]),
-                int(cspec["lane_count"]),
-                str(cspec["lane_arrows"]),
-                ",".join(str(x) for x in to_ids),
-                "custom_override",
-            ))
-
-        if not resolved_rows:
+        if rule.get("replace_existing", False) and img_key in seen_keys:
+            out_jv = [r for r in out_jv if str(r[2]) != img_key]
+            seen_keys.discard(img_key)
+        elif img_key in seen_keys:
             continue
-        if rule.get("replace_existing", True):
-            out_lanes = [r for r in out_lanes if int(r[0]) != from_lid]
-        out_lanes.extend(resolved_rows)
+
+        seq: list[int] = []
+        raw_links = rule.get("links") or []
+        hint_raw = rule.get("link_ids_hint") or rule.get("link_ids") or ""
+        if isinstance(hint_raw, list):
+            hint_ids = [int(x) for x in hint_raw]
+        else:
+            hint_ids = [int(x.strip()) for x in str(hint_raw).split(",") if x.strip().isdigit()]
+
+        if raw_links:
+            for idx, lp in enumerate(raw_links):
+                lp_spec = dict(lp)
+                if idx < len(hint_ids) and "link_id_hint" not in lp_spec:
+                    lp_spec["link_id_hint"] = hint_ids[idx]
+                lid = _resolve_override_link_ref(lp_spec, links, link_by_id, sidx, default_rad=25.0)
+                if lid is None:
+                    seq = []
+                    break
+                seq.append(lid)
+        elif hint_ids:
+            seq = hint_ids
+
+        if not _is_legal_continuous_chain(seq):
+            continue
+        seq_str = ",".join(str(x) for x in seq)
+        in_out = (seq[0], seq[-1])
+        if seq_str in seen_seqs or in_out in seen_in_out:
+            continue
+
+        vkind = str(rule.get("view_kind") or "approach")
+        night_key = str(rule.get("night_image_key") or "")
+        out_jv.append((vkind, seq_str, img_key, night_key, "custom_override"))
+        seen_keys.add(img_key)
+        seen_seqs.add(seq_str)
+        seen_in_out.add(in_out)
         applied += 1
 
     if applied:
-        print(f"[Overrides] Applied {applied} lane_connection_overrides from {overrides_path}", flush=True)
-    return out_lanes, applied
+        print(f"[Overrides] Applied {applied} junction_view_overrides from {overrides_path}", flush=True)
+    return out_jv, applied
+
+
+def apply_traffic_time_overrides(
+    overrides_path: str,
+    links: list[dict],
+    sidx: OsmSpatialIndex,
+    tto_rows: list[tuple],
+) -> tuple[list[tuple], int]:
+    """Apply declarative traffic_time_overrides verbatim (NO weekday re-rotation!), enforcing oneway legality & deduplication."""
+    out_tto = list(tto_rows)
+    if not overrides_path or not os.path.exists(overrides_path):
+        return out_tto, 0
+    with open(overrides_path, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+
+    rules = [r for r in cfg.get("traffic_time_overrides", []) if r.get("enabled", True)]
+    if not rules:
+        return out_tto, 0
+
+    link_by_id = {int(l["link_id"]): l for l in links if not l.get("_removed_from_graph")}
+    seen: set[tuple] = {
+        (int(r[0]), str(r[1]), str(r[5]), str(r[6]), str(r[7]))
+        for r in out_tto
+    }
+    applied = 0
+    for rule in rules:
+        lid = _resolve_override_link_ref(rule, links, link_by_id, sidx, default_rad=25.0)
+        if lid is None or lid not in link_by_id:
+            continue
+        direction = str(rule.get("direction") or "forward").strip()
+        if direction not in ("forward", "backward"):
+            continue
+        ow = link_by_id[lid].get("oneway", "both")
+        if (ow == "forward" and direction == "backward") or (ow == "backward" and direction == "forward"):
+            continue
+        d_from = str(rule.get("date_from") or "01-01")
+        d_to = str(rule.get("date_to") or "12-31")
+        t_from = str(rule.get("time_from") or "00:00")
+        t_to = str(rule.get("time_to") or "24:00")
+        # IMPORTANT: Do NOT call fix_migrated_weekday_shift() — custom_overrides days are already canonical!
+        days = str(rule.get("days") or "all")
+        xflags = int(rule.get("extra_day_flags", 0))
+        spd = int(rule["speed_kmh"])
+        dedup_key = (lid, direction, t_from, t_to, days)
+        if dedup_key in seen:
+            continue
+        out_tto.append((lid, direction, spd, d_from, d_to, t_from, t_to, days, xflags))
+        seen.add(dedup_key)
+        applied += 1
+
+    if applied:
+        print(f"[Overrides] Applied {applied} traffic_time_overrides from {overrides_path}", flush=True)
+    return out_tto, applied
 
 
 def _camera_matches_override_rule(
@@ -20686,6 +20886,10 @@ def main() -> None:
     ov_count += cam_ov_count
     lanes_final, lc_ov_count = apply_lane_connection_overrides(args.overrides, links, sidx, mig["lanes"])
     ov_count += lc_ov_count
+    mig["junction_views"], jv_ov_count = apply_junction_view_overrides(args.overrides, links, sidx, mig["junction_views"])
+    ov_count += jv_ov_count
+    mig["traffic_td"], tto_ov_count = apply_traffic_time_overrides(args.overrides, links, sidx, mig["traffic_td"])
+    ov_count += tto_ov_count
 
     # -------------------------------------------------------------------------
     # Pass 4: Write ShioriOsmMaster.gpkg + Merge Overture 3D + Re-bind Addresses
@@ -20717,6 +20921,7 @@ def main() -> None:
         ("routing_heuristic_speed_kmh", "200.000000"),
         ("routing_heuristic_speed_scooter_kmh", "120.000000"),
         ("routing_no_highway_mode_speed_kmh", "10.000000"),
+        ("timed_tr_weekday_fixed", "1"),
     ]
     dst.executemany("INSERT INTO meta (key, value) VALUES (?, ?)", meta_rows)
 
