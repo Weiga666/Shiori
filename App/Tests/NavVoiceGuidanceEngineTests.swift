@@ -5242,6 +5242,50 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             XCTAssertNotNil(lastOut)
             XCTAssertTrue(lastOut?.isAccessoryRatioCalibrated == true)
             XCTAssertEqual(lastOut?.learnedAccessorySpeedRatio ?? 0.0, 86.0 / 75.0, accuracy: 0.02)
+
+            // (2b) CarPlay iAP2 head unit reporting unknown `speedAccuracy == -1.0` MUST still learn ratio cleanly,
+            //      and an intermittent `rawSpeedMps == 0.0` dropout during highway cruise MUST NOT corrupt EMA ratio.
+            var iap2Resolver = SHSpeedSourceResolver()
+            var iap2North = 0.0
+            for t in 0...7 {
+                let out = iap2Resolver.resolve(
+                    sample: SHRawGPSLocationSample(
+                        timestamp: Double(t),
+                        latitude: latAt(northMeters: iap2North),
+                        longitude: baseLon,
+                        horizontalAccuracy: 5.0,
+                        rawSpeedMps: carplay86,
+                        speedAccuracy: -1.0,
+                        isProducedByAccessory: true
+                    ),
+                    inTunnel: false
+                )
+                if t >= 1 {
+                    XCTAssertEqual(out.source, .gpsDisplacement)
+                    XCTAssertEqual(out.speedMps * 3.6, 75.0, accuracy: 0.5)
+                }
+                iap2North += true75
+            }
+            XCTAssertTrue(iap2Resolver.isAccessoryRatioCalibrated)
+            let ratioBeforeDropout = iap2Resolver.learnedAccessorySpeedRatio
+            XCTAssertEqual(ratioBeforeDropout, 86.0 / 75.0, accuracy: 0.02)
+
+            // Inject a single `rawSpeedMps: 0.0` dropout while still cruising steadily at 75 km/h
+            let dropoutOut = iap2Resolver.resolve(
+                sample: SHRawGPSLocationSample(
+                    timestamp: 8.0,
+                    latitude: latAt(northMeters: iap2North),
+                    longitude: baseLon,
+                    horizontalAccuracy: 5.0,
+                    rawSpeedMps: 0.0,
+                    speedAccuracy: -1.0,
+                    isProducedByAccessory: true
+                ),
+                inTunnel: false
+            )
+            XCTAssertEqual(dropoutOut.source, .gpsDisplacement)
+            XCTAssertEqual(dropoutOut.speedMps * 3.6, 75.0, accuracy: 0.5)
+            XCTAssertEqual(iap2Resolver.learnedAccessorySpeedRatio, ratioBeforeDropout, accuracy: 1e-6)
         }
 
         // (3) Wireless CarPlay adapter high-speed bias trigger & unplug auto-exit (low speed 10 km/h must NOT false-trigger)

@@ -605,9 +605,11 @@ internal struct SHSpeedSourceResolver: Sendable {
                 }
             }
 
-            // Learn accessory calibration ratio in background (only under steady high-speed cruise with crisp speedAccuracy)
+            // Learn accessory calibration ratio in background (supports CarPlay iAP2 head units reporting unknown
+            // speedAccuracy == -1.0 while rejecting noisy >2.5 m/s accuracy and rawSpd < 2.0 m/s dropouts)
             if (sample.isProducedByAccessory || isWirelessBiasOverrideActive) &&
-               validSpeedAcc >= 0.0 && validSpeedAcc <= 2.5 {
+               rawSpd >= 2.0 &&
+               (validSpeedAcc < 0.0 || validSpeedAcc <= 2.5) {
                 let instRatio = min(Self.maxRatioClamp, max(Self.minRatioClamp, rawSpd / windowSpeed3s))
                 if calibrationSampleCount < 5 {
                     let countD = Double(calibrationSampleCount)
