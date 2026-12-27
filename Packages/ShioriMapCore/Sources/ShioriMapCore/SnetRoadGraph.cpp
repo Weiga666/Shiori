@@ -2009,11 +2009,14 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
 
             const double raw_score = dist * gps_sigma_scale + heading_pen;
             double eff_score = raw_score;
-            // Prefer named streets/alleys over unnamed service lanes/driveways or farm tracks (frc >= 9)
-            // when GPS sits near a main road alongside an unnamed service spur, while still snapping cleanly
-            // once the vehicle actually enters that lane.
-            if (cl.frc >= 9 && cl.name_str_off == 0 && !cl.isRamp() && cl.form() != SnetRoadForm::ServiceArea) {
-                eff_score += 8.0;
+            const bool is_unnamed_svc =
+                (cl.frc >= 9u && cl.name_str_off == 0u && !cl.isRamp() && cl.form() != SnetRoadForm::ServiceArea);
+            const bool is_restricted_lane = cl.isRestrictedLane();
+            const double minor_lane_base_pen =
+                (is_restricted_lane && is_unnamed_svc) ? 10.0 :
+                (is_unnamed_svc ? 8.0 : (is_restricted_lane ? 6.0 : 0.0));
+            if (is_wrong && minor_lane_base_pen > 0.0) {
+                eff_score += minor_lane_base_pen;
             }
             if (!is_wrong) {
                 const int8_t cand_tier = verticalTier(cl);
@@ -2126,6 +2129,19 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
                                 eff_score += 7.5;
                             }
                         }
+                    }
+                }
+                // Gate 1 Condition #4: Non-stacking main-road snap preference over RestrictedLane / unnamed frc>=9
+                // (capped at +10.0m max, NEVER +18.0m), with full exemption (+0.0m) when the candidate is on the
+                // active route, already the previous link, or actively entered via aligned forward connectivity!
+                if (minor_lane_base_pen > 0.0) {
+                    const bool already_same_link = (previous_link_id.has_value() && *previous_link_id == gl_id);
+                    const bool prev_is_minor =
+                        (previous_link_id.has_value() && *previous_link_id < links_.size() &&
+                         (links_[*previous_link_id].isRestrictedLane() || links_[*previous_link_id].frc >= 9u));
+                    const bool actively_entering_minor = (fwd_conn && heading_err <= 45.0);
+                    if (!cand_on_route && !already_same_link && !(fwd_conn && prev_is_minor) && !actively_entering_minor) {
+                        eff_score += minor_lane_base_pen;
                     }
                 }
                 if (!disc_grade && !div_sib && cand_on_route && heading_err <= 55.0) {

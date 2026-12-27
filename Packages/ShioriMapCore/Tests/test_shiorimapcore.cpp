@@ -916,6 +916,118 @@ int main(int argc, char** argv) {
         }
     }
 
+    // 13. v3.5.7 Regression Suite: NTUST / NTU Campus Anti-Rat-Running, Legitimate Campus Access & Snap Guard
+    if (ctx.networkEpoch().find("osm") != std::string::npos) {
+        shiori::SnetRoadGraph rg;
+        ASSERT_TRUE(rg.open(paths.routing_snet), "SnetRoadGraph open for Test 13 failed");
+
+        const std::unordered_set<uint32_t> ntust_interior = {
+            368975u, 368976u, 661139u, 661141u, 661142u, 661143u, 661144u, 661145u,
+            828088u, 828089u, 828090u, 828091u, 828092u, 828093u, 828095u, 828096u,
+            838064u, 838065u, 838066u, 838067u
+        };
+        const std::unordered_set<uint32_t> ntu_luan = {761055u, 761056u, 761057u};
+        auto countHits = [](const std::vector<uint32_t>& lids, const std::unordered_set<uint32_t>& target) -> int {
+            int c = 0;
+            for (uint32_t lid : lids) {
+                if (target.count(lid) > 0) ++c;
+            }
+            return c;
+        };
+
+        // 13a. Through-traffic on Keelung Rd Sec 4 -> Shuiyuan Exp / Nat3 Xindian (off-peak & 18:00 rush hour)
+        // MUST NEVER cut through NTUST campus or NTU Golden Rain Ave!
+        {
+            shiori::RouteOptions opts{};
+            opts.vehicle = shiori::VehicleType::Car;
+            opts.has_origin_heading = true;
+            opts.origin_heading_deg = 48.0;
+            opts.use_offline_traffic = true;
+            opts.has_eval_time = true;
+            opts.eval_mmdd = 1225;
+            opts.eval_hhmm = 1200;
+            opts.eval_weekday_bit = static_cast<uint8_t>(1u << 5);
+
+            const auto r_shuiyuan = ctx.calculateRoute({121.5398, 25.0132}, {121.5370, 24.9960}, opts);
+            ASSERT_TRUE(r_shuiyuan.success, "Test 13a Keelung Rd Sec 4 -> Shuiyuan Exp route failed");
+            ASSERT_TRUE(countHits(r_shuiyuan.link_ids, ntust_interior) == 0,
+                        "Test 13a Keelung Rd Sec 4 -> Shuiyuan Exp (12:00) MUST NOT cut through NTUST campus!");
+
+            shiori::RouteOptions opts_tl = opts;
+            opts_tl.fewer_traffic_lights = true;
+            const auto r_shuiyuan_tl = ctx.calculateRoute({121.5398, 25.0132}, {121.5370, 24.9960}, opts_tl);
+            ASSERT_TRUE(r_shuiyuan_tl.success && countHits(r_shuiyuan_tl.link_ids, ntust_interior) == 0,
+                        "Test 13a Keelung Rd Sec 4 -> Shuiyuan Exp (fewer_traffic_lights) MUST NOT cut through NTUST!");
+
+            shiori::RouteOptions opts_rush = opts;
+            opts_rush.eval_hhmm = 1800;
+            const auto r_xindian_rush = ctx.calculateRoute({121.5398, 25.0132}, {121.5465, 24.9740}, opts_rush);
+            ASSERT_TRUE(r_xindian_rush.success, "Test 13a Keelung Rd Sec 4 -> Xindian (18:00) failed");
+            ASSERT_TRUE(countHits(r_xindian_rush.link_ids, ntust_interior) == 0 &&
+                        countHits(r_xindian_rush.link_ids, ntu_luan) == 0,
+                        "Test 13a 18:00 peak route MUST NOT cut through NTUST campus or NTU Luan-Shu Ave!");
+
+            shiori::RouteOptions opts_sw = opts;
+            opts_sw.origin_heading_deg = 228.0;
+            const auto r_lane73 = ctx.calculateRoute({121.5410, 25.0145}, {121.5425, 25.0110}, opts_sw);
+            ASSERT_TRUE(r_lane73.success && countHits(r_lane73.link_ids, ntust_interior) == 0,
+                        "Test 13a Keelung Rd Sec 4 SW -> Lane 73 MUST NOT cut through NTUST campus!");
+
+            std::printf("[PASS] Test 13a NTUST/NTU Anti-Rat-Running: 12:00 Shuiyuan=%.0fm (0 campus), 18:00 Xindian=%.0fm (0 campus/NTU), SW->Lane73=%.0fm (0 campus)\n",
+                        r_shuiyuan.total_distance_m, r_xindian_rush.total_distance_m, r_lane73.total_distance_m);
+        }
+
+        // 13b. Legitimate destination & origin INSIDE NTUST campus MUST still route cleanly with realistic ETA!
+        {
+            shiori::RouteOptions opts{};
+            opts.vehicle = shiori::VehicleType::Car;
+            opts.has_origin_heading = true;
+            opts.origin_heading_deg = 155.0;
+            opts.use_offline_traffic = true;
+            opts.has_eval_time = true;
+            opts.eval_mmdd = 1225;
+            opts.eval_hhmm = 1200;
+            opts.eval_weekday_bit = static_cast<uint8_t>(1u << 5);
+
+            const auto r_into = ctx.calculateRoute({121.5345, 25.0145}, {121.5418, 25.0132}, opts);
+            ASSERT_TRUE(r_into.success && countHits(r_into.link_ids, ntust_interior) > 0,
+                        "Test 13b destination genuinely inside NTUST campus must enter campus cleanly");
+            ASSERT_TRUE(r_into.total_distance_m < 1800.0 && r_into.total_duration_sec < 360.0,
+                        "Test 13b destination inside NTUST must NOT inflate distance or ETA");
+
+            opts.has_origin_heading = false;
+            const auto r_out = ctx.calculateRoute({121.5418, 25.0132}, {121.5645, 25.0335}, opts);
+            ASSERT_TRUE(r_out.success && r_out.total_distance_m < 5500.0,
+                        "Test 13b origin genuinely inside NTUST campus -> Taipei 101 must exit cleanly");
+            std::printf("[PASS] Test 13b Legitimate NTUST Access: Into=%.0fm/%.0fs, Out->101=%.0fm/%.0fs\n",
+                        r_into.total_distance_m, r_into.total_duration_sec,
+                        r_out.total_distance_m, r_out.total_duration_sec);
+        }
+
+        // 13c. snapToRoad Main-Road Anti-Drift & Active Entry Exemption (Gate 1 Condition #4)
+        {
+            // Slightly drifted ~8m SE of Keelung Rd Sec 4 (2699) while cruising NE (48 deg): must stay on Keelung Rd!
+            const auto p_drift = shiori::GeoProjection::wgs84ToTwd97(121.54052, 25.01376);
+            const auto snap_cruise = rg.snapToRoad(
+                p_drift.x, p_drift.y, shiori::VehicleType::Car, shiori::RoadLayerFilter::Auto,
+                120.0, 48.0, false, 2699u, nullptr, 0, 12.0);
+            ASSERT_TRUE(snap_cruise.has_value() && rg.link(snap_cruise->global_link_id).frc <= 4u,
+                        "Test 13c cruising NE on Keelung Rd Sec 4 with lateral drift must stay snapped on arterial");
+
+            // Actively turning SE (135 deg) into NTUST gate (661139) while on active route: must snap immediately!
+            const std::unordered_set<uint32_t> active_into_ntust = {2699u, 661139u, 661143u};
+            const auto p_gate = shiori::GeoProjection::wgs84ToTwd97(121.54056, 25.01374);
+            const auto snap_enter = rg.snapToRoad(
+                p_gate.x, p_gate.y, shiori::VehicleType::Car, shiori::RoadLayerFilter::Auto,
+                120.0, 135.0, false, 2699u, &active_into_ntust, 0, 10.0);
+            ASSERT_TRUE(snap_enter.has_value() && snap_enter->global_link_id == 661139u,
+                        "Test 13c active turn onto on-route campus gate 661139 must snap immediately without +10m stall");
+            std::printf("[PASS] Test 13c Snap Guard: cruise_drift=link %u (frc=%u) | active_enter=link %u (dist=%.1fm)\n",
+                        snap_cruise->global_link_id, rg.link(snap_cruise->global_link_id).frc,
+                        snap_enter->global_link_id, snap_enter->distance_m);
+        }
+    }
+
     ctx.close();
     std::printf("=== ALL SHIORIMAPCORE V2 TESTS PASSED ===\n");
     return 0;

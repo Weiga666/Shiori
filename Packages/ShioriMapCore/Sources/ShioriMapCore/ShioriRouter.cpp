@@ -522,6 +522,45 @@ inline float turnTransitionPenaltySec(const SnetRoadGraph& net,
     if (in_cl.frc <= 4 && out_cl.frc >= 7) {
         routing_extra += 14.0f;
     }
+    // Campus / private / service-road & service-area rat-running deterrence (routing_extra only — never inflates ETA!):
+    // - Legitimate destinations inside a campus/private driveway pay entry ONCE (cancels out across gates).
+    // - Legitimate origins leaving a campus/private driveway pay exit ONCE.
+    // - Through-traffic cutting across pays BOTH entry + exit!
+    // Gate 1 Conditions #2 & #3:
+    //   * Mutually exclusive `std::max` (NO +840s double-stacking of RestrictedLane + frc>=9!).
+    //   * Exempt ramps, junction connectors, roundabouts, underpasses, tunnels, service areas, and
+    //     short signalized crossings (length <= 35m with either SE or ES signal) from frc>=9 gate penalty.
+    auto isExemptServiceTransition = [](const SnetLink& cl) noexcept -> bool {
+        if (cl.isRamp() || cl.isJunctionConnector() || cl.isRoundabout() ||
+            cl.isUnderpass() || cl.isTunnel() || cl.form() == SnetRoadForm::ServiceArea) {
+            return true;
+        }
+        if (cl.frc == 9u && cl.length_m <= 35u &&
+            (cl.hasTrafficLightSE() || cl.hasTrafficLightES()) &&
+            !cl.isRestrictedLane()) {
+            return true;
+        }
+        return false;
+    };
+    if (in_cl.form() != SnetRoadForm::ServiceArea && out_cl.form() == SnetRoadForm::ServiceArea) {
+        routing_extra += std::max(240.0f, net.routingParams().add_cost_enter_service_area_sec);
+    }
+    float gate_pen = 0.0f;
+    if (!in_cl.isRestrictedLane() && out_cl.isRestrictedLane()) {
+        gate_pen = std::max(gate_pen, 210.0f);
+    } else if (in_cl.isRestrictedLane() && !out_cl.isRestrictedLane()) {
+        gate_pen = std::max(gate_pen, 210.0f);
+    }
+    const bool in_svc = (in_cl.frc >= 9u) && !isExemptServiceTransition(in_cl);
+    const bool out_svc = (out_cl.frc >= 9u) && !isExemptServiceTransition(out_cl);
+    if (!in_svc && out_svc) {
+        if (in_cl.frc <= 7u) gate_pen = std::max(gate_pen, 150.0f);
+        else if (in_cl.frc == 8u) gate_pen = std::max(gate_pen, 90.0f);
+    } else if (in_svc && !out_svc) {
+        if (out_cl.frc <= 7u) gate_pen = std::max(gate_pen, 150.0f);
+        else if (out_cl.frc == 8u) gate_pen = std::max(gate_pen, 90.0f);
+    }
+    routing_extra += gate_pen;
     // Expressway / Freeway Exit & Re-entry Friction (routing_extra only — never inflates displayed ETA):
     // Prevents "exit freeway/expressway onto parallel surface/ramp and re-enter" ping-pong loops
     // under peak offline traffic or slight geometry shortcuts (e.g. 環河快 -> 西園路二段 -> 環河南路).
@@ -760,8 +799,12 @@ double ShioriRouter::edgeCostSeconds(uint32_t global_link_id, const SnetLink& cl
         frc_weight = 1.08; // Urban Main / Collector
     } else if (cl.frc == 7) {
         frc_weight = 1.28; // Local Street
+    } else if (cl.frc == 8) {
+        frc_weight = 1.75; // Narrow Alley (Valhalla standard alley_factor)
+    } else if (cl.frc == 9) {
+        frc_weight = 2.25; // Service Lane / Campus Driveway
     } else {
-        frc_weight = 1.75; // Narrow Alley / Track (Valhalla standard alley_factor)
+        frc_weight = 2.65; // Rural / Unpaved Track
     }
     cost *= frc_weight;
 

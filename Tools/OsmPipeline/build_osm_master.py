@@ -595,9 +595,15 @@ def classify_osm_way(tags) -> dict:
 
     # Private alleys & community driveways are displayed and reachable as destinations,
     # but tagged `restricted_lane` + 15 km/h so through-traffic routing avoids cutting through them.
+    # Also mark service/track/living_street ways with access=permissive/destination (e.g. university campuses).
+    has_restricted_access_tag = (
+        acc_tag in ("private", "permit", "customers", "destination", "permissive", "delivery")
+        or mv_tag in ("private", "permit", "customers", "destination", "permissive", "delivery")
+    )
     is_private_or_driveway = (
-        acc_tag in ("private", "permit", "customers")
-        or mv_tag in ("private", "permit", "customers")
+        acc_tag in ("private", "permit", "customers", "destination")
+        or mv_tag in ("private", "permit", "customers", "destination")
+        or (base_hw in ("service", "track", "living_street") and (acc_tag == "permissive" or mv_tag == "permissive"))
         or (base_hw == "service" and svc_tag == "driveway")
     )
     if is_private_or_driveway and road_form == "normal" and not is_elevated and not is_ramp:
@@ -676,6 +682,8 @@ def classify_osm_way(tags) -> dict:
         "dest": tags.get("destination:zh-Hant") or tags.get("destination:zh") or tags.get("destination") or "",
         "dest_ref": tags.get("destination:ref") or "",
         "junction_ref": tags.get("junction:ref") or "",
+        "osm_highway": base_hw,
+        "osm_access_restricted": has_restricted_access_tag,
     }
 
 
@@ -735,19 +743,280 @@ def parse_osm_time_intervals(raw_val: str) -> tuple[str, list[tuple[str, str]]]:
     return days, intervals
 
 
-def parse_osm_conditional_restriction(raw_val: str) -> tuple[str, str, list[tuple[str, str]]] | None:
-    """Parse OSM restriction:conditional like 'no_left_turn @ (Mo-Fr 07:00-09:00, 17:00-19:00)' -> (rtype, days, [(t0, t1), ...])."""
+_HEAVY_OR_DIM_KEYWORDS = (
+    "weight", "height", "width", "length", "axle",
+    "hgv", "bus", "psv", "goods", "hazmat", "trailer", "caravan",
+)
+
+_NON_TARGET_RESTRICTION_KEYS = (
+    "restriction:hgv", "restriction:hgv:conditional",
+    "restriction:bus", "restriction:bus:conditional",
+    "restriction:psv", "restriction:psv:conditional",
+    "restriction:caravan", "restriction:caravan:conditional",
+    "restriction:goods", "restriction:goods:conditional",
+    "restriction:hazmat", "restriction:hazmat:conditional",
+    "restriction:trailer", "restriction:trailer:conditional",
+    "restriction:bicycle", "restriction:bicycle:conditional",
+    "hgv", "hgv:conditional", "bus", "bus:conditional",
+    "psv", "psv:conditional", "goods", "goods:conditional",
+    "maxweight:hgv", "maxweightrating:hgv",
+)
+
+_PASSENGER_CONDITIONAL_KEYS = (
+    "restriction:conditional",
+    "restriction:motor_vehicle:conditional",
+    "restriction:motorcar:conditional",
+    "restriction:motorcycle:conditional",
+    "restriction:moped:conditional",
+    "motor_vehicle:conditional",
+    "vehicle:conditional",
+    "access:conditional",
+    "motorcar:conditional",
+    "motorcycle:conditional",
+    "moped:conditional",
+)
+
+# Gate 1 Condition #6: Physical vehicle-blocking barriers ONLY (strictly EXCLUDES `kerb`!).
+HARD_BLOCK_BARRIERS = {
+    "bollard", "block", "jersey_barrier", "planter", "chain",
+    "stile", "cycle_barrier", "kissing_gate", "turnstile",
+}
+
+SOFT_GATE_BARRIERS = {
+    "gate", "lift_gate", "swing_gate", "sally_port", "entrance",
+}
+
+
+def classify_barrier_node(tags) -> str:
+    """Classify an OSM barrier node as 'hard' (disconnect graph), 'soft' (tag restricted_lane), or 'none'."""
+    b = (tags.get("barrier") or "").strip().lower()
+    if not b:
+        return "none"
+    acc = (tags.get("access") or "").strip().lower()
+    mv = (tags.get("motor_vehicle") or "").strip().lower()
+    bollard_sub = (tags.get("bollard") or "").strip().lower()
+    explicit_pass = (acc == "yes" or mv == "yes" or bollard_sub == "rising")
+    if b in HARD_BLOCK_BARRIERS:
+        return "none" if explicit_pass else "hard"
+    if b in SOFT_GATE_BARRIERS:
+        if (acc == "no" or mv == "no") and not explicit_pass:
+            return "hard"
+        if acc == "private" or mv == "private":
+            return "soft"
+        return "soft"
+    return "none"
+
+
+def audit_way_conditionals(tags) -> dict:
+    """Verify way-level `:conditional` tags never cause a drivable road to be falsely dropped 24/7."""
+    tdict = dict(tags) if not isinstance(tags, dict) else tags
+    cond_keys = [k for k in tdict if ":conditional" in k]
+    if not cond_keys:
+        return {"has_conditional": False, "drivable": is_way_drivable(tdict), "blocked_24x7_regression": False}
+    drivable_with = is_way_drivable(tdict)
+    without_cond = {k: v for k, v in tdict.items() if ":conditional" not in k}
+    drivable_without = is_way_drivable(without_cond)
+    return {
+        "has_conditional": True,
+        "conditional_keys": cond_keys,
+        "drivable": drivable_with,
+        "blocked_24x7_regression": bool(drivable_without and not drivable_with),
+    }
+
+
+def _cond_is_heavy_or_dimensional(cond_text: str) -> bool:
+    cl = cond_text.lower()
+    return any(re.search(rf"\b{kw}\b", cl) or (kw in ("weight", "height", "width", "length", "axle") and kw in cl) for kw in _HEAVY_OR_DIM_KEYWORDS)
+
+
+def parse_osm_conditional_restriction(raw_val: str, fallback_verb: str = "") -> tuple[str, str, list[tuple[str, str]]] | None:
+    """Parse OSM conditional restriction like:
+      - 'no_left_turn @ (Mo-Fr 07:00-09:00, 17:00-19:00)'
+      - 'no_left_turn @ (07:00-09:00; 17:00-19:00)'
+      - 'no @ Mo-Fr 17:20-19:30' (paired with fallback_verb='no_left_turn')
+    Returns (rtype, days, [(t0, t1), ...]) or None if not a valid passenger-vehicle timed restriction.
+    """
     if not raw_val or "@" not in raw_val:
         return None
     left, right = raw_val.split("@", 1)
     rtype = left.strip().lower()
-    if not (rtype.startswith("no_") or rtype.startswith("only_")):
+    if rtype == "no":
+        fb = (fallback_verb or "").strip().lower()
+        if fb.startswith("no_") or fb.startswith("only_"):
+            rtype = fb
+        else:
+            return None
+    elif not (rtype.startswith("no_") or rtype.startswith("only_")):
         return None
     cond = right.strip().strip("()")
+    if _cond_is_heavy_or_dimensional(cond):
+        return None
     days, intervals = parse_osm_time_intervals(cond)
     if not intervals:
         return None
     return rtype, days, intervals
+
+
+def extract_restriction_from_relation(tags) -> dict:
+    """Unified single-source-of-truth parser for OSM `type=restriction` relations.
+    Shared by Pass 1A AND post-build QA/migration so conditional or HGV/bus-only rules can NEVER
+    be silently downgraded into 24/7 all-vehicle car/bigbike/scooter prohibitions!
+
+    Returns dict with keys:
+      status: 'ok' | 'skip_non_target_vehicle' | 'skip_no_restriction' | 'qa_unparsed_conditional'
+      restriction, days, intervals, is_conditional, applies_car, applies_bigbike, applies_scooter, reason
+    """
+    tdict = {k: v for k, v in tags.items()} if isinstance(tags, dict) else {k: v for k, v in tags}
+
+    def _res(status: str, reason: str = "", restriction: str = "", days: str = "all",
+             intervals: list[tuple[str, str]] | None = None, is_cond: bool = False,
+             car: int = 0, bigbike: int = 0, scooter: int = 0) -> dict:
+        return {
+            "status": status,
+            "reason": reason,
+            "restriction": restriction,
+            "days": days,
+            "intervals": intervals or [],
+            "is_conditional": is_cond,
+            "applies_car": car,
+            "applies_bigbike": bigbike,
+            "applies_scooter": scooter,
+        }
+
+    # 1. Detect explicit passenger-vehicle keys vs heavy/bus-only qualifiers
+    has_non_target_key = any(k in tdict for k in _NON_TARGET_RESTRICTION_KEYS)
+    explicit_passenger_keys = (
+        "restriction:motor_vehicle", "restriction:motor_vehicle:conditional",
+        "restriction:motorcar", "restriction:motorcar:conditional",
+        "restriction:motorcycle", "restriction:motorcycle:conditional",
+        "restriction:moped", "restriction:moped:conditional",
+        "motor_vehicle:conditional", "vehicle:conditional", "access:conditional",
+        "motorcar:conditional", "motorcycle:conditional", "moped:conditional",
+    )
+    has_explicit_passenger_key = any(k in tdict for k in explicit_passenger_keys) or (
+        (tdict.get("motorcar") or "").strip().lower() == "no"
+    )
+
+    # Heavy-vehicle / bus / caravan / bicycle only relation (even if mapper also wrote plain `restriction=no_left_turn`!)
+    if has_non_target_key and not has_explicit_passenger_key:
+        return _res("skip_non_target_vehicle", "heavy_vehicle_or_bus_scoped_relation")
+
+    # 2. Extract base restriction verb (passenger-applicable keys only)
+    r_plain = (
+        tdict.get("restriction")
+        or tdict.get("restriction:motor_vehicle")
+        or tdict.get("restriction:motorcar")
+        or tdict.get("restriction:motorcycle")
+        or tdict.get("restriction:moped")
+        or ""
+    ).strip().lower()
+    if r_plain and not (r_plain.startswith("no_") or r_plain.startswith("only_")):
+        r_plain = ""
+
+    # 3. Inspect ALL `:conditional` keys (Gate 1 Condition #1: NEVER silently downgrade to 24/7!)
+    all_cond_keys = [k for k in tdict if k.endswith(":conditional")]
+    passenger_cond_pairs = [(k, (tdict.get(k) or "").strip()) for k in _PASSENGER_CONDITIONAL_KEYS if (tdict.get(k) or "").strip()]
+    unknown_cond_pairs = [
+        (k, (tdict.get(k) or "").strip())
+        for k in all_cond_keys
+        if k not in _PASSENGER_CONDITIONAL_KEYS and k not in _NON_TARGET_RESTRICTION_KEYS and (tdict.get(k) or "").strip()
+    ]
+
+    restr = r_plain
+    days = "all"
+    intervals: list[tuple[str, str]] = []
+    is_cond = False
+
+    if passenger_cond_pairs or unknown_cond_pairs:
+        chosen_pairs = passenger_cond_pairs if passenger_cond_pairs else unknown_cond_pairs
+        parsed_any = False
+        saw_heavy_dim = False
+        for ck, cval in chosen_pairs:
+            # Check if conditional is purely heavy-vehicle / dimensional (e.g. `@ (weight>6.5)`)
+            if "@" in cval and _cond_is_heavy_or_dimensional(cval.split("@", 1)[1]):
+                saw_heavy_dim = True
+                continue
+            parsed_c = parse_osm_conditional_restriction(cval, fallback_verb=r_plain)
+            if parsed_c:
+                restr, days, intervals = parsed_c
+                is_cond = True
+                parsed_any = True
+                break
+        if not parsed_any:
+            if saw_heavy_dim:
+                return _res("skip_non_target_vehicle", "heavy_vehicle_or_dimensional_conditional")
+            return _res("qa_unparsed_conditional", f"unparsed_conditional:{chosen_pairs[0][0]}={chosen_pairs[0][1]}")
+    else:
+        # 4. Check legacy time tags (`opening_hours` / `hour_on` / `hours_on` / `hour_off` / `day_on` / `day_off`)
+        oh_raw = (tdict.get("opening_hours") or "").strip()
+        has_legacy_time = any(
+            (tdict.get(k) or "").strip()
+            for k in ("hour_on", "hours_on", "hour_off", "hours_off", "day_on", "day_off")
+        ) or (bool(oh_raw) and oh_raw.lower() != "24/7")
+
+        if has_legacy_time:
+            if not restr:
+                return _res("skip_no_restriction", "no_passenger_restriction_verb")
+            h_days, h_ivs = parse_osm_hour_on_off(tdict)
+            if h_ivs:
+                days, intervals = h_days, h_ivs
+                is_cond = True
+            else:
+                return _res("qa_unparsed_conditional", f"unparsed_legacy_time:oh={oh_raw!r},hour_on={tdict.get('hour_on')!r}")
+
+    if not restr:
+        return _res("skip_no_restriction", "no_restriction_verb")
+
+    # 5. Compute exact 3-vehicle applicability (fixes Gate 1 Bug A `except` tokens & Bug B `applies_bigbike`!)
+    exc_raw = (tdict.get("except") or "").lower()
+    exc_tokens = {tok for tok in re.split(r"[;,\s]+", exc_raw) if tok}
+    car_exempt = bool(exc_tokens & {"motorcar", "motor_vehicle", "vehicle", "cars", "car"})
+    scooter_exempt = bool(exc_tokens & {"motorcycle", "moped", "mofa", "motor_vehicle", "vehicle"})
+
+    has_general_restr = any(
+        k in tdict
+        for k in (
+            "restriction", "restriction:conditional",
+            "restriction:motor_vehicle", "restriction:motor_vehicle:conditional",
+            "motor_vehicle:conditional", "vehicle:conditional", "access:conditional",
+        )
+    )
+    has_car_key = any(
+        k in tdict for k in ("restriction:motorcar", "restriction:motorcar:conditional", "motorcar:conditional")
+    ) or ((tdict.get("motorcar") or "").strip().lower() == "no")
+    has_moto_key = any(
+        k in tdict
+        for k in (
+            "restriction:motorcycle", "restriction:motorcycle:conditional",
+            "restriction:moped", "restriction:moped:conditional",
+            "motorcycle:conditional", "moped:conditional",
+        )
+    )
+
+    only_car = has_car_key and not has_moto_key and (
+        ((tdict.get("motorcar") or "").strip().lower() == "no") or not has_general_restr
+    )
+    only_moto = has_moto_key and not has_car_key and not has_general_restr
+
+    applies_car = 0 if (only_moto or car_exempt) else 1
+    # Gate 1 Bug B Fix: Taiwan law — BigBike (>=250cc) follows passenger car turn rules (NOT white-plate-only bans!).
+    applies_bigbike = applies_car
+    applies_scooter = 0 if (only_car or scooter_exempt) else 1
+
+    if applies_car == 0 and applies_bigbike == 0 and applies_scooter == 0:
+        return _res("skip_non_target_vehicle", "all_target_vehicles_exempt")
+
+    return _res(
+        "ok",
+        reason="ok",
+        restriction=restr,
+        days=days,
+        intervals=intervals,
+        is_cond=is_cond,
+        car=applies_car,
+        bigbike=applies_bigbike,
+        scooter=applies_scooter,
+    )
 
 
 def parse_osm_hour_on_off(tags) -> tuple[str, list[tuple[str, str]]]:
@@ -801,29 +1070,52 @@ def simplify_ring_deg(ring: list[tuple[float, float]], min_step_deg: float = 0.0
     return out if len(out) >= 3 else ring
 
 
-def run_pass_1a(pbf_path: str) -> tuple[set[int], set[int], list[dict], int]:
+def run_pass_1a(pbf_path: str) -> tuple[set[int], set[int], set[int], set[int], list[dict], int, dict]:
     t0 = time.time()
-    # 1. C++-filtered traffic_signals nodes (~4s for full Taiwan)
+    # 1. C++-filtered traffic_signals & barrier nodes in ONE single pass (~4s for full Taiwan)
     signal_nodes: set[int] = set()
+    hard_barrier_nodes: set[int] = set()
+    soft_barrier_nodes: set[int] = set()
     for obj in (
         osmium.FileProcessor(pbf_path)
         .with_filter(osmium.filter.EntityFilter(osmium.osm.NODE))
-        .with_filter(osmium.filter.TagFilter(("highway", "traffic_signals")))
+        .with_filter(osmium.filter.KeyFilter("highway", "barrier"))
     ):
-        signal_nodes.add(obj.id)
+        if obj.tags.get("highway") == "traffic_signals":
+            signal_nodes.add(obj.id)
+        if "barrier" in obj.tags:
+            bcls = classify_barrier_node(obj.tags)
+            if bcls == "hard":
+                hard_barrier_nodes.add(obj.id)
+            elif bcls == "soft":
+                soft_barrier_nodes.add(obj.id)
 
-    # 2. C++-filtered highway ways & restriction relations (including restriction:conditional!)
+    # 2. C++-filtered highway ways & restriction relations (unified zero-leak conditional parser!)
     node_counts = collections.Counter()
     restrictions: list[dict] = []
     cond_restrictions_cnt = 0
     drivable_way_count = 0
+    qa_stats: dict = {
+        "conditional_downgraded_to_24x7": 0,
+        "unparsed_conditional_relations": [],
+        "hgv_bus_skipped": 0,
+        "way_conditional_audited": 0,
+        "way_conditional_blocked_24x7": 0,
+    }
     for obj in (
         osmium.FileProcessor(pbf_path)
         .with_filter(osmium.filter.EntityFilter(osmium.osm.WAY | osmium.osm.RELATION))
         .with_filter(osmium.filter.KeyFilter("highway", "type"))
     ):
         if obj.is_way():
-            if len(obj.nodes) < 2 or not is_way_drivable(obj.tags):
+            if len(obj.nodes) < 2:
+                continue
+            w_audit = audit_way_conditionals(obj.tags)
+            if w_audit["has_conditional"]:
+                qa_stats["way_conditional_audited"] += 1
+                if w_audit["blocked_24x7_regression"]:
+                    qa_stats["way_conditional_blocked_24x7"] += 1
+            if not w_audit["drivable"]:
                 continue
             drivable_way_count += 1
             n_len = len(obj.nodes)
@@ -833,29 +1125,15 @@ def run_pass_1a(pbf_path: str) -> tuple[set[int], set[int], list[dict], int]:
         elif obj.is_relation():
             if obj.tags.get("type") != "restriction":
                 continue
-            restr = obj.tags.get("restriction") or obj.tags.get("restriction:motorcar") or obj.tags.get("restriction:motorcycle") or ""
-            cond_raw = (
-                obj.tags.get("restriction:conditional")
-                or obj.tags.get("restriction:motorcar:conditional")
-                or obj.tags.get("restriction:motorcycle:conditional")
-                or ""
-            )
-            days = "all"
-            intervals: list[tuple[str, str]] = []
-            # Always prefer `restriction:conditional` when present — even if the OSM mapper ALSO tagged a plain
-            # `restriction=no_right_turn` alongside `restriction:conditional=no_right_turn@(07:00-09:00; 17:00-19:00)`!
-            parsed_c = parse_osm_conditional_restriction(cond_raw) if cond_raw else None
-            if parsed_c:
-                restr, days, intervals = parsed_c
-                cond_restrictions_cnt += 1
-            elif restr:
-                # Also parse Taiwan OSM `hour_on`/`hours_on`/`hour_off`/`opening_hours` timed restrictions so they
-                # are NEVER mistakenly stored as 24/7 permanent bans!
-                h_days, h_ivs = parse_osm_hour_on_off(obj.tags)
-                if h_ivs:
-                    days, intervals = h_days, h_ivs
-                    cond_restrictions_cnt += 1
-            if not restr:
+            parsed = extract_restriction_from_relation(obj.tags)
+            if parsed["status"] == "qa_unparsed_conditional":
+                qa_stats["conditional_downgraded_to_24x7"] += 1
+                qa_stats["unparsed_conditional_relations"].append((obj.id, parsed["reason"]))
+                continue
+            if parsed["status"] == "skip_non_target_vehicle":
+                qa_stats["hgv_bus_skipped"] += 1
+                continue
+            if parsed["status"] != "ok":
                 continue
             from_ways, to_ways, via_nodes, via_ways = [], [], [], []
             for m in obj.members:
@@ -869,40 +1147,47 @@ def run_pass_1a(pbf_path: str) -> tuple[set[int], set[int], list[dict], int]:
                     via_ways.append(m.ref)
             if not from_ways or not to_ways or (not via_nodes and not via_ways):
                 continue
-            exc = (obj.tags.get("except") or "").lower()
-            only_car = ("restriction:motorcar" in obj.tags or "restriction:motorcar:conditional" in obj.tags) and "restriction" not in obj.tags and "restriction:conditional" not in obj.tags
-            only_moto = ("restriction:motorcycle" in obj.tags or "restriction:motorcycle:conditional" in obj.tags) and "restriction" not in obj.tags and "restriction:conditional" not in obj.tags
-            applies_car = 0 if (only_moto or "motorcar" in exc) else 1
-            # Taiwan traffic law: BigBike (>=250cc) follows all car turn restrictions!
-            applies_bigbike = 1 if applies_car else (0 if ("motorcycle" in exc) else 1)
-            applies_scooter = 0 if (only_car or "motorcycle" in exc or "moped" in exc) else 1
+            if parsed["is_conditional"]:
+                cond_restrictions_cnt += 1
             restrictions.append({
-                "restriction": restr,
+                "restriction": parsed["restriction"],
                 "from_ways": from_ways,
                 "to_ways": to_ways,
                 "via_nodes": via_nodes,
                 "via_ways": via_ways,
-                "applies_car": applies_car,
-                "applies_bigbike": applies_bigbike,
-                "applies_scooter": applies_scooter,
-                "days": days,
-                "intervals": intervals,
+                "applies_car": parsed["applies_car"],
+                "applies_bigbike": parsed["applies_bigbike"],
+                "applies_scooter": parsed["applies_scooter"],
+                "days": parsed["days"],
+                "intervals": parsed["intervals"],
             })
 
-    split_nodes = {nid for nid, cnt in node_counts.items() if cnt >= 2}
+    # Include barrier nodes on drivable ways in split_nodes so links split cleanly at barriers
+    barrier_on_roads = {nid for nid in (hard_barrier_nodes | soft_barrier_nodes) if node_counts.get(nid, 0) >= 1}
+    split_nodes = {nid for nid, cnt in node_counts.items() if cnt >= 2} | barrier_on_roads
     print(
         f"[Pass 1A] Done in {time.time()-t0:.1f}s: drivable_ways={drivable_way_count:,}, "
         f"split_nodes={len(split_nodes):,}, osm_signals={len(signal_nodes):,}, "
-        f"osm_restrictions={len(restrictions):,} (conditional={cond_restrictions_cnt:,})",
+        f"barriers(hard={len(hard_barrier_nodes):,}, soft={len(soft_barrier_nodes):,}), "
+        f"osm_restrictions={len(restrictions):,} (conditional={cond_restrictions_cnt:,}, "
+        f"hgv_bus_skipped={qa_stats['hgv_bus_skipped']:,}, qa_unparsed={qa_stats['conditional_downgraded_to_24x7']:,})",
         flush=True,
     )
-    return split_nodes, signal_nodes, restrictions, drivable_way_count
+    return split_nodes, signal_nodes, hard_barrier_nodes, soft_barrier_nodes, restrictions, drivable_way_count, qa_stats
 
 
 class Pass1BBuilder:
-    def __init__(self, split_nodes: set[int], signal_nodes: set[int]):
+    def __init__(
+        self,
+        split_nodes: set[int],
+        signal_nodes: set[int],
+        hard_barrier_nodes: set[int] | None = None,
+        soft_barrier_nodes: set[int] | None = None,
+    ):
         self.split_nodes = split_nodes
         self.signal_nodes = signal_nodes
+        self.hard_barrier_nodes = hard_barrier_nodes or set()
+        self.soft_barrier_nodes = soft_barrier_nodes or set()
         self.osm_nid_to_id: dict[int, int] = {}
         self.nodes: list[tuple[int, int, float, float]] = []  # (x97, y97, lon, lat)
         self.links: list[dict] = []
@@ -910,7 +1195,7 @@ class Pass1BBuilder:
         self.max_seg_len_m = 2500.0
 
     def _intern_node(self, osm_nid: int, lon: float, lat: float) -> int:
-        nid = self.osm_nid_to_id.get(osm_nid)
+        nid = self.osm_nid_to_id.get(osm_nid) if osm_nid > 0 else None
         if nid is not None:
             return nid
         x97, y97 = wgs84_to_twd97(lon, lat)
@@ -948,8 +1233,10 @@ class Pass1BBuilder:
 
             u_osm, u_lon, u_lat = sub_pts[0]
             v_osm, v_lon, v_lat = sub_pts[-1]
-            u_id = self._intern_node(u_osm, u_lon, u_lat)
-            v_id = self._intern_node(v_osm, v_lon, v_lat)
+            # Gate 1 Condition #6: Hard physical barriers (bollard/block/locked gate — NOT kerb!) disconnect
+            # graph topology by minting unshared endpoint node IDs, while keeping both sides reachable as dead ends.
+            u_id = self._intern_node(-1 if u_osm in self.hard_barrier_nodes else u_osm, u_lon, u_lat)
+            v_id = self._intern_node(-1 if v_osm in self.hard_barrier_nodes else v_osm, v_lon, v_lat)
             if u_id == v_id and len(sub_pts) < 3:
                 continue
 
@@ -960,6 +1247,21 @@ class Pass1BBuilder:
             elif meta["oneway"] == "backward":
                 sig_fwd = 0
 
+            road_form_eff = meta["road_form"]
+            spd_fwd_eff = meta["speed_fwd_kmh"]
+            spd_bwd_eff = meta["speed_bwd_kmh"]
+            touches_soft_gate = (u_osm in self.soft_barrier_nodes) or (v_osm in self.soft_barrier_nodes)
+            if (
+                touches_soft_gate
+                and meta["road_class"] in ("lane", "track", "alley")
+                and road_form_eff == "normal"
+                and not meta["is_elevated"]
+                and not meta["is_ramp"]
+            ):
+                road_form_eff = "restricted_lane"
+                spd_fwd_eff = min(spd_fwd_eff, 15)
+                spd_bwd_eff = min(spd_bwd_eff, 15)
+
             lid = len(self.links)
             link = {
                 "link_id": lid,
@@ -969,11 +1271,11 @@ class Pass1BBuilder:
                 "name_norm": meta["name_norm"],
                 "route_ref": meta["route_ref"],
                 "road_class": meta["road_class"],
-                "road_form": meta["road_form"],
+                "road_form": road_form_eff,
                 "oneway": meta["oneway"],
                 "length_m": max(1, min(65535, int(round(total_len)))),
-                "speed_fwd_kmh": meta["speed_fwd_kmh"],
-                "speed_bwd_kmh": meta["speed_bwd_kmh"],
+                "speed_fwd_kmh": spd_fwd_eff,
+                "speed_bwd_kmh": spd_bwd_eff,
                 "osm_has_speed": meta["osm_has_speed"],
                 "allow_car": meta["allow_car"],
                 "allow_bigbike": meta["allow_bigbike"],
@@ -999,6 +1301,8 @@ class Pass1BBuilder:
                 "dest": meta["dest"],
                 "dest_ref": meta["dest_ref"],
                 "junction_ref": meta["junction_ref"],
+                "osm_highway": meta.get("osm_highway", ""),
+                "osm_access_restricted": meta.get("osm_access_restricted", False),
             }
             self.links.append(link)
             self.way_to_links.setdefault(way_id, []).append((lid, u_id, v_id))
@@ -1605,6 +1909,7 @@ def extract_osm_areas(
     l4_counties: list[tuple[str, tuple[float, float, float, float], list[list[list[tuple[float, float]]]]]] = []
     l78_towns: list[tuple[str, str, tuple[float, float, float, float], list[list[list[tuple[float, float]]]]]] = []
     service_area_polys: list[tuple[tuple[float, float, float, float], list[list[list[tuple[float, float]]]]]] = []
+    campus_hospital_polys: list[tuple[str, tuple[float, float, float, float], list[list[list[tuple[float, float]]]]]] = []
     basemap_detail_rows: list[tuple[str, str, bytes]] = []
     bm_counts = collections.Counter()
 
@@ -1718,6 +2023,8 @@ def extract_osm_areas(
         if blob:
             basemap_detail_rows.append((land_cls, "detail", blob))
             bm_counts[land_cls] += 1
+            if land_cls in ("school", "hospital"):
+                campus_hospital_polys.append((land_cls, bb, polys))
 
     # Load legacy admin_regions as fallback county lookup (for Kaohsiung L4 gap & coastal islands)
     town_to_fulls: dict[str, list[str]] = collections.defaultdict(list)
@@ -1779,10 +2086,142 @@ def extract_osm_areas(
 
     print(
         f"[Areas] Extracted in {time.time()-t0:.1f}s: admin_polygons={len(admin_rows):,}, "
-        f"detail_basemap_polygons={len(basemap_detail_rows):,} ({dict(bm_counts)}), service_areas={len(service_area_polys):,}",
+        f"detail_basemap_polygons={len(basemap_detail_rows):,} ({dict(bm_counts)}), "
+        f"service_areas={len(service_area_polys):,}, campus_hospital={len(campus_hospital_polys):,}",
         flush=True,
     )
-    return admin_rows, basemap_detail_rows, service_area_polys
+    return admin_rows, basemap_detail_rows, service_area_polys, campus_hospital_polys
+
+
+def tag_osm_campus_and_hospital_links(
+    links: list[dict],
+    campus_hospital_polys: list[tuple[str, tuple[float, float, float, float], list[list[list[tuple[float, float]]]]]],
+) -> dict:
+    """Tag internal university/school/hospital campus roads as road_form='restricted_lane' + <=15 km/h.
+
+    Gate 1 Condition #5 strict guardrails (prevents sealing legitimate public municipal roads):
+      1. NEVER tag `collector` (frc=6) or higher arterial/major/minor roads!
+      2. For `local` (frc=7) inside a campus/hospital polygon, ONLY tag if:
+         - osm_highway in ('service', 'track', 'living_street'), OR
+         - explicit restricted access tag (`osm_access_restricted == True`), OR
+         - unnamed AND no route_ref (`not name_norm and not route_ref`).
+         Named public `residential`/`unclassified` streets with no restricted access tag are NEVER modified!
+      3. Log first 50 named links tagged as restricted_lane for QA audit, and assert
+         `named_public_collector_marked_restricted == 0`.
+    """
+    stats = {
+        "tagged_total": 0,
+        "tagged_by_class": {},
+        "named_tagged_sample_50": [],
+        "named_public_collector_marked_restricted": 0,
+    }
+    if not campus_hospital_polys:
+        return stats
+
+    grid: dict[tuple[int, int], list[int]] = collections.defaultdict(list)
+    for idx, (_lc, bb, _polys) in enumerate(campus_hospital_polys):
+        gx0, gx1 = int(math.floor(bb[0] * 200.0)), int(math.floor(bb[1] * 200.0))
+        gy0, gy1 = int(math.floor(bb[2] * 200.0)), int(math.floor(bb[3] * 200.0))
+        for gx in range(gx0, gx1 + 1):
+            for gy in range(gy0, gy1 + 1):
+                grid[(gx, gy)].append(idx)
+
+    def _pt_in_campus(lon: float, lat: float) -> bool:
+        cands = grid.get((int(math.floor(lon * 200.0)), int(math.floor(lat * 200.0))))
+        if not cands:
+            return False
+        for idx in cands:
+            _lc, bb, polys = campus_hospital_polys[idx]
+            if bb[0] <= lon <= bb[1] and bb[2] <= lat <= bb[3]:
+                if point_in_polys(lon, lat, polys):
+                    return True
+        return False
+
+    by_cls = collections.Counter()
+    for l in links:
+        rc = l.get("road_class", "")
+        # Strict Condition #5: NEVER touch collector (frc=6) or higher classes!
+        if rc not in ("local", "alley", "lane", "track"):
+            continue
+        if l.get("road_form") != "normal" or l.get("is_elevated") or l.get("is_tunnel") or l.get("is_ramp"):
+            continue
+        if rc == "local":
+            is_minor_hw = l.get("osm_highway", "") in ("service", "track", "living_street")
+            is_acc_restr = bool(l.get("osm_access_restricted", False))
+            is_unnamed_unref = (not l.get("name_norm") and not l.get("route_ref"))
+            if not (is_minor_hw or is_acc_restr or is_unnamed_unref):
+                continue
+
+        coords = l.get("coords") or []
+        if len(coords) < 2:
+            continue
+        mid_i = max(1, len(coords) // 2)
+        mx = 0.5 * (coords[mid_i - 1][0] + coords[mid_i][0])
+        my = 0.5 * (coords[mid_i - 1][1] + coords[mid_i][1])
+        inside = _pt_in_campus(mx, my)
+        # Also catch short unnamed campus gate aprons (<= 30m, non-signalized crossing) touching campus interior
+        if (
+            not inside
+            and rc == "lane"
+            and not l.get("name_norm")
+            and l.get("length_m", 0) <= 30
+            and not (l.get("signal_fwd") and l.get("signal_bwd"))
+        ):
+            inside = _pt_in_campus(coords[0][0], coords[0][1]) or _pt_in_campus(coords[-1][0], coords[-1][1])
+        if not inside:
+            continue
+
+        l["road_form"] = "restricted_lane"
+        l["speed_fwd_kmh"] = min(int(l.get("speed_fwd_kmh", 15)), 15)
+        l["speed_bwd_kmh"] = min(int(l.get("speed_bwd_kmh", 15)), 15)
+        stats["tagged_total"] += 1
+        by_cls[rc] += 1
+        nm = l.get("name", "")
+        if nm and len(stats["named_tagged_sample_50"]) < 50:
+            stats["named_tagged_sample_50"].append({
+                "link_id": l.get("link_id"),
+                "name": nm,
+                "road_class": rc,
+                "osm_highway": l.get("osm_highway", ""),
+                "osm_access_restricted": bool(l.get("osm_access_restricted", False)),
+            })
+
+    stats["tagged_by_class"] = dict(by_cls)
+    print(
+        f"[Campus/Hospital] Tagged {stats['tagged_total']:,} links inside {len(campus_hospital_polys):,} "
+        f"school/hospital polygons ({stats['tagged_by_class']}); named_sample={len(stats['named_tagged_sample_50'])}",
+        flush=True,
+    )
+    if stats["named_tagged_sample_50"]:
+        preview = ", ".join(f"{x['name']}({x['road_class']})" for x in stats["named_tagged_sample_50"][:15])
+        print(f"  [Campus/Hospital QA] First named restricted links: {preview}", flush=True)
+    return stats
+
+
+def run_build_qa_gate(qa_stats: dict, campus_stats: dict | None = None) -> None:
+    """Hard Build QA Gate (Gate 1 Condition #1 & #5):
+    Aborts build (sys.exit(1)) if ANY conditional/timed restriction was silently downgraded to 24/7,
+    if any way `:conditional` caused a 24/7 drivability drop, or if any named public collector was restricted.
+    """
+    downgraded = int(qa_stats.get("conditional_downgraded_to_24x7", 0))
+    way_blocked = int(qa_stats.get("way_conditional_blocked_24x7", 0))
+    col_marked = int((campus_stats or {}).get("named_public_collector_marked_restricted", 0))
+    if downgraded > 0 or way_blocked > 0 or col_marked > 0:
+        print(
+            f"[QA GATE FAILED] conditional_downgraded_to_24x7={downgraded}, "
+            f"way_conditional_blocked_24x7={way_blocked}, "
+            f"named_public_collector_marked_restricted={col_marked}",
+            file=sys.stderr,
+            flush=True,
+        )
+        for rid, reason in (qa_stats.get("unparsed_conditional_relations") or [])[:20]:
+            print(f"  unparsed rel/{rid}: {reason}", file=sys.stderr, flush=True)
+        sys.exit(1)
+    print(
+        f"[QA GATE PASS] conditional_downgraded_to_24x7=0, way_conditional_blocked_24x7=0, "
+        f"named_public_collector_marked_restricted=0 (way_conditionals_audited={qa_stats.get('way_conditional_audited', 0):,})",
+        flush=True,
+    )
 
 
 def tag_osm_service_area_links(
@@ -6069,18 +6508,6 @@ def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "", l
             .with_filter(osmium.filter.EntityFilter(osmium.osm.RELATION))
             .with_filter(osmium.filter.TagFilter(("type", "restriction")))
         ):
-            r_plain = (
-                obj.tags.get("restriction")
-                or obj.tags.get("restriction:motorcar")
-                or obj.tags.get("restriction:motorcycle")
-                or ""
-            ).strip().lower()
-            cond_raw = (
-                obj.tags.get("restriction:conditional")
-                or obj.tags.get("restriction:motorcar:conditional")
-                or obj.tags.get("restriction:motorcycle:conditional")
-                or ""
-            ).strip()
             fws = [m.ref for m in obj.members if m.role == "from" and m.type == "w"]
             tws_m = [m.ref for m in obj.members if m.role == "to" and m.type == "w"]
             vns = [m.ref for m in obj.members if m.role == "via" and m.type == "n"]
@@ -6088,29 +6515,22 @@ def fix_existing_osm_gpkg_timed_restrictions(osm_gpkg: str, osm_pbf: str = "", l
             if not fws or not tws_m or (not vns and not vws):
                 continue
 
-            # Detect heavy-vehicle weight/height-gated conditional-only relations (e.g. `weight>6.5t`)
-            if cond_raw and not r_plain and any(k in cond_raw.lower() for k in ("weight", "height", "width", "length", "axle")):
+            # Unified single-source-of-truth restriction parser (Gate 1 Condition #1)
+            parsed = extract_restriction_from_relation(obj.tags)
+            if parsed["status"] == "skip_non_target_vehicle":
                 need_ways.update(fws)
                 need_ways.update(tws_m)
                 need_ways.update(vws)
                 need_nodes.update(vns)
                 truck_only_rels.append((fws[0], tws_m[0], vns, vws))
                 continue
-
-            h_days, h_ivs = "all", []
-            rtype_eff = r_plain
-            parsed_c = parse_osm_conditional_restriction(cond_raw) if cond_raw else None
-            if parsed_c:
-                rtype_eff, h_days, h_ivs = parsed_c
-            elif r_plain:
-                h_days, h_ivs = parse_osm_hour_on_off(obj.tags)
-            if not h_ivs:
+            if parsed["status"] != "ok" or not parsed["intervals"]:
                 continue
             need_ways.update(fws)
             need_ways.update(tws_m)
             need_ways.update(vws)
             need_nodes.update(vns)
-            timed_rels.append((rtype_eff, h_days, h_ivs, fws[0], tws_m[0], vns, vws))
+            timed_rels.append((parsed["restriction"], parsed["days"], parsed["intervals"], fws[0], tws_m[0], vns, vws))
 
         way_nodes: dict[int, list[int]] = {}
         if need_ways:
@@ -19662,17 +20082,17 @@ def main() -> None:
     epoch = args.epoch or f"osm-{datetime.date.today().strftime('%Y.%m.%d')}"
 
     # -------------------------------------------------------------------------
-    # Pass 1A: Count node references, collect traffic signals & turn restrictions
+    # Pass 1A: Count node references, collect traffic signals, barriers & turn restrictions
     # -------------------------------------------------------------------------
     print(f"[Pass 1A] Scanning {args.osm} with C++ libosmium filters...", flush=True)
-    split_nodes, signal_nodes, raw_restrictions, _ = run_pass_1a(args.osm)
+    split_nodes, signal_nodes, hard_barrier_nodes, soft_barrier_nodes, raw_restrictions, _, pass1a_qa_stats = run_pass_1a(args.osm)
 
     # -------------------------------------------------------------------------
     # Pass 1B: Extract road_nodes & split road_links with exact TWD97 geometry
     # -------------------------------------------------------------------------
     t1b = time.time()
     print(f"[Pass 1B] Extracting Taiwan OSM road graph with pyosmium flex_mem...", flush=True)
-    h1b = Pass1BBuilder(split_nodes, signal_nodes)
+    h1b = Pass1BBuilder(split_nodes, signal_nodes, hard_barrier_nodes, soft_barrier_nodes)
     for w in (
         osmium.FileProcessor(args.osm)
         .with_locations("flex_mem")
@@ -19697,10 +20117,11 @@ def main() -> None:
     # Geometrically tag ground roads beneath elevated expressways/viaducts as under_viaduct!
     under_viaduct_geo = tag_under_viaduct_links(links)
 
-    # Extract native OSM Taiwan admin_polygons (368) + detail basemap_polygons (~163K) + service_area polygons (44)
-    osm_admin_polys, osm_basemap_detail, osm_service_area_polys = extract_osm_areas(args.osm, args.legacy)
+    # Extract native OSM Taiwan admin_polygons (368) + detail basemap_polygons (~163K) + service_area + campus/hospital polygons
+    osm_admin_polys, osm_basemap_detail, osm_service_area_polys, osm_campus_hospital_polys = extract_osm_areas(args.osm, args.legacy)
     service_area_osm = tag_osm_service_area_links(links, osm_service_area_polys)
-    del osm_service_area_polys
+    campus_hospital_stats = tag_osm_campus_and_hospital_links(links, osm_campus_hospital_polys)
+    del osm_service_area_polys, osm_campus_hospital_polys
 
     # Preload legacy time_windows (288 rows) so OSM restriction:conditional shares & extends window_id cleanly
     time_window_pool: list[tuple[int, str, str, str, str]] = []
@@ -20133,6 +20554,9 @@ def main() -> None:
         # and backfill real Taiwan alley/street names onto unnamed OSM links!
         bound_addrs, backfill_stats = rebind_link_addresses(dst, links)
 
+    # Hard Build QA Gate (Gate 1 Condition #1 & #5): block output if ANY conditional restriction downgraded to 24/7!
+    run_build_qa_gate(pass1a_qa_stats, campus_hospital_stats)
+
     dst.close()
     os.replace(tmp_out, args.out)
     rogue_bld_stats = clean_rogue_buildings_in_gpkg(args.out, args.osm)
@@ -20165,6 +20589,8 @@ def main() -> None:
         "osm_admin_polygons": len(osm_admin_polys),
         "osm_detail_basemap_polygons": osm_bm_count,
         "service_area_osm": service_area_osm,
+        "campus_hospital_tagging": campus_hospital_stats,
+        "build_qa_gate": pass1a_qa_stats,
         "under_viaduct_geo": under_viaduct_geo,
         "pruning": prune_stats,
         "ramps": ramp_stats,
