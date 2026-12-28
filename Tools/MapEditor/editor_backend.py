@@ -1148,12 +1148,20 @@ class ShioriMapEditorEngine:
                                 "is_internal": link_id in jilids,
                             }
                         )
+            from_node_degree = 1 + sum(
+                1 for inc in incidents if inc["from_node"] == from_node or inc["to_node"] == from_node
+            )
+            to_node_degree = 1 + sum(
+                1 for inc in incidents if inc["from_node"] == to_node or inc["to_node"] == to_node
+            )
             con.close()
 
         return {
             "link_id": int(r[0]),
             "from_node": from_node,
             "to_node": to_node,
+            "from_node_degree": from_node_degree,
+            "to_node_degree": to_node_degree,
             "name": str(r[3] or ""),
             "route_ref": str(r[4] or ""),
             "road_class": str(r[5] or "local"),
@@ -1595,9 +1603,12 @@ class ShioriMapEditorEngine:
         snap_start_node: int | None = None,
         snap_end_node: int | None = None,
         note: str = "",
+        endpoint_move_mode: str = "move_node",
     ) -> dict:
         if len(coords) < 2:
             return {"ok": False, "error": "路段至少需要 2 個座標點"}
+        if endpoint_move_mode not in ("move_node", "detach"):
+            endpoint_move_mode = "move_node"
         pts = [(float(p[0]), float(p[1])) for p in coords]
 
         with self._lock:
@@ -1615,79 +1626,198 @@ class ShioriMapEditorEngine:
             old_coords = decode_linestring(row[8])
             new_u, new_v = old_u, old_v
             node_undo: list[tuple[int, int, int, bytes]] = []
+            created_nodes_undo: list[int] = []
+            deleted_orphan_nodes: list[tuple[int, int, int, bytes]] = []
+            incident_links_undo: dict[int, dict] = {}
+            incident_links_new: dict[int, dict] = {}
+            today = _today_str()
 
-            if snap_start_node is not None and snap_start_node != old_u:
-                nr = con.execute("SELECT geom FROM road_nodes WHERE node_id = ?", (snap_start_node,)).fetchone()
-                if nr:
-                    npt = decode_point(nr[0])
-                    if npt:
-                        new_u = int(snap_start_node)
-                        pts[0] = npt
-            if snap_end_node is not None and snap_end_node != old_v:
-                nr = con.execute("SELECT geom FROM road_nodes WHERE node_id = ?", (snap_end_node,)).fetchone()
-                if nr:
-                    npt = decode_point(nr[0])
-                    if npt:
-                        new_v = int(snap_end_node)
-                        pts[-1] = npt
+            def _node_pt(nid: int) -> tuple[float, float] | None:
+                nr = con.execute("SELECT geom FROM road_nodes WHERE node_id = ?", (nid,)).fetchone()
+                return decode_point(nr[0]) if nr else None
+
+            old_u_pt = _node_pt(old_u) or (old_coords[0] if old_coords else pts[0])
+            old_v_pt = _node_pt(old_v) or (old_coords[-1] if old_coords else pts[-1])
+
+            snapped_start = False
+            snapped_end = False
+            if snap_start_node is not None and int(snap_start_node) != old_u:
+                npt = _node_pt(int(snap_start_node))
+                if npt:
+                    new_u = int(snap_start_node)
+                    pts[0] = npt
+                    snapped_start = True
+            if snap_end_node is not None and int(snap_end_node) != old_v:
+                npt = _node_pt(int(snap_end_node))
+                if npt:
+                    new_v = int(snap_end_node)
+                    pts[-1] = npt
+                    snapped_end = True
 
             if new_u == new_v:
                 con.close()
                 return {"ok": False, "error": "起點與終點不可吸附至同一個節點"}
 
-            # If endpoint moved and no other link uses that node, move the node with it
-            for nid, target_pt in ((new_u, pts[0]), (new_v, pts[-1])):
-                other_cnt = con.execute(
-                    "SELECT COUNT(*) FROM road_links WHERE (from_node = ? OR to_node = ?) AND link_id != ?",
-                    (nid, nid, link_id),
-                ).fetchone()[0]
-                if other_cnt == 0:
-                    old_n = con.execute(
-                        "SELECT node_id, x_twd97, y_twd97, geom FROM road_nodes WHERE node_id = ?", (nid,)
-                    ).fetchone()
-                    if old_n:
-                        node_undo.append(old_n)
-                        nx, ny = wgs84_to_twd97(target_pt[0], target_pt[1])
-                        con.execute(
-                            "UPDATE road_nodes SET x_twd97 = ?, y_twd97 = ?, geom = ? WHERE node_id = ?",
-                            (int(round(nx)), int(round(ny)), wkb_point(target_pt[0], target_pt[1]), nid),
-                        )
+            max_nid_cache: int | None = None
+
+            def _alloc_node_id() -> int:
+                nonlocal max_nid_cache
+                if max_nid_cache is None:
+                    max_nid_cache = int(con.execute("SELECT COALESCE(MAX(node_id), -1) FROM road_nodes").fetchone()[0])
+                max_nid_cache += 1
+                return max_nid_cache
+
+            # Handle free-moved endpoints cleanly so link endpoints NEVER visually detach from their node
+            endpoint_specs = (
+                (0, old_u, new_u, old_u_pt, snapped_start),
+                (-1, old_v, new_v, old_v_pt, snapped_end),
+            )
+            moved_node_ids: set[int] = set()
+            for ep_idx, orig_nid, cur_nid, orig_pt, was_snapped in endpoint_specs:
+                if was_snapped:
+                    continue
+                target_pt = pts[ep_idx]
+                cos_lat = math.cos(math.radians((orig_pt[1] + target_pt[1]) * 0.5))
+                dist_moved = math.hypot(
+                    (target_pt[0] - orig_pt[0]) * 111320.0 * cos_lat,
+                    (target_pt[1] - orig_pt[1]) * 111132.0,
+                )
+                if dist_moved <= 0.05:
+                    # Keep exact node coordinate to avoid sub-centimeter drift
+                    pts[ep_idx] = orig_pt
+                    continue
+
+                other_rows = con.execute(
+                    "SELECT link_id, from_node, to_node, length_m, road_class, name, route_ref, source, updated_at, geom "
+                    "FROM road_links WHERE (from_node = ? OR to_node = ?) AND link_id != ?",
+                    (cur_nid, cur_nid, link_id),
+                ).fetchall()
+
+                if not other_rows or endpoint_move_mode == "move_node":
+                    # Move the node itself (and keep all incident links smoothly attached!)
+                    if cur_nid not in moved_node_ids:
+                        old_n = con.execute(
+                            "SELECT node_id, x_twd97, y_twd97, geom FROM road_nodes WHERE node_id = ?", (cur_nid,)
+                        ).fetchone()
+                        if old_n:
+                            node_undo.append(old_n)
+                            nx, ny = wgs84_to_twd97(target_pt[0], target_pt[1])
+                            con.execute(
+                                "UPDATE road_nodes SET x_twd97 = ?, y_twd97 = ?, geom = ? WHERE node_id = ?",
+                                (int(round(nx)), int(round(ny)), wkb_point(target_pt[0], target_pt[1]), cur_nid),
+                            )
+                            moved_node_ids.add(cur_nid)
+                    for orow in other_rows:
+                        olid = int(orow[0])
+                        ou, ov = int(orow[1]), int(orow[2])
+                        if olid not in incident_links_undo:
+                            ocoords = decode_linestring(orow[9])
+                            if len(ocoords) < 2:
+                                continue
+                            incident_links_undo[olid] = {
+                                "link_id": olid,
+                                "old_len": int(orow[3] or 1),
+                                "old_rclass": str(orow[4] or "local"),
+                                "old_name": str(orow[5] or ""),
+                                "old_rref": str(orow[6] or ""),
+                                "old_source": orow[7],
+                                "old_updated": orow[8],
+                                "old_wkb": orow[9],
+                                "old_coords": list(ocoords),
+                            }
+                            incident_links_new[olid] = {
+                                "coords": list(ocoords),
+                                "rclass": str(orow[4] or "local"),
+                                "name": str(orow[5] or ""),
+                                "rref": str(orow[6] or ""),
+                            }
+                        nc = incident_links_new[olid]["coords"]
+                        if ou == cur_nid:
+                            nc[0] = target_pt
+                        if ov == cur_nid:
+                            nc[-1] = target_pt
+                else:
+                    # Detach: allocate a brand-new node for this link's moved endpoint
+                    alloc_nid = _alloc_node_id()
+                    nx, ny = wgs84_to_twd97(target_pt[0], target_pt[1])
+                    con.execute(
+                        "INSERT INTO road_nodes (node_id, x_twd97, y_twd97, geom) VALUES (?,?,?,?)",
+                        (alloc_nid, int(round(nx)), int(round(ny)), wkb_point(target_pt[0], target_pt[1])),
+                    )
+                    created_nodes_undo.append(alloc_nid)
+                    if ep_idx == 0:
+                        new_u = alloc_nid
+                    else:
+                        new_v = alloc_nid
+
+            # Persist updated incident links (if any shared intersection node moved)
+            for olid, info in incident_links_new.items():
+                oc = info["coords"]
+                olen = polyline_length_m(oc)
+                con.execute(
+                    "UPDATE road_links SET length_m = ?, geom = ?, source = 'manual_edit', updated_at = ? WHERE link_id = ?",
+                    (olen, wkb_linestring(oc), today, olid),
+                )
 
             new_len = polyline_length_m(pts)
             new_wkb = wkb_linestring(pts)
             con.execute(
                 "UPDATE road_links SET from_node = ?, to_node = ?, length_m = ?, geom = ?, source = 'manual_edit', updated_at = ? "
                 "WHERE link_id = ?",
-                (new_u, new_v, new_len, new_wkb, _today_str(), link_id),
+                (new_u, new_v, new_len, new_wkb, today, link_id),
             )
 
-            # R7 Hook: update affected junction_groups if endpoints snapped or member nodes moved
+            # Clean up any old endpoint node that became completely orphaned after snapping away
+            for old_ep_nid, new_ep_nid in ((old_u, new_u), (old_v, new_v)):
+                if old_ep_nid != new_ep_nid:
+                    rem = con.execute(
+                        "SELECT COUNT(*) FROM road_links WHERE from_node = ? OR to_node = ?",
+                        (old_ep_nid, old_ep_nid),
+                    ).fetchone()[0]
+                    if rem == 0:
+                        old_n = con.execute(
+                            "SELECT node_id, x_twd97, y_twd97, geom FROM road_nodes WHERE node_id = ?",
+                            (old_ep_nid,),
+                        ).fetchone()
+                        if old_n:
+                            deleted_orphan_nodes.append(old_n)
+                            con.execute("DELETE FROM road_nodes WHERE node_id = ?", (old_ep_nid,))
+
+            # R7 Hook: update affected junction_groups if endpoints snapped or member nodes moved/deleted
             jg_undo: list[list] = []
             if _has_junction_groups_table(con):
-                touched_nids = {old_u, old_v, new_u, new_v} | {int(n[0]) for n in node_undo}
-                today = _today_str()
+                orphan_nids = {int(n[0]) for n in deleted_orphan_nodes}
+                touched_nids = {old_u, old_v, new_u, new_v} | {int(n[0]) for n in node_undo} | orphan_nids
                 for jr in self._find_junction_groups_for_nodes(con, touched_nids, {link_id}):
                     jid = int(jr[0])
-                    jnids = _parse_int_csv(jr[2])
+                    jnids = [nid for nid in _parse_int_csv(jr[2]) if nid not in orphan_nids]
+                    if len(jnids) < 2:
+                        jg_undo.append(list(jr))
+                        con.execute("DELETE FROM junction_groups WHERE junction_id = ?", (jid,))
+                        continue
                     jnset = set(jnids)
+                    new_nids_csv = _format_int_csv(jnids)
                     new_ilids_csv = _format_int_csv(self._compute_group_internal_links(con, jnset))
                     new_hs = self._compute_group_has_signal(con, jnset)
                     new_clon, new_clat = float(jr[4]), float(jr[5])
-                    if str(jr[7] or "") == "auto_cluster" and any(int(n[0]) in jnset for n in node_undo):
+                    if str(jr[7] or "") == "auto_cluster" and (
+                        any(int(n[0]) in jnset for n in node_undo) or new_nids_csv != str(jr[2] or "")
+                    ):
                         pts_map = self._fetch_node_pts(con, jnids)
                         if pts_map:
                             new_clon, new_clat = self._compute_group_center(con, jnids, pts_map)
                     if (
-                        new_ilids_csv != str(jr[3] or "")
+                        new_nids_csv != str(jr[2] or "")
+                        or new_ilids_csv != str(jr[3] or "")
                         or new_hs != int(jr[6] or 0)
                         or abs(new_clon - float(jr[4])) > 1e-7
                         or abs(new_clat - float(jr[5])) > 1e-7
                     ):
                         jg_undo.append(list(jr))
                         con.execute(
-                            "UPDATE junction_groups SET internal_link_ids = ?, center_lon = ?, center_lat = ?, has_signal = ?, updated_at = ? "
+                            "UPDATE junction_groups SET node_ids = ?, internal_link_ids = ?, center_lon = ?, center_lat = ?, has_signal = ?, updated_at = ? "
                             "WHERE junction_id = ?",
-                            (new_ilids_csv, new_clon, new_clat, new_hs, today, jid),
+                            (new_nids_csv, new_ilids_csv, new_clon, new_clat, new_hs, today, jid),
                         )
 
             con.commit()
@@ -1696,9 +1826,16 @@ class ShioriMapEditorEngine:
             if self.index_ready:
                 idx = sqlite3.connect(self.index_path)
                 self._update_sidecar_link(idx, link_id, pts, row[3], row[4], row[5])
+                for olid, info in incident_links_new.items():
+                    self._update_sidecar_link(idx, olid, info["coords"], info["rclass"], info["name"], info["rref"])
                 for nid, _, _, _ in node_undo:
                     p = pts[0] if nid == new_u else pts[-1]
                     self._update_sidecar_node(idx, nid, p[0], p[1])
+                for cnid in created_nodes_undo:
+                    p = pts[0] if cnid == new_u else pts[-1]
+                    self._update_sidecar_node(idx, cnid, p[0], p[1])
+                for onid, _, _, _ in deleted_orphan_nodes:
+                    idx.execute("DELETE FROM nodes_rtree WHERE id = ?", (onid,))
                 self._sync_index_fingerprint(idx)
                 idx.commit()
                 idx.close()
@@ -1706,19 +1843,37 @@ class ShioriMapEditorEngine:
             mlon, mlat, mbrg = polyline_midpoint_and_heading(old_coords, forward=True)
             ov_before = self._load_overrides()
             ov_after = copy.deepcopy(ov_before)
-            ov_after["geometry_overrides"].append(
-                {
-                    "id": _new_rule_id(f"geom_{link_id}"),
-                    "enabled": True,
-                    "note": note or f"調整路段 #{link_id} 幾何形狀",
-                    "link_id_hint": link_id,
-                    "lat": round(mlat, 6),
-                    "lon": round(mlon, 6),
-                    "heading_deg": round(mbrg, 1),
-                    "radius_m": 30,
-                    "new_coords": [[round(p[0], 7), round(p[1], 7)] for p in pts],
-                }
-            )
+            geom_rule: dict = {
+                "id": _new_rule_id(f"geom_{link_id}"),
+                "enabled": True,
+                "note": note or f"調整路段 #{link_id} 幾何形狀",
+                "link_id_hint": link_id,
+                "lat": round(mlat, 6),
+                "lon": round(mlon, 6),
+                "heading_deg": round(mbrg, 1),
+                "radius_m": 30,
+                "new_coords": [[round(p[0], 7), round(p[1], 7)] for p in pts],
+            }
+            if snapped_start:
+                geom_rule["snap_start_coord"] = [round(pts[0][0], 7), round(pts[0][1], 7)]
+            if snapped_end:
+                geom_rule["snap_end_coord"] = [round(pts[-1][0], 7), round(pts[-1][1], 7)]
+            ov_after["geometry_overrides"].append(geom_rule)
+            for olid, old_info in incident_links_undo.items():
+                omlon, omlat, ombrg = polyline_midpoint_and_heading(old_info["old_coords"], forward=True)
+                ov_after["geometry_overrides"].append(
+                    {
+                        "id": _new_rule_id(f"geom_{olid}"),
+                        "enabled": True,
+                        "note": note or f"隨路口節點連動調整路段 #{olid}",
+                        "link_id_hint": olid,
+                        "lat": round(omlat, 6),
+                        "lon": round(omlon, 6),
+                        "heading_deg": round(ombrg, 1),
+                        "radius_m": 30,
+                        "new_coords": [[round(p[0], 7), round(p[1], 7)] for p in incident_links_new[olid]["coords"]],
+                    }
+                )
             self._save_overrides(ov_after)
 
             self._push_undo(
@@ -1736,11 +1891,21 @@ class ShioriMapEditorEngine:
                     "old_source": row[6],
                     "old_updated": row[7],
                     "node_undo": node_undo,
+                    "created_nodes_undo": created_nodes_undo,
+                    "deleted_orphan_nodes": deleted_orphan_nodes,
+                    "incident_links_undo": list(incident_links_undo.values()),
                     "jg_undo": jg_undo,
                     "overrides_before": ov_before,
                 }
             )
-            return {"ok": True, "link": self.get_link_detail(link_id)}
+            if created_nodes_undo or deleted_orphan_nodes:
+                self._refresh_stats()
+            return {
+                "ok": True,
+                "link": self.get_link_detail(link_id),
+                "moved_incident_count": len(incident_links_new),
+                "detached_nodes": created_nodes_undo,
+            }
 
     def split_link(self, link_id: int, lon: float, lat: float, note: str = "", _record_override: bool = True) -> dict:
         with self._lock:
@@ -4461,16 +4626,38 @@ class ShioriMapEditorEngine:
 
                 elif kind == "update_geometry":
                     lid = snap["link_id"]
+                    for onid, onx, ony, ongeom in snap.get("deleted_orphan_nodes", []):
+                        con.execute(
+                            "INSERT OR REPLACE INTO road_nodes (node_id, x_twd97, y_twd97, geom) VALUES (?,?,?,?)",
+                            (onid, onx, ony, ongeom),
+                        )
+                        if idx:
+                            pt = decode_point(ongeom)
+                            if pt:
+                                self._update_sidecar_node(idx, onid, pt[0], pt[1])
                     con.execute(
                         "UPDATE road_links SET from_node=?, to_node=?, length_m=?, geom=?, source=?, updated_at=? WHERE link_id=?",
                         (snap["old_u"], snap["old_v"], snap["old_len"], snap["old_wkb"], snap["old_source"], snap["old_updated"], lid),
                     )
+                    for inc_u in snap.get("incident_links_undo", []):
+                        con.execute(
+                            "UPDATE road_links SET length_m=?, geom=?, source=?, updated_at=? WHERE link_id=?",
+                            (inc_u["old_len"], inc_u["old_wkb"], inc_u["old_source"], inc_u["old_updated"], inc_u["link_id"]),
+                        )
+                        if idx and len(inc_u["old_coords"]) >= 2:
+                            self._update_sidecar_link(
+                                idx, inc_u["link_id"], inc_u["old_coords"], inc_u["old_rclass"], inc_u["old_name"], inc_u["old_rref"]
+                            )
                     for nid, nx, ny, ngeom in snap["node_undo"]:
                         con.execute("UPDATE road_nodes SET x_twd97=?, y_twd97=?, geom=? WHERE node_id=?", (nx, ny, ngeom, nid))
                         if idx:
                             pt = decode_point(ngeom)
                             if pt:
                                 self._update_sidecar_node(idx, nid, pt[0], pt[1])
+                    for cnid in snap.get("created_nodes_undo", []):
+                        con.execute("DELETE FROM road_nodes WHERE node_id = ?", (cnid,))
+                        if idx:
+                            idx.execute("DELETE FROM nodes_rtree WHERE id = ?", (cnid,))
                     if snap.get("jg_undo"):
                         self._restore_jg_rows(con, snap["jg_undo"])
                     if idx and len(snap["old_coords"]) >= 2:

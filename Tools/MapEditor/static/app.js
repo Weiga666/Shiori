@@ -145,6 +145,12 @@
     editCoords: [],
     editSnapStart: null,
     editSnapEnd: null,
+    editSnapEnabled: true,
+    editMoveMode: 'move_node',
+    editDirty: false,
+    isDraggingVertex: false,
+    lastVertexDragEndTs: 0,
+    altPressed: false,
     selectedVertexIdx: null,
     vertexMarkers: [],
     // New camera draft state
@@ -743,6 +749,7 @@
     map.addSource('selected-road', { type: 'geojson', data: emptyFC() });
     map.addSource('selected-camera', { type: 'geojson', data: emptyFC() });
     map.addSource('draft-line', { type: 'geojson', data: emptyFC() });
+    map.addSource('snap-target', { type: 'geojson', data: emptyFC() });
     map.addSource('tr-chain', { type: 'geojson', data: emptyFC() });
     map.addSource('tr-preview-candidate', { type: 'geojson', data: emptyFC() });
     map.addSource('merge-nodes-sel', { type: 'geojson', data: emptyFC() });
@@ -920,6 +927,17 @@
       source: 'draft-line',
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: { 'line-color': '#fde047', 'line-width': 5, 'line-dasharray': [2, 1.5] },
+    });
+    map.addLayer({
+      id: 'snap-target-layer',
+      type: 'circle',
+      source: 'snap-target',
+      paint: {
+        'circle-radius': 13,
+        'circle-color': 'rgba(16, 185, 129, 0.24)',
+        'circle-stroke-color': '#34d399',
+        'circle-stroke-width': 3,
+      },
     });
 
     map.addLayer({
@@ -1421,6 +1439,7 @@
     state.vertexMarkers = [];
     state.selectedVertexIdx = null;
     if (map.getSource('draft-line')) map.getSource('draft-line').setData(emptyFC());
+    if (map.getSource('snap-target')) map.getSource('snap-target').setData(emptyFC());
   }
 
   function clearCameraDraftMarkers() {
@@ -1705,7 +1724,45 @@
     return best;
   }
 
+  function findSnapNodeForEndpoint(lon, lat, opts = {}) {
+    const maxPx = opts.maxPx ?? 16;
+    const maxMeters = opts.maxMeters ?? 12;
+    const origMaxPx = opts.origMaxPx ?? 10;
+    const excludeSet = new Set((opts.excludeNodeIds || []).map((v) => Number(v)));
+    const origId = opts.originalNodeId != null ? Number(opts.originalNodeId) : null;
+
+    const curPx = map.project([lon, lat]);
+    const cosLat = Math.cos((lat * Math.PI) / 180);
+    let bestOther = null;
+    let bestOtherPx = maxPx;
+    let bestOrig = null;
+    let bestOrigPx = origMaxPx;
+
+    for (const nf of state.nodesIndex || []) {
+      const nid = Number(nf.properties.node_id);
+      if (excludeSet.has(nid)) continue;
+      const [nlon, nlat] = nf.geometry.coordinates;
+      const geoD = Math.hypot((nlon - lon) * 111320 * cosLat, (nlat - lat) * 111132);
+      if (geoD > maxMeters) continue;
+      const nPx = map.project([nlon, nlat]);
+      const pxD = Math.hypot(nPx.x - curPx.x, nPx.y - curPx.y);
+      if (nid === origId) {
+        if (pxD <= bestOrigPx) {
+          bestOrigPx = pxD;
+          bestOrig = { node_id: nid, lon: nlon, lat: nlat, dist_m: geoD, px: pxD };
+        }
+      } else if (pxD <= bestOtherPx) {
+        bestOtherPx = pxD;
+        bestOther = { node_id: nid, lon: nlon, lat: nlat, dist_m: geoD, px: pxD };
+      }
+    }
+    return bestOther || bestOrig;
+  }
+
   map.on('click', async (e) => {
+    if (state.isDraggingVertex || (performance.now() - state.lastVertexDragEndTs) < 320) {
+      return;
+    }
     const { lng, lat } = e.lngLat;
 
     // 1. Camera Tool (click existing camera to edit, or empty space to place new camera)
@@ -2037,6 +2094,15 @@
     }
 
     // 8. Select / Edit Geom / Two-stage
+    if (state.tool === 'edit_geom') {
+      if (state.selectedLinkId === lid) {
+        return;
+      }
+      if (state.selectedLinkId != null && state.editDirty) {
+        const ok = confirm('目前路段有尚未儲存的拉線修改，確定要放棄修改並切換至另一條路段嗎？');
+        if (!ok) return;
+      }
+    }
     await selectLink(lid);
     if (state.tool === 'edit_geom' && state.selectedLinkDetail) {
       beginGeometryEdit(state.selectedLinkDetail);
@@ -2446,12 +2512,38 @@
   // ---------------------------------------------------------------------------
   // Geometry Edit (Drag + Midpoint Insert + Touch-Friendly Vertex Selection/Delete)
   // ---------------------------------------------------------------------------
+  function coordDistMeters(a, b) {
+    if (!a || !b) return 0;
+    const cosLat = Math.cos((((a[1] + b[1]) * 0.5) * Math.PI) / 180);
+    return Math.hypot((b[0] - a[0]) * 111320 * cosLat, (b[1] - a[1]) * 111132);
+  }
+
+  function setSnapTargetPreview(snap) {
+    if (!map.getSource('snap-target')) return;
+    if (!snap) {
+      map.getSource('snap-target').setData(emptyFC());
+      return;
+    }
+    map.getSource('snap-target').setData({
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', geometry: { type: 'Point', coordinates: [snap.lon, snap.lat] }, properties: { node_id: snap.node_id } }],
+    });
+  }
+
+  function syncSelectedEndMarkersFromEdit() {
+    if (!state.editCoords || state.editCoords.length < 2) return;
+    if (state.selectedEndMarkerA) state.selectedEndMarkerA.setLngLat(state.editCoords[0]);
+    if (state.selectedEndMarkerB) state.selectedEndMarkerB.setLngLat(state.editCoords[state.editCoords.length - 1]);
+  }
+
   function beginGeometryEdit(detail) {
     clearDraftMarkers();
     state.editCoords = detail.coords.map((c) => [c[0], c[1]]);
     state.editSnapStart = null;
     state.editSnapEnd = null;
+    state.editDirty = false;
     state.selectedVertexIdx = null;
+    syncSelectedEndMarkersFromEdit();
     renderGeometryHandles();
     renderToolPanel();
   }
@@ -2460,6 +2552,7 @@
     const idx = state.selectedVertexIdx;
     if (idx == null || idx <= 0 || idx >= state.editCoords.length - 1 || state.editCoords.length <= 2) return;
     state.editCoords.splice(idx, 1);
+    state.editDirty = true;
     state.selectedVertexIdx = null;
     renderGeometryHandles();
     renderToolPanel();
@@ -2476,8 +2569,18 @@
       type: 'FeatureCollection',
       features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: coords }, properties: {} }],
     });
+    syncSelectedEndMarkersFromEdit();
+
+    const detail = state.selectedLinkDetail || {};
+    const fromNid = detail.from_node != null ? Number(detail.from_node) : null;
+    const toNid = detail.to_node != null ? Number(detail.to_node) : null;
 
     for (let i = 0; i < coords.length - 1; i++) {
+      // Skip midpoint handle if consecutive vertices are visually too close (< 28px) so it never blocks grabbing endpoints
+      const p1 = map.project(coords[i]);
+      const p2 = map.project(coords[i + 1]);
+      if (Math.hypot(p2.x - p1.x, p2.y - p1.y) < 28) continue;
+
       const mid = [(coords[i][0] + coords[i + 1][0]) / 2, (coords[i][1] + coords[i + 1][1]) / 2];
       const el = document.createElement('div');
       el.className = 'mid-marker';
@@ -2485,6 +2588,7 @@
       el.addEventListener('click', (ev) => {
         ev.stopPropagation();
         state.editCoords.splice(i + 1, 0, mid);
+        state.editDirty = true;
         state.selectedVertexIdx = i + 1;
         renderGeometryHandles();
         renderToolPanel();
@@ -2494,11 +2598,19 @@
     }
 
     coords.forEach((pt, idx) => {
-      const isEp = idx === 0 || idx === coords.length - 1;
+      const isStart = idx === 0;
+      const isEnd = idx === coords.length - 1;
+      const isEp = isStart || isEnd;
       const isSel = state.selectedVertexIdx === idx;
+      const isSnappedOther = (isStart && state.editSnapStart != null) || (isEnd && state.editSnapEnd != null);
+      const selfNid = isStart ? fromNid : (isEnd ? toNid : null);
+      const otherNid = isStart ? toNid : (isEnd ? fromNid : null);
+
       const el = document.createElement('div');
-      el.className = `vtx-marker${isEp ? ' endpoint' : ''}${isSel ? ' selected' : ''}`;
-      el.title = isEp ? '拖曳端點（靠近現有節點將自動吸附）' : '拖曳調整；點擊選取、長按或右鍵刪除此頂點';
+      el.className = `vtx-marker${isEp ? ' endpoint' : ''}${isSnappedOther ? ' snapped' : ''}${isSel ? ' selected' : ''}`;
+      el.title = isEp
+        ? `拖曳${isStart ? '起點 A' : '終點 B'}（靠近鄰近節點自動吸附；按住 Alt 可自由移動不吸附）`
+        : '拖曳調整；點擊選取、長按或右鍵刪除此頂點';
 
       el.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -2514,6 +2626,7 @@
         ev.stopPropagation();
         if (!isEp && state.editCoords.length > 2) {
           state.editCoords.splice(idx, 1);
+          state.editDirty = true;
           state.selectedVertexIdx = null;
           renderGeometryHandles();
           renderToolPanel();
@@ -2526,6 +2639,7 @@
         if (isEp || state.editCoords.length <= 2) return;
         lpTimer = setTimeout(() => {
           state.editCoords.splice(idx, 1);
+          state.editDirty = true;
           state.selectedVertexIdx = null;
           renderGeometryHandles();
           renderToolPanel();
@@ -2537,30 +2651,105 @@
       el.addEventListener('touchend', cancelLp, { passive: true });
 
       const mk = new maplibregl.Marker({ element: el, draggable: true }).setLngLat(pt).addTo(map);
+      mk.on('dragstart', () => {
+        cancelLp();
+        state.isDraggingVertex = true;
+        map.dragPan.disable();
+        const hud = $('hoverHud');
+        if (hud) hud.classList.add('hidden');
+      });
       mk.on('drag', () => {
         cancelLp();
         const ll = mk.getLngLat();
-        state.editCoords[idx] = [ll.lng, ll.lat];
+        let curPt = [ll.lng, ll.lat];
+        const hud = $('hoverHud');
+        if (isEp) {
+          const canSnap = state.editSnapEnabled && !state.altPressed;
+          const snap = canSnap
+            ? findSnapNodeForEndpoint(ll.lng, ll.lat, {
+                excludeNodeIds: otherNid != null ? [otherNid] : [],
+                originalNodeId: selfNid,
+                maxPx: 16,
+                maxMeters: 12,
+                origMaxPx: 10,
+              })
+            : null;
+          if (snap) {
+            curPt = [snap.lon, snap.lat];
+            setSnapTargetPreview(snap);
+            if (hud && !isMobileLayout()) {
+              hud.textContent = (snap.node_id === selfNid)
+                ? `🧲 貼回原節點 #${snap.node_id}`
+                : `🧲 放開吸附至節點 #${snap.node_id}（將改接至此路口）`;
+              hud.classList.remove('hidden');
+            }
+          } else {
+            setSnapTargetPreview(null);
+            if (hud && !isMobileLayout()) {
+              const deg = isStart ? Number(detail.from_node_degree || 1) : Number(detail.to_node_degree || 1);
+              hud.textContent = deg > 1
+                ? (state.editMoveMode === 'move_node'
+                    ? `📍 放開將連動移動路口 #${selfNid}（共 ${deg} 條路）｜按住 Alt 停用吸附`
+                    : `✂️ 放開將分離為新端點（不影響相鄰路段）`)
+                : `📍 自由移動端點（靠近節點自動吸附；按住 Alt 停用吸附）`;
+              hud.classList.remove('hidden');
+            }
+          }
+        }
+        state.editCoords[idx] = curPt;
         map.getSource('draft-line').setData({
           type: 'FeatureCollection',
           features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: state.editCoords }, properties: {} }],
         });
+        syncSelectedEndMarkersFromEdit();
       });
       mk.on('dragend', () => {
+        state.isDraggingVertex = false;
+        state.lastVertexDragEndTs = performance.now();
+        map.dragPan.enable();
+        setSnapTargetPreview(null);
+        const hud = $('hoverHud');
+        if (hud) hud.classList.add('hidden');
+
         const ll = mk.getLngLat();
         if (isEp) {
-          const snap = findNearestLoadedNode(ll.lng, ll.lat, 13);
+          const canSnap = state.editSnapEnabled && !state.altPressed;
+          const snap = canSnap
+            ? findSnapNodeForEndpoint(ll.lng, ll.lat, {
+                excludeNodeIds: otherNid != null ? [otherNid] : [],
+                originalNodeId: selfNid,
+                maxPx: 16,
+                maxMeters: 12,
+                origMaxPx: 10,
+              })
+            : null;
           if (snap) {
             state.editCoords[idx] = [snap.lon, snap.lat];
-            if (idx === 0) state.editSnapStart = snap.node_id;
-            else state.editSnapEnd = snap.node_id;
-            showToast(`端點已吸附至節點 #${snap.node_id}`);
+            if (snap.node_id === selfNid) {
+              if (isStart) state.editSnapStart = null;
+              else state.editSnapEnd = null;
+              showToast(`端點已貼回原節點 #${snap.node_id}`);
+            } else {
+              if (isStart) state.editSnapStart = snap.node_id;
+              else state.editSnapEnd = snap.node_id;
+              showToast(`端點已吸附至節點 #${snap.node_id}（按「儲存幾何修改」生效）`);
+            }
           } else {
-            if (idx === 0) state.editSnapStart = null;
+            state.editCoords[idx] = [ll.lng, ll.lat];
+            if (isStart) state.editSnapStart = null;
             else state.editSnapEnd = null;
           }
+        } else {
+          state.editCoords[idx] = [ll.lng, ll.lat];
         }
-        renderGeometryHandles();
+        state.editDirty = true;
+        // Defer handle rebuild to next macrotask so mouseup/click event cycle completes cleanly
+        setTimeout(() => {
+          if (state.tool === 'edit_geom' && state.selectedLinkDetail) {
+            renderGeometryHandles();
+            renderToolPanel();
+          }
+        }, 0);
       });
       state.vertexMarkers.push(mk);
     });
@@ -2802,16 +2991,54 @@
       const d = state.selectedLinkDetail;
       const rLabel = roadDisplayName(d.name, d.route_ref, d.link_id);
       const canDelVtx = state.selectedVertexIdx != null && state.selectedVertexIdx > 0 && state.selectedVertexIdx < state.editCoords.length - 1;
+      const origA = d.coords && d.coords.length ? d.coords[0] : null;
+      const origB = d.coords && d.coords.length ? d.coords[d.coords.length - 1] : null;
+      const movedAFree = state.editSnapStart == null && origA && state.editCoords.length >= 2 && coordDistMeters(origA, state.editCoords[0]) > 0.1;
+      const movedBFree = state.editSnapEnd == null && origB && state.editCoords.length >= 2 && coordDistMeters(origB, state.editCoords[state.editCoords.length - 1]) > 0.1;
+      const sharedMoved = (movedAFree && Number(d.from_node_degree || 1) > 1) || (movedBFree && Number(d.to_node_degree || 1) > 1);
+
+      const epTags = [];
+      if (state.editSnapStart != null) {
+        epTags.push(`<span class="tag tag-green">🧲 A 端點 → 改接至節點 #${state.editSnapStart}</span>`);
+      } else if (movedAFree) {
+        const deg = Number(d.from_node_degree || 1);
+        epTags.push(`<span class="tag tag-amber">📍 A 端點已移動${deg > 1 ? `（共用路口・${deg} 路）` : ''}</span>`);
+      }
+      if (state.editSnapEnd != null) {
+        epTags.push(`<span class="tag tag-green">🧲 B 端點 → 改接至節點 #${state.editSnapEnd}</span>`);
+      } else if (movedBFree) {
+        const deg = Number(d.to_node_degree || 1);
+        epTags.push(`<span class="tag tag-amber">📍 B 端點已移動${deg > 1 ? `（共用路口・${deg} 路）` : ''}</span>`);
+      }
+
+      const sharedModeHtml = sharedMoved ? `
+        <div class="form-row" style="margin:6px 0 8px; padding:7px 8px; background:rgba(251,191,36,0.1); border:1px solid rgba(251,191,36,0.35); border-radius:6px;">
+          <label style="color:#fde047; font-weight:700; margin-bottom:4px;">共用路口端點移動方式</label>
+          <label class="check-box" style="margin-bottom:4px;"><input type="radio" name="geomMoveMode" value="move_node" ${state.editMoveMode === 'move_node' ? 'checked' : ''} />連動移動整個路口節點（相鄰道路跟著移）</label>
+          <label class="check-box"><input type="radio" name="geomMoveMode" value="detach" ${state.editMoveMode === 'detach' ? 'checked' : ''} />僅分離此路段端點（建立新節點）</label>
+        </div>` : '';
+
       box.innerHTML = `
         <div class="card">
-          <h4>📐 ${esc(rLabel)} <span class="tag tag-amber">#${d.link_id} · ${state.editCoords.length} 頂點</span></h4>
-          <p class="muted">拖曳白點改彎度、點藍點加頂點；右鍵、長按或點選頂點後按下方刪除鍵可刪點；拖曳黃色端點可自動吸附節點。</p>
+          <h4>📐 ${esc(rLabel)} <span class="tag tag-amber">#${d.link_id} · ${state.editCoords.length} 頂點</span>${state.editDirty ? ' <span class="tag tag-blue">未儲存</span>' : ''}</h4>
+          <p class="muted">拖曳黃色端點可改接至鄰近路口（16px 內精準吸附）或移動路口位置；拖曳白點改彎度、點藍點加點、右鍵刪點。</p>
+          ${epTags.length ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px;">${epTags.join('')}</div>` : ''}
+          <label class="check-box" style="margin-bottom:6px;"><input id="chkGeomAutoSnap" type="checkbox" ${state.editSnapEnabled ? 'checked' : ''} />自動吸附鄰近路口節點（拖曳時按住 Alt 可暫停）</label>
+          ${sharedModeHtml}
           <div class="btn-row">
-            <button id="btnSaveGeom" class="btn btn-success">儲存幾何修改</button>
+            <button id="btnSaveGeom" class="btn btn-success">💾 儲存幾何修改</button>
             <button id="btnDelSelectedVtx" class="btn btn-danger btn-sm" ${canDelVtx ? '' : 'disabled'}>🗑️ 刪除選中頂點${canDelVtx ? ` (#${state.selectedVertexIdx})` : ''}</button>
             <button id="btnCancelGeom" class="btn btn-secondary btn-sm">重置</button>
           </div>
         </div>`;
+      $('chkGeomAutoSnap').onchange = (ev) => {
+        state.editSnapEnabled = !!ev.target.checked;
+      };
+      box.querySelectorAll('input[name="geomMoveMode"]').forEach((rb) => {
+        rb.onchange = () => {
+          if (rb.checked) state.editMoveMode = rb.value;
+        };
+      });
       $('btnDelSelectedVtx').onclick = () => deleteSelectedVertex();
       $('btnSaveGeom').onclick = async () => {
         const res = await apiPost('/api/link/geometry', {
@@ -2819,10 +3046,14 @@
           coords: state.editCoords,
           snap_start_node: state.editSnapStart,
           snap_end_node: state.editSnapEnd,
+          endpoint_move_mode: state.editMoveMode,
         });
         if (res.ok) {
           const rn = roadDisplayName(res.link.name, res.link.route_ref, res.link.link_id);
-          showToast(`已儲存 ${rn} (#${res.link.link_id}) 新幾何（長度 ${res.link.length_m}m）`);
+          const extra = res.moved_incident_count > 0
+            ? `（已連動更新 ${res.moved_incident_count} 條相鄰道路）`
+            : (res.detached_nodes && res.detached_nodes.length ? `（已分離建立新節點 #${res.detached_nodes.join(', #')}）` : '');
+          showToast(`已儲存 ${rn} (#${res.link.link_id}) 新幾何（長度 ${res.link.length_m}m）${extra}`);
           state.selectedLinkDetail = res.link;
           showSelectedLinkVisuals(res.link);
           beginGeometryEdit(res.link);
@@ -4816,6 +5047,10 @@
       if (!$('btnUndo').disabled) $('btnUndo').click();
       return;
     }
+    if (e.key === 'Alt') {
+      state.altPressed = true;
+      return;
+    }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
 
     const k = e.key.toLowerCase();
@@ -4865,6 +5100,10 @@
 
   document.addEventListener('keyup', (e) => {
     const k = e.key.toLowerCase();
+    if (k === 'alt') {
+      state.altPressed = false;
+      return;
+    }
     if (k === 'shift') {
       panShiftHeld = false;
       return;
@@ -4881,7 +5120,10 @@
     }
   });
 
-  window.addEventListener('blur', () => stopPanLoop(true));
+  window.addEventListener('blur', () => {
+    state.altPressed = false;
+    stopPanLoop(true);
+  });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) stopPanLoop(false);
   });

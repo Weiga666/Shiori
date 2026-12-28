@@ -399,6 +399,7 @@ def make_handler(
                         body.get("snap_start_node"),
                         body.get("snap_end_node"),
                         str(body.get("note", "")),
+                        str(body.get("endpoint_move_mode", "move_node")),
                     )
                     return self._send_json(res, 200 if res.get("ok") else 400)
 
