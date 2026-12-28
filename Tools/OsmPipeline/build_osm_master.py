@@ -6411,6 +6411,430 @@ def populate_junction_groups_in_gpkg(
         con.close()
 
 
+def _extract_override_signal_locked_lids(overrides_path: str) -> set[int]:
+    """Return link_ids whose signal_fwd/signal_bwd are explicitly configured in custom_overrides.json."""
+    locked: set[int] = set()
+    if not overrides_path or not os.path.exists(overrides_path):
+        return locked
+    try:
+        with open(overrides_path, "r", encoding="utf-8") as f:
+            ov = json.load(f)
+    except Exception:
+        return locked
+    for section in ("link_overrides", "added_links"):
+        for item in ov.get(section, []) or []:
+            if not isinstance(item, dict) or item.get("enabled") is False:
+                continue
+            if "signal_fwd" in item or "signal_bwd" in item:
+                for k in ("link_id", "link_id_hint"):
+                    if item.get(k) is not None:
+                        try:
+                            locked.add(int(item[k]))
+                        except (TypeError, ValueError):
+                            pass
+    for item in ov.get("junction_groups", []) or []:
+        if not isinstance(item, dict) or item.get("enabled") is False:
+            continue
+        if item.get("has_signal") is not None:
+            for lid in item.get("link_ids", []) or []:
+                try:
+                    locked.add(int(lid))
+                except (TypeError, ValueError):
+                    pass
+    return locked
+
+
+def _dedup_stopline_deg2_signals(
+    links: list[dict],
+    junction_groups: list[dict] | None = None,
+    *,
+    override_locked_lids: set[int] | None = None,
+    max_dist_m: float = 35.0,
+    max_hops: int = 2,
+    node_coords: dict[int, tuple[float, float]] | None = None,
+    dry_run: bool = False,
+) -> dict:
+    """
+    Pure deduplication pass for A1-class degree-2 duplicate stopline/bridge-split ghost signals.
+    Clears signal_fwd/signal_bwd on a deg==2 node ONLY when following the signaled travel direction
+    1..max_hops (total <= max_dist_m, intermediate hop also deg==2 and unprotected) reaches a real
+    junction (deg >= 3 or member of junction_groups) that ALREADY has a same-direction signal
+    (arriving link signaled in that direction OR member of a has_signal==1 junction_group).
+    Never modifies topology, geometry, or turn_restrictions.
+    """
+    locked = set(override_locked_lids or ())
+    link_by_id: dict[int, dict] = {int(l["link_id"]): l for l in links}
+    adj: dict[int, list[int]] = collections.defaultdict(list)
+    for l in links:
+        lid = int(l["link_id"])
+        adj[int(l["from_node"])].append(lid)
+        adj[int(l["to_node"])].append(lid)
+
+    direct_sig_nodes: set[int] = set()
+    for l in links:
+        ow = l.get("oneway") or "both"
+        if int(l.get("signal_fwd", 0) or 0) != 0 and ow in ("both", "forward"):
+            direct_sig_nodes.add(int(l["to_node"]))
+        if int(l.get("signal_bwd", 0) or 0) != 0 and ow in ("both", "backward"):
+            direct_sig_nodes.add(int(l["from_node"]))
+
+    node_jg: dict[int, tuple[int | None, int]] = {}
+    jg_sig_nodes: dict[int, set[int]] = {}
+    jg_all_nodes: dict[int, set[int]] = {}
+    for idx, g in enumerate(junction_groups or ()):
+        jgid = g.get("junction_id", idx + 1)
+        hsig = int(g.get("has_signal", 0) or 0)
+        nset = g.get("_nodes")
+        if nset is None:
+            nids_str = g.get("node_ids", "") or ""
+            nset = [int(s.strip()) for s in str(nids_str).split(",") if s.strip()]
+        nset_int = {int(nid) for nid in nset}
+        jgid_int = int(jgid) if jgid is not None else None
+        if jgid_int is not None:
+            jg_all_nodes[jgid_int] = nset_int
+            if hsig == 1:
+                jg_sig_nodes[jgid_int] = {nid for nid in nset_int if nid in direct_sig_nodes}
+        for nid in nset_int:
+            node_jg[nid] = (jgid_int, hsig)
+
+    def _protected_reason(l: dict) -> str | None:
+        if int(l["link_id"]) in locked:
+            return "override_locked"
+        if int(l.get("is_tunnel", 0) or 0) != 0:
+            return "tunnel"
+        if int(l.get("is_ramp", 0) or 0) != 0:
+            return "ramp"
+        if (l.get("road_class") or "") in ("freeway", "expressway"):
+            return "freeway_or_expressway"
+        rf = l.get("road_form") or ""
+        if rf == "mountain_road":
+            return "mountain_road"
+        if rf == "roundabout":
+            return "roundabout"
+        return None
+
+    def _can_traverse(l: dict, from_n: int) -> bool:
+        ow = l.get("oneway") or "both"
+        if int(l["from_node"]) == from_n:
+            return ow in ("both", "forward")
+        return ow in ("both", "backward")
+
+    def _arriving_has_same_dir_signal(l: dict, target_n: int) -> bool:
+        if int(l["to_node"]) == target_n:
+            return int(l.get("signal_fwd", 0) or 0) != 0
+        return int(l.get("signal_bwd", 0) or 0) != 0
+
+    def _is_real_junc(nid: int) -> bool:
+        return len(adj[nid]) >= 3 or (nid in node_jg)
+
+    def _attr_diffs(l1: dict, l2: dict) -> list[str]:
+        tags: list[str] = []
+        if (l1.get("road_form") or "") != (l2.get("road_form") or ""):
+            if "bridge" in (l1.get("road_form"), l2.get("road_form")):
+                tags.append("bridge_split")
+            else:
+                tags.append("road_form_split")
+        if int(l1.get("is_elevated", 0) or 0) != int(l2.get("is_elevated", 0) or 0):
+            tags.append("elevated_split")
+        if (l1.get("name") or "") != (l2.get("name") or ""):
+            tags.append("name_split")
+        if (l1.get("road_class") or "") != (l2.get("road_class") or ""):
+            tags.append("class_split")
+        if (l1.get("oneway") or "both") != (l2.get("oneway") or "both"):
+            tags.append("oneway_split")
+        if not tags:
+            tags.append("no_attr_diff")
+        return tags
+
+    excluded_by_redlines: collections.Counter = collections.Counter()
+    # Snapshot evaluation so clearing one link never affects another check
+    clear_ops: dict[int, dict] = {}
+    node_clear_dirs: dict[int, int] = collections.Counter()
+
+    for l in links:
+        lid = int(l["link_id"])
+        for is_fwd in (True, False):
+            if is_fwd:
+                if int(l.get("signal_fwd", 0) or 0) == 0:
+                    continue
+                if (l.get("oneway") or "both") not in ("both", "forward"):
+                    continue
+                m = int(l["to_node"])
+            else:
+                if int(l.get("signal_bwd", 0) or 0) == 0:
+                    continue
+                if (l.get("oneway") or "both") not in ("both", "backward"):
+                    continue
+                m = int(l["from_node"])
+
+            if len(adj[m]) != 2:
+                continue
+
+            other_lid = adj[m][1] if adj[m][0] == lid else adj[m][0]
+            l_next = link_by_id[other_lid]
+
+            r1 = _protected_reason(l)
+            r2 = _protected_reason(l_next)
+            if r1 or r2:
+                excluded_by_redlines[r1 or r2] += 1
+                continue
+
+            if not _can_traverse(l_next, m):
+                excluded_by_redlines["cannot_traverse_forward"] += 1
+                continue
+
+            # Trace 1..max_hops downstream along travel direction
+            cur_n = m
+            cur_l = l_next
+            cum_dist = 0.0
+            matched_target: tuple[int, int | None, float, int] | None = None
+            stop_reason: str | None = None
+
+            for hop in range(1, max_hops + 1):
+                nxt_n = int(cur_l["to_node"]) if int(cur_l["from_node"]) == cur_n else int(cur_l["from_node"])
+                cum_dist += float(cur_l.get("length_m", 0) or 0)
+                if cum_dist > max_dist_m:
+                    stop_reason = "dist_gt_max"
+                    break
+                if _is_real_junc(nxt_n):
+                    jg_info = node_jg.get(nxt_n)
+                    jg_id = jg_info[0] if jg_info else None
+                    jg_has_sig = False
+                    if jg_info and jg_info[1] == 1 and jg_id is not None:
+                        sig_set = jg_sig_nodes.get(jg_id, set())
+                        if sig_set:
+                            jg_has_sig = bool(sig_set - {m})
+                        else:
+                            jg_has_sig = m not in jg_all_nodes.get(jg_id, set())
+                    if _arriving_has_same_dir_signal(cur_l, nxt_n) or jg_has_sig:
+                        matched_target = (nxt_n, jg_id, cum_dist, hop)
+                    else:
+                        stop_reason = "downstream_junc_no_signal"
+                    break
+                if hop == max_hops:
+                    stop_reason = "no_real_junc_within_hops"
+                    break
+                if len(adj[nxt_n]) != 2:
+                    stop_reason = "dead_end_or_non_deg2"
+                    break
+                nxt_lid = adj[nxt_n][1] if adj[nxt_n][0] == int(cur_l["link_id"]) else adj[nxt_n][0]
+                nxt_l = link_by_id[nxt_lid]
+                r_hop = _protected_reason(nxt_l)
+                if r_hop:
+                    stop_reason = f"hop2_{r_hop}"
+                    break
+                if not _can_traverse(nxt_l, nxt_n):
+                    stop_reason = "hop2_cannot_traverse"
+                    break
+                cur_n = nxt_n
+                cur_l = nxt_l
+
+            if matched_target is None:
+                if stop_reason:
+                    excluded_by_redlines[stop_reason] += 1
+                continue
+
+            tgt_n, tgt_jg, dist_m, hops_used = matched_target
+            node_clear_dirs[m] += 1
+            adiffs = _attr_diffs(l, l_next)
+            lat, lon = (None, None)
+            if node_coords and m in node_coords:
+                lon, lat = node_coords[m]
+                lat = round(float(lat), 6)
+                lon = round(float(lon), 6)
+
+            if lid not in clear_ops:
+                clear_ops[lid] = {
+                    "link_id": lid,
+                    "clear_fwd": False,
+                    "clear_bwd": False,
+                    "node_id": m,
+                    "road_name": l.get("name") or l_next.get("name") or l.get("route_ref") or "",
+                    "road_form": l.get("road_form") or "",
+                    "attr_diffs": adiffs,
+                    "dist_to_next_signal_m": round(dist_m, 1),
+                    "hops": hops_used,
+                    "next_signal_node_id": tgt_n,
+                    "next_signal_jg_id": tgt_jg,
+                    "lat": lat,
+                    "lon": lon,
+                }
+            if is_fwd:
+                clear_ops[lid]["clear_fwd"] = True
+            else:
+                clear_ops[lid]["clear_bwd"] = True
+
+    # Apply clears unless dry_run
+    modified_links: dict[int, tuple[int, int]] = {}
+    if not dry_run:
+        for lid, op in clear_ops.items():
+            l = link_by_id[lid]
+            if op["clear_fwd"]:
+                l["signal_fwd"] = 0
+            if op["clear_bwd"]:
+                l["signal_bwd"] = 0
+            modified_links[lid] = (int(l["signal_fwd"]), int(l["signal_bwd"]))
+
+    clears_list = sorted(clear_ops.values(), key=lambda x: x["link_id"])
+    total_dirs = sum((1 if x["clear_fwd"] else 0) + (1 if x["clear_bwd"] else 0) for x in clears_list)
+
+    # Build 16-item stratified spot_check_sample
+    spot_sample: list[dict] = []
+    used_lids: set[int] = set()
+
+    def _pick(pred, limit: int):
+        picked = 0
+        for item in clears_list:
+            if picked >= limit or len(spot_sample) >= 16:
+                break
+            if item["link_id"] in used_lids:
+                continue
+            if pred(item):
+                used_lids.add(item["link_id"])
+                spot_sample.append(item)
+                picked += 1
+
+    _pick(lambda x: x["link_id"] == 64169, 1)
+    _pick(lambda x: node_clear_dirs.get(x["node_id"], 0) >= 2, 2)
+    _pick(lambda x: x["dist_to_next_signal_m"] >= 25.0, 3)
+    _pick(lambda x: "bridge_split" in x["attr_diffs"], 3)
+    _pick(lambda x: "elevated_split" in x["attr_diffs"] and "bridge_split" not in x["attr_diffs"], 2)
+    _pick(lambda x: "road_form_split" in x["attr_diffs"], 2)
+    _pick(lambda x: "no_attr_diff" in x["attr_diffs"], 3)
+    _pick(lambda x: True, 16)
+
+    summary = {
+        "dry_run": dry_run,
+        "max_dist_m": max_dist_m,
+        "max_hops": max_hops,
+        "total_links_to_clear": len(clears_list),
+        "total_directions_to_clear": total_dirs,
+        "total_nodes_cleaned": len(node_clear_dirs),
+        "both_dir_nodes_cleaned": sum(1 for v in node_clear_dirs.values() if v >= 2),
+        "case_64169_included": 64169 in clear_ops,
+        "excluded_by_redlines": dict(excluded_by_redlines),
+    }
+    return {
+        "summary": summary,
+        "clears": clears_list,
+        "spot_check_sample": spot_sample[:16],
+        "_modified_links": modified_links,
+    }
+
+
+def dedup_deg2_signals_in_gpkg(
+    gpkg_path: str,
+    overrides_path: str = "",
+    dry_run: bool = False,
+    manifest_out: str = "",
+) -> dict:
+    """Standalone re-entrant mode: deduplicate A1 deg==2 ghost signals in an existing GPKG."""
+    t0 = time.time()
+    if dry_run:
+        con = sqlite3.connect(f"file:{gpkg_path}?mode=ro", uri=True)
+    else:
+        con = sqlite3.connect(gpkg_path)
+    try:
+        node_coords: dict[int, tuple[float, float]] = {}
+        for nid, gblob in con.execute("SELECT node_id, geom FROM road_nodes"):
+            pt = _jg_decode_wkb_point(gblob) if gblob else None
+            if pt is not None:
+                node_coords[int(nid)] = pt
+
+        links: list[dict] = []
+        for row in con.execute(
+            "SELECT link_id, from_node, to_node, name, route_ref, road_class, road_form, oneway, "
+            "length_m, is_elevated, is_tunnel, is_ramp, signal_fwd, signal_bwd FROM road_links"
+        ):
+            links.append({
+                "link_id": int(row[0]),
+                "from_node": int(row[1]),
+                "to_node": int(row[2]),
+                "name": row[3] or "",
+                "route_ref": row[4] or "",
+                "road_class": row[5] or "",
+                "road_form": row[6] or "",
+                "oneway": row[7] or "both",
+                "length_m": int(row[8] or 0),
+                "is_elevated": int(row[9] or 0),
+                "is_tunnel": int(row[10] or 0),
+                "is_ramp": int(row[11] or 0),
+                "signal_fwd": int(row[12] or 0),
+                "signal_bwd": int(row[13] or 0),
+            })
+
+        junction_groups: list[dict] = []
+        has_jg = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='junction_groups'"
+        ).fetchone()
+        if has_jg:
+            for jgid, nids_str, hsig in con.execute(
+                "SELECT junction_id, node_ids, has_signal FROM junction_groups"
+            ):
+                junction_groups.append({
+                    "junction_id": int(jgid),
+                    "node_ids": nids_str or "",
+                    "has_signal": int(hsig or 0),
+                })
+
+        locked = _extract_override_signal_locked_lids(overrides_path)
+        res = _dedup_stopline_deg2_signals(
+            links,
+            junction_groups,
+            override_locked_lids=locked,
+            node_coords=node_coords,
+            dry_run=dry_run,
+        )
+        mod_links = res.pop("_modified_links", {})
+        if not dry_run and mod_links:
+            con.executemany(
+                "UPDATE road_links SET signal_fwd = ?, signal_bwd = ? WHERE link_id = ?",
+                ((sf, sb, lid) for lid, (sf, sb) in mod_links.items()),
+            )
+            con.commit()
+            # Sync sibling editor_index.sqlite index_meta if present to avoid unnecessary full rebuild on restart
+            abs_gpkg = os.path.abspath(gpkg_path)
+            st = os.stat(abs_gpkg)
+            for idx_db in (
+                f"{abs_gpkg}.editor_index.sqlite",
+                os.path.join(os.path.dirname(abs_gpkg), "editor_index.sqlite"),
+            ):
+                if os.path.exists(idx_db):
+                    try:
+                        icon = sqlite3.connect(idx_db)
+                        try:
+                            has_meta = icon.execute(
+                                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='index_meta'"
+                            ).fetchone()
+                            if has_meta:
+                                icon.execute(
+                                    "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('gpkg_size', ?)",
+                                    (str(st.st_size),),
+                                )
+                                icon.execute(
+                                    "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('gpkg_mtime_ns', ?)",
+                                    (str(st.st_mtime_ns),),
+                                )
+                                icon.commit()
+                        finally:
+                            icon.close()
+                    except Exception:
+                        pass
+
+        res["summary"]["gpkg"] = gpkg_path
+        res["summary"]["overrides"] = overrides_path
+        res["summary"]["override_locked_lids_count"] = len(locked)
+        res["summary"]["elapsed_sec"] = round(time.time() - t0, 2)
+        if manifest_out:
+            os.makedirs(os.path.dirname(os.path.abspath(manifest_out)), exist_ok=True)
+            with open(manifest_out, "w", encoding="utf-8") as f:
+                json.dump(res, f, ensure_ascii=False, indent=2)
+        print(f"[DedupDeg2Signals] Done: {json.dumps(res['summary'], ensure_ascii=False)}", flush=True)
+        return res
+    finally:
+        con.close()
+
+
 def _camera_matches_override_rule(
     cid: int,
     ctype: str,
@@ -22491,6 +22915,8 @@ def main() -> None:
     parser.add_argument("--overrides", default="", help="Optional custom_overrides.json")
     parser.add_argument("--out", default="", help="Output ShioriOsmMaster.gpkg path")
     parser.add_argument("--populate-junction-groups", default="", metavar="GPKG_PATH", help="Standalone re-entrant mode: rebuild junction_groups table in target GPKG using island-wide auto-clustering + optional --overrides")
+    parser.add_argument("--dedup-deg2-signals", default="", metavar="GPKG_PATH", help="Standalone re-entrant mode: deduplicate A1 deg==2 ghost stopline/bridge-split signals in target GPKG (supports --dry-run and --manifest-out)")
+    parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path for standalone audit/dedup modes")
     parser.add_argument("--epoch", default="", help="Network epoch label (default: osm-YYYY.MM.DD)")
     parser.add_argument("--stats-json", default="", help="Optional JSON summary report path")
     parser.add_argument("--enrich-speeds-only", action="store_true", help="Fast in-place legacy-primary speed update on --out using --legacy")
@@ -22531,8 +22957,21 @@ def main() -> None:
                 json.dump(res, f, ensure_ascii=False, indent=2)
         return
 
+    if args.dedup_deg2_signals:
+        target_gpkg = args.dedup_deg2_signals
+        if not os.path.exists(target_gpkg):
+            raise SystemExit(f"--dedup-deg2-signals target not found: {target_gpkg}")
+        ov = args.overrides or os.path.join(os.path.dirname(os.path.abspath(__file__)), "custom_overrides.json")
+        res = dedup_deg2_signals_in_gpkg(
+            target_gpkg, overrides_path=ov, dry_run=args.dry_run, manifest_out=args.manifest_out,
+        )
+        if args.stats_json:
+            with open(args.stats_json, "w", encoding="utf-8") as f:
+                json.dump(res["summary"], f, ensure_ascii=False, indent=2)
+        return
+
     if not args.out:
-        raise SystemExit("--out is required unless --populate-junction-groups is specified")
+        raise SystemExit("--out is required unless --populate-junction-groups or --dedup-deg2-signals is specified")
 
     if args.fix_section_pairs:
         if not os.path.exists(args.out):
@@ -22906,6 +23345,15 @@ def main() -> None:
         args.overrides, nodes, links, jg_groups, updated_at=today,
     )
     ov_count += jg_ov_stats["grouped"] + jg_ov_stats["ungrouped"]
+
+    # Pass 3C: Deduplicate A1 deg==2 ghost stopline/bridge-split signals (respecting custom_overrides locks)
+    _deg2_dedup_res = _dedup_stopline_deg2_signals(
+        links,
+        jg_groups,
+        override_locked_lids=_extract_override_signal_locked_lids(args.overrides),
+        dry_run=False,
+    )
+    print(f"[Pass3C] Deg-2 signal dedup: {json.dumps(_deg2_dedup_res['summary'], ensure_ascii=False)}", flush=True)
 
     # -------------------------------------------------------------------------
     # Pass 4: Write ShioriOsmMaster.gpkg + Merge Overture 3D + Re-bind Addresses

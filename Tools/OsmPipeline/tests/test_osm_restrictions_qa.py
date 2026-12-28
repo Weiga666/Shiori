@@ -1362,5 +1362,128 @@ class TestTRMigrationGuardsTR28908(unittest.TestCase):
             os.remove(db2)
 
 
+class TestDeg2SignalDedup(unittest.TestCase):
+    """Regression suite for _dedup_stopline_deg2_signals (A1 ghost stopline/bridge-split signals)."""
+
+    def _mk_link(
+        self, lid, u, v, name="測試路", length_m=12, ow="forward",
+        rc="major_road", rf="normal", elev=0, tun=0, rmp=0, sf=0, sb=0,
+    ):
+        return {
+            "link_id": lid, "from_node": u, "to_node": v,
+            "name": name, "route_ref": "", "road_class": rc, "road_form": rf,
+            "oneway": ow, "length_m": length_m,
+            "is_elevated": elev, "is_tunnel": tun, "is_ramp": rmp,
+            "signal_fwd": sf, "signal_bwd": sb,
+        }
+
+    def test_positive_64169_bridge_split_and_2hop_cleared(self):
+        # 1) Exact #64169 (景美溪橋) topology: 69123->69119 (bridge, elev=1, sf=1) -> 12m -> 69120 (deg=3, JG has_signal=1)
+        links = [
+            self._mk_link(64169, 69123, 69119, "景美溪橋", 268, ow="forward", rf="bridge", elev=1, sf=1),
+            self._mk_link(64167, 69119, 69120, "市道106線", 12, ow="forward", rf="normal", elev=0, sf=1),
+            self._mk_link(64191, 69120, 60832, "木柵路一段", 65, ow="forward", sf=1),
+            self._mk_link(64209, 69120, 38255, "木柵路一段", 7, ow="both", sf=1, sb=1),
+        ]
+        jgs = [{"junction_id": 3916, "node_ids": "38255,69120", "has_signal": 1}]
+        res = bom._dedup_stopline_deg2_signals(links, jgs, dry_run=False)
+        self.assertTrue(res["summary"]["case_64169_included"])
+        self.assertEqual(links[0]["signal_fwd"], 0, "#64169 ghost bridge-end signal MUST be cleared")
+        self.assertEqual(links[1]["signal_fwd"], 1, "#64167 real junction signal MUST be preserved")
+
+        # 2) 2-hop <= 35m collinear stopline -> deg=3 signaled junction -> MUST clear upstream
+        links2 = [
+            self._mk_link(1, 10, 11, "中正路", 80, ow="forward", sf=1),
+            self._mk_link(2, 11, 12, "中正路", 15, ow="forward", sf=0),
+            self._mk_link(3, 12, 13, "中正路", 15, ow="forward", sf=1),
+            self._mk_link(4, 13, 14, "中正路", 60, ow="forward", sf=0),
+            self._mk_link(5, 13, 15, "中山路", 50, ow="both", sf=0, sb=1),
+        ]
+        res2 = bom._dedup_stopline_deg2_signals(links2, [], dry_run=False)
+        self.assertEqual(res2["summary"]["total_links_to_clear"], 1)
+        self.assertEqual(links2[0]["signal_fwd"], 0)
+        self.assertEqual(links2[2]["signal_fwd"], 1)
+
+    def test_negative_redlines_never_cleared(self):
+        # 1) B-class: downstream 12m deg=3 junction has NO signal -> MUST preserve
+        links_b = [
+            self._mk_link(10, 1, 2, "中正路", 50, ow="forward", sf=1),
+            self._mk_link(11, 2, 3, "中正路", 12, ow="forward", sf=0),
+            self._mk_link(12, 3, 4, "中正路", 50, ow="forward", sf=0),
+            self._mk_link(13, 3, 5, "橫街", 50, ow="both", sf=0, sb=0),
+        ]
+        bom._dedup_stopline_deg2_signals(links_b, [], dry_run=False)
+        self.assertEqual(links_b[0]["signal_fwd"], 1, "B-class stopline-only signal MUST be preserved")
+
+        # 2) A2/C-class: downstream signal at 42m (> 35m) -> MUST preserve
+        links_far = [
+            self._mk_link(20, 1, 2, "中正路", 50, ow="forward", sf=1),
+            self._mk_link(21, 2, 3, "中正路", 42, ow="forward", sf=1),
+            self._mk_link(22, 3, 4, "中正路", 50, ow="forward", sf=0),
+            self._mk_link(23, 3, 5, "橫街", 50, ow="both", sf=0, sb=1),
+        ]
+        bom._dedup_stopline_deg2_signals(links_far, [], dry_run=False)
+        self.assertEqual(links_far[0]["signal_fwd"], 1, "Downstream signal > 35m MUST be preserved")
+
+        # 3) Protected road types: tunnel, ramp, freeway, expressway, mountain_road, roundabout -> MUST preserve
+        for idx, kwargs in enumerate([
+            {"tun": 1}, {"rmp": 1}, {"rc": "freeway"}, {"rc": "expressway"},
+            {"rf": "mountain_road"}, {"rf": "roundabout"},
+        ]):
+            lks = [
+                self._mk_link(100 + idx, 1, 2, "保護路", 50, ow="forward", sf=1, **kwargs),
+                self._mk_link(200 + idx, 2, 3, "保護路", 12, ow="forward", sf=1),
+                self._mk_link(300 + idx, 3, 4, "保護路", 50, ow="forward", sf=0),
+                self._mk_link(400 + idx, 3, 5, "橫街", 50, ow="both", sf=0, sb=1),
+            ]
+            bom._dedup_stopline_deg2_signals(lks, [], dry_run=False)
+            self.assertEqual(lks[0]["signal_fwd"], 1, f"Protected link {kwargs} MUST be preserved")
+
+        # 4) Opposite-direction signal only (signal_bwd at node 2 vs signal_fwd at node 3) -> MUST preserve
+        links_opp = [
+            self._mk_link(50, 1, 2, "雙向路", 50, ow="both", sf=1, sb=0),
+            self._mk_link(51, 2, 3, "雙向路", 12, ow="both", sf=0, sb=1),
+            self._mk_link(52, 3, 4, "雙向路", 50, ow="both", sf=0, sb=0),
+            self._mk_link(53, 3, 5, "橫街", 50, ow="both", sf=0, sb=0),
+        ]
+        bom._dedup_stopline_deg2_signals(links_opp, [], dry_run=False)
+        self.assertEqual(links_opp[0]["signal_fwd"], 1, "Opposite-direction-only downstream signal MUST be preserved")
+
+        # 5) override_locked_lids -> MUST preserve
+        links_lock = [
+            self._mk_link(60, 1, 2, "鎖定路", 50, ow="forward", sf=1),
+            self._mk_link(61, 2, 3, "鎖定路", 12, ow="forward", sf=1),
+            self._mk_link(62, 3, 4, "鎖定路", 50, ow="forward", sf=0),
+            self._mk_link(63, 3, 5, "橫街", 50, ow="both", sf=0, sb=1),
+        ]
+        bom._dedup_stopline_deg2_signals(links_lock, [], override_locked_lids={60}, dry_run=False)
+        self.assertEqual(links_lock[0]["signal_fwd"], 1, "override_locked_lids MUST be preserved")
+
+    def test_same_jg_unique_signal_never_self_clears(self):
+        # Case A (like link_id=1205428 in JG#22686): m (node 2) and nxt_n (node 3) share JG#22686,
+        # and m is the ONLY signaled node in JG#22686 -> MUST NOT self-clear!
+        links_unique = [
+            self._mk_link(1205428, 1, 2, "橋科十路", 50, ow="forward", sf=1),
+            self._mk_link(1205429, 2, 3, "橋科十路", 12, ow="forward", sf=0),
+            self._mk_link(1205430, 3, 4, "橋科十路", 50, ow="forward", sf=0),
+            self._mk_link(1205431, 3, 5, "滾水路", 50, ow="both", sf=0, sb=0),
+        ]
+        jgs = [{"junction_id": 22686, "node_ids": "2,3", "has_signal": 1}]
+        res_u = bom._dedup_stopline_deg2_signals(links_unique, jgs, dry_run=False)
+        self.assertEqual(res_u["summary"]["total_links_to_clear"], 0)
+        self.assertEqual(links_unique[0]["signal_fwd"], 1, "Unique signal node in JG MUST NOT self-clear!")
+
+        # Case B: same JG has ANOTHER signaled node (node 3 via link 1205431 sb=1) -> MUST clear upstream m!
+        links_other = [
+            self._mk_link(1205428, 1, 2, "橋科十路", 50, ow="forward", sf=1),
+            self._mk_link(1205429, 2, 3, "橋科十路", 12, ow="forward", sf=0),
+            self._mk_link(1205430, 3, 4, "橋科十路", 50, ow="forward", sf=0),
+            self._mk_link(1205431, 3, 5, "滾水路", 50, ow="both", sf=0, sb=1),
+        ]
+        res_o = bom._dedup_stopline_deg2_signals(links_other, jgs, dry_run=False)
+        self.assertEqual(res_o["summary"]["total_links_to_clear"], 1)
+        self.assertEqual(links_other[0]["signal_fwd"], 0, "Should clear when same JG has another signaled node")
+
+
 if __name__ == "__main__":
     unittest.main()
