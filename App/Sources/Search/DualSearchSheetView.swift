@@ -197,7 +197,6 @@ public struct DualSearchSheetView: View {
 
     private func syncIntersectionQueryToGoogleIfNeeded() {
         guard subMode == .intersection else { return }
-        guard queryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let roadA = crossRoadA.trimmingCharacters(in: .whitespacesAndNewlines)
         let roadB = crossRoadB.trimmingCharacters(in: .whitespacesAndNewlines)
         let combined = [roadA, roadB].filter { !$0.isEmpty }.joined(separator: " ")

@@ -198,6 +198,8 @@ private struct EmbeddedGoogleMapSearchContentView: View {
                     if !searchInput.isEmpty {
                         Button {
                             searchInput = ""
+                            lastSubmittedQuery = ""
+                            lastSubmittedURL = nil
                             linkResolveError = nil
                         } label: {
                             Image(systemName: "xmark.circle.fill")
