@@ -38,6 +38,7 @@ struct ShioriLiveActivityWidget: Widget {
                             Text(Self.formatDistance(state.distanceMeters))
                                 .font(.headline.monospacedDigit().bold())
                                 .foregroundStyle(.white)
+                                .contentTransition(.numericText())
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.75)
                         }
@@ -51,6 +52,7 @@ struct ShioriLiveActivityWidget: Widget {
                             Text("\(state.speedKmh)")
                                 .font(.title2.bold().monospacedDigit())
                                 .foregroundStyle(isOverspeed ? .orange : .white)
+                                .contentTransition(.numericText())
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.75)
                             Text("km/h")
@@ -117,6 +119,7 @@ struct ShioriLiveActivityWidget: Widget {
                             Text("剩餘約 \(state.etaMinutes) 分")
                                 .font(.caption.bold().monospacedDigit())
                                 .foregroundStyle(.cyan)
+                                .contentTransition(.numericText())
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.75)
                         } else {
@@ -135,6 +138,7 @@ struct ShioriLiveActivityWidget: Widget {
                         .font(.system(size: Self.cruiseSpeedFontSize(speedKmh: state.speedKmh), weight: .heavy, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(cruiseSpeedColor)
+                        .contentTransition(.numericText())
                         .lineLimit(1)
                         .minimumScaleFactor(0.65)
                 } else {
@@ -154,6 +158,7 @@ struct ShioriLiveActivityWidget: Widget {
                         Text(Self.formatDistance(state.distanceMeters))
                             .font(.caption2.bold().monospacedDigit())
                             .foregroundStyle(.red)
+                            .contentTransition(.numericText())
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                     } else if state.speedLimitKmh > 0 {
@@ -164,7 +169,7 @@ struct ShioriLiveActivityWidget: Widget {
                             .minimumScaleFactor(0.75)
                     } else {
                         Text("km/h")
-                            .font(.system(size: 9, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
@@ -173,6 +178,7 @@ struct ShioriLiveActivityWidget: Widget {
                     Text(Self.formatDistance(state.distanceMeters))
                         .font(.caption2.bold().monospacedDigit())
                         .foregroundStyle(isOverspeed ? .orange : .white)
+                        .contentTransition(.numericText())
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                 } else {
@@ -180,12 +186,15 @@ struct ShioriLiveActivityWidget: Widget {
                         Text("\(state.speedKmh)")
                             .font(.caption.bold().monospacedDigit())
                             .foregroundStyle(isOverspeed ? .orange : .cyan)
-                        Text("km/h")
-                            .font(.system(size: 8, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                            .contentTransition(.numericText())
+                        if state.speedKmh < 100 {
+                            Text("km/h")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.65)
                 }
             } minimal: {
                 if isCruiseMode {
@@ -193,6 +202,7 @@ struct ShioriLiveActivityWidget: Widget {
                         .font(.system(size: Self.cruiseSpeedFontSize(speedKmh: state.speedKmh), weight: .heavy, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(cruiseSpeedColor)
+                        .contentTransition(.numericText())
                         .lineLimit(1)
                         .minimumScaleFactor(0.65)
                 } else {
@@ -201,6 +211,7 @@ struct ShioriLiveActivityWidget: Widget {
                         .foregroundStyle(isStale ? Color.gray : (hasCamera ? Color.red : Color.cyan))
                 }
             }
+            .keylineTint(isStale ? .gray : (hasCamera ? .red : (isOverspeed ? .orange : .cyan)))
         }
     }
 
@@ -273,6 +284,7 @@ private struct ShioriLockScreenLiveBanner: View {
                             Text(ShioriLiveActivityWidget.formatDistance(state.distanceMeters))
                                 .font(.headline.bold().monospacedDigit())
                                 .foregroundStyle(.white)
+                                .contentTransition(.numericText())
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.75)
                         }
@@ -292,6 +304,7 @@ private struct ShioriLockScreenLiveBanner: View {
                             Text("• 約 \(state.etaMinutes) 分鐘")
                                 .font(.caption.bold().monospacedDigit())
                                 .foregroundStyle(.cyan)
+                                .contentTransition(.numericText())
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.75)
                         }
@@ -305,6 +318,7 @@ private struct ShioriLockScreenLiveBanner: View {
                 Text("\(state.speedKmh)")
                     .font(.system(size: 24, weight: .heavy, design: .rounded).monospacedDigit())
                     .foregroundStyle(isOverspeed ? .orange : .white)
+                    .contentTransition(.numericText())
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                 if state.speedLimitKmh > 0 {
@@ -325,5 +339,33 @@ private struct ShioriLockScreenLiveBanner: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(bannerAccessibilitySummary)
+    }
+
+    private var bannerAccessibilitySummary: String {
+        if isStale {
+            return "Shiori 導航已結束，可左滑清除此即時動態"
+        }
+        var parts: [String] = []
+        if let camText = state.cameraAlertText {
+            parts.append(camText)
+        }
+        if state.distanceMeters > 0 {
+            parts.append("\(ShioriLiveActivityWidget.formatDistance(state.distanceMeters)) \(state.nextRoad)")
+        } else if !state.nextRoad.isEmpty {
+            parts.append(state.nextRoad)
+        }
+        if !destination.isEmpty {
+            parts.append("目的地 \(destination)")
+        }
+        if state.etaMinutes > 0 {
+            parts.append("剩餘約 \(state.etaMinutes) 分鐘")
+        }
+        parts.append("時速 \(state.speedKmh) 公里")
+        if state.speedLimitKmh > 0 {
+            parts.append("速限 \(state.speedLimitKmh)")
+        }
+        return parts.joined(separator: "，")
     }
 }

@@ -408,11 +408,11 @@ public struct RootNavigationShellView: View {
                     theme: theme,
                     onDismiss: { showWindshieldHud = false }
                 )
-                .dynamicTypeSize(theme.effectiveDynamicTypeSize)
+                .shAdaptiveDynamicType(theme, maxHudSize: .accessibility2)
             }
             .sheet(item: $activeSheet) { sheet in
                 activeSheetContent(for: sheet)
-                    .dynamicTypeSize(theme.effectiveDynamicTypeSize)
+                    .shAdaptiveDynamicType(theme)
                     .modelContainer(modelContainer)
                     .presentationDragIndicator(.visible)
             }
@@ -506,7 +506,7 @@ public struct RootNavigationShellView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .dynamicTypeSize(theme.effectiveDynamicTypeSize)
+        .shAdaptiveDynamicType(theme)
         .defersSystemGestures(on: .bottom)
         .task {
             audio.isMuted = !theme.enableVoiceGuidance
@@ -1680,16 +1680,17 @@ public struct RootNavigationShellView: View {
                         }
                         .frame(maxWidth: 300)
 
-                        ScrollView(.vertical, showsIndicators: false) {
+                        ScrollView(.vertical) {
                             introFeatureCard
                         }
+                        .scrollIndicators(.hidden)
                         .frame(maxWidth: 440)
                     }
                     .padding(.horizontal, 24)
                     .padding(.vertical, 16)
                 } else {
                     VStack(spacing: 0) {
-                        ScrollView(.vertical, showsIndicators: false) {
+                        ScrollView(.vertical) {
                             VStack(spacing: 22) {
                                 VStack(spacing: 12) {
                                     Image(systemName: "location.north.circle.fill")
@@ -1716,6 +1717,7 @@ public struct RootNavigationShellView: View {
                             }
                             .padding(.bottom, 16)
                         }
+                        .scrollIndicators(.hidden)
 
                         Button {
                             withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
@@ -2045,7 +2047,7 @@ private struct AppUpdatePromptSheetView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView(.vertical, showsIndicators: false) {
+            ScrollView(.vertical) {
                 VStack(spacing: 16) {
                     Image(systemName: "arrow.down.app.fill")
                         .font(.system(size: 50))
@@ -2078,6 +2080,7 @@ private struct AppUpdatePromptSheetView: View {
                 .padding(.horizontal, 20)
                 .padding(.bottom, 16)
             }
+            .scrollIndicators(.hidden)
             .safeAreaInset(edge: .bottom) {
                 updateActionBar
             }

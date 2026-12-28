@@ -353,7 +353,7 @@ public struct DeveloperDebugSheetView: View {
                                 in: 10...140,
                                 step: 5
                             )
-                            ScrollView(.horizontal, showsIndicators: false) {
+                            ScrollView(.horizontal) {
                                 HStack(spacing: 6) {
                                     ForEach([30.0, 50.0, 70.0, 90.0, 110.0, 130.0], id: \.self) { spd in
                                         Button("\(Int(spd))") {
@@ -365,6 +365,7 @@ public struct DeveloperDebugSheetView: View {
                                     }
                                 }
                             }
+                            .scrollIndicators(.hidden)
                         } else {
                             Text(theme.tr(
                                 "目前為「自動依道路速限」模式（市區約 48 km/h、高架／快速約 85 km/h）。開啟後可自由設定 10–140 km/h 實測測速與超速提醒。",
@@ -423,7 +424,7 @@ public struct DeveloperDebugSheetView: View {
                             .foregroundStyle(theme.routeGlowColor)
                     }
 
-                    ScrollView(.horizontal, showsIndicators: false) {
+                    ScrollView(.horizontal) {
                         HStack(spacing: 8) {
                             ForEach([
                                 SHDeveloperVoiceTestKind.p3Preview,
@@ -441,6 +442,7 @@ public struct DeveloperDebugSheetView: View {
                         }
                         .padding(.vertical, 2)
                     }
+                    .scrollIndicators(.hidden)
                 }
 
                 // 6. Exit Developer Mode

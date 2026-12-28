@@ -5,15 +5,8 @@ import UIKit
 /// `SHAppleMapsGlassDrawerContainer` stays pixel-matched with the top grabber bar in both stages:
 /// - Stage 1 (霧面透明): transparent navigation container over the unified frosted glass backdrop.
 /// - Stage 2 (不透): 100% solid `UIColor.systemGroupedBackground` matching the grabber bar with zero seam.
-private struct SHDrawerIsOpaqueKey: EnvironmentKey {
-    static let defaultValue: Bool = true
-}
-
-public extension EnvironmentValues {
-    var shDrawerIsOpaque: Bool {
-        get { self[SHDrawerIsOpaqueKey.self] }
-        set { self[SHDrawerIsOpaqueKey.self] = newValue }
-    }
+extension EnvironmentValues {
+    @Entry public var shDrawerIsOpaque: Bool = true
 }
 
 public enum SHAppleMapsGlassDrawerStyle {
@@ -24,14 +17,17 @@ public enum SHAppleMapsGlassDrawerStyle {
 
 private struct SHDrawerNavigationBackgroundModifier: ViewModifier {
     @Environment(\.shDrawerIsOpaque) private var isOpaque
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
+        let solid = reduceTransparency || isOpaque
         content
             .containerBackground(
-                SHAppleMapsGlassDrawerStyle.opaqueSurfaceColor.opacity(isOpaque ? 1.0 : 0.0),
+                SHAppleMapsGlassDrawerStyle.opaqueSurfaceColor.opacity(solid ? 1.0 : 0.0),
                 for: .navigation
             )
-            .animation(.easeInOut(duration: 0.24), value: isOpaque)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: solid)
     }
 }
 
@@ -61,6 +57,9 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     @State private var currentDetent: Detent
     @State private var isPresented: Bool = false
@@ -92,13 +91,17 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
         resignKeyboard()
         isClosing = true
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.90)) {
+        let dismissAnimation: Animation = reduceMotion
+            ? .easeOut(duration: 0.16)
+            : .spring(response: 0.36, dampingFraction: 0.90)
+        withAnimation(dismissAnimation) {
             isPresented = false
             liveDragTranslation = 0
             liveHorizontalDragTranslation = 0
         }
+        let dismissDelayMs = reduceMotion ? 160 : 320
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(320))
+            try? await Task.sleep(for: .milliseconds(dismissDelayMs))
             onDismissCompleted()
         }
     }
@@ -131,15 +134,18 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
     /// slides smoothly from the leading edge, and supports swipe-left-to-dismiss on its header.
     private func landscapeSidePanelBody(geo: GeometryProxy, isDark: Bool) -> some View {
         let panelWidth = SHLayout.landscapeDrawerWidth(viewportWidth: geo.size.width)
-        let closedX = -(panelWidth + 32)
+        let closedX = reduceMotion ? -24 : -(panelWidth + 32)
         let rawX: CGFloat = {
             if !isPresented { return closedX }
             let dragged = liveHorizontalDragTranslation
             if dragged > 0 { return dragged * 0.16 }
             return dragged
         }()
-        let openProgress = min(1.0, max(0.0, 1.0 - Swift.abs(rawX) / max(1.0, panelWidth)))
-        let isOpaqueStage = isPresented && !isClosing && openProgress >= 0.72
+        let openProgress = reduceMotion
+            ? (isPresented ? min(1.0, max(0.0, 1.0 - Swift.abs(liveHorizontalDragTranslation) / max(1.0, panelWidth))) : 0.0)
+            : min(1.0, max(0.0, 1.0 - Swift.abs(rawX) / max(1.0, panelWidth)))
+        let isOpaqueStage = reduceTransparency || (isPresented && !isClosing && openProgress >= 0.72)
+        let increasedContrast = (colorSchemeContrast == .increased)
 
         return ZStack(alignment: .leading) {
             Color.black
@@ -149,6 +155,8 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                 .onTapGesture {
                     performAnimatedDismiss()
                 }
+                .accessibilityLabel(theme.tr("關閉面板", "Dismiss panel", "パネルを閉じる"))
+                .accessibilityAddTraits(.isButton)
 
             let safeHeaderDragWidth = max(96, min(160, panelWidth - 180))
 
@@ -187,8 +195,10 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
             .overlay(
                 RoundedRectangle(cornerRadius: SHLayout.drawerSideRadius, style: .continuous)
                     .strokeBorder(
-                        Color.white.opacity(isDark ? (isOpaqueStage ? 0.16 : 0.30) : (isOpaqueStage ? 0.34 : 0.72)),
-                        lineWidth: 0.85
+                        increasedContrast
+                            ? (isDark ? Color.white.opacity(0.58) : Color.black.opacity(0.32))
+                            : Color.white.opacity(isDark ? (isOpaqueStage ? 0.16 : 0.30) : (isOpaqueStage ? 0.34 : 0.72)),
+                        lineWidth: increasedContrast ? 1.35 : 0.85
                     )
                     .allowsHitTesting(false)
             )
@@ -196,10 +206,11 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
             .padding(.leading, SHLayout.hudHorizontalMargin(isLandscape: true, viewportWidth: geo.size.width))
             .padding(.vertical, 4)
             .offset(x: rawX)
+            .opacity(reduceMotion ? (isPresented ? 1.0 : 0.0) : 1.0)
         }
         .environment(\.colorScheme, isDark ? .dark : .light)
         .onAppear {
-            withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
+            withAnimation(reduceMotion ? .easeOut(duration: 0.18) : .spring(response: 0.36, dampingFraction: 0.88)) {
                 isPresented = true
             }
         }
@@ -224,7 +235,7 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                 .fill(solidColor)
                 .opacity(isOpaqueStage ? 1.0 : frostedTintOpacity)
         }
-        .animation(.easeInOut(duration: 0.24), value: isOpaqueStage)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: isOpaqueStage)
     }
 
     private func landscapePanelDragGesture(panelWidth: CGFloat) -> some Gesture {
@@ -242,7 +253,7 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                 if value.translation.width < -(panelWidth * 0.28) || value.predictedEndTranslation.width < -(panelWidth * 0.42) {
                     performAnimatedDismiss()
                 } else {
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.32, dampingFraction: 0.88)) {
                         liveHorizontalDragTranslation = 0
                     }
                 }
@@ -258,7 +269,7 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
             let targetH = (currentDetent == .large) ? largeH : mediumH
 
             let restingTopOffset = fullH - targetH
-            let closedTopOffset = fullH + 36
+            let closedTopOffset = reduceMotion ? (restingTopOffset + 24) : (fullH + 36)
             let rawTopOffset: CGFloat = {
                 if !isPresented { return closedTopOffset }
                 let dragged = restingTopOffset + liveDragTranslation
@@ -270,12 +281,15 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
 
             // Continuous progress: 1.0 = full height, ~0.48 = medium, 0.0 = closed
             let visibleHeight = max(0, fullH - rawTopOffset)
-            let openProgress = min(1.0, max(0.0, visibleHeight / max(1.0, largeH)))
+            let openProgress = reduceMotion
+                ? (isPresented ? min(1.0, max(0.0, visibleHeight / max(1.0, largeH))) : 0.0)
+                : min(1.0, max(0.0, visibleHeight / max(1.0, largeH)))
 
             // 2-Stage Glass switch:
-            // - Stage 2 (不透): openProgress >= 0.72 and not closing
+            // - Stage 2 (不透): openProgress >= 0.72 and not closing (or forced when Reduce Transparency is ON)
             // - Stage 1 (霧面透明): openProgress < 0.72 or closing
-            let isOpaqueStage = isPresented && !isClosing && openProgress >= 0.72
+            let isOpaqueStage = reduceTransparency || (isPresented && !isClosing && openProgress >= 0.72)
+            let increasedContrast = (colorSchemeContrast == .increased)
 
             return ZStack(alignment: .top) {
                 // Dimmed scrim over exposed live map (tapping closes cleanly)
@@ -286,6 +300,8 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                     .onTapGesture {
                         performAnimatedDismiss()
                     }
+                    .accessibilityLabel(theme.tr("關閉面板", "Dismiss panel", "パネルを閉じる"))
+                    .accessibilityAddTraits(.isButton)
 
                 // Main 2-Stage Frosted Glass <-> Solid Sheet (constant height, GPU offset only!)
                 VStack(spacing: 0) {
@@ -317,7 +333,7 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                             .gesture(drawerDragGesture(largeH: largeH, mediumH: mediumH))
                     }
                     .opacity(isClosing ? 0.55 : 1.0)
-                    .animation(.easeInOut(duration: 0.22), value: isClosing)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: isClosing)
                 }
                 .padding(.bottom, 36)
                 .frame(width: geo.size.width, height: largeH + 36, alignment: .top)
@@ -344,25 +360,32 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                     )
                     .strokeBorder(
                         LinearGradient(
-                            colors: [
-                                Color.white.opacity(isDark ? (isOpaqueStage ? 0.16 : 0.34) : (isOpaqueStage ? 0.32 : 0.80)),
-                                Color.white.opacity(isDark ? 0.04 : 0.14),
-                                Color.clear
-                            ],
+                            colors: increasedContrast
+                                ? [
+                                    isDark ? Color.white.opacity(0.60) : Color.black.opacity(0.34),
+                                    isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.14),
+                                    Color.clear
+                                ]
+                                : [
+                                    Color.white.opacity(isDark ? (isOpaqueStage ? 0.16 : 0.34) : (isOpaqueStage ? 0.32 : 0.80)),
+                                    Color.white.opacity(isDark ? 0.04 : 0.14),
+                                    Color.clear
+                                ],
                             startPoint: .top,
                             endPoint: .center
                         ),
-                        lineWidth: 0.85
+                        lineWidth: increasedContrast ? 1.35 : 0.85
                     )
-                    .animation(.easeInOut(duration: 0.24), value: isOpaqueStage)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: isOpaqueStage)
                     .allowsHitTesting(false)
                 }
                 .offset(y: rawTopOffset)
+                .opacity(reduceMotion ? (isPresented ? 1.0 : 0.0) : 1.0)
             }
             .ignoresSafeArea(edges: .bottom)
             .environment(\.colorScheme, isDark ? .dark : .light)
             .onAppear {
-                withAnimation(.spring(response: 0.38, dampingFraction: 0.88)) {
+                withAnimation(reduceMotion ? .easeOut(duration: 0.18) : .spring(response: 0.38, dampingFraction: 0.88)) {
                     isPresented = true
                 }
             }
@@ -402,7 +425,7 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                 .fill(solidColor)
                 .opacity(isOpaqueStage ? 1.0 : frostedTintOpacity)
         }
-        .animation(.easeInOut(duration: 0.24), value: isOpaqueStage)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: isOpaqueStage)
     }
 
     private func drawerDragGesture(largeH: CGFloat, mediumH: CGFloat) -> some Gesture {
@@ -428,7 +451,7 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                 // Snap cleanly between Full-height (Stage 2: opaque) and Half-height (Stage 1: frosted translucent)
                 let midpoint = (largeH + mediumH) * 0.5
                 let nextDetent: Detent = (projectedVisible >= midpoint) ? .large : .medium
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+                withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.34, dampingFraction: 0.88)) {
                     currentDetent = nextDetent
                     liveDragTranslation = 0
                 }

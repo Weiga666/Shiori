@@ -847,6 +847,12 @@ public final class ThemeManager {
 
     public func setTunnelEnvironment(_ inTunnel: Bool) {
         guard inTunnel != isTunnelDarkActive else { return }
+        #if canImport(UIKit)
+        if UIAccessibility.isReduceMotionEnabled {
+            isTunnelDarkActive = inTunnel
+            return
+        }
+        #endif
         // Smooth 0.6s anti-glare transition upon entering/exiting tunnel
         withAnimation(.easeInOut(duration: 0.6)) {
             isTunnelDarkActive = inTunnel
@@ -1022,6 +1028,9 @@ public struct SHAppleMapsTopBannerGlassModifier: ViewModifier {
     let cornerRadius: CGFloat
     let forceDarkSurface: Bool
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
     public init(
         theme: ThemeManager,
         cornerRadius: CGFloat,
@@ -1036,58 +1045,94 @@ public struct SHAppleMapsTopBannerGlassModifier: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let useDark = forceDarkSurface || theme.effectiveDarkMapMode
         let t = normalizedGlassOpacityProgress(theme.glassOpacity)
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            if useDark {
-                let smokeColor = theme.isTunnelDarkActive
-                    ? Color(red: 0.07, green: 0.08, blue: 0.11)
-                    : Color(red: 0.11, green: 0.12, blue: 0.15)
-                let tintAlpha = theme.isSunlightHighContrast ? 0.88 : (0.14 + t * 0.66)
-                content
-                    .environment(\.colorScheme, .dark)
-                    .glassEffect(
-                        .regular.tint(smokeColor.opacity(tintAlpha)),
-                        in: shape
-                    )
-                    .overlay {
-                        if theme.isSunlightHighContrast {
-                            shape.strokeBorder(Color.white.opacity(0.76), lineWidth: 1.5)
-                                .allowsHitTesting(false)
-                        }
-                    }
-            } else {
-                let lightTint = Color(red: 0.96, green: 0.975, blue: 0.995)
-                let tintAlpha = theme.isSunlightHighContrast ? 0.90 : (0.28 + t * 0.50)
-                content
-                    .environment(\.colorScheme, .light)
-                    .glassEffect(
-                        .regular.tint(lightTint.opacity(tintAlpha)),
-                        in: shape
-                    )
-                    .overlay {
-                        shape.strokeBorder(
-                            Color.black.opacity(theme.isSunlightHighContrast ? 0.24 : 0.08),
-                            lineWidth: theme.isSunlightHighContrast ? 1.5 : 0.65
-                        )
-                        .allowsHitTesting(false)
-                    }
-            }
+        let increasedContrast = (colorSchemeContrast == .increased)
+
+        if reduceTransparency {
+            opaqueTopBanner(content: content, shape: shape, useDark: useDark, increasedContrast: increasedContrast)
         } else {
-            fallbackTopGlass(content: content, shape: shape, useDark: useDark, t: t)
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                if useDark {
+                    let smokeColor = theme.isTunnelDarkActive
+                        ? Color(red: 0.07, green: 0.08, blue: 0.11)
+                        : Color(red: 0.11, green: 0.12, blue: 0.15)
+                    let baseAlpha = theme.isSunlightHighContrast ? 0.88 : (0.14 + t * 0.66)
+                    let tintAlpha = increasedContrast ? max(baseAlpha, 0.74) : baseAlpha
+                    content
+                        .environment(\.colorScheme, .dark)
+                        .glassEffect(
+                            .regular.tint(smokeColor.opacity(tintAlpha)),
+                            in: shape
+                        )
+                        .overlay {
+                            if theme.isSunlightHighContrast || increasedContrast {
+                                shape.strokeBorder(
+                                    Color.white.opacity(theme.isSunlightHighContrast ? 0.76 : 0.68),
+                                    lineWidth: 1.5
+                                )
+                                .allowsHitTesting(false)
+                            }
+                        }
+                } else {
+                    let lightTint = Color(red: 0.96, green: 0.975, blue: 0.995)
+                    let baseAlpha = theme.isSunlightHighContrast ? 0.90 : (0.28 + t * 0.50)
+                    let tintAlpha = increasedContrast ? max(baseAlpha, 0.78) : baseAlpha
+                    content
+                        .environment(\.colorScheme, .light)
+                        .glassEffect(
+                            .regular.tint(lightTint.opacity(tintAlpha)),
+                            in: shape
+                        )
+                        .overlay {
+                            shape.strokeBorder(
+                                Color.black.opacity(
+                                    theme.isSunlightHighContrast ? 0.24 : (increasedContrast ? 0.34 : 0.08)
+                                ),
+                                lineWidth: (theme.isSunlightHighContrast || increasedContrast) ? 1.5 : 0.65
+                            )
+                            .allowsHitTesting(false)
+                        }
+                }
+            } else {
+                fallbackTopGlass(content: content, shape: shape, useDark: useDark, t: t, increasedContrast: increasedContrast)
+            }
+            #else
+            fallbackTopGlass(content: content, shape: shape, useDark: useDark, t: t, increasedContrast: increasedContrast)
+            #endif
         }
-        #else
-        fallbackTopGlass(content: content, shape: shape, useDark: useDark, t: t)
-        #endif
     }
 
     @ViewBuilder
-    private func fallbackTopGlass(content: Content, shape: RoundedRectangle, useDark: Bool, t: Double) -> some View {
+    private func opaqueTopBanner(content: Content, shape: RoundedRectangle, useDark: Bool, increasedContrast: Bool) -> some View {
+        let highContrast = theme.isSunlightHighContrast || increasedContrast
+        let fillColor: Color = useDark
+            ? (theme.isTunnelDarkActive ? Color(red: 0.06, green: 0.07, blue: 0.10) : Color(red: 0.11, green: 0.12, blue: 0.15))
+            : Color(red: 0.96, green: 0.975, blue: 0.995)
+        let strokeColor: Color = useDark
+            ? Color.white.opacity(highContrast ? 0.82 : 0.24)
+            : Color.black.opacity(highContrast ? 0.36 : 0.16)
+        content
+            .environment(\.colorScheme, useDark ? .dark : .light)
+            .background {
+                shape.fill(fillColor)
+            }
+            .overlay {
+                shape.strokeBorder(strokeColor, lineWidth: highContrast ? 1.6 : 0.9)
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: .black.opacity(useDark ? 0.28 : 0.14), radius: 14, x: 0, y: 6)
+    }
+
+    @ViewBuilder
+    private func fallbackTopGlass(content: Content, shape: RoundedRectangle, useDark: Bool, t: Double, increasedContrast: Bool) -> some View {
+        let highContrast = theme.isSunlightHighContrast || increasedContrast
         if useDark {
             let smokeColor = theme.isTunnelDarkActive
                 ? Color(red: 0.07, green: 0.08, blue: 0.11)
                 : Color(red: 0.11, green: 0.12, blue: 0.15)
-            let materialAlpha = theme.isSunlightHighContrast ? 1.0 : (0.34 + t * 0.66)
-            let smokeFillAlpha = theme.isSunlightHighContrast ? 0.90 : (0.20 + t * 0.72)
+            let materialAlpha = highContrast ? 1.0 : (0.34 + t * 0.66)
+            let baseFill = theme.isSunlightHighContrast ? 0.90 : (0.20 + t * 0.72)
+            let smokeFillAlpha = increasedContrast ? max(baseFill, 0.82) : baseFill
             content
                 .environment(\.colorScheme, .dark)
                 .background {
@@ -1101,21 +1146,22 @@ public struct SHAppleMapsTopBannerGlassModifier: ViewModifier {
                     shape.strokeBorder(
                         LinearGradient(
                             colors: [
-                                Color.white.opacity(theme.isSunlightHighContrast ? 0.80 : (0.18 + t * 0.12)),
-                                Color.white.opacity(0.05)
+                                Color.white.opacity(theme.isSunlightHighContrast ? 0.80 : (increasedContrast ? 0.72 : (0.18 + t * 0.12))),
+                                Color.white.opacity(increasedContrast ? 0.22 : 0.05)
                             ],
                             startPoint: .top,
                             endPoint: .bottom
                         ),
-                        lineWidth: theme.isSunlightHighContrast ? 1.6 : 0.65
+                        lineWidth: highContrast ? 1.6 : 0.65
                     )
                     .allowsHitTesting(false)
                 )
                 .shadow(color: .black.opacity(0.16 + t * 0.14), radius: 16, x: 0, y: 7)
         } else {
             let lightTint = Color(red: 0.96, green: 0.975, blue: 0.995)
-            let materialAlpha = theme.isSunlightHighContrast ? 1.0 : (0.42 + t * 0.58)
-            let fillAlpha = theme.isSunlightHighContrast ? 0.90 : (0.58 + t * 0.22)
+            let materialAlpha = highContrast ? 1.0 : (0.42 + t * 0.58)
+            let baseFill = theme.isSunlightHighContrast ? 0.90 : (0.58 + t * 0.22)
+            let fillAlpha = increasedContrast ? max(baseFill, 0.84) : baseFill
             content
                 .environment(\.colorScheme, .light)
                 .background {
@@ -1130,12 +1176,12 @@ public struct SHAppleMapsTopBannerGlassModifier: ViewModifier {
                         LinearGradient(
                             colors: [
                                 Color.white.opacity(theme.isSunlightHighContrast ? 0.94 : 0.82),
-                                Color.black.opacity(theme.isSunlightHighContrast ? 0.22 : 0.08)
+                                Color.black.opacity(theme.isSunlightHighContrast ? 0.22 : (increasedContrast ? 0.34 : 0.08))
                             ],
                             startPoint: .top,
                             endPoint: .bottom
                         ),
-                        lineWidth: theme.isSunlightHighContrast ? 1.6 : 0.75
+                        lineWidth: highContrast ? 1.6 : 0.75
                     )
                     .allowsHitTesting(false)
                 )
@@ -1149,40 +1195,87 @@ public struct SHAppleMapsOrbGlassModifier: ViewModifier {
     let theme: ThemeManager
     let highlightedTint: Color?
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    public init(theme: ThemeManager, highlightedTint: Color? = nil) {
+        self.theme = theme
+        self.highlightedTint = highlightedTint
+    }
+
     public func body(content: Content) -> some View {
         let t = normalizedGlassOpacityProgress(theme.glassOpacity)
         let isDark = theme.effectiveDarkMapMode
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            let baseTint: Color = highlightedTint ?? (isDark ? Color(white: 0.12) : Color.white)
-            let tintAlpha = highlightedTint != nil ? (0.20 + t * 0.24) : (0.08 + t * 0.58)
-            content
-                .environment(\.colorScheme, isDark ? .dark : .light)
-                // v3.4.5 Fix: Omit `.interactive()` on circular HUD orbs so iOS 26 glassEffect never competes with
-                // SwiftUI `Button` hit-testing; crisp press scaling is driven by `SHOrbPressButtonStyle` instead.
-                .glassEffect(.regular.tint(baseTint.opacity(tintAlpha)), in: Circle())
-                .overlay {
-                    if theme.isSunlightHighContrast || highlightedTint != nil {
-                        Circle().strokeBorder(
-                            highlightedTint?.opacity(theme.isSunlightHighContrast ? 0.92 : 0.60)
-                                ?? Color.white.opacity(0.85),
-                            lineWidth: theme.isSunlightHighContrast ? 1.6 : 0.9
-                        )
-                        .allowsHitTesting(false)
-                    }
-                }
+        let increasedContrast = (colorSchemeContrast == .increased)
+
+        if reduceTransparency {
+            opaqueOrb(content: content, isDark: isDark, increasedContrast: increasedContrast)
         } else {
-            fallbackOrb(content: content, isDark: isDark, t: t)
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                let baseTint: Color = highlightedTint ?? (isDark ? Color(white: 0.12) : Color.white)
+                let baseAlpha = highlightedTint != nil ? (0.20 + t * 0.24) : (0.08 + t * 0.58)
+                let tintAlpha = increasedContrast
+                    ? max(baseAlpha, highlightedTint != nil ? 0.42 : 0.74)
+                    : baseAlpha
+                content
+                    .environment(\.colorScheme, isDark ? .dark : .light)
+                    // v3.4.5 Fix: Omit `.interactive()` on circular HUD orbs so iOS 26 glassEffect never competes with
+                    // SwiftUI `Button` hit-testing; crisp press scaling is driven by `SHOrbPressButtonStyle` instead.
+                    .glassEffect(.regular.tint(baseTint.opacity(tintAlpha)), in: Circle())
+                    .overlay {
+                        if theme.isSunlightHighContrast || highlightedTint != nil || increasedContrast {
+                            Circle().strokeBorder(
+                                highlightedTint?.opacity((theme.isSunlightHighContrast || increasedContrast) ? 0.92 : 0.60)
+                                    ?? (theme.isSunlightHighContrast
+                                        ? Color.white.opacity(0.85)
+                                        : (isDark ? Color.white.opacity(0.75) : Color.black.opacity(0.32))),
+                                lineWidth: (theme.isSunlightHighContrast || increasedContrast) ? 1.6 : 0.9
+                            )
+                            .allowsHitTesting(false)
+                        }
+                    }
+            } else {
+                fallbackOrb(content: content, isDark: isDark, t: t, increasedContrast: increasedContrast)
+            }
+            #else
+            fallbackOrb(content: content, isDark: isDark, t: t, increasedContrast: increasedContrast)
+            #endif
         }
-        #else
-        fallbackOrb(content: content, isDark: isDark, t: t)
-        #endif
     }
 
     @ViewBuilder
-    private func fallbackOrb(content: Content, isDark: Bool, t: Double) -> some View {
-        let materialAlpha = theme.isSunlightHighContrast ? 1.0 : (0.30 + t * 0.70)
-        let fillAlpha = theme.isSunlightHighContrast ? 0.90 : (isDark ? (0.16 + t * 0.74) : (0.22 + t * 0.72))
+    private func opaqueOrb(content: Content, isDark: Bool, increasedContrast: Bool) -> some View {
+        let highContrast = theme.isSunlightHighContrast || increasedContrast
+        content
+            .environment(\.colorScheme, isDark ? .dark : .light)
+            .background {
+                ZStack {
+                    Circle().fill(isDark ? Color(white: 0.13) : Color(white: 0.97))
+                    if let tint = highlightedTint {
+                        Circle().fill(tint.opacity(highContrast ? 0.42 : 0.30))
+                    }
+                }
+            }
+            .overlay(
+                Circle().strokeBorder(
+                    highlightedTint?.opacity(highContrast ? 0.96 : 0.78)
+                        ?? (isDark
+                            ? Color.white.opacity(highContrast ? 0.80 : 0.26)
+                            : Color.black.opacity(highContrast ? 0.40 : 0.18)),
+                    lineWidth: highContrast ? 1.8 : (highlightedTint != nil ? 1.2 : 0.9)
+                )
+                .allowsHitTesting(false)
+            )
+            .shadow(color: .black.opacity(isDark ? 0.28 : 0.14), radius: 10, x: 0, y: 4)
+    }
+
+    @ViewBuilder
+    private func fallbackOrb(content: Content, isDark: Bool, t: Double, increasedContrast: Bool) -> some View {
+        let highContrast = theme.isSunlightHighContrast || increasedContrast
+        let materialAlpha = highContrast ? 1.0 : (0.30 + t * 0.70)
+        let baseFill = theme.isSunlightHighContrast ? 0.90 : (isDark ? (0.16 + t * 0.74) : (0.22 + t * 0.72))
+        let fillAlpha = increasedContrast ? max(baseFill, 0.82) : baseFill
         content
             .environment(\.colorScheme, isDark ? .dark : .light)
             .background {
@@ -1190,7 +1283,8 @@ public struct SHAppleMapsOrbGlassModifier: ViewModifier {
                     Circle().fill(isDark ? Material.ultraThinMaterial : Material.regularMaterial)
                         .opacity(materialAlpha)
                     if let tint = highlightedTint {
-                        Circle().fill(tint.opacity(0.18 + t * 0.28))
+                        let baseTintAlpha = 0.18 + t * 0.28
+                        Circle().fill(tint.opacity(increasedContrast ? max(baseTintAlpha, 0.40) : baseTintAlpha))
                     } else {
                         Circle().fill(isDark ? Color(white: 0.12).opacity(fillAlpha) : Color.white.opacity(fillAlpha))
                     }
@@ -1198,9 +1292,11 @@ public struct SHAppleMapsOrbGlassModifier: ViewModifier {
             }
             .overlay(
                 Circle().strokeBorder(
-                    highlightedTint?.opacity(0.65)
-                        ?? Color.white.opacity(isDark ? 0.22 : 0.72),
-                    lineWidth: theme.isSunlightHighContrast ? 1.6 : 0.7
+                    highlightedTint?.opacity(highContrast ? 0.92 : 0.65)
+                        ?? (increasedContrast && !theme.isSunlightHighContrast
+                            ? (isDark ? Color.white.opacity(0.75) : Color.black.opacity(0.32))
+                            : Color.white.opacity(isDark ? 0.22 : 0.72)),
+                    lineWidth: highContrast ? 1.6 : 0.7
                 )
                 .allowsHitTesting(false)
             )
@@ -1213,35 +1309,77 @@ public struct SHAppleMapsSheetGlassModifier: ViewModifier {
     let theme: ThemeManager
     let cornerRadius: CGFloat
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    public init(theme: ThemeManager, cornerRadius: CGFloat) {
+        self.theme = theme
+        self.cornerRadius = cornerRadius
+    }
+
     public func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let t = normalizedGlassOpacityProgress(theme.glassOpacity)
         let isDark = theme.effectiveDarkMapMode
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            let tintBase = isDark ? Color(white: 0.10) : Color.white
-            let tintAlpha = theme.isSunlightHighContrast ? 0.88 : (0.14 + t * 0.66)
-            content
-                .environment(\.colorScheme, isDark ? .dark : .light)
-                .glassEffect(.regular.tint(tintBase.opacity(tintAlpha)), in: shape)
-                .overlay {
-                    if theme.isSunlightHighContrast {
-                        shape.strokeBorder(Color.white.opacity(0.88), lineWidth: 1.6)
-                            .allowsHitTesting(false)
-                    }
-                }
+        let increasedContrast = (colorSchemeContrast == .increased)
+
+        if reduceTransparency {
+            opaqueSheet(content: content, shape: shape, isDark: isDark, increasedContrast: increasedContrast)
         } else {
-            fallbackSheet(content: content, shape: shape, isDark: isDark, t: t)
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                let tintBase = isDark ? Color(white: 0.10) : Color.white
+                let baseAlpha = theme.isSunlightHighContrast ? 0.88 : (0.14 + t * 0.66)
+                let tintAlpha = increasedContrast ? max(baseAlpha, 0.76) : baseAlpha
+                content
+                    .environment(\.colorScheme, isDark ? .dark : .light)
+                    .glassEffect(.regular.tint(tintBase.opacity(tintAlpha)), in: shape)
+                    .overlay {
+                        if theme.isSunlightHighContrast || increasedContrast {
+                            shape.strokeBorder(
+                                theme.isSunlightHighContrast
+                                    ? Color.white.opacity(0.88)
+                                    : (isDark ? Color.white.opacity(0.72) : Color.black.opacity(0.32)),
+                                lineWidth: 1.6
+                            )
+                            .allowsHitTesting(false)
+                        }
+                    }
+            } else {
+                fallbackSheet(content: content, shape: shape, isDark: isDark, t: t, increasedContrast: increasedContrast)
+            }
+            #else
+            fallbackSheet(content: content, shape: shape, isDark: isDark, t: t, increasedContrast: increasedContrast)
+            #endif
         }
-        #else
-        fallbackSheet(content: content, shape: shape, isDark: isDark, t: t)
-        #endif
     }
 
     @ViewBuilder
-    private func fallbackSheet(content: Content, shape: RoundedRectangle, isDark: Bool, t: Double) -> some View {
-        let materialAlpha = theme.isSunlightHighContrast ? 1.0 : (0.34 + t * 0.66)
-        let fillAlpha = theme.isSunlightHighContrast ? 0.90 : (isDark ? (0.20 + t * 0.72) : (0.26 + t * 0.68))
+    private func opaqueSheet(content: Content, shape: RoundedRectangle, isDark: Bool, increasedContrast: Bool) -> some View {
+        let highContrast = theme.isSunlightHighContrast || increasedContrast
+        content
+            .environment(\.colorScheme, isDark ? .dark : .light)
+            .background {
+                shape.fill(isDark ? Color(white: 0.12) : Color(white: 0.97))
+            }
+            .overlay(
+                shape.strokeBorder(
+                    isDark
+                        ? Color.white.opacity(highContrast ? 0.78 : 0.24)
+                        : Color.black.opacity(highContrast ? 0.36 : 0.16),
+                    lineWidth: highContrast ? 1.6 : 0.9
+                )
+                .allowsHitTesting(false)
+            )
+            .shadow(color: .black.opacity(isDark ? 0.28 : 0.14), radius: 14, x: 0, y: 6)
+    }
+
+    @ViewBuilder
+    private func fallbackSheet(content: Content, shape: RoundedRectangle, isDark: Bool, t: Double, increasedContrast: Bool) -> some View {
+        let highContrast = theme.isSunlightHighContrast || increasedContrast
+        let materialAlpha = highContrast ? 1.0 : (0.34 + t * 0.66)
+        let baseFill = theme.isSunlightHighContrast ? 0.90 : (isDark ? (0.20 + t * 0.72) : (0.26 + t * 0.68))
+        let fillAlpha = increasedContrast ? max(baseFill, 0.82) : baseFill
         content
             .environment(\.colorScheme, isDark ? .dark : .light)
             .background {
@@ -1255,13 +1393,17 @@ public struct SHAppleMapsSheetGlassModifier: ViewModifier {
                 shape.strokeBorder(
                     LinearGradient(
                         colors: [
-                            Color.white.opacity(theme.isSunlightHighContrast ? 0.92 : (isDark ? 0.24 : 0.74)),
-                            Color.white.opacity(isDark ? 0.06 : 0.22)
+                            (increasedContrast && !theme.isSunlightHighContrast && !isDark)
+                                ? Color.black.opacity(0.32)
+                                : Color.white.opacity(theme.isSunlightHighContrast ? 0.92 : (increasedContrast ? 0.72 : (isDark ? 0.24 : 0.74))),
+                            (increasedContrast && !theme.isSunlightHighContrast && !isDark)
+                                ? Color.black.opacity(0.24)
+                                : Color.white.opacity(isDark ? (increasedContrast ? 0.28 : 0.06) : 0.22)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     ),
-                    lineWidth: theme.isSunlightHighContrast ? 1.8 : 0.65
+                    lineWidth: theme.isSunlightHighContrast ? 1.8 : (increasedContrast ? 1.5 : 0.65)
                 )
                 .allowsHitTesting(false)
             )
@@ -1274,38 +1416,80 @@ public struct SHAppleMapsCapsuleGlassModifier: ViewModifier {
     let theme: ThemeManager
     let interactive: Bool
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    public init(theme: ThemeManager, interactive: Bool = false) {
+        self.theme = theme
+        self.interactive = interactive
+    }
+
     public func body(content: Content) -> some View {
         let shape = Capsule(style: .continuous)
         let t = normalizedGlassOpacityProgress(theme.glassOpacity)
         let isDark = theme.effectiveDarkMapMode
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            let tintBase = isDark ? Color(white: 0.10) : Color.white
-            let tintAlpha = theme.isSunlightHighContrast ? 0.88 : (0.14 + t * 0.66)
-            // v3.4.6 Fix: Omit `.interactive()` on capsule glass surfaces so iOS 26/27 glassEffect never steals
-            // taps from `Button` (`RecenterCameraButtonView`, vehicle drawer options, music/parking/DEV pills)
-            // or inner controls; interactive press feedback is driven deterministically by `SHOrbPressButtonStyle`.
-            content
-                .environment(\.colorScheme, isDark ? .dark : .light)
-                .glassEffect(.regular.tint(tintBase.opacity(tintAlpha)), in: shape)
-                .overlay {
-                    if theme.isSunlightHighContrast {
-                        shape.strokeBorder(Color.white.opacity(0.88), lineWidth: 1.6)
-                            .allowsHitTesting(false)
-                    }
-                }
+        let increasedContrast = (colorSchemeContrast == .increased)
+
+        if reduceTransparency {
+            opaqueCapsule(content: content, shape: shape, isDark: isDark, increasedContrast: increasedContrast)
         } else {
-            fallbackCapsule(content: content, shape: shape, isDark: isDark, t: t)
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                let tintBase = isDark ? Color(white: 0.10) : Color.white
+                let baseAlpha = theme.isSunlightHighContrast ? 0.88 : (0.14 + t * 0.66)
+                let tintAlpha = increasedContrast ? max(baseAlpha, 0.76) : baseAlpha
+                // v3.4.6 Fix: Omit `.interactive()` on capsule glass surfaces so iOS 26/27 glassEffect never steals
+                // taps from `Button` (`RecenterCameraButtonView`, vehicle drawer options, music/parking/DEV pills)
+                // or inner controls; interactive press feedback is driven deterministically by `SHOrbPressButtonStyle`.
+                content
+                    .environment(\.colorScheme, isDark ? .dark : .light)
+                    .glassEffect(.regular.tint(tintBase.opacity(tintAlpha)), in: shape)
+                    .overlay {
+                        if theme.isSunlightHighContrast || increasedContrast {
+                            shape.strokeBorder(
+                                theme.isSunlightHighContrast
+                                    ? Color.white.opacity(0.88)
+                                    : (isDark ? Color.white.opacity(0.72) : Color.black.opacity(0.32)),
+                                lineWidth: 1.6
+                            )
+                            .allowsHitTesting(false)
+                        }
+                    }
+            } else {
+                fallbackCapsule(content: content, shape: shape, isDark: isDark, t: t, increasedContrast: increasedContrast)
+            }
+            #else
+            fallbackCapsule(content: content, shape: shape, isDark: isDark, t: t, increasedContrast: increasedContrast)
+            #endif
         }
-        #else
-        fallbackCapsule(content: content, shape: shape, isDark: isDark, t: t)
-        #endif
     }
 
     @ViewBuilder
-    private func fallbackCapsule(content: Content, shape: Capsule, isDark: Bool, t: Double) -> some View {
-        let materialAlpha = theme.isSunlightHighContrast ? 1.0 : (0.34 + t * 0.66)
-        let fillAlpha = theme.isSunlightHighContrast ? 0.90 : (isDark ? (0.20 + t * 0.72) : (0.26 + t * 0.68))
+    private func opaqueCapsule(content: Content, shape: Capsule, isDark: Bool, increasedContrast: Bool) -> some View {
+        let highContrast = theme.isSunlightHighContrast || increasedContrast
+        content
+            .environment(\.colorScheme, isDark ? .dark : .light)
+            .background {
+                shape.fill(isDark ? Color(white: 0.12) : Color(white: 0.97))
+            }
+            .overlay(
+                shape.strokeBorder(
+                    isDark
+                        ? Color.white.opacity(highContrast ? 0.78 : 0.24)
+                        : Color.black.opacity(highContrast ? 0.36 : 0.16),
+                    lineWidth: highContrast ? 1.6 : 0.9
+                )
+                .allowsHitTesting(false)
+            )
+            .shadow(color: .black.opacity(isDark ? 0.26 : 0.13), radius: 12, x: 0, y: 5)
+    }
+
+    @ViewBuilder
+    private func fallbackCapsule(content: Content, shape: Capsule, isDark: Bool, t: Double, increasedContrast: Bool) -> some View {
+        let highContrast = theme.isSunlightHighContrast || increasedContrast
+        let materialAlpha = highContrast ? 1.0 : (0.34 + t * 0.66)
+        let baseFill = theme.isSunlightHighContrast ? 0.90 : (isDark ? (0.20 + t * 0.72) : (0.26 + t * 0.68))
+        let fillAlpha = increasedContrast ? max(baseFill, 0.82) : baseFill
         content
             .environment(\.colorScheme, isDark ? .dark : .light)
             .background {
@@ -1319,13 +1503,17 @@ public struct SHAppleMapsCapsuleGlassModifier: ViewModifier {
                 shape.strokeBorder(
                     LinearGradient(
                         colors: [
-                            Color.white.opacity(theme.isSunlightHighContrast ? 0.92 : (isDark ? 0.24 : 0.74)),
-                            Color.white.opacity(isDark ? 0.06 : 0.22)
+                            (increasedContrast && !theme.isSunlightHighContrast && !isDark)
+                                ? Color.black.opacity(0.32)
+                                : Color.white.opacity(theme.isSunlightHighContrast ? 0.92 : (increasedContrast ? 0.72 : (isDark ? 0.24 : 0.74))),
+                            (increasedContrast && !theme.isSunlightHighContrast && !isDark)
+                                ? Color.black.opacity(0.24)
+                                : Color.white.opacity(isDark ? (increasedContrast ? 0.28 : 0.06) : 0.22)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     ),
-                    lineWidth: theme.isSunlightHighContrast ? 1.8 : 0.65
+                    lineWidth: theme.isSunlightHighContrast ? 1.8 : (increasedContrast ? 1.5 : 0.65)
                 )
                 .allowsHitTesting(false)
             )
@@ -1338,46 +1526,94 @@ public struct SHLiquidGlassModifier: ViewModifier {
     let cornerRadius: CGFloat
     let prominent: Bool
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    public init(theme: ThemeManager, cornerRadius: CGFloat = 24, prominent: Bool = false) {
+        self.theme = theme
+        self.cornerRadius = cornerRadius
+        self.prominent = prominent
+    }
+
     public func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let t = normalizedGlassOpacityProgress(theme.glassOpacity)
         // Req #109 + Bug #135: Keep standard presets crystal-neutral while faithfully responding to `theme.glassOpacity`!
         let useNeutralCrystal = (theme.selectedPreset != .custom && !theme.isTunnelDarkActive)
-        let effectiveTintAlpha: Double = useNeutralCrystal
+        let baseTintAlpha: Double = useNeutralCrystal
             ? (0.12 + t * (prominent ? 0.64 : 0.50))
             : (0.18 + t * (prominent ? 0.66 : 0.52))
         let isDark = theme.effectiveDarkMapMode
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            let baseTint: Color = useNeutralCrystal
-                ? (isDark ? Color(white: 0.12) : Color.white)
-                : theme.effectiveGlassTint
-            content
-                .environment(\.colorScheme, isDark ? .dark : .light)
-                .glassEffect(
-                    .regular.tint(baseTint.opacity(effectiveTintAlpha)),
-                    in: shape
-                )
-                .overlay {
-                    if theme.isSunlightHighContrast {
-                        shape.strokeBorder(Color.white.opacity(0.88), lineWidth: 1.8)
-                            .allowsHitTesting(false)
-                    }
-                }
+        let increasedContrast = (colorSchemeContrast == .increased)
+        let effectiveTintAlpha: Double = increasedContrast ? max(baseTintAlpha, 0.74) : baseTintAlpha
+
+        if reduceTransparency {
+            opaqueGlass(content: content, shape: shape, isDark: isDark, useNeutralCrystal: useNeutralCrystal, increasedContrast: increasedContrast)
         } else {
-            fallbackGlass(content: content, shape: shape, isDark: isDark, useNeutralCrystal: useNeutralCrystal, tintAlpha: effectiveTintAlpha, t: t)
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                let baseTint: Color = useNeutralCrystal
+                    ? (isDark ? Color(white: 0.12) : Color.white)
+                    : theme.effectiveGlassTint
+                content
+                    .environment(\.colorScheme, isDark ? .dark : .light)
+                    .glassEffect(
+                        .regular.tint(baseTint.opacity(effectiveTintAlpha)),
+                        in: shape
+                    )
+                    .overlay {
+                        if theme.isSunlightHighContrast || increasedContrast {
+                            shape.strokeBorder(
+                                theme.isSunlightHighContrast
+                                    ? Color.white.opacity(0.88)
+                                    : (isDark ? Color.white.opacity(0.72) : Color.black.opacity(0.32)),
+                                lineWidth: theme.isSunlightHighContrast ? 1.8 : 1.5
+                            )
+                            .allowsHitTesting(false)
+                        }
+                    }
+            } else {
+                fallbackGlass(content: content, shape: shape, isDark: isDark, useNeutralCrystal: useNeutralCrystal, tintAlpha: effectiveTintAlpha, t: t, increasedContrast: increasedContrast)
+            }
+            #else
+            fallbackGlass(content: content, shape: shape, isDark: isDark, useNeutralCrystal: useNeutralCrystal, tintAlpha: effectiveTintAlpha, t: t, increasedContrast: increasedContrast)
+            #endif
         }
-        #else
-        fallbackGlass(content: content, shape: shape, isDark: isDark, useNeutralCrystal: useNeutralCrystal, tintAlpha: effectiveTintAlpha, t: t)
-        #endif
     }
 
     @ViewBuilder
-    private func fallbackGlass(content: Content, shape: RoundedRectangle, isDark: Bool, useNeutralCrystal: Bool, tintAlpha: Double, t: Double) -> some View {
-        let materialAlpha = theme.isSunlightHighContrast ? 1.0 : (0.28 + t * 0.72)
-        let neutralFillAlpha = theme.isSunlightHighContrast
+    private func opaqueGlass(content: Content, shape: RoundedRectangle, isDark: Bool, useNeutralCrystal: Bool, increasedContrast: Bool) -> some View {
+        let highContrast = theme.isSunlightHighContrast || increasedContrast
+        content
+            .environment(\.colorScheme, isDark ? .dark : .light)
+            .background {
+                ZStack {
+                    shape.fill(isDark ? Color(white: 0.12) : Color(white: 0.97))
+                    if !useNeutralCrystal {
+                        shape.fill(theme.effectiveGlassTint.opacity(prominent ? 0.36 : 0.26))
+                    }
+                }
+            }
+            .overlay(
+                shape.strokeBorder(
+                    isDark
+                        ? Color.white.opacity(highContrast ? 0.78 : 0.24)
+                        : Color.black.opacity(highContrast ? 0.36 : 0.16),
+                    lineWidth: highContrast ? 1.6 : 0.9
+                )
+                .allowsHitTesting(false)
+            )
+            .shadow(color: .black.opacity(isDark ? 0.26 : 0.13), radius: 12, x: 0, y: 5)
+    }
+
+    @ViewBuilder
+    private func fallbackGlass(content: Content, shape: RoundedRectangle, isDark: Bool, useNeutralCrystal: Bool, tintAlpha: Double, t: Double, increasedContrast: Bool) -> some View {
+        let highContrast = theme.isSunlightHighContrast || increasedContrast
+        let materialAlpha = highContrast ? 1.0 : (0.28 + t * 0.72)
+        let baseNeutralFill = theme.isSunlightHighContrast
             ? 0.90
             : (isDark ? ((prominent ? 0.20 : 0.14) + t * 0.72) : (0.22 + t * 0.72))
+        let neutralFillAlpha = increasedContrast ? max(baseNeutralFill, 0.82) : baseNeutralFill
         content
             .environment(\.colorScheme, isDark ? .dark : .light)
             .background {
@@ -1395,17 +1631,106 @@ public struct SHLiquidGlassModifier: ViewModifier {
                 shape.strokeBorder(
                     LinearGradient(
                         colors: [
-                            Color.white.opacity(theme.isSunlightHighContrast ? 0.92 : (isDark ? 0.26 : 0.72)),
-                            Color.white.opacity(isDark ? 0.08 : 0.22)
+                            (increasedContrast && !theme.isSunlightHighContrast && !isDark)
+                                ? Color.black.opacity(0.32)
+                                : Color.white.opacity(theme.isSunlightHighContrast ? 0.92 : (increasedContrast ? 0.72 : (isDark ? 0.26 : 0.72))),
+                            (increasedContrast && !theme.isSunlightHighContrast && !isDark)
+                                ? Color.black.opacity(0.24)
+                                : Color.white.opacity(isDark ? (increasedContrast ? 0.28 : 0.08) : 0.22)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     ),
-                    lineWidth: theme.isSunlightHighContrast ? 1.8 : 0.65
+                    lineWidth: theme.isSunlightHighContrast ? 1.8 : (increasedContrast ? 1.5 : 0.65)
                 )
                 .allowsHitTesting(false)
             )
             .shadow(color: .black.opacity(isDark ? (0.14 + t * 0.14) : (0.08 + t * 0.10)), radius: 12, x: 0, y: 5)
+    }
+}
+
+/// Semantic grouped card surface for scrollable content cards inside Sheets & Drawers (never stacks `.glassEffect()`).
+/// Respects inherited `@Environment(\.colorScheme)`, `.colorSchemeContrast`, and `.accessibilityReduceTransparency`.
+public struct SHContentCardSurfaceModifier: ViewModifier {
+    let theme: ThemeManager
+    let cornerRadius: CGFloat
+    let prominent: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    public init(theme: ThemeManager, cornerRadius: CGFloat = 20, prominent: Bool = false) {
+        self.theme = theme
+        self.cornerRadius = cornerRadius
+        self.prominent = prominent
+    }
+
+    public func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let isDark = (colorScheme == .dark)
+        let isIncreasedContrast = (colorSchemeContrast == .increased) || theme.isSunlightHighContrast
+        #if canImport(UIKit)
+        let baseFill = Color(uiColor: .secondarySystemGroupedBackground)
+        #else
+        let baseFill = isDark ? Color(white: 0.14) : Color(white: 0.96)
+        #endif
+
+        let borderColor: Color = {
+            if isIncreasedContrast {
+                return isDark
+                    ? Color.white.opacity(prominent ? 0.56 : 0.42)
+                    : Color.black.opacity(prominent ? 0.44 : 0.30)
+            }
+            if prominent {
+                return isDark
+                    ? Color.white.opacity(reduceTransparency ? 0.24 : 0.16)
+                    : Color.black.opacity(reduceTransparency ? 0.16 : 0.10)
+            }
+            return isDark
+                ? Color.white.opacity(reduceTransparency ? 0.14 : 0.08)
+                : Color.black.opacity(reduceTransparency ? 0.10 : 0.05)
+        }()
+        let borderWidth: CGFloat = isIncreasedContrast ? 1.25 : (prominent ? 0.75 : 0.5)
+
+        content
+            .background {
+                shape.fill(baseFill)
+            }
+            .overlay {
+                shape.strokeBorder(borderColor, lineWidth: borderWidth)
+                    .allowsHitTesting(false)
+            }
+            .shadow(
+                color: prominent ? Color.black.opacity(isDark ? 0.20 : 0.06) : .clear,
+                radius: prominent ? 8 : 0,
+                x: 0,
+                y: prominent ? 3 : 0
+            )
+    }
+}
+
+/// Single-branch Dynamic Type adapter that preserves SwiftUI view identity (zero `_ConditionalContent` rebuilds):
+/// - `.standard`: honors iOS system Dynamic Type up to `maxHudSize` (or `.accessibility5` when unbounded).
+/// - Custom user scale: clamps fixed scale to `maxHudSize` when provided.
+public struct SHAdaptiveDynamicTypeModifier: ViewModifier {
+    let theme: ThemeManager
+    let maxHudSize: DynamicTypeSize?
+
+    public init(theme: ThemeManager, maxHudSize: DynamicTypeSize? = nil) {
+        self.theme = theme
+        self.maxHudSize = maxHudSize
+    }
+
+    public func body(content: Content) -> some View {
+        let range: ClosedRange<DynamicTypeSize> = (theme.fontSizeScale == .standard)
+            ? (.xSmall...(maxHudSize ?? .accessibility5))
+            : {
+                let fixed = maxHudSize.map { min(theme.fontSizeScale.dynamicTypeSize, $0) }
+                    ?? theme.fontSizeScale.dynamicTypeSize
+                return fixed...fixed
+            }()
+        content.dynamicTypeSize(range)
     }
 }
 
@@ -1421,10 +1746,29 @@ public struct SHOrbPressButtonStyle: ButtonStyle {
     }
 
     public func makeBody(configuration: Configuration) -> some View {
+        SHOrbPressButtonBody(configuration: configuration, onPressDown: onPressDown)
+    }
+}
+
+private struct SHOrbPressButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+    let onPressDown: (() -> Void)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(configuration: ButtonStyle.Configuration, onPressDown: (() -> Void)?) {
+        self.configuration = configuration
+        self.onPressDown = onPressDown
+    }
+
+    var body: some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 1.08 : 1.0)
+            .scaleEffect(reduceMotion ? 1.0 : (configuration.isPressed ? 1.08 : 1.0))
             .brightness(configuration.isPressed ? 0.05 : 0.0)
-            .animation(.spring(response: 0.22, dampingFraction: 0.72), value: configuration.isPressed)
+            .opacity(reduceMotion && configuration.isPressed ? 0.82 : 1.0)
+            .animation(
+                reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.22, dampingFraction: 0.72),
+                value: configuration.isPressed
+            )
             .onChange(of: configuration.isPressed) { wasPressed, isPressed in
                 if !wasPressed && isPressed {
                     onPressDown?()
@@ -1436,6 +1780,14 @@ public struct SHOrbPressButtonStyle: ButtonStyle {
 public extension View {
     func shLiquidGlass(_ theme: ThemeManager, cornerRadius: CGFloat = 24, prominent: Bool = false) -> some View {
         modifier(SHLiquidGlassModifier(theme: theme, cornerRadius: cornerRadius, prominent: prominent))
+    }
+
+    func shContentCardSurface(_ theme: ThemeManager, cornerRadius: CGFloat = 20, prominent: Bool = false) -> some View {
+        modifier(SHContentCardSurfaceModifier(theme: theme, cornerRadius: cornerRadius, prominent: prominent))
+    }
+
+    func shAdaptiveDynamicType(_ theme: ThemeManager, maxHudSize: DynamicTypeSize? = nil) -> some View {
+        modifier(SHAdaptiveDynamicTypeModifier(theme: theme, maxHudSize: maxHudSize))
     }
 
     func shAppleMapsTopBannerGlass(

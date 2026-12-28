@@ -128,7 +128,23 @@ public struct WindshieldHudMirrorView: View {
             let landscapeLimitSize = min(84 * hudFontScale, max(60, geo.size.width * 0.095))
             let landscapeLimitFont = min(36 * hudFontScale, max(24, landscapeLimitSize * 0.43))
             ZStack {
-                Color.black.ignoresSafeArea()
+                Color.black
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showControls.toggle()
+                        }
+                        if showControls {
+                            scheduleHideControls()
+                        }
+                    }
+                    .accessibilityLabel(
+                        showControls
+                            ? theme.tr("隱藏操作列", "Hide controls", "操作バーを隠す")
+                            : theme.tr("顯示操作列", "Show controls", "操作バーを表示")
+                    )
+                    .accessibilityAddTraits(.isButton)
 
                 // Vertically mirrored projection canvas:
                 // When the phone lies flat on the dashboard facing UP toward the ~45° windshield,
@@ -376,15 +392,6 @@ public struct WindshieldHudMirrorView: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                showControls.toggle()
-            }
-            if showControls {
-                scheduleHideControls()
-            }
-        }
         .onAppear {
             scheduleHideControls()
         }
@@ -457,7 +464,7 @@ public struct ParkedVehicleFinderSheetView: View {
                                 store.updateNote(noteDraft)
                                 resetCopiedState()
                             }
-                        ScrollView(.horizontal, showsIndicators: false) {
+                        ScrollView(.horizontal) {
                             HStack(spacing: 6) {
                                 ForEach(quickBayPresets, id: \.self) { tag in
                                     Button {
@@ -483,6 +490,7 @@ public struct ParkedVehicleFinderSheetView: View {
                                 }
                             }
                         }
+                        .scrollIndicators(.hidden)
                         if noteDraft != spot.note {
                             Button(theme.tr("儲存備註", "Save Note", "メモを保存")) {
                                 store.updateNote(noteDraft)
@@ -560,7 +568,7 @@ public struct ParkedVehicleFinderSheetView: View {
                     Section(theme.tr("停車備註（選填）", "Parking Note (Optional)", "駐車メモ（任意）")) {
                         TextField(theme.tr("例：B2 C區 18號柱", "e.g. B2 Zone C Pillar 18", "例：B2 C区画 18番柱"), text: $noteDraft)
                             .writingToolsBehavior(.disabled)
-                        ScrollView(.horizontal, showsIndicators: false) {
+                        ScrollView(.horizontal) {
                             HStack(spacing: 6) {
                                 ForEach(quickBayPresets, id: \.self) { tag in
                                     Button {
@@ -580,6 +588,7 @@ public struct ParkedVehicleFinderSheetView: View {
                                 }
                             }
                         }
+                        .scrollIndicators(.hidden)
                     }
 
                     Section {
@@ -1165,13 +1174,15 @@ public struct EasterEggGuideSheetView: View {
                 }
                 Spacer()
                 if let actionTitle, let action {
-                    Button(actionTitle, action: action)
-                        .font(.caption.bold())
-                        .buttonStyle(.borderedProminent)
-                        .tint(tint)
-                        .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
-                        .contentShape(Rectangle())
-                        .accessibilityLabel("\(actionTitle) \(title)")
+                    Button(action: action) {
+                        Text(actionTitle)
+                            .font(.caption.bold())
+                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(tint)
+                    .accessibilityLabel("\(actionTitle) \(title)")
                 }
             }
             Text(desc)

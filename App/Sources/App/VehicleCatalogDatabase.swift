@@ -666,7 +666,7 @@ public struct SHVehicleCatalogPickerSheet: View {
                 .padding(.horizontal)
 
                 // Vehicle mode filter chips + live count
-                ScrollView(.horizontal, showsIndicators: false) {
+                ScrollView(.horizontal) {
                     HStack(spacing: 8) {
                         modeChip(title: theme.tr("全部（\(SHVehicleCatalogDatabase.allEntries.count)）", "All (\(SHVehicleCatalogDatabase.allEntries.count))", "すべて"), mode: nil)
                         ForEach(SHVehicleMode.allCases) { m in
@@ -675,9 +675,10 @@ public struct SHVehicleCatalogPickerSheet: View {
                     }
                     .padding(.horizontal)
                 }
+                .scrollIndicators(.hidden)
 
                 // Brand quick-filter strip
-                ScrollView(.horizontal, showsIndicators: false) {
+                ScrollView(.horizontal) {
                     HStack(spacing: 6) {
                         brandChip(title: theme.tr("全部廠牌", "All Brands", "全メーカー"), brand: nil)
                         ForEach(availableBrands, id: \.self) { b in
@@ -686,6 +687,7 @@ public struct SHVehicleCatalogPickerSheet: View {
                     }
                     .padding(.horizontal)
                 }
+                .scrollIndicators(.hidden)
 
                 List {
                     if groupedByBrand.isEmpty {
