@@ -349,6 +349,9 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                         onUserInteraction?()
                     }
                     .highPriorityGesture(handleVerticalDragGesture())
+                    .accessibilityLabel(isStepsExpanded
+                        ? theme.tr("收合後續轉向步驟", "Collapse upcoming steps", "今後の案内を折りたたむ")
+                        : theme.tr("展開後續轉向步驟", "Expand upcoming steps", "今後の案内を展開"))
                 }
                 .padding(.horizontal, innerHorizontalPad)
                 .padding(.top, compact ? 5 : 8)
@@ -794,32 +797,40 @@ private struct TopExpandedManeuverStepRow: View {
                     }
                     if step.hasTrafficLight {
                         Text(theme.tr("紅綠燈", "Signal", "信号"))
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: SHLayout.minReadableFontPt, weight: .semibold))
                             .foregroundStyle(.orange)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
                             .background(Color.orange.opacity(0.16), in: Capsule())
                     }
                     if step.maneuver == .twoStageLeftTurn {
                         Text(theme.tr("待轉", "2-Stage", "二段階"))
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: SHLayout.minReadableFontPt, weight: .semibold))
                             .foregroundStyle(.orange)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
                             .background(Color.orange.opacity(0.16), in: Capsule())
                     }
                     if step.isElevated {
                         Text(theme.tr("高架", "Elev", "高架"))
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: SHLayout.minReadableFontPt, weight: .semibold))
                             .foregroundStyle(.cyan)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
                             .background(Color.cyan.opacity(0.16), in: Capsule())
                     }
                     if step.isTunnel {
                         Text(theme.tr("隧道", "Tunnel", "トンネル"))
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: SHLayout.minReadableFontPt, weight: .semibold))
                             .foregroundStyle(.indigo)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
                             .background(Color.indigo.opacity(0.18), in: Capsule())
@@ -1255,9 +1266,15 @@ private struct TopSpeedAndLimitClusterView: View {
                 }
                 .frame(minWidth: (compact ? 50 : 62) * btnScale)
             }
+            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(theme.tr(
+            "區間測速均速 \(roundedAvg) 公里，點擊檢視執法詳情",
+            "Section average speed \(roundedAvg) km/h, tap for enforcement details",
+            "区間平均速度 \(roundedAvg) km/h、タップで取締り詳細を表示"
+        ))
     }
 }
 
@@ -1337,9 +1354,15 @@ private struct TopCameraAlertRowView: View {
                     .padding(.leading, 32 * btnScale)
                 }
             }
+            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(theme.tr(
+            "\(cam.localizedTypeLabel(theme.appLanguage)) 距離 \(max(10, Int((cam.distanceMeters / 10.0).rounded() * 10))) 公尺，點擊檢視執法詳情",
+            "\(cam.localizedTypeLabel(theme.appLanguage)) in \(max(10, Int((cam.distanceMeters / 10.0).rounded() * 10))) meters, tap for details",
+            "\(cam.localizedTypeLabel(theme.appLanguage)) \(max(10, Int((cam.distanceMeters / 10.0).rounded() * 10))) メートル先、タップで詳細表示"
+        ))
     }
 }
 
@@ -1387,8 +1410,14 @@ private struct TopSectionSpeedLeftTimerRow: View {
                     .foregroundStyle(palette.secondaryText)
             }
             .lineLimit(1)
+            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(theme.tr(
+            "區間測速計時 \(timeStr)，剩餘 \(NavigationHUDView.formatDistance(zone.remainingMeters))，點擊檢視執法詳情",
+            "Section speed timer \(timeStr), \(NavigationHUDView.formatDistance(zone.remainingMeters)) remaining, tap for enforcement details",
+            "区間速度計測 \(timeStr)、残り \(NavigationHUDView.formatDistance(zone.remainingMeters))、タップで取締り詳細を表示"
+        ))
     }
 }

@@ -320,11 +320,15 @@ public struct WindshieldHudMirrorView: View {
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.75)
                                     .padding(.horizontal, isLandscape ? 14 : 11)
-                                    .padding(.vertical, 11)
+                                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                                     .background(Color.white.opacity(0.18), in: Capsule())
                                     .foregroundStyle(.white)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(isMirrored
+                                ? theme.tr("切換為正向顯示", "Switch to unmirrored display", "通常表示に切り替え")
+                                : theme.tr("切換為擋風玻璃鏡像顯示", "Switch to windshield mirror display", "鏡像表示に切り替え"))
 
                             Button {
                                 withAnimation(.easeInOut(duration: 0.25)) {
@@ -340,11 +344,13 @@ public struct WindshieldHudMirrorView: View {
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.75)
                                     .padding(.horizontal, isLandscape ? 14 : 11)
-                                    .padding(.vertical, 11)
+                                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                                     .background(isRotated180 ? Color.cyan.opacity(0.35) : Color.white.opacity(0.18), in: Capsule())
                                     .foregroundStyle(.white)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(theme.tr("畫面翻轉 180 度", "Flip display 180 degrees", "画面を180度反転"))
 
                             Button {
                                 onDismiss()
@@ -354,11 +360,13 @@ public struct WindshieldHudMirrorView: View {
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.75)
                                     .padding(.horizontal, isLandscape ? 16 : 12)
-                                    .padding(.vertical, 11)
+                                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                                     .background(Color.red.opacity(0.85), in: Capsule())
                                     .foregroundStyle(.white)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(theme.tr("結束抬頭投影模式", "Exit Windshield HUD", "ヘッドアップディスプレイを終了"))
                         }
                         .padding(.horizontal, 12)
                         .padding(.bottom, isLandscape ? 14 : 28)
@@ -452,7 +460,7 @@ public struct ParkedVehicleFinderSheetView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
                                 ForEach(quickBayPresets, id: \.self) { tag in
-                                    Button(tag) {
+                                    Button {
                                         if noteDraft.isEmpty {
                                             noteDraft = tag
                                         } else if !noteDraft.contains(tag) {
@@ -460,9 +468,18 @@ public struct ParkedVehicleFinderSheetView: View {
                                         }
                                         store.updateNote(noteDraft)
                                         resetCopiedState()
+                                    } label: {
+                                        Text(tag)
+                                            .font(.caption2.bold())
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(Color.primary.opacity(0.08), in: Capsule())
+                                            .foregroundStyle(.primary)
+                                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                                            .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.bordered)
-                                    .font(.caption2.bold())
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(theme.tr("加入停車備註 \(tag)", "Append parking note \(tag)", "駐車メモに \(tag) を追加"))
                                 }
                             }
                         }
@@ -546,11 +563,20 @@ public struct ParkedVehicleFinderSheetView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
                                 ForEach(quickBayPresets, id: \.self) { tag in
-                                    Button(tag) {
+                                    Button {
                                         noteDraft = noteDraft.isEmpty ? tag : "\(noteDraft) \(tag)"
+                                    } label: {
+                                        Text(tag)
+                                            .font(.caption2.bold())
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(Color.primary.opacity(0.08), in: Capsule())
+                                            .foregroundStyle(.primary)
+                                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                                            .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.bordered)
-                                    .font(.caption2.bold())
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(theme.tr("加入停車備註 \(tag)", "Append parking note \(tag)", "駐車メモに \(tag) を追加"))
                                 }
                             }
                         }
@@ -568,6 +594,7 @@ public struct ParkedVehicleFinderSheetView: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .shDrawerNavigationBackground()
             .navigationTitle(theme.tr("找車雷達與停車定位", "Parked Vehicle Finder", "駐車位置・愛車レーダー"))
             .navigationBarTitleDisplayMode(.inline)
@@ -853,12 +880,13 @@ public struct EmergencyLocationCardSheetView: View {
                                 .font(.subheadline.bold())
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
+                                .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
                                 .background(copied ? Color.green : theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 .foregroundStyle(copied ? Color.white : theme.routeGlowForegroundColor)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(theme.tr("一鍵複製目前精準位置與座標", "Copy current location and coordinates", "現在地と座標をコピー"))
 
                         Button {
                             let spoken = nav.lastVoiceDebugSummary
@@ -887,11 +915,13 @@ public struct EmergencyLocationCardSheetView: View {
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
                                 .padding(.horizontal, 16)
-                                .padding(.vertical, 12)
+                                .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                                 .background(Color.secondary.opacity(0.16), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 .foregroundStyle(.primary)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(theme.tr("重播語音位置資訊", "Replay voice location guidance", "位置案内の音声を再再生"))
                     }
 
                     VStack(alignment: .leading, spacing: 10) {
@@ -910,6 +940,7 @@ public struct EmergencyLocationCardSheetView: View {
                 }
                 .padding(16)
             }
+            .scrollDismissesKeyboard(.interactively)
             .shDrawerNavigationBackground()
             .navigationTitle(theme.tr("精準位置救援卡", "Roadside SOS Card", "緊急位置カード"))
             .navigationBarTitleDisplayMode(.inline)
@@ -946,11 +977,13 @@ public struct EmergencyLocationCardSheetView: View {
                     .font(.caption2.bold())
                     .foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
             .padding(.vertical, 10)
             .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(theme.tr("直撥 \(title) 專線 \(number)", "Call \(title) \(number)", "\(title) \(number) に発信"))
     }
 }
 
@@ -1136,6 +1169,9 @@ public struct EasterEggGuideSheetView: View {
                         .font(.caption.bold())
                         .buttonStyle(.borderedProminent)
                         .tint(tint)
+                        .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                        .contentShape(Rectangle())
+                        .accessibilityLabel("\(actionTitle) \(title)")
                 }
             }
             Text(desc)

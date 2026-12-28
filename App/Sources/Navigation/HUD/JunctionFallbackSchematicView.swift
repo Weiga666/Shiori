@@ -1058,8 +1058,8 @@ public struct JunctionFallbackSchematicView: View {
             if placedNames.contains(item.text) { continue }
             guard labelSafeRect.contains(item.anchor) else { continue }
             let shortName = item.text.count > 7 ? String(item.text.prefix(7)) + "…" : item.text
-            let estW = CGFloat(shortName.count) * 9.5 + 14.0
-            let estH: CGFloat = 18.0
+            let estW = CGFloat(shortName.count) * 10.5 + 14.0
+            let estH: CGFloat = 20.0
             let pillRect = CGRect(
                 x: min(max(labelSafeRect.minX, item.anchor.x - estW * 0.5), labelSafeRect.maxX - estW),
                 y: min(max(labelSafeRect.minY, item.anchor.y - estH * 0.5), labelSafeRect.maxY - estH),
@@ -1078,7 +1078,7 @@ public struct JunctionFallbackSchematicView: View {
             ctx.fill(pillPath, with: .color(isDark ? Color(hex: "#0A1426").opacity(0.88) : Color.white.opacity(0.92)))
             ctx.stroke(pillPath, with: .color(isDark ? Color.white.opacity(0.24) : Color.black.opacity(0.18)), lineWidth: 0.7)
             let txt = Text(shortName)
-                .font(.system(size: 10.0, weight: .semibold))
+                .font(.system(size: SHLayout.minReadableFontPt, weight: .semibold))
                 .foregroundStyle(isDark ? Color.white.opacity(0.84) : Color(hex: "#1F324F"))
             ctx.draw(txt, at: pillCenter, anchor: .center)
         }
@@ -1541,6 +1541,7 @@ public struct JunctionFallbackSchematicView: View {
                 Text(title)
                     .font(.system(size: 12, weight: .bold))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 9)

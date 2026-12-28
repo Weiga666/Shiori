@@ -683,9 +683,15 @@ private struct DeveloperDebugStatusPillView: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .shMinimumTouchTarget()
+                        .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(theme.tr(
+                    "取消地圖選取虛擬起點",
+                    "Cancel map origin selection",
+                    "仮想出発地の地図選択をキャンセル"
+                ))
             } else {
                 Button(action: onOpenDebugSheet) {
                     HStack(spacing: 5) {
@@ -693,16 +699,21 @@ private struct DeveloperDebugStatusPillView: View {
                             .font(.caption.bold())
                             .foregroundStyle(.orange)
                         Text(nav.isDeveloperAutoDriving
-                             ? theme.tr("DEV 虛擬巡航中", "DEV Virtual Cruise")
-                             : theme.tr("DEV 調試中", "DEV Debug"))
+                             ? theme.tr("DEV 虛擬巡航中", "DEV Virtual Cruise", "DEV 仮想走行中")
+                             : theme.tr("DEV 調試中", "DEV Debug", "DEV デバッグ中"))
                             .font(.caption.bold())
                             .foregroundStyle(.orange)
                             .lineLimit(1)
                     }
-                    .frame(minHeight: SHLayout.minTouchTarget)
+                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(theme.tr(
+                    "開啟開發者調試面板",
+                    "Open Developer Debug Panel",
+                    "開発者デバッグパネルを開く"
+                ))
             }
         }
         .padding(.horizontal, compact ? 10 : 12)
@@ -754,7 +765,7 @@ private struct Last500mDestinationParkingOrbButton: View {
             }
             .padding(.leading, 8)
             .padding(.trailing, 11)
-            .frame(minHeight: orbSize)
+            .frame(minWidth: SHLayout.minTouchTarget, minHeight: orbSize)
             .shAppleMapsCapsuleGlass(theme, interactive: true)
             .overlay(
                 Capsule()
@@ -863,11 +874,12 @@ private struct RecenterCameraButtonView: View {
             .foregroundStyle(.primary)
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, (compact ? 12 : 16) * btnScale)
-            .frame(minHeight: SHLayout.minTouchTarget * (compact ? 1.0 : btnScale))
+            .frame(minWidth: SHLayout.minTouchTarget, minHeight: max(SHLayout.minTouchTarget, SHLayout.minTouchTarget * (compact ? 1.0 : btnScale)))
             .shAppleMapsCapsuleGlass(theme, interactive: false)
             .contentShape(Rectangle())
         }
         .buttonStyle(SHOrbPressButtonStyle(onPressDown: onHudInteraction))
+        .accessibilityLabel(theme.tr("回到目前位置", "Recenter on current location", "現在地に戻る"))
     }
 }
 
@@ -1052,7 +1064,7 @@ private struct EdgeActionIconRailView: View {
     private var cctvOrb: some View {
         hudOrbButton(
             symbol: "video.fill",
-            label: theme.tr("路況", "CCTV"),
+            label: theme.tr("即時路況影像", "Live Traffic CCTV", "周辺ライブカメラ"),
             action: {
                 onHudInteraction()
                 collapseVehicleDrawerIfNeeded()
@@ -1064,7 +1076,7 @@ private struct EdgeActionIconRailView: View {
     private var searchOrb: some View {
         hudOrbButton(
             symbol: "magnifyingglass",
-            label: theme.tr("搜尋", "Search"),
+            label: theme.tr("搜尋地點與地址", "Search Places & Addresses", "場所・住所を検索"),
             action: {
                 onHudInteraction()
                 collapseVehicleDrawerIfNeeded()
@@ -1128,7 +1140,7 @@ private struct EdgeActionIconRailView: View {
                             .frame(width: 22 * btnScale)
                     }
                     .padding(.horizontal, 14)
-                    .frame(minHeight: max(SHLayout.minTouchTarget, 44 * btnScale))
+                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: max(SHLayout.minTouchTarget, 44 * btnScale))
                     .shAppleMapsCapsuleGlass(theme, interactive: false)
                     .contentShape(Rectangle())
                 }

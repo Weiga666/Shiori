@@ -486,7 +486,9 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             showTrafficOverlay: showTrafficOverlay,
             mapVersionTag: mapVersionTag
         )
-        let initialBounds = UIScreen.main.bounds
+        let initialBounds = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.screen.bounds }
+            .first ?? CGRect(x: 0, y: 0, width: 393, height: 852)
         let mapView = MLNMapView(frame: initialBounds, styleURL: styleURL)
         mapView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         mapView.delegate = context.coordinator
@@ -2845,7 +2847,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 focusedLayer.textFontSize = NSExpression(forConstantValue: NSNumber(value: 12.5))
                 focusedLayer.textAnchor = NSExpression(forConstantValue: "top")
                 focusedLayer.textOffset = NSExpression(forConstantValue: NSValue(cgVector: CGVector(dx: 0, dy: 1.55)))
-                focusedLayer.textMaxWidth = NSExpression(forConstantValue: NSNumber(value: 12.0))
+                focusedLayer.maximumTextWidth = NSExpression(forConstantValue: NSNumber(value: 12.0))
                 focusedLayer.textColor = NSExpression(forConstantValue: parent.isDarkMap ? UIColor.white : UIColor(red: 0.06, green: 0.09, blue: 0.16, alpha: 1.0))
                 focusedLayer.textHaloColor = NSExpression(forConstantValue: parent.isDarkMap ? UIColor(red: 0.06, green: 0.11, blue: 0.22, alpha: 0.94) : UIColor.white.withAlphaComponent(0.96))
                 focusedLayer.textHaloWidth = NSExpression(forConstantValue: NSNumber(value: 2.0))

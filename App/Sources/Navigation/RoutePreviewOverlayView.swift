@@ -236,6 +236,7 @@ public struct RoutePreviewOverlayView: View {
         .sheet(isPresented: $showSaveFavoriteSheet) {
             previewSaveFavoriteSheet
                 .presentationDetents([.height(380)])
+                .presentationDragIndicator(.visible)
         }
     }
 
@@ -449,10 +450,11 @@ public struct RoutePreviewOverlayView: View {
                         .foregroundStyle(.primary)
                         .frame(width: compact ? 32 : 36, height: compact ? 32 : 36)
                         .background(Color.primary.opacity(0.09), in: Circle())
-                        .shMinimumTouchTarget(minWidth: 42, minHeight: SHLayout.minTouchTarget)
+                        .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(theme.tr("退出路線預覽", "Exit Route Preview"))
+                .accessibilityLabel(theme.tr("退出路線預覽", "Exit Route Preview", "ルートプレビューを閉じる"))
 
                 // Tapping anywhere on the Origin -> Stops -> Destination chain opens the live draggable stop editor!
                 Button(action: onOpenWaypoints) {
@@ -505,8 +507,8 @@ public struct RoutePreviewOverlayView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(theme.tr("編輯停靠點與順序", "Edit Stops & Order", "経由地を編集"))
 
-                // Crisp monochrome utility orbs with 42-44pt HIG touch targets
-                HStack(spacing: 2) {
+                // Crisp monochrome utility orbs with 44x44pt Apple HIG touch targets
+                HStack(spacing: compact ? 0 : 2) {
                     Button {
                         if let existing = existingFavoriteAtDestination {
                             favoriteDraftName = existing.title
@@ -524,12 +526,13 @@ public struct RoutePreviewOverlayView: View {
                             .foregroundStyle(isSaved ? Color.yellow : Color.primary)
                             .frame(width: compact ? 32 : 36, height: compact ? 32 : 36)
                             .background(Color.primary.opacity(0.09), in: Circle())
-                            .shMinimumTouchTarget(minWidth: 42, minHeight: SHLayout.minTouchTarget)
+                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(existingFavoriteAtDestination != nil
-                        ? theme.tr("編輯收藏名稱", "Edit Saved Name")
-                        : theme.tr("收藏並命名此地點", "Save & Name Place"))
+                        ? theme.tr("編輯收藏名稱", "Edit Saved Name", "お気に入り名を編集")
+                        : theme.tr("收藏並命名此地點", "Save & Name Place", "この地点をお気に入りに保存"))
 
                     Button {
                         nav.fitEntirePreviewRoute()
@@ -539,10 +542,11 @@ public struct RoutePreviewOverlayView: View {
                             .foregroundStyle(.primary)
                             .frame(width: compact ? 32 : 36, height: compact ? 32 : 36)
                             .background(Color.primary.opacity(0.09), in: Circle())
-                            .shMinimumTouchTarget(minWidth: 42, minHeight: SHLayout.minTouchTarget)
+                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(theme.tr("全覽完整路線", "Fit Entire Route"))
+                    .accessibilityLabel(theme.tr("全覽完整路線", "Fit Entire Route", "ルート全体を表示"))
                 }
             }
 
@@ -587,10 +591,11 @@ public struct RoutePreviewOverlayView: View {
                             in: Circle()
                         )
                         .foregroundStyle(showOptionsRow ? Color.blue : Color.primary)
-                        .shMinimumTouchTarget()
+                        .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(theme.tr("路線偏好選項", "Route Preferences"))
+                .accessibilityLabel(theme.tr("路線偏好選項", "Route Preferences", "ルート設定オプション"))
             }
 
             if showOptionsRow {
@@ -649,7 +654,7 @@ public struct RoutePreviewOverlayView: View {
             if step.roadName.isEmpty { return act }
             return "\(act) • \(step.roadName)"
         }()
-        return HStack(spacing: 6) {
+        return HStack(spacing: 4) {
             Button {
                 let steps = actionableSteps
                 guard currentIndex > 0, currentIndex - 1 < steps.count else { return }
@@ -658,7 +663,8 @@ public struct RoutePreviewOverlayView: View {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(currentIndex > 0 ? Color.primary : Color.secondary.opacity(0.4))
-                    .shMinimumTouchTarget(minWidth: 38, minHeight: SHLayout.minTouchTarget)
+                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(currentIndex <= 0)
@@ -688,7 +694,8 @@ public struct RoutePreviewOverlayView: View {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(currentIndex + 1 < totalCount ? Color.primary : Color.secondary.opacity(0.4))
-                    .shMinimumTouchTarget(minWidth: 38, minHeight: SHLayout.minTouchTarget)
+                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(currentIndex + 1 >= totalCount)
@@ -1034,8 +1041,10 @@ public struct RoutePreviewOverlayView: View {
 
     private func stepMiniTag(_ text: String, color: Color) -> some View {
         Text(text)
-            .font(.system(size: 10, weight: .semibold))
+            .font(.system(size: SHLayout.minReadableFontPt, weight: .semibold))
             .foregroundStyle(color)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
             .padding(.horizontal, 4.5)
             .padding(.vertical, 1)
             .background(color.opacity(0.15), in: Capsule())
@@ -1092,8 +1101,11 @@ public struct RoutePreviewOverlayView: View {
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .foregroundStyle(.secondary)
+                                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(theme.tr("清除收藏名稱", "Clear Name", "名前をクリア"))
                         }
                     }
 
@@ -1122,6 +1134,7 @@ public struct RoutePreviewOverlayView: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(existing != nil
                 ? theme.tr("編輯收藏名稱", "Edit Saved Name")
                 : theme.tr("收藏並命名地點", "Save & Name Place"))

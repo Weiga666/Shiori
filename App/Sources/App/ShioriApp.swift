@@ -414,6 +414,7 @@ public struct RootNavigationShellView: View {
                 activeSheetContent(for: sheet)
                     .dynamicTypeSize(theme.effectiveDynamicTypeSize)
                     .modelContainer(modelContainer)
+                    .presentationDragIndicator(.visible)
             }
     }
 
@@ -1258,8 +1259,14 @@ public struct RootNavigationShellView: View {
                     .padding(.vertical, 8)
                     .background(Color.blue, in: RoundedRectangle(cornerRadius: innerBtnRadius, style: .continuous))
                     .foregroundStyle(.white)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(theme.tr(
+                    "加入 \(pin.title) 為中途點",
+                    "Add \(pin.title) as stop",
+                    "\(pin.title) を経由地に追加"
+                ))
 
                 // 2. Extend Final Destination (go to original destination first, then continue here)
                 Button {
@@ -1289,8 +1296,14 @@ public struct RootNavigationShellView: View {
                     .padding(.vertical, 8)
                     .background(Color.teal, in: RoundedRectangle(cornerRadius: innerBtnRadius, style: .continuous))
                     .foregroundStyle(.white)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(theme.tr(
+                    "延長終點至 \(pin.title)",
+                    "Extend destination to \(pin.title)",
+                    "目的地を \(pin.title) まで延長"
+                ))
 
                 // 3. Replace Destination (reroute directly here instead)
                 Button {
@@ -1320,8 +1333,14 @@ public struct RootNavigationShellView: View {
                     .padding(.vertical, 8)
                     .background(Color.orange, in: RoundedRectangle(cornerRadius: innerBtnRadius, style: .continuous))
                     .foregroundStyle(.white)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(theme.tr(
+                    "以 \(pin.title) 取代目的地",
+                    "Replace destination with \(pin.title)",
+                    "目的地を \(pin.title) に変更"
+                ))
             }
         }
         .padding(innerPad)
@@ -1531,14 +1550,19 @@ public struct RootNavigationShellView: View {
                         .font(.caption.bold())
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                    Button(theme.tr("前往設定", "Settings")) {
+                    Button {
                         activeGlassDrawer = .settings
+                    } label: {
+                        Text(theme.tr("前往設定", "Settings", "設定へ"))
+                            .font(.caption.bold())
+                            .padding(.horizontal, 12)
+                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                            .background(theme.routeGlowColor, in: Capsule())
+                            .foregroundStyle(theme.routeGlowForegroundColor)
+                            .contentShape(Rectangle())
                     }
-                    .font(.caption.bold())
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: SHLayout.minTouchTarget)
-                    .background(theme.routeGlowColor, in: Capsule())
-                    .foregroundStyle(theme.routeGlowForegroundColor)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(theme.tr("前往設定安裝離線地圖", "Open Settings to install offline map", "設定を開いてオフライン地図を導入"))
 
                     Button {
                         dismissedMapNoticeBanner = true
@@ -1981,12 +2005,21 @@ private struct ClipboardDestinationBanner: View {
                     .minimumScaleFactor(0.8)
             }
             Spacer(minLength: 4)
-            Button(theme.tr("導航", "Go"), action: onStartNavigation)
-                .font(.subheadline.bold())
-                .padding(.horizontal, 14)
-                .frame(minHeight: SHLayout.minTouchTarget)
-                .background(theme.routeGlowColor, in: Capsule())
-                .foregroundStyle(theme.routeGlowForegroundColor)
+            Button(action: onStartNavigation) {
+                Text(theme.tr("導航", "Go", "ナビ"))
+                    .font(.subheadline.bold())
+                    .padding(.horizontal, 14)
+                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                    .background(theme.routeGlowColor, in: Capsule())
+                    .foregroundStyle(theme.routeGlowForegroundColor)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(theme.tr(
+                "開始導航至 \(destination.title)",
+                "Start navigation to \(destination.title)",
+                "\(destination.title) へナビを開始"
+            ))
 
             Button(action: onDismiss) {
                 Image(systemName: "xmark.circle.fill")
@@ -2079,6 +2112,7 @@ private struct AppUpdatePromptSheetView: View {
                     .padding(.horizontal, 12)
                     .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .foregroundStyle(theme.routeGlowForegroundColor)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
@@ -2092,6 +2126,7 @@ private struct AppUpdatePromptSheetView: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                             .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.bordered)
 
@@ -2103,6 +2138,7 @@ private struct AppUpdatePromptSheetView: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                             .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.bordered)
                 }
@@ -2113,6 +2149,7 @@ private struct AppUpdatePromptSheetView: View {
                         .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
                         .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .foregroundStyle(theme.routeGlowForegroundColor)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
