@@ -911,6 +911,161 @@
       "set": {
         "oneway": "both"
       }
+    },
+    {
+      "id": "link_774722_20261228_164108_7404e9",
+      "enabled": true,
+      "note": "編輯路段 #774722",
+      "link_id_hint": 774722,
+      "lat": 24.98517,
+      "lon": 121.512455,
+      "heading_deg": 188.3,
+      "radius_m": 25,
+      "set": {
+        "name": "",
+        "route_ref": "",
+        "road_class": "lane",
+        "road_form": "normal",
+        "oneway": "both",
+        "width_level": 1,
+        "speed_fwd_kmh": 30,
+        "speed_bwd_kmh": 30,
+        "height_limit_m": 0.0,
+        "weight_limit_t": 0.0,
+        "allow_car": 0,
+        "allow_bigbike": 0,
+        "allow_scooter": 0,
+        "is_elevated": 0,
+        "is_tunnel": 0,
+        "is_ramp": 0,
+        "signal_fwd": 0,
+        "signal_bwd": 0,
+        "freeway_connected": 0
+      }
+    },
+    {
+      "id": "link_157828_20261228_164553_d35795",
+      "enabled": true,
+      "note": "編輯路段 #157828 忠孝街",
+      "link_id_hint": 157828,
+      "lat": 24.986811,
+      "lon": 121.51213,
+      "heading_deg": 243.3,
+      "radius_m": 25,
+      "set": {
+        "name": "忠孝街",
+        "route_ref": "",
+        "road_class": "local",
+        "road_form": "normal",
+        "oneway": "both",
+        "width_level": 1,
+        "speed_fwd_kmh": 30,
+        "speed_bwd_kmh": 30,
+        "height_limit_m": 0.0,
+        "weight_limit_t": 0.0,
+        "allow_car": 1,
+        "allow_bigbike": 1,
+        "allow_scooter": 1,
+        "is_elevated": 0,
+        "is_tunnel": 0,
+        "is_ramp": 0,
+        "signal_fwd": 1,
+        "signal_bwd": 1,
+        "freeway_connected": 0
+      }
+    },
+    {
+      "id": "link_64546_20261228_190626_43e36e",
+      "enabled": true,
+      "note": "編輯路段 #64546 和平街",
+      "link_id_hint": 64546,
+      "lat": 24.989994,
+      "lon": 121.510064,
+      "heading_deg": 296.1,
+      "radius_m": 25,
+      "set": {
+        "name": "和平街",
+        "route_ref": "",
+        "road_class": "local",
+        "road_form": "normal",
+        "oneway": "both",
+        "width_level": 1,
+        "speed_fwd_kmh": 30,
+        "speed_bwd_kmh": 30,
+        "height_limit_m": 0.0,
+        "weight_limit_t": 0.0,
+        "allow_car": 1,
+        "allow_bigbike": 1,
+        "allow_scooter": 1,
+        "is_elevated": 0,
+        "is_tunnel": 0,
+        "is_ramp": 0,
+        "signal_fwd": 0,
+        "signal_bwd": 0,
+        "freeway_connected": 0
+      }
+    },
+    {
+      "id": "link_1253956_20261228_211727_78ecf8",
+      "enabled": true,
+      "note": "編輯路段 #1253956 中正路",
+      "link_id_hint": 1253956,
+      "lat": 24.994054,
+      "lon": 121.492463,
+      "heading_deg": 90.4,
+      "radius_m": 25,
+      "set": {
+        "name": "中正路",
+        "route_ref": "市道106甲線",
+        "road_class": "major_road",
+        "road_form": "fast_lane",
+        "oneway": "both",
+        "width_level": 3,
+        "speed_fwd_kmh": 50,
+        "speed_bwd_kmh": 50,
+        "height_limit_m": 0.0,
+        "weight_limit_t": 0.0,
+        "allow_car": 1,
+        "allow_bigbike": 1,
+        "allow_scooter": 0,
+        "is_elevated": 0,
+        "is_tunnel": 0,
+        "is_ramp": 0,
+        "signal_fwd": 0,
+        "signal_bwd": 0,
+        "freeway_connected": 0
+      }
+    },
+    {
+      "id": "link_6330_20261228_220609_d3f8ff",
+      "enabled": true,
+      "note": "編輯路段 #6330 民族路",
+      "link_id_hint": 6330,
+      "lat": 25.006593,
+      "lon": 121.471489,
+      "heading_deg": 278.8,
+      "radius_m": 25,
+      "set": {
+        "name": "民族路",
+        "route_ref": "市道106線",
+        "road_class": "major_road",
+        "road_form": "normal",
+        "oneway": "forward",
+        "width_level": 3,
+        "speed_fwd_kmh": 50,
+        "speed_bwd_kmh": 50,
+        "height_limit_m": 0.0,
+        "weight_limit_t": 0.0,
+        "allow_car": 1,
+        "allow_bigbike": 1,
+        "allow_scooter": 1,
+        "is_elevated": 0,
+        "is_tunnel": 0,
+        "is_ramp": 0,
+        "signal_fwd": 0,
+        "signal_bwd": 0,
+        "freeway_connected": 0
+      }
     }
   ],
   "two_stage_left_turns": [
@@ -996,6 +1151,110 @@
       "applies_scooter": 1,
       "days": "all",
       "time_window_ids": ""
+    },
+    {
+      "id": "tr_60668_20261228_165114_53736b",
+      "enabled": true,
+      "note": "禁轉 景新街 -> 四維街",
+      "restriction_id_hint": 60668,
+      "rule_type": "no_turn",
+      "from_lat": 24.987729,
+      "from_lon": 121.513506,
+      "from_heading_deg": 157.4,
+      "to_lat": 24.987242,
+      "to_lon": 121.513297,
+      "to_heading_deg": 246.0,
+      "links": [
+        {
+          "lat": 24.987729,
+          "lon": 121.513506,
+          "heading_deg": 157.4
+        },
+        {
+          "lat": 24.987242,
+          "lon": 121.513297,
+          "heading_deg": 246.0
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "mon,tue,wed,thu,fri",
+      "time_windows": [
+        {
+          "date_from": "01-01",
+          "date_to": "12-31",
+          "time_from": "07:00",
+          "time_to": "09:00"
+        }
+      ]
+    },
+    {
+      "id": "tr_60669_20261228_165140_6c9793",
+      "enabled": true,
+      "note": "禁轉 景新街 -> 四維街",
+      "restriction_id_hint": 60669,
+      "rule_type": "no_turn",
+      "from_lat": 24.987336,
+      "from_lon": 121.513686,
+      "from_heading_deg": 336.1,
+      "to_lat": 24.987242,
+      "to_lon": 121.513297,
+      "to_heading_deg": 246.0,
+      "links": [
+        {
+          "lat": 24.987336,
+          "lon": 121.513686,
+          "heading_deg": 336.1
+        },
+        {
+          "lat": 24.987242,
+          "lon": 121.513297,
+          "heading_deg": 246.0
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "mon,tue,wed,thu,fri",
+      "time_windows": [
+        {
+          "date_from": "01-01",
+          "date_to": "12-31",
+          "time_from": "07:00",
+          "time_to": "09:00"
+        }
+      ]
+    },
+    {
+      "id": "tr_60670_20261229_000431_0a9076",
+      "enabled": true,
+      "note": "[航照核實補缺口 #39] 民族路東向禁止汽車與重機左轉民族路247巷(白牌可，對應原圖資TR#737670)",
+      "restriction_id_hint": 60670,
+      "rule_type": "no_turn",
+      "from_lat": 25.007023,
+      "from_lon": 121.469793,
+      "from_heading_deg": 111.4,
+      "to_lat": 25.00696,
+      "to_lon": 121.470077,
+      "to_heading_deg": 56.7,
+      "links": [
+        {
+          "lat": 25.007023,
+          "lon": 121.469793,
+          "heading_deg": 111.4
+        },
+        {
+          "lat": 25.00696,
+          "lon": 121.470077,
+          "heading_deg": 56.7
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_windows": []
     }
   ],
   "split_links": [],
@@ -2232,6 +2491,2226 @@
       "oneway": "both",
       "speed_fwd_kmh": 30,
       "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300709_20261229_000035_8a5a89",
+      "enabled": true,
+      "note": "[航照核實補缺口 #24] 鶯桃路 × 鶯桃路382巷",
+      "link_id_hint": 1300709,
+      "coords": [
+        [
+          121.3338326,
+          24.9629298
+        ],
+        [
+          121.333762,
+          24.9629235
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "鶯桃路382巷",
+      "route_ref": "",
+      "road_class": "local",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300710_20261229_000036_b29deb",
+      "enabled": true,
+      "note": "[航照核實補缺口 #39] 民族路 × 民族路247巷",
+      "link_id_hint": 1300710,
+      "coords": [
+        [
+          121.4701177,
+          25.0069844
+        ],
+        [
+          121.4700359,
+          25.0069358
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "民族路247巷",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300711_20261229_000037_0c4236",
+      "enabled": true,
+      "note": "[航照核實補缺口 #41] 中山路二段 × 公園六路",
+      "link_id_hint": 1300711,
+      "coords": [
+        [
+          120.5360554,
+          23.8994914
+        ],
+        [
+          120.5361558,
+          23.8994287
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "公園六路",
+      "route_ref": "",
+      "road_class": "local",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300712_20261229_000038_64ec7d",
+      "enabled": true,
+      "note": "[航照核實補缺口 #46] 萬順路二段 × 橫越路口",
+      "link_id_hint": 1300712,
+      "coords": [
+        [
+          120.4696681,
+          22.5772265
+        ],
+        [
+          120.4699161,
+          22.5772337
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300713_20261229_000039_f51dbc",
+      "enabled": true,
+      "note": "[航照核實補缺口 #54] 環球路 × 環球路150巷",
+      "link_id_hint": 1300713,
+      "coords": [
+        [
+          120.2739784,
+          22.8799242
+        ],
+        [
+          120.2739723,
+          22.879835
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "環球路150巷",
+      "route_ref": "",
+      "road_class": "local",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300714_20261229_000039_7c9863",
+      "enabled": true,
+      "note": "[航照核實補缺口 #55] 過勇路 × 過勇路296巷",
+      "link_id_hint": 1300714,
+      "coords": [
+        [
+          120.3629263,
+          22.5918201
+        ],
+        [
+          120.3628321,
+          22.591857
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "過勇路296巷",
+      "route_ref": "",
+      "road_class": "local",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300715_20261229_000040_938e56",
+      "enabled": true,
+      "note": "[航照核實補缺口 #73] 科雅二路 × 橫越路口",
+      "link_id_hint": 1300715,
+      "coords": [
+        [
+          120.621168,
+          24.2156567
+        ],
+        [
+          120.6211267,
+          24.2155799
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300716_20261229_000041_1ad23f",
+      "enabled": true,
+      "note": "[航照核實補缺口 #78] 大溪路 × 環南街",
+      "link_id_hint": 1300716,
+      "coords": [
+        [
+          120.4556234,
+          22.6340436
+        ],
+        [
+          120.4554639,
+          22.6340649
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "環南街",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300717_20261229_000042_d64f7e",
+      "enabled": true,
+      "note": "[航照核實補缺口 #79] 中清路四段 × 文秀路",
+      "link_id_hint": 1300717,
+      "coords": [
+        [
+          120.644284,
+          24.2271671
+        ],
+        [
+          120.644393,
+          24.2271831
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "文秀路",
+      "route_ref": "",
+      "road_class": "local",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300718_20261229_000043_f77b0e",
+      "enabled": true,
+      "note": "[航照核實補缺口 #81] 大溪路 × 大溪路25巷",
+      "link_id_hint": 1300718,
+      "coords": [
+        [
+          120.4568023,
+          22.6316802
+        ],
+        [
+          120.456715,
+          22.6316449
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "大溪路25巷",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300719_20261229_000044_1d3222",
+      "enabled": true,
+      "note": "[航照核實補缺口 #93] 鹿工路 × 鹿工南一路",
+      "link_id_hint": 1300719,
+      "coords": [
+        [
+          120.4114066,
+          24.0774872
+        ],
+        [
+          120.4113766,
+          24.0773554
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "鹿工南一路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300721_20261229_000046_22c5c3",
+      "enabled": true,
+      "note": "[航照核實補缺口 #107] 文科路 × 成環街 (正交對齊)",
+      "link_id_hint": 1300721,
+      "coords": [
+        [
+          120.4442095,
+          23.7131169
+        ],
+        [
+          120.4441195,
+          23.7131185
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "成環街",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300722_20261229_000047_7bd1b0",
+      "enabled": true,
+      "note": "[航照核實補缺口 #113] 鳳捷路 × 鳳東六街",
+      "link_id_hint": 1300722,
+      "coords": [
+        [
+          120.3839035,
+          22.6282528
+        ],
+        [
+          120.3841252,
+          22.6282967
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "鳳東六街",
+      "route_ref": "",
+      "road_class": "local",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300724_20261229_000050_95e642",
+      "enabled": true,
+      "note": "[航照核實補缺口 #115] 龍潭路 × 龍潭路103巷 (正交對齊)",
+      "link_id_hint": 1300724,
+      "coords": [
+        [
+          121.7568486,
+          24.7843982
+        ],
+        [
+          121.7568836,
+          24.7843272
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "龍潭路103巷",
+      "route_ref": "",
+      "road_class": "local",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300726_20261229_000051_3ce7ed",
+      "enabled": true,
+      "note": "[航照核實補缺口 #262] 興國路二段 × 博愛路",
+      "link_id_hint": 1300726,
+      "coords": [
+        [
+          121.3201741,
+          23.3365422
+        ],
+        [
+          121.3200842,
+          23.3365478
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "博愛路",
+      "route_ref": "",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300727_20261229_000052_04dabd",
+      "enabled": true,
+      "note": "[航照核實補缺口 #272] 文山路一段 × 旺躭路45巷",
+      "link_id_hint": 1300727,
+      "coords": [
+        [
+          121.6277143,
+          25.0025979
+        ],
+        [
+          121.6277811,
+          25.0025532
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "旺躭路45巷",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300728_20261229_000053_5beb01",
+      "enabled": true,
+      "note": "[航照核實補缺口 #307] 高鳳路 × 過埤路51巷",
+      "link_id_hint": 1300728,
+      "coords": [
+        [
+          120.3669586,
+          22.586679
+        ],
+        [
+          120.367075,
+          22.586729
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "過埤路51巷",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300730_20261229_000055_200339",
+      "enabled": true,
+      "note": "[航照核實補缺口 #320] 領航路 × 橫越路口",
+      "link_id_hint": 1300730,
+      "coords": [
+        [
+          121.4317649,
+          25.0412837
+        ],
+        [
+          121.4317237,
+          25.0412114
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300731_20261229_000056_9ef310",
+      "enabled": true,
+      "note": "[航照核實補缺口 #148] 市道178線 × 橫越路口",
+      "link_id_hint": 1300731,
+      "coords": [
+        [
+          120.2249442,
+          23.0845826
+        ],
+        [
+          120.2248193,
+          23.0845961
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300732_20261229_000057_fa3d21",
+      "enabled": true,
+      "note": "[航照核實補缺口 #157] 隘界路 × 橫越路口",
+      "link_id_hint": 1300732,
+      "coords": [
+        [
+          121.6780029,
+          24.7491667
+        ],
+        [
+          121.6780394,
+          24.7490765
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300733_20261229_000058_7376af",
+      "enabled": true,
+      "note": "[航照核實補缺口 #161] 復興路三段 × 復興路三段194巷",
+      "link_id_hint": 1300733,
+      "coords": [
+        [
+          120.6750788,
+          24.1311016
+        ],
+        [
+          120.675035,
+          24.1311571
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "復興路三段194巷",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300734_20261229_000059_535b2e",
+      "enabled": true,
+      "note": "[航照核實補缺口 #162] 高雙路 × 高民路182巷",
+      "link_id_hint": 1300734,
+      "coords": [
+        [
+          121.1895887,
+          24.9552131
+        ],
+        [
+          121.1895063,
+          24.9552602
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "高民路182巷",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300735_20261229_000100_955490",
+      "enabled": true,
+      "note": "[航照核實補缺口 #175] 興農西路 × 橫越路口",
+      "link_id_hint": 1300735,
+      "coords": [
+        [
+          120.4481535,
+          23.7922049
+        ],
+        [
+          120.448183,
+          23.7920944
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300736_20261229_000101_e02c5a",
+      "enabled": true,
+      "note": "[航照核實補缺口 #187] 隘界路 × 隘界路51巷",
+      "link_id_hint": 1300736,
+      "coords": [
+        [
+          121.6884381,
+          24.7479725
+        ],
+        [
+          121.6884249,
+          24.7481045
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "隘界路51巷",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300737_20261229_000102_3fe259",
+      "enabled": true,
+      "note": "[航照核實補缺口 #191] 隘界路 × 隘界路95巷",
+      "link_id_hint": 1300737,
+      "coords": [
+        [
+          121.6868175,
+          24.7485814
+        ],
+        [
+          121.6868086,
+          24.7484804
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "隘界路95巷",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300738_20261229_000103_61bc0a",
+      "enabled": true,
+      "note": "[航照核實補缺口 #247] 屏75 × 橫越路口",
+      "link_id_hint": 1300738,
+      "coords": [
+        [
+          120.5218099,
+          22.5522304
+        ],
+        [
+          120.5220693,
+          22.5521589
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "local",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300740_20261229_000105_2ccd83",
+      "enabled": true,
+      "note": "[航照核實補缺口 #214] 中山路 × 長青街 (正交對齊)",
+      "link_id_hint": 1300740,
+      "coords": [
+        [
+          120.5988484,
+          23.3024721
+        ],
+        [
+          120.5989529,
+          23.3024611
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "長青街",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300742_20261229_000108_56eacf",
+      "enabled": true,
+      "note": "[航照核實補缺口 #220] 青心路 × 青峰路一段 (正交對齊)",
+      "link_id_hint": 1300742,
+      "coords": [
+        [
+          121.2177434,
+          25.0136643
+        ],
+        [
+          121.2178252,
+          25.0137457
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "青峰路一段",
+      "route_ref": "",
+      "road_class": "local",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300744_20261229_000111_0b6f18",
+      "enabled": true,
+      "note": "[航照核實補缺口 #221-E] 長庚一路 × 長庚一路 (原圖資缺口對齊)",
+      "link_id_hint": 1300744,
+      "coords": [
+        [
+          120.2874204,
+          23.4637559
+        ],
+        [
+          120.2874301,
+          23.4638338
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "長庚一路",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300746_20261229_000113_459e3d",
+      "enabled": true,
+      "note": "[航照核實補缺口 #221-W] 長庚一路 × 長庚一路 (原圖資缺口對齊)",
+      "link_id_hint": 1300746,
+      "coords": [
+        [
+          120.2872495,
+          23.4638625
+        ],
+        [
+          120.2872341,
+          23.4637854
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "長庚一路",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300748_20261229_000116_d224aa",
+      "enabled": true,
+      "note": "[航照核實補缺口 #222] 市道178線 × 橫越路口 (正交對齊)",
+      "link_id_hint": 1300748,
+      "coords": [
+        [
+          120.3288812,
+          23.1245168
+        ],
+        [
+          120.3288471,
+          23.1244259
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300750_20261229_000118_dc7a8d",
+      "enabled": true,
+      "note": "[航照核實補缺口 #354] 紅毛港路 × 國慶十一街",
+      "link_id_hint": 1300750,
+      "coords": [
+        [
+          120.343429,
+          22.5883415
+        ],
+        [
+          120.3435397,
+          22.5883296
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "國慶十一街",
+      "route_ref": "",
+      "road_class": "local",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300752_20261229_000121_fce832",
+      "enabled": true,
+      "note": "[航照核實補缺口 #358] 紅毛港路 × 代德二街",
+      "link_id_hint": 1300752,
+      "coords": [
+        [
+          120.3434602,
+          22.5885829
+        ],
+        [
+          120.3435762,
+          22.5885718
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "代德二街",
+      "route_ref": "",
+      "road_class": "local",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300754_20261229_000124_17b0f8",
+      "enabled": true,
+      "note": "[航照核實補缺口 #360] 介壽路一段 × 介壽路一段276巷",
+      "link_id_hint": 1300754,
+      "coords": [
+        [
+          121.3794903,
+          24.9303201
+        ],
+        [
+          121.3794893,
+          24.9302428
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "介壽路一段276巷",
+      "route_ref": "",
+      "road_class": "local",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300756_20261229_000126_201319",
+      "enabled": true,
+      "note": "[航照核實補缺口 #368] 義林南路 × 義林南路976巷",
+      "link_id_hint": 1300756,
+      "coords": [
+        [
+          120.2611394,
+          22.9547122
+        ],
+        [
+          120.2610623,
+          22.9547308
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "義林南路976巷",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300758_20261229_000129_f3eb80",
+      "enabled": true,
+      "note": "[航照核實補缺口 #369] 研究院路二段 × 研究院路二段54巷",
+      "link_id_hint": 1300758,
+      "coords": [
+        [
+          121.6151214,
+          25.0463096
+        ],
+        [
+          121.6152056,
+          25.0462956
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "研究院路二段54巷",
+      "route_ref": "",
+      "road_class": "local",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300760_20261229_000132_0cfe60",
+      "enabled": true,
+      "note": "[航照核實補缺口 #375] 中山路 × 中正路2巷",
+      "link_id_hint": 1300760,
+      "coords": [
+        [
+          121.444166,
+          25.1700786
+        ],
+        [
+          121.4440938,
+          25.1700558
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "中正路2巷",
+      "route_ref": "",
+      "road_class": "arterial",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300762_20261229_000134_330a25",
+      "enabled": true,
+      "note": "[航照核實補缺口 #379] 馬場路 × 馬場路",
+      "link_id_hint": 1300762,
+      "coords": [
+        [
+          120.7255272,
+          24.2982475
+        ],
+        [
+          120.7255304,
+          24.2981199
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "馬場路",
+      "route_ref": "",
+      "road_class": "local",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300764_20261229_000137_15987b",
+      "enabled": true,
+      "note": "[航照核實補缺口 #391] 德糖路 × 德洋二街31巷",
+      "link_id_hint": 1300764,
+      "coords": [
+        [
+          120.2480287,
+          22.9502413
+        ],
+        [
+          120.2480521,
+          22.9501687
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "德洋二街31巷",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300766_20261229_000139_ca6c70",
+      "enabled": true,
+      "note": "[航照核實補缺口 #392] 科雅五路 × 橫越路口",
+      "link_id_hint": 1300766,
+      "coords": [
+        [
+          120.6268551,
+          24.2251618
+        ],
+        [
+          120.6268007,
+          24.2250907
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300768_20261229_000142_1a177c",
+      "enabled": true,
+      "note": "[航照核實補缺口 #395] 路科八路 × 路科八路",
+      "link_id_hint": 1300768,
+      "coords": [
+        [
+          120.2612502,
+          22.8370689
+        ],
+        [
+          120.2612285,
+          22.8371785
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "路科八路",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300770_20261229_000144_373e5a",
+      "enabled": true,
+      "note": "[航照核實補缺口 #397] 縱貫公路 × 龜子港111巷",
+      "link_id_hint": 1300770,
+      "coords": [
+        [
+          120.3136961,
+          23.2484579
+        ],
+        [
+          120.3138264,
+          23.2484873
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "龜子港111巷",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300772_20261229_000147_1a98c7",
+      "enabled": true,
+      "note": "[航照核實補缺口 #398] 基金一路 × 基金路一段349巷",
+      "link_id_hint": 1300772,
+      "coords": [
+        [
+          121.7049822,
+          25.1417345
+        ],
+        [
+          121.7049905,
+          25.141802
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "基金路一段349巷",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300774_20261229_000150_392880",
+      "enabled": true,
+      "note": "[航照核實補缺口 #400] 青雲路二段 × 青雲路二段382巷",
+      "link_id_hint": 1300774,
+      "coords": [
+        [
+          121.8086881,
+          24.8457065
+        ],
+        [
+          121.8086362,
+          24.8458072
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "青雲路二段382巷",
+      "route_ref": "",
+      "road_class": "local",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300776_20261229_000152_b96a23",
+      "enabled": true,
+      "note": "[航照核實補缺口 #405] 中山路一段 × 廣興二路",
+      "link_id_hint": 1300776,
+      "coords": [
+        [
+          121.0917796,
+          25.0341168
+        ],
+        [
+          121.0917746,
+          25.0340357
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "廣興二路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300778_20261229_000155_8e390d",
+      "enabled": true,
+      "note": "[航照核實補缺口 #412] 興國路二段 × 莊敬路",
+      "link_id_hint": 1300778,
+      "coords": [
+        [
+          121.3206043,
+          23.3398858
+        ],
+        [
+          121.3205463,
+          23.3398952
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "莊敬路",
+      "route_ref": "",
+      "road_class": "local",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300780_20261229_000157_c95ef2",
+      "enabled": true,
+      "note": "[航照核實補缺口 #414] 縱貫公路 × 橫越路口",
+      "link_id_hint": 1300780,
+      "coords": [
+        [
+          120.3382685,
+          23.1747644
+        ],
+        [
+          120.3383872,
+          23.1747553
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300782_20261229_000200_0f0311",
+      "enabled": true,
+      "note": "[航照核實補缺口 #416] 科雅西路 × 橫越路口",
+      "link_id_hint": 1300782,
+      "coords": [
+        [
+          120.6190651,
+          24.2151605
+        ],
+        [
+          120.6191496,
+          24.2151236
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300784_20261229_000203_b6e4cf",
+      "enabled": true,
+      "note": "[航照核實補缺口 #417] 成功路 × 成功路中山巷",
+      "link_id_hint": 1300784,
+      "coords": [
+        [
+          120.310193,
+          22.7577561
+        ],
+        [
+          120.3102909,
+          22.75778
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "成功路中山巷",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300786_20261229_000205_14154a",
+      "enabled": true,
+      "note": "[航照核實補缺口 #422] 環西路二段 × 南科六路",
+      "link_id_hint": 1300786,
+      "coords": [
+        [
+          120.2744698,
+          23.1039194
+        ],
+        [
+          120.2743661,
+          23.1038866
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "南科六路",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300788_20261229_000208_2bae62",
+      "enabled": true,
+      "note": "[航照核實補缺口 #425] 環東路二段 × 環東路二段",
+      "link_id_hint": 1300788,
+      "coords": [
+        [
+          120.278569,
+          23.1182231
+        ],
+        [
+          120.2784691,
+          23.1181594
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "環東路二段",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300790_20261229_000211_4dce82",
+      "enabled": true,
+      "note": "[航照核實補缺口 #433] 環西路二段 × 橫越路口",
+      "link_id_hint": 1300790,
+      "coords": [
+        [
+          120.27178,
+          23.111645
+        ],
+        [
+          120.2716891,
+          23.1116196
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300792_20261229_000213_1cf3b9",
+      "enabled": true,
+      "note": "[航照核實補缺口 #434] 鳳頂路 × 誠平路",
+      "link_id_hint": 1300792,
+      "coords": [
+        [
+          120.3625929,
+          22.6103521
+        ],
+        [
+          120.3626626,
+          22.6103495
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "誠平路",
+      "route_ref": "",
+      "road_class": "local",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300794_20261229_000216_9ee428",
+      "enabled": true,
+      "note": "[航照核實補缺口 #435] 鳳頂路 × 橫越路口",
+      "link_id_hint": 1300794,
+      "coords": [
+        [
+          120.3605807,
+          22.5994428
+        ],
+        [
+          120.3604833,
+          22.5994634
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300796_20261229_000218_686ee8",
+      "enabled": true,
+      "note": "[航照核實補缺口 #436] 路科十路 × 橫越路口",
+      "link_id_hint": 1300796,
+      "coords": [
+        [
+          120.2518164,
+          22.8393776
+        ],
+        [
+          120.2517837,
+          22.8395087
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300798_20261229_000221_613259",
+      "enabled": true,
+      "note": "[航照核實補缺口 #437] 環西路二段 × 橫越路口",
+      "link_id_hint": 1300798,
+      "coords": [
+        [
+          120.2711959,
+          23.1130447
+        ],
+        [
+          120.2712988,
+          23.1130711
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300800_20261229_000223_80bef0",
+      "enabled": true,
+      "note": "[航照核實補缺口 #438] 聖森路 × 聖德路",
+      "link_id_hint": 1300800,
+      "coords": [
+        [
+          120.3116748,
+          22.8014978
+        ],
+        [
+          120.31178,
+          22.8015024
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "聖德路",
+      "route_ref": "",
+      "road_class": "local",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300801_20261229_000224_d5cce7",
+      "enabled": true,
+      "note": "[航照核實補缺口 #823] 冬山路二段 × 冬山路二段139巷",
+      "link_id_hint": 1300801,
+      "coords": [
+        [
+          121.7871739,
+          24.6377087
+        ],
+        [
+          121.7870462,
+          24.6376931
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "冬山路二段139巷",
+      "route_ref": "",
+      "road_class": "alley",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300803_20261229_000227_dfe59c",
+      "enabled": true,
+      "note": "[航照核實補缺口 #1299] 隘界路 × 隘界路533巷",
+      "link_id_hint": 1300803,
+      "coords": [
+        [
+          121.6695691,
+          24.7497942
+        ],
+        [
+          121.6695727,
+          24.7497044
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "隘界路533巷",
+      "route_ref": "",
+      "road_class": "alley",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 1,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1300805_20261229_001137_49388a",
+      "enabled": true,
+      "note": "[航照核實補缺口 #213] 保鐵七路 × 保鐵七路 (正交對齊)",
+      "link_id_hint": 1300805,
+      "coords": [
+        [
+          120.3209733,
+          23.4592816
+        ],
+        [
+          120.3210856,
+          23.4592775
+        ]
+      ],
+      "snap_radius_m": 3.5,
+      "auto_split_on_snap": true,
+      "name": "保鐵七路",
+      "route_ref": "",
+      "road_class": "local",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
       "allow_car": 1,
       "allow_bigbike": 1,
       "allow_scooter": 1,
@@ -6849,6 +9328,52 @@
           "lat": 25.0246385,
           "lon": 121.5485936,
           "heading_deg": 272.5
+        }
+      ]
+    },
+    {
+      "id": "rmtr_28989_20261228_165012_d9563e",
+      "enabled": true,
+      "note": "移除既有禁轉 #28989 (+971634,-157827)",
+      "from_lat": 24.987729,
+      "from_lon": 121.513506,
+      "from_heading_deg": 157.4,
+      "to_lat": 24.987242,
+      "to_lon": 121.513297,
+      "to_heading_deg": 246.0,
+      "links": [
+        {
+          "lat": 24.987729,
+          "lon": 121.513506,
+          "heading_deg": 157.4
+        },
+        {
+          "lat": 24.987242,
+          "lon": 121.513297,
+          "heading_deg": 246.0
+        }
+      ]
+    },
+    {
+      "id": "rmtr_28988_20261228_165014_486050",
+      "enabled": true,
+      "note": "移除既有禁轉 #28988 (-971646,-157827)",
+      "from_lat": 24.987336,
+      "from_lon": 121.513686,
+      "from_heading_deg": 336.1,
+      "to_lat": 24.987242,
+      "to_lon": 121.513297,
+      "to_heading_deg": 246.0,
+      "links": [
+        {
+          "lat": 24.987336,
+          "lon": 121.513686,
+          "heading_deg": 336.1
+        },
+        {
+          "lat": 24.987242,
+          "lon": 121.513297,
+          "heading_deg": 246.0
         }
       ]
     }
@@ -12000,6 +14525,155 @@
       "time_to": "24:00",
       "days": "all",
       "extra_day_flags": 0
+    }
+  ],
+  "lane_overrides": [],
+  "merged_nodes": [
+    {
+      "id": "merge_69517_20261228_185859_6a3d14",
+      "enabled": true,
+      "note": "合併 2 節點 (興南路一段 × 景新街 × 安樂路) → #69517（消除 1 條短段）",
+      "keep_node_id_hint": 69517,
+      "node_ids_hint": [
+        69517,
+        262517
+      ],
+      "target_mode": "first",
+      "lat": 24.991528,
+      "lon": 121.511676,
+      "target_coord": [
+        121.5116764,
+        24.9915283
+      ],
+      "node_coords": [
+        [
+          121.5116764,
+          24.9915283
+        ],
+        [
+          121.5116921,
+          24.9915618
+        ]
+      ]
+    },
+    {
+      "id": "merge_458171_20261228_220333_f1bc69",
+      "enabled": true,
+      "note": "合併 2 節點 (民享街 × 中山路三段136巷 × 中山路三段) → #458171（消除 1 條短段）",
+      "keep_node_id_hint": 458171,
+      "node_ids_hint": [
+        458171,
+        83895
+      ],
+      "target_mode": "first",
+      "lat": 25.006233,
+      "lon": 121.473873,
+      "target_coord": [
+        121.4738731,
+        25.0062331
+      ],
+      "node_coords": [
+        [
+          121.4738731,
+          25.0062331
+        ],
+        [
+          121.4737544,
+          25.0062497
+        ]
+      ]
+    }
+  ],
+  "junction_groups": [
+    {
+      "id": "jg_20261228_210701_dabbff",
+      "enabled": true,
+      "action": "group",
+      "note": "複合路口 #21781 興南路一段 × 仁愛街",
+      "junction_id_hint": 21781,
+      "name": "興南路一段 × 仁愛街",
+      "node_anchors": [
+        {
+          "lat": 24.989817,
+          "lon": 121.510457,
+          "node_id_hint": 69523
+        },
+        {
+          "lat": 24.989726,
+          "lon": 121.510401,
+          "node_id_hint": 266836
+        }
+      ],
+      "center_lon": 121.510429,
+      "center_lat": 24.989771,
+      "lat": 24.989771,
+      "lon": 121.510429,
+      "radius_m": 12.0
+    },
+    {
+      "id": "jg_20261228_211251_6032ad",
+      "enabled": true,
+      "action": "group",
+      "note": "複合路口 #21783 中正路 × 景平路",
+      "junction_id_hint": 21783,
+      "name": "中正路 × 景平路",
+      "node_anchors": [
+        {
+          "lat": 24.993675,
+          "lon": 121.503437,
+          "node_id_hint": 1766
+        },
+        {
+          "lat": 24.993442,
+          "lon": 121.503402,
+          "node_id_hint": 69513
+        },
+        {
+          "lat": 24.993672,
+          "lon": 121.503312,
+          "node_id_hint": 244234
+        },
+        {
+          "lat": 24.993532,
+          "lon": 121.503366,
+          "node_id_hint": 370500
+        },
+        {
+          "lat": 24.993541,
+          "lon": 121.503423,
+          "node_id_hint": 756302
+        }
+      ],
+      "center_lon": 121.503379,
+      "center_lat": 24.99358,
+      "lat": 24.99358,
+      "lon": 121.503379,
+      "radius_m": 12.0
+    },
+    {
+      "id": "jg_20261228_220634_e364c3",
+      "enabled": true,
+      "action": "group",
+      "note": "複合路口 #22759 民族路 × 中山路三段229巷",
+      "junction_id_hint": 22759,
+      "name": "民族路 × 中山路三段229巷",
+      "node_anchors": [
+        {
+          "lat": 25.006734,
+          "lon": 121.470907,
+          "node_id_hint": 7294
+        },
+        {
+          "lat": 25.006611,
+          "lon": 121.471003,
+          "node_id_hint": 69217
+        }
+      ],
+      "center_lon": 121.470955,
+      "center_lat": 25.006672,
+      "lat": 25.006672,
+      "lon": 121.470955,
+      "radius_m": 12.0
     }
   ]
 }
