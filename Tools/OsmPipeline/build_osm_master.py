@@ -4844,6 +4844,8 @@ def _jg_compute_group_fields(
                 continue
             base_counts[bnm] += 1
             prio = _JG_ROAD_CLASS_PRIORITY.get(l.get("road_class", "local"), 9)
+            if int(l.get("is_ramp", 0)) != 0 or "匝道" in raw_nm:
+                prio += 6
             prev = best_disp.get(bnm)
             if prev is None or prio < prev[0] or (prio == prev[0] and len(raw_nm) < len(prev[1])):
                 best_disp[bnm] = (prio, raw_nm)
@@ -4998,6 +5000,10 @@ def build_junction_groups(
             return set()
 
         ex, ey = dir_e
+        nu = node_map.get(u)
+        nv = node_map.get(v)
+        dx_uv = (nv[0] - nu[0]) if (nu and nv) else 0.0
+        dy_uv = (nv[1] - nu[1]) if (nu and nv) else 0.0
         matched: set[str] = set()
         for b in inc_v:
             bb = _base(b.get("name", ""))
@@ -5006,7 +5012,8 @@ def build_junction_groups(
             db = _travel_dir_at_node(b, v)
             if db is None:
                 continue
-            if abs(ex * db[0] + ey * db[1]) > 0.75:
+            dot_eb = abs(ex * db[0] + ey * db[1])
+            if dot_eb > 0.88:
                 continue
             b_ow = b.get("oneway", "both") != "both"
             b_par_form = b.get("road_form", "") in _JG_PARALLEL_DIVIDED_FORMS
@@ -5022,10 +5029,20 @@ def build_junction_groups(
                 da = _travel_dir_at_node(a, u)
                 if da is None:
                     continue
-                if abs(ex * da[0] + ey * da[1]) > 0.75:
+                dot_ea = abs(ex * da[0] + ey * da[1])
+                if dot_ea > 0.88:
                     continue
                 dot_ab = da[0] * db[0] + da[1] * db[1]
-                if (a_ow and b_ow and dot_ab <= -0.5) or (abs(dot_ab) >= 0.65 and (a_par_form or b_par_form)):
+                if a_ow and b_ow:
+                    if dot_ab <= -0.5 and dot_ea <= 0.75 and dot_eb <= 0.75:
+                        matched.add(bb)
+                        break
+                    # Oblique divided-avenue crossing (28.4°..41.4°, |dot| <= 0.88): require strict antiparallel
+                    # carriageways (dot_ab <= -0.70) and genuine lateral median separation (>= 3.0m)
+                    if dot_ab <= -0.70 and abs(dx_uv * (-da[1]) + dy_uv * da[0]) >= 3.0:
+                        matched.add(bb)
+                        break
+                if abs(dot_ab) >= 0.65 and (a_par_form or b_par_form) and dot_ea <= 0.75 and dot_eb <= 0.75:
                     matched.add(bb)
                     break
         return matched
@@ -5072,7 +5089,7 @@ def build_junction_groups(
 
     # Collect Condition A, B, C merge candidates: (length_m, priority, tuple_of_nodes)
     candidates: list[tuple[int, int, tuple[int, ...]]] = []
-    cond_hits = {"A": 0, "B": 0, "C": 0, "D": 0, "closure": 0}
+    cond_hits = {"A": 0, "B": 0, "C": 0, "D": 0, "E": 0, "closure": 0}
 
     for e in clean_links:
         lm = int(e.get("length_m", 0))
@@ -5327,7 +5344,7 @@ def build_junction_groups(
             cur = nxt
         return p
 
-    def _try_merge_nodes(nlist: tuple[int, ...]) -> bool:
+    def _try_merge_nodes(nlist: tuple[int, ...], max_diam_sq: float = MAX_DIAMETER_SQ) -> bool:
         roots = []
         seen_r = set()
         for n in nlist:
@@ -5344,7 +5361,7 @@ def build_junction_groups(
         combined = []
         for ms in member_sets:
             combined.extend(ms)
-        # Check pairwise TWD97 diameter <= 70.0m across distinct root sets
+        # Check pairwise TWD97 diameter across distinct root sets
         for i in range(len(member_sets)):
             mi = member_sets[i]
             for j in range(i + 1, len(member_sets)):
@@ -5360,7 +5377,7 @@ def build_junction_groups(
                             return False
                         dx = ax - nb[0]
                         dy = ay - nb[1]
-                        if dx * dx + dy * dy > MAX_DIAMETER_SQ:
+                        if dx * dx + dy * dy > max_diam_sq:
                             return False
         main_r = roots[0]
         for r in roots[1:]:
@@ -5372,6 +5389,119 @@ def build_junction_groups(
     candidates.sort(key=lambda item: (item[0], item[1], item[2]))
     for _lm, _prio, ntuple in candidates:
         _try_merge_nodes(ntuple)
+
+    # Condition E: Solid-median opposite-carriageway signal pairing (no vehicular link across raised median).
+    # Ultra-conservative guards:
+    #   - Both u and v MUST be raw surface signal nodes (never elevated/tunnel/freeway/roundabout)
+    #   - Same base road name, strictly antiparallel one-way carriageways (dot <= -0.85)
+    #   - Spatial geometry: dist <= 26m, lateral median width >= 3.0m, longitudinal stagger <= 14.0m, |dot| <= 0.85
+    #   - Anti-chaining guard: NEVER merge two components that BOTH already contain opposite directions of that road;
+    #     and cap merged diameter at <= 55.0m.
+    bad_e_nodes: set[int] = set(rb_nodes)
+    for l in links:
+        if l.get("_removed_from_graph") or l.get("oneway", "both") == "closed":
+            continue
+        if (
+            int(l.get("is_elevated", 0)) != 0
+            or int(l.get("is_tunnel", 0)) != 0
+            or l.get("road_form", "") == "roundabout"
+            or l.get("road_class", "") in _JG_EXCLUDED_ROAD_CLASSES
+        ):
+            bad_e_nodes.add(int(l["from_node"]))
+            bad_e_nodes.add(int(l["to_node"]))
+
+    sig_ow_dirs: dict[int, dict[str, list[tuple[float, float]]]] = {}
+    sig_grid: dict[tuple[int, int], list[tuple[int, float, float]]] = collections.defaultdict(list)
+    E_CELL = 30.0
+    for nid in signal_nodes:
+        if nid in bad_e_nodes:
+            continue
+        nm = node_map.get(nid)
+        if not nm:
+            continue
+        ow_b: dict[str, list[tuple[float, float]]] = {}
+        for l in node_inc_clean.get(nid, ()):
+            if l.get("oneway", "both") != "both":
+                bn = _base(l.get("name", ""))
+                if bn:
+                    d = _travel_dir_at_node(l, nid)
+                    if d is not None:
+                        ow_b.setdefault(bn, []).append(d)
+        if not ow_b:
+            continue
+        sig_ow_dirs[nid] = ow_b
+        sig_grid[(int(math.floor(nm[0] / E_CELL)), int(math.floor(nm[1] / E_CELL)))].append((nid, nm[0], nm[1]))
+
+    cond_e_cands: list[tuple[float, int, int, str]] = []
+    for (gx, gy), bucket in sig_grid.items():
+        for dxc in (-1, 0, 1):
+            for dyc in (-1, 0, 1):
+                nb_bucket = sig_grid.get((gx + dxc, gy + dyc))
+                if not nb_bucket:
+                    continue
+                for u, ux, uy in bucket:
+                    ub = sig_ow_dirs[u]
+                    for v, vx, vy in nb_bucket:
+                        if v <= u:
+                            continue
+                        dx = vx - ux
+                        dy = vy - uy
+                        d2 = dx * dx + dy * dy
+                        if d2 > 26.0 * 26.0 or d2 < 1.0:
+                            continue
+                        vb = sig_ow_dirs[v]
+                        common = ub.keys() & vb.keys()
+                        if not common:
+                            continue
+                        dist = math.sqrt(d2)
+                        matched_bn = ""
+                        for bn in common:
+                            for da in ub[bn]:
+                                for db in vb[bn]:
+                                    if da[0] * db[0] + da[1] * db[1] > -0.85:
+                                        continue
+                                    along = abs(dx * da[0] + dy * da[1])
+                                    across = abs(dx * (-da[1]) + dy * da[0])
+                                    if across >= 3.0 and along <= 14.0 and (along / dist) <= 0.85:
+                                        matched_bn = bn
+                                        break
+                                if matched_bn:
+                                    break
+                            if matched_bn:
+                                break
+                        if matched_bn:
+                            cond_e_cands.append((dist, u, v, matched_bn))
+
+    def _comp_has_opposite_dirs(root: int, bn: str) -> bool:
+        dirs_bn: list[tuple[float, float]] = []
+        for mn in comp_members.get(root, [root]):
+            ow_m = sig_ow_dirs.get(mn)
+            if ow_m and bn in ow_m:
+                dirs_bn.extend(ow_m[bn])
+            else:
+                for l in node_inc_clean.get(mn, ()):
+                    if l.get("oneway", "both") != "both" and _base(l.get("name", "")) == bn:
+                        d = _travel_dir_at_node(l, mn)
+                        if d is not None:
+                            dirs_bn.append(d)
+        for i in range(len(dirs_bn)):
+            d1 = dirs_bn[i]
+            for j in range(i + 1, len(dirs_bn)):
+                d2 = dirs_bn[j]
+                if d1[0] * d2[0] + d1[1] * d2[1] <= -0.75:
+                    return True
+        return False
+
+    E_MAX_DIAM_SQ = 55.0 * 55.0
+    cond_e_cands.sort(key=lambda item: (item[0], item[1], item[2]))
+    for _dist, u, v, bn in cond_e_cands:
+        ru, rv = _find(u), _find(v)
+        if ru == rv:
+            continue
+        if _comp_has_opposite_dirs(ru, bn) and _comp_has_opposite_dirs(rv, bn):
+            continue
+        if _try_merge_nodes((u, v), max_diam_sq=E_MAX_DIAM_SQ):
+            cond_hits["E"] += 1
 
     # Condition D: Stop-line deg-2 signal node absorption (<= 15m to a single deg >= 3 signal node; NEVER bridge two deg >= 3 junctions!)
     for m in sorted(signal_nodes):

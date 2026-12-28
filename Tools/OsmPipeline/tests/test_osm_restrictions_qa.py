@@ -1032,6 +1032,80 @@ class TestJunctionGroupsPartB(unittest.TestCase):
         groups, _ = bom.build_junction_groups(nodes, links, updated_at="2026-12-28")
         node_sets = {g["node_ids"] for g in groups}
         self.assertEqual(node_sets, {"1,2,3", "21,22,23,24"}, f"Unexpected groups: {groups}")
+        # Ramp naming deprioritization: Site A must prefer '民樂路' over '台64線匝道'
+        site_a = next(g for g in groups if g["node_ids"] == "1,2,3")
+        self.assertIn("民樂路", site_a["name"])
+        self.assertNotIn("匝道", site_a["name"])
+
+    def test_oblique_crossing_and_solid_median_signal_pairing_with_antichaining(self):
+        # 1) Oblique 35° crossing (17m) + staggered 3rd signal (15m across solid median) -> single 3-node group {1,2,3}
+        # 2) Solid-median unconnected opposite-carriageway signal pair (10m apart) -> single 2-node group {11,12}
+        # 3) Negative: two separate complete intersections 18m apart MUST NOT chain via Condition E!
+        # 4) Negative: non-signalized solid-median opposite nodes MUST NOT pair via Condition E!
+        nodes = {
+            # Site 1: oblique crossing 1 (WB) -- 2 (EB) at ~35°, plus staggered WB signal 3 (15m NE of 2)
+            1: self._mk_node(121.47091, 25.00673),
+            2: self._mk_node(121.47100, 25.00661),
+            3: self._mk_node(121.47114, 25.00667),
+            4: self._mk_node(121.47020, 25.00695),
+            5: self._mk_node(121.47180, 25.00650),
+            6: self._mk_node(121.47020, 25.00685),
+            7: self._mk_node(121.47180, 25.00640),
+            # Site 2: solid-median signal pair 11 (WB) & 12 (EB), 10m apart, NO link between them
+            11: self._mk_node(121.47012, 25.00698),
+            12: self._mk_node(121.47004, 25.00693),
+            13: self._mk_node(121.46950, 25.00718),
+            14: self._mk_node(121.46950, 25.00710),
+            15: self._mk_node(121.47050, 25.00686),
+            16: self._mk_node(121.47050, 25.00679),
+            # Site 3 (anti-chaining): two separate complete intersections {21,22} at x=0 and {23,24} at x=18m (median=10m)
+            21: self._mk_node(121.48000, 25.01010),
+            22: self._mk_node(121.48000, 25.01000),
+            23: self._mk_node(121.48018, 25.01010),
+            24: self._mk_node(121.48018, 25.01000),
+            25: self._mk_node(121.47930, 25.01010),
+            26: self._mk_node(121.48080, 25.01010),
+            27: self._mk_node(121.47930, 25.01000),
+            28: self._mk_node(121.48080, 25.01000),
+            # Site 4 (negative: unsignaled solid median pair 31 & 32)
+            31: self._mk_node(121.49000, 25.02010),
+            32: self._mk_node(121.49000, 25.02000),
+            33: self._mk_node(121.48930, 25.02010),
+            34: self._mk_node(121.49070, 25.02010),
+            35: self._mk_node(121.48930, 25.02000),
+            36: self._mk_node(121.49070, 25.02000),
+        }
+        links = [
+            # Site 1
+            self._mk_link(1, 5, 3, "民族路", [(121.47180, 25.00650), (121.47114, 25.00667)], ow="forward", length_m=70, sf=1),
+            self._mk_link(2, 3, 1, "民族路", [(121.47114, 25.00667), (121.47091, 25.00673)], ow="forward", length_m=24, sf=1),
+            self._mk_link(3, 1, 4, "民族路", [(121.47091, 25.00673), (121.47020, 25.00695)], ow="forward", length_m=76),
+            self._mk_link(4, 6, 2, "民族路", [(121.47020, 25.00685), (121.47100, 25.00661)], ow="forward", length_m=85, sf=1),
+            self._mk_link(5, 2, 7, "民族路", [(121.47100, 25.00661), (121.47180, 25.00640)], ow="forward", length_m=85),
+            self._mk_link(6, 1, 2, "民族路273巷", [(121.47091, 25.00673), (121.47100, 25.00661)], ow="backward", rc="lane", length_m=17, sf=1, sb=1),
+            # Site 2 (no link between 11 and 12!)
+            self._mk_link(11, 15, 11, "民族路", [(121.47050, 25.00686), (121.47012, 25.00698)], ow="forward", length_m=41, sf=1),
+            self._mk_link(12, 11, 13, "民族路", [(121.47012, 25.00698), (121.46950, 25.00718)], ow="forward", length_m=66),
+            self._mk_link(13, 14, 12, "民族路", [(121.46950, 25.00710), (121.47004, 25.00693)], ow="forward", length_m=58, sf=1),
+            self._mk_link(14, 12, 16, "民族路", [(121.47004, 25.00693), (121.47050, 25.00679)], ow="forward", length_m=49),
+            # Site 3 (two separate complete intersections 18m apart)
+            self._mk_link(21, 26, 23, "光復路", [(121.48080, 25.01010), (121.48018, 25.01010)], ow="forward", length_m=62, sf=1),
+            self._mk_link(22, 23, 21, "光復路", [(121.48018, 25.01010), (121.48000, 25.01010)], ow="forward", length_m=18, sf=1),
+            self._mk_link(23, 21, 25, "光復路", [(121.48000, 25.01010), (121.47930, 25.01010)], ow="forward", length_m=70),
+            self._mk_link(24, 27, 22, "光復路", [(121.47930, 25.01000), (121.48000, 25.01000)], ow="forward", length_m=70, sf=1),
+            self._mk_link(25, 22, 24, "光復路", [(121.48000, 25.01000), (121.48018, 25.01000)], ow="forward", length_m=18, sf=1),
+            self._mk_link(26, 24, 28, "光復路", [(121.48018, 25.01000), (121.48080, 25.01000)], ow="forward", length_m=62),
+            self._mk_link(27, 21, 22, "橫街甲", [(121.48000, 25.01010), (121.48000, 25.01000)], ow="both", length_m=11, sf=1, sb=1),
+            self._mk_link(28, 23, 24, "橫街乙", [(121.48018, 25.01010), (121.48018, 25.01000)], ow="both", length_m=11, sf=1, sb=1),
+            # Site 4 (unsignaled solid median)
+            self._mk_link(31, 34, 31, "無號誌大道", [(121.49070, 25.02010), (121.49000, 25.02010)], ow="forward", length_m=70),
+            self._mk_link(32, 31, 33, "無號誌大道", [(121.49000, 25.02010), (121.48930, 25.02010)], ow="forward", length_m=70),
+            self._mk_link(33, 35, 32, "無號誌大道", [(121.48930, 25.02000), (121.49000, 25.02000)], ow="forward", length_m=70),
+            self._mk_link(34, 32, 36, "無號誌大道", [(121.49000, 25.02000), (121.49070, 25.02000)], ow="forward", length_m=70),
+        ]
+        groups, _ = bom.build_junction_groups(nodes, links, updated_at="2026-12-28")
+        node_sets = {g["node_ids"] for g in groups}
+        self.assertEqual(node_sets, {"1,2,3", "11,12", "21,22", "23,24"}, f"Unexpected groups: {groups}")
 
 
 if __name__ == "__main__":
