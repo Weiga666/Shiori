@@ -1751,11 +1751,11 @@ public struct SHOrbPressButtonStyle: ButtonStyle {
 }
 
 private struct SHOrbPressButtonBody: View {
-    let configuration: ButtonStyle.Configuration
+    let configuration: ButtonStyleConfiguration
     let onPressDown: (() -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(configuration: ButtonStyle.Configuration, onPressDown: (() -> Void)?) {
+    init(configuration: ButtonStyleConfiguration, onPressDown: (() -> Void)?) {
         self.configuration = configuration
         self.onPressDown = onPressDown
     }
