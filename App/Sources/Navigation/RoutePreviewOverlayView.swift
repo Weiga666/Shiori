@@ -208,7 +208,7 @@ public struct RoutePreviewOverlayView: View {
                     reportSettledOcclusionHeight(est)
                 }
                 .onChange(of: nav.focusedStepID) { _, newID in
-                    if newID != nil && sheetDetent == .expanded {
+                    if let newID, sheetDetent == .expanded {
                         let compactEst = estimatedBottomOcclusionHeight(for: .compact, viewportHeight: geo.size.height, bottomMargin: bottomMargin)
                         dragTranslationY = 0
                         lastReportedOcclusionHeight = compactEst
@@ -216,11 +216,17 @@ public struct RoutePreviewOverlayView: View {
                         withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
                             sheetDetent = .compact
                         }
+                        Task { @MainActor in
+                            await Task.yield()
+                            if nav.focusedStepID == newID {
+                                nav.focusRouteStep(id: newID)
+                            }
+                        }
                     }
                 }
             }
         }
-        .dynamicTypeSize(theme.effectiveDynamicTypeSize)
+        .shAdaptiveDynamicType(theme, maxHudSize: .accessibility2)
         .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
         .animation(.spring(response: 0.32, dampingFraction: 0.85), value: sheetDetent)
         .animation(.spring(response: 0.30, dampingFraction: 0.85), value: isLandscapeFullSteps)
@@ -303,13 +309,14 @@ public struct RoutePreviewOverlayView: View {
                     .padding(.vertical, 8)
                 } else {
                     if !isLandscapeFullSteps {
-                        ScrollView(.horizontal, showsIndicators: false) {
+                        ScrollView(.horizontal) {
                             HStack(spacing: 7) {
                                 ForEach(nav.previewRoutes) { route in
                                     routeStrategyCard(route: route, isSelected: route.id == selectedRoute?.id, fullWidth: false)
                                 }
                             }
                         }
+                        .scrollIndicators(.hidden)
                     }
 
                     if !actionableSteps.isEmpty {
@@ -599,7 +606,7 @@ public struct RoutePreviewOverlayView: View {
             }
 
             if showOptionsRow {
-                ScrollView(.horizontal, showsIndicators: false) {
+                ScrollView(.horizontal) {
                     HStack(spacing: 7) {
                         optionChip(theme.tr("離線路況", "Offline Traffic"), isOn: $nav.preferences.useOfflineTraffic)
                         optionChip(theme.tr("少紅綠燈", "Fewer Lights"), isOn: $nav.preferences.fewerTrafficLights)
@@ -612,6 +619,7 @@ public struct RoutePreviewOverlayView: View {
                         }
                     }
                 }
+                .scrollIndicators(.hidden)
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
@@ -807,6 +815,10 @@ public struct RoutePreviewOverlayView: View {
                 }
             }
             .highPriorityGesture(bottomSheetDragGesture(viewportHeight: viewportHeight, bottomMargin: bottomMargin))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(isExpanded
+                ? theme.tr("收合路線轉向步驟", "Collapse route turn steps", "ルート案内手順を折りたたむ")
+                : theme.tr("展開路線轉向步驟", "Expand route turn steps", "ルート案内手順を展開"))
 
             // Compact Weather Pill (hide in .expanded to give maximum vertical budget to steps list)
             if let weather = nav.destinationEtaWeather, !isExpanded {
@@ -843,13 +855,14 @@ public struct RoutePreviewOverlayView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 18)
             } else if !nav.previewRoutes.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
+                ScrollView(.horizontal) {
                     HStack(spacing: 10) {
                         ForEach(nav.previewRoutes) { route in
                             routeStrategyCard(route: route, isSelected: route.id == selectedRoute?.id)
                         }
                     }
                 }
+                .scrollIndicators(.hidden)
             } else {
                 Text(theme.tr(
                     "找不到符合目前車種條件的路線，請切換車種或路線選項。",
@@ -1109,7 +1122,7 @@ public struct RoutePreviewOverlayView: View {
                         }
                     }
 
-                    ScrollView(.horizontal, showsIndicators: false) {
+                    ScrollView(.horizontal) {
                         HStack(spacing: 6) {
                             ForEach(quickNames, id: \.self) { preset in
                                 Button(preset) {
@@ -1121,6 +1134,7 @@ public struct RoutePreviewOverlayView: View {
                             }
                         }
                     }
+                    .scrollIndicators(.hidden)
 
                     LabeledContent(theme.tr("原始位置", "Original Address"), value: origAddr)
                         .font(.caption)

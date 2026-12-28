@@ -114,6 +114,8 @@ struct BottomNavigationControlBarView: View {
                 onUserInteraction()
             }
             .highPriorityGesture(bottomVerticalDragGesture())
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(theme.tr("展開或收合導航資訊", "Toggle navigation details", "ナビ詳細を切り替え"))
 
             // Expandable Compact Action Strip (all buttons preserved cleanly!)
             if isExpanded {

@@ -139,7 +139,7 @@ public struct NavigationHUDView: View {
             .padding(.bottom, bottomMargin)
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
-        .dynamicTypeSize(theme.effectiveDynamicTypeSize)
+        .shAdaptiveDynamicType(theme, maxHudSize: .accessibility2)
         .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
         .onChange(of: nav.driveMode, initial: true) { _, newMode in
             if newMode != .activeNavigation {
@@ -784,6 +784,7 @@ private struct Last500mDestinationParkingOrbButton: View {
                 "Arriving soon — tap to find destination parking, long-press to toggle P layer",
                 "まもなく到着・タップで周辺駐車場を検索、長押しでP表示切替"
             ))
+            .accessibilityAddTraits(.isButton)
             .transition(.move(edge: .leading).combined(with: .opacity))
         }
     }
@@ -977,6 +978,7 @@ private struct EdgeActionIconRailView: View {
                 .onTapGesture {
                     onHudInteraction()
                 }
+                .accessibilityHidden(true)
         }
     }
 

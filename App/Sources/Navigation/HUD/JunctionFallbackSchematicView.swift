@@ -333,6 +333,8 @@ public struct JunctionFallbackSchematicView: View {
             .onTapGesture(count: 2) {
                 togglePresetHeight()
             }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint(theme.tr("點兩下切換路口圖大小", "Double-tap to resize junction view", "ダブルタップで分岐図のサイズを切替"))
 
             Button(action: onDismiss) {
                 Image(systemName: "xmark.circle.fill")
