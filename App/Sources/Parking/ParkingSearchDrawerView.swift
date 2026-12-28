@@ -343,7 +343,7 @@ public struct ParkingSearchDrawerView: View {
     }
 
     private func filterChipsBar(horizontalPadding: CGFloat = 16) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        ScrollView(.horizontal) {
             HStack(spacing: 8) {
                 filterChip(
                     title: theme.tr("僅看空位", "Open Now", "空車のみ"),
@@ -384,6 +384,7 @@ public struct ParkingSearchDrawerView: View {
             }
             .padding(.horizontal, horizontalPadding)
         }
+        .scrollIndicators(.hidden)
     }
 
     private var sortMenuButton: some View {
@@ -703,95 +704,119 @@ private struct ParkingLotRowCard: View {
         return nil
     }
 
+    private var detailAccessibilityLabel: String {
+        let distanceText = SHParkingLotItem.formatDistance(lot.distanceMeters, lang: theme.appLanguage)
+        if let badge = liveBadge {
+            return theme.tr(
+                "查看 \(lot.name) 停車場詳情，距離 \(distanceText)，\(badge.text)",
+                "View parking details for \(lot.name), \(distanceText) away, \(badge.text)",
+                "\(lot.name) の駐車場詳細を表示、距離 \(distanceText)、\(badge.text)"
+            )
+        }
+        return theme.tr(
+            "查看 \(lot.name) 停車場詳情，距離 \(distanceText)",
+            "View parking details for \(lot.name), \(distanceText) away",
+            "\(lot.name) の駐車場詳細を表示、距離 \(distanceText)"
+        )
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(lot.name)
-                        .font(.subheadline.bold())
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(lot.name)
+                            .font(.subheadline.bold())
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
 
-                    if !lot.displayAddress.isEmpty {
-                        Text(lot.displayAddress)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        if !lot.displayAddress.isEmpty {
+                            Text(lot.displayAddress)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Spacer(minLength: 8)
+
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text(SHParkingLotItem.formatDistance(lot.distanceMeters, lang: theme.appLanguage))
+                            .font(.caption.weight(.heavy).monospacedDigit())
+                            .foregroundStyle(theme.routeGlowColor)
+
+                        if let badge = liveBadge {
+                            Text(badge.text)
+                                .font(.caption2.weight(.black).monospacedDigit())
+                                .foregroundStyle(badge.foreground)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(badge.background, in: Capsule())
+                        }
+                    }
+                }
+
+                // Metadata & 3-vehicle badges (horizontally scrollable to prevent 375pt wrapping/overflow)
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        Text(lot.structureType.localizedLabel(theme.appLanguage))
+                            .font(.caption2.bold())
                             .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(Color.primary.opacity(0.08), in: Capsule())
+
+                        if lot.carSpaces > 0 {
+                            Label("\(lot.carSpaces)", systemImage: "car.fill")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.blue)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        if lot.scooterSpaces > 0 {
+                            Label("\(lot.scooterSpaces)", systemImage: "moped.fill")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.purple)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        if vehicleMode == .bigBike || lot.heavyMotoTier == .dedicated || lot.isMechanical {
+                            Label(lot.heavyMotoTier.shortBadge(theme.appLanguage), systemImage: lot.heavyMotoTier.sfSymbolName)
+                                .font(.caption2.bold())
+                                .foregroundStyle(lot.heavyMotoTier.tintColor)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        if lot.evSpaces > 0 {
+                            Image(systemName: "bolt.car.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.green)
+                                .accessibilityLabel(theme.tr(
+                                    "附設充電樁（\(lot.evSpaces) 格）",
+                                    "EV Charging (\(lot.evSpaces) spaces)",
+                                    "EV充電あり（\(lot.evSpaces)台）"
+                                ))
+                        }
+                        if lot.exceedsHeightLimit(vehicleHeightMeters: vehicleHeightMeters) {
+                            Label(String(format: "%.1fm", lot.maxHeightMeters), systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption2.bold())
+                                .foregroundStyle(.red)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
                     }
                 }
+                .scrollIndicators(.hidden)
 
-                Spacer(minLength: 8)
-
-                VStack(alignment: .trailing, spacing: 4) {
-                    Text(SHParkingLotItem.formatDistance(lot.distanceMeters, lang: theme.appLanguage))
-                        .font(.caption.weight(.heavy).monospacedDigit())
-                        .foregroundStyle(theme.routeGlowColor)
-
-                    if let badge = liveBadge {
-                        Text(badge.text)
-                            .font(.caption2.weight(.black).monospacedDigit())
-                            .foregroundStyle(badge.foreground)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(badge.background, in: Capsule())
-                    }
-                }
-            }
-
-            // Metadata & 3-vehicle badges (horizontally scrollable to prevent 375pt wrapping/overflow)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    Text(lot.structureType.localizedLabel(theme.appLanguage))
-                        .font(.caption2.bold())
+                if !lot.feeSummary.isEmpty {
+                    Text(lot.feeSummary)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(Color.primary.opacity(0.08), in: Capsule())
-
-                    if lot.carSpaces > 0 {
-                        Label("\(lot.carSpaces)", systemImage: "car.fill")
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.blue)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    if lot.scooterSpaces > 0 {
-                        Label("\(lot.scooterSpaces)", systemImage: "moped.fill")
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.purple)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    if vehicleMode == .bigBike || lot.heavyMotoTier == .dedicated || lot.isMechanical {
-                        Label(lot.heavyMotoTier.shortBadge(theme.appLanguage), systemImage: lot.heavyMotoTier.sfSymbolName)
-                            .font(.caption2.bold())
-                            .foregroundStyle(lot.heavyMotoTier.tintColor)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    if lot.evSpaces > 0 {
-                        Image(systemName: "bolt.car.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.green)
-                            .accessibilityLabel(theme.tr(
-                                "附設充電樁（\(lot.evSpaces) 格）",
-                                "EV Charging (\(lot.evSpaces) spaces)",
-                                "EV充電あり（\(lot.evSpaces)台）"
-                            ))
-                    }
-                    if lot.exceedsHeightLimit(vehicleHeightMeters: vehicleHeightMeters) {
-                        Label(String(format: "%.1fm", lot.maxHeightMeters), systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption2.bold())
-                            .foregroundStyle(.red)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
                 }
             }
-
-            if !lot.feeSummary.isEmpty {
-                Text(lot.feeSummary)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onTapCard)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(detailAccessibilityLabel)
 
             if onQuickNavigate != nil || onQuickWaypoint != nil {
                 HStack(spacing: 8) {
@@ -833,18 +858,28 @@ private struct ParkingLotRowCard: View {
 
                     Spacer()
 
-                    Text(theme.tr("詳情 ›", "Details ›", "詳細 ›"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                    Button(action: onTapCard) {
+                        Text(theme.tr("詳情 ›", "Details ›", "詳細 ›"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(minHeight: SHLayout.minTouchTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(
+                        theme.tr(
+                            "查看 \(lot.name) 詳情",
+                            "View details for \(lot.name)",
+                            "\(lot.name) の詳細を見る"
+                        )
+                    )
                 }
                 .padding(.top, 2)
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shLiquidGlass(theme, cornerRadius: 18)
-        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .onTapGesture(perform: onTapCard)
+        .shContentCardSurface(theme, cornerRadius: 18)
     }
 }
 

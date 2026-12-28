@@ -742,7 +742,7 @@ public struct DualSearchSheetView: View {
                         // Apple Maps-style 1-tap Quick Favorites Strip right above Recents!
                         if !favoriteModels.isEmpty {
                             Section(theme.tr("常用收藏", "Favorites", "お気に入り")) {
-                                ScrollView(.horizontal, showsIndicators: false) {
+                                ScrollView(.horizontal) {
                                     HStack(spacing: 12) {
                                         ForEach(favoriteModels.prefix(8)) { fav in
                                             Button {
@@ -778,6 +778,7 @@ public struct DualSearchSheetView: View {
                                     }
                                     .padding(.vertical, 4)
                                 }
+                                .scrollIndicators(.hidden)
                                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                                 .listRowBackground(Color.clear)
                             }
@@ -1042,7 +1043,7 @@ public struct DualSearchSheetView: View {
     }
 
     private var favoritesFolderBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        ScrollView(.horizontal) {
             HStack(spacing: 8) {
                 folderChip(name: "全部", isCustom: false)
                 ForEach(allFolderNames, id: \.self) { folder in
@@ -1087,6 +1088,7 @@ public struct DualSearchSheetView: View {
             }
             .padding(.horizontal)
         }
+        .scrollIndicators(.hidden)
     }
 
     private func folderChip(name: String, isCustom: Bool) -> some View {
@@ -1246,7 +1248,7 @@ public struct DualSearchSheetView: View {
                         }
                     }
 
-                    ScrollView(.horizontal, showsIndicators: false) {
+                    ScrollView(.horizontal) {
                         HStack(spacing: 6) {
                             ForEach(quickNames, id: \.self) { preset in
                                 Button(preset) {
@@ -1258,6 +1260,7 @@ public struct DualSearchSheetView: View {
                             }
                         }
                     }
+                    .scrollIndicators(.hidden)
 
                     LabeledContent(theme.tr("原始地址", "Original Address"), value: effectiveAddr)
                         .font(.caption)
@@ -1406,7 +1409,7 @@ public struct DualSearchSheetView: View {
                     .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
-                ScrollView(.horizontal, showsIndicators: false) {
+                ScrollView(.horizontal) {
                     HStack(spacing: 8) {
                         Toggle(theme.tr("離線路況", "Offline Traffic", "オフライン渋滞"), isOn: $nav.preferences.useOfflineTraffic)
                             .toggleStyle(.button)
@@ -1428,6 +1431,7 @@ public struct DualSearchSheetView: View {
                         Task { await prepareRoutePreview(title: title, address: address, coordinate: destination, recordHistory: false, preserveDraftWaypoints: true) }
                     }
                 }
+                .scrollIndicators(.hidden)
 
                 if let w = previewWeather {
                     HStack(spacing: 12) {

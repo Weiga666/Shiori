@@ -102,6 +102,9 @@ public struct ParkingDetailSheetView: View {
                 }
                 .padding(isCompactHeight ? 12 : 16)
             }
+            #if canImport(UIKit)
+            .background(Color(uiColor: .systemGroupedBackground))
+            #endif
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if onNavigateToLot != nil || onAddAsWaypoint != nil {
                     actionButtonsSection(compact: isCompactHeight)
@@ -171,7 +174,7 @@ public struct ParkingDetailSheetView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                ScrollView(.horizontal, showsIndicators: false) {
+                ScrollView(.horizontal) {
                     HStack(spacing: 6) {
                         Label(
                             lot.structureType.localizedLabel(theme.appLanguage),
@@ -211,6 +214,7 @@ public struct ParkingDetailSheetView: View {
                         }
                     }
                 }
+                .scrollIndicators(.hidden)
             }
 
             Spacer(minLength: 0)
@@ -227,7 +231,7 @@ public struct ParkingDetailSheetView: View {
             }
         }
         .padding(16)
-        .shLiquidGlass(theme, cornerRadius: 22, prominent: true)
+        .shContentCardSurface(theme, cornerRadius: 22, prominent: true)
     }
 
     private var heightClearanceWarningBanner: some View {
@@ -283,7 +287,7 @@ public struct ParkingDetailSheetView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shLiquidGlass(theme, cornerRadius: 18, prominent: tier == .cautionMechanical || tier == .dedicated)
+        .shContentCardSurface(theme, cornerRadius: 18, prominent: tier == .cautionMechanical || tier == .dedicated)
     }
 
     private func liveAvailabilityCard(compact: Bool) -> some View {
@@ -428,7 +432,7 @@ public struct ParkingDetailSheetView: View {
         }
         .padding(compact ? 12 : 16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shLiquidGlass(theme, cornerRadius: 20)
+        .shContentCardSurface(theme, cornerRadius: 20)
     }
 
     private func threeVehicleCapacityCard(compact: Bool) -> some View {
@@ -513,7 +517,7 @@ public struct ParkingDetailSheetView: View {
         }
         .padding(compact ? 12 : 16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shLiquidGlass(theme, cornerRadius: 20)
+        .shContentCardSurface(theme, cornerRadius: 20)
     }
 
     private struct ActiveVehicleHeroSpec {
@@ -758,7 +762,7 @@ public struct ParkingDetailSheetView: View {
             )
         }
         .padding(16)
-        .shLiquidGlass(theme, cornerRadius: 20)
+        .shContentCardSurface(theme, cornerRadius: 20)
     }
 
     private func actionButtonsSection(compact: Bool) -> some View {
@@ -782,7 +786,7 @@ public struct ParkingDetailSheetView: View {
                     .lineLimit(1)
                     .padding(.horizontal, 14)
                     .frame(minHeight: btnHeight)
-                    .shLiquidGlass(theme, cornerRadius: 15, prominent: true)
+                    .shContentCardSurface(theme, cornerRadius: 15, prominent: true)
                 }
                 .buttonStyle(.plain)
             }
@@ -975,7 +979,7 @@ public struct ParkingDetailSheetView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shLiquidGlass(theme, cornerRadius: 16)
+        .shContentCardSurface(theme, cornerRadius: 16)
     }
 
     private func parkingQuickReportButton(
