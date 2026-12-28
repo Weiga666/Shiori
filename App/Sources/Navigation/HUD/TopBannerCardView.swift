@@ -247,6 +247,8 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             onUserInteraction?()
                         }
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityLabel(theme.tr("展開後續轉向步驟", "Expand upcoming steps", "今後の案内を展開"))
                         .transition(.opacity)
                     } else if showNextStepRow, let next = nextEntry {
                         TopNextManeuverPreviewRow(
@@ -264,6 +266,8 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             onUserInteraction?()
                         }
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityLabel(theme.tr("展開後續轉向步驟", "Expand upcoming steps", "今後の案内を展開"))
                     }
 
                     if let sectionZone = activeSectionZone {
@@ -349,6 +353,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                         onUserInteraction?()
                     }
                     .highPriorityGesture(handleVerticalDragGesture())
+                    .accessibilityAddTraits(.isButton)
                     .accessibilityLabel(isStepsExpanded
                         ? theme.tr("收合後續轉向步驟", "Collapse upcoming steps", "今後の案内を折りたたむ")
                         : theme.tr("展開後續轉向步驟", "Expand upcoming steps", "今後の案内を展開"))

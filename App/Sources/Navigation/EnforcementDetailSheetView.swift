@@ -104,7 +104,7 @@ public struct EnforcementDetailSheetView: View {
                         }
                     }
                     .padding(16)
-                    .shLiquidGlass(theme, cornerRadius: 22, prominent: true)
+                    .shContentCardSurface(theme, cornerRadius: 22, prominent: true)
 
                     // Bug #61 Fix: Exact AI Tech Enforcement violation items decoded from alerts.sqlite!
                     if !item.enforcementItems.isEmpty {
@@ -139,7 +139,7 @@ public struct EnforcementDetailSheetView: View {
                         }
                         .padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .shLiquidGlass(theme, cornerRadius: 20, prominent: true)
+                        .shContentCardSurface(theme, cornerRadius: 20, prominent: true)
                     }
 
                     // Enforcement Description
@@ -155,7 +155,7 @@ public struct EnforcementDetailSheetView: View {
                     }
                     .padding(16)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .shLiquidGlass(theme, cornerRadius: 20)
+                    .shContentCardSurface(theme, cornerRadius: 20)
 
                     // Live Section Speed Readout if active
                     if let zone = matchingLiveSection {
@@ -184,7 +184,7 @@ public struct EnforcementDetailSheetView: View {
                         }
                         .padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .shLiquidGlass(theme, cornerRadius: 20, prominent: true)
+                        .shContentCardSurface(theme, cornerRadius: 20, prominent: true)
                     }
 
                     // Metadata Details
@@ -205,7 +205,7 @@ public struct EnforcementDetailSheetView: View {
                         )
                     }
                     .padding(16)
-                    .shLiquidGlass(theme, cornerRadius: 20)
+                    .shContentCardSurface(theme, cornerRadius: 20)
 
                     // Req #3 (v3.2.0): 1-Tap Field Verification & Error Report Card (Contract B)
                     if let reportService {
@@ -214,6 +214,9 @@ public struct EnforcementDetailSheetView: View {
                 }
                 .padding(16)
             }
+            #if canImport(UIKit)
+            .background(Color(uiColor: .systemGroupedBackground))
+            #endif
             .onAppear {
                 if item.speedLimitKmh >= 30 && item.speedLimitKmh <= 110 {
                     correctedSpeedLimit = item.speedLimitKmh
@@ -366,7 +369,7 @@ public struct EnforcementDetailSheetView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shLiquidGlass(theme, cornerRadius: 20, prominent: true)
+        .shContentCardSurface(theme, cornerRadius: 20, prominent: true)
     }
 
     private func quickActionButton(
