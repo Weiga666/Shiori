@@ -4799,7 +4799,15 @@ def _jg_compute_group_fields(
             u_in = int(l["from_node"]) in g_set
             v_in = int(l["to_node"]) in g_set
             if u_in and v_in:
-                if _jg_is_clean_surface_link(l):
+                if _jg_is_clean_surface_link(l) or (
+                    not l.get("_removed_from_graph")
+                    and l.get("oneway", "both") != "closed"
+                    and int(l.get("is_elevated", 0)) == 0
+                    and int(l.get("is_tunnel", 0)) == 0
+                    and l.get("road_class", "") not in _JG_EXCLUDED_ROAD_CLASSES
+                    and l.get("road_form", "") not in _JG_EXCLUDED_ROAD_FORMS
+                    and int(l.get("length_m", 0)) <= 50
+                ):
                     internal_lids_set.add(lid)
             elif u_in ^ v_in:
                 boundary_links.append(l)
@@ -4964,21 +4972,21 @@ def build_junction_groups(
         dir_cache[ck] = res
         return res
 
-    def _matches_cond_a(u: int, v: int, dir_e: tuple[float, float], exclude_lids: set[int], exclude_bases: set[str]) -> bool:
+    def _matches_cond_a_bases(u: int, v: int, dir_e: tuple[float, float], exclude_lids: set[int], exclude_bases: set[str]) -> set[str]:
         inc_u = [
             a for a in node_inc_clean.get(u, ())
             if int(a["link_id"]) not in exclude_lids
             and (a.get("oneway", "both") != "both" or a.get("road_form", "") in _JG_PARALLEL_DIVIDED_FORMS)
         ]
         if not inc_u:
-            return False
+            return set()
         inc_v = [
             b for b in node_inc_clean.get(v, ())
             if int(b["link_id"]) not in exclude_lids
             and (b.get("oneway", "both") != "both" or b.get("road_form", "") in _JG_PARALLEL_DIVIDED_FORMS)
         ]
         if not inc_v:
-            return False
+            return set()
 
         # Group by non-empty base name != exclude_bases
         by_base_u: dict[str, list[dict]] = collections.defaultdict(list)
@@ -4987,9 +4995,10 @@ def build_junction_groups(
             if ba and ba not in exclude_bases:
                 by_base_u[ba].append(a)
         if not by_base_u:
-            return False
+            return set()
 
         ex, ey = dir_e
+        matched: set[str] = set()
         for b in inc_v:
             bb = _base(b.get("name", ""))
             if not bb or bb not in by_base_u:
@@ -5016,11 +5025,50 @@ def build_junction_groups(
                 if abs(ex * da[0] + ey * da[1]) > 0.75:
                     continue
                 dot_ab = da[0] * db[0] + da[1] * db[1]
-                if a_ow and b_ow and dot_ab <= -0.5:
-                    return True
-                if abs(dot_ab) >= 0.65 and (a_par_form or b_par_form):
-                    return True
-        return False
+                if (a_ow and b_ow and dot_ab <= -0.5) or (abs(dot_ab) >= 0.65 and (a_par_form or b_par_form)):
+                    matched.add(bb)
+                    break
+        return matched
+
+    def _matches_cond_a(u: int, v: int, dir_e: tuple[float, float], exclude_lids: set[int], exclude_bases: set[str]) -> bool:
+        return bool(_matches_cond_a_bases(u, v, dir_e, exclude_lids, exclude_bases))
+
+    def _is_valid_median_node(m: int, chain_lids: set[int], dir_uv: tuple[float, float], matched_av: set[str]) -> bool:
+        """Guard for deg>=3 intermediate nodes inside a divided-avenue median bridge (e.g., under-viaduct surface ramps, central bus/fast lanes)."""
+        if m in rb_nodes:
+            return False
+        inc_all = node_inc_all.get(m, ())
+        if any(
+            int(l.get("is_elevated", 0)) != 0
+            or int(l.get("is_tunnel", 0)) != 0
+            or l.get("road_form", "") == "roundabout"
+            or l.get("road_class", "") in _JG_EXCLUDED_ROAD_CLASSES
+            for l in inc_all
+        ):
+            return False
+        others = [l for l in inc_all if int(l["link_id"]) not in chain_lids]
+        if not others:
+            return True
+        for ol in others:
+            od = _travel_dir_at_node(ol, m)
+            if od is None or abs(dir_uv[0] * od[0] + dir_uv[1] * od[1]) > 0.75:
+                return False
+            onm = ol.get("name", "")
+            if "巷" in onm or "弄" in onm:
+                return False
+            if int(ol.get("is_ramp", 0)) == 1:
+                continue
+            ob = _base(onm)
+            if ob and ob in matched_av:
+                continue
+            if ol.get("road_form", "") in _JG_PARALLEL_DIVIDED_FORMS:
+                continue
+            rc = ol.get("road_class", "")
+            if not ob and rc not in ("lane", "alley", "track"):
+                continue
+            if rc in ("local", "lane", "alley", "track"):
+                return False
+        return True
 
     # Collect Condition A, B, C merge candidates: (length_m, priority, tuple_of_nodes)
     candidates: list[tuple[int, int, tuple[int, ...]]] = []
@@ -5060,38 +5108,207 @@ def build_junction_groups(
             candidates.append((lm, 1, (u, v)))
             cond_hits["A"] += 1
 
-    # Condition C (deg-2 single split-node bridge, total length <= 42m)
+    # Condition C (2-hop & 3-hop median crossing bridges, total length <= 42m):
+    # - Classic deg-2 split-node bridge (2-hop)
+    # - Collinear median-carriageway bridge across deg>=3 surface nodes (e.g. under-viaduct surface ramps, central bus/fast lanes)
+    short_clean_by_node: dict[int, list[dict]] = collections.defaultdict(list)
+    for nid, lst in node_inc_clean.items():
+        if nid in rb_nodes:
+            continue
+        for l in lst:
+            if int(l.get("length_m", 0)) <= 42:
+                short_clean_by_node[nid].append(l)
+
+    seen_c_tuples: set[tuple[int, ...]] = set()
     for m, deg_m in node_deg.items():
-        if deg_m != 2 or m in rb_nodes:
+        if m in rb_nodes or deg_m < 2:
             continue
-        inc_m = node_inc_clean.get(m)
-        if not inc_m or len(inc_m) != 2:
+        inc_m_short = short_clean_by_node.get(m)
+        if not inc_m_short or len(inc_m_short) < 2:
             continue
-        e1, e2 = inc_m[0], inc_m[1]
-        tot_lm = int(e1.get("length_m", 0)) + int(e2.get("length_m", 0))
-        if tot_lm > 42:
+        nm = node_map.get(m)
+        if not nm:
             continue
-        u = int(e1["to_node"]) if int(e1["from_node"]) == m else int(e1["from_node"])
-        v = int(e2["to_node"]) if int(e2["from_node"]) == m else int(e2["from_node"])
-        if u == v or u in rb_nodes or v in rb_nodes:
+        mx, my = nm[0], nm[1]
+
+        if deg_m == 2:
+            inc_m = node_inc_clean.get(m)
+            if not inc_m or len(inc_m) != 2:
+                continue
+            e1, e2 = inc_m[0], inc_m[1]
+            tot_lm = int(e1.get("length_m", 0)) + int(e2.get("length_m", 0))
+            if tot_lm > 42:
+                continue
+            u = int(e1["to_node"]) if int(e1["from_node"]) == m else int(e1["from_node"])
+            v = int(e2["to_node"]) if int(e2["from_node"]) == m else int(e2["from_node"])
+            if u == v or u in rb_nodes or v in rb_nodes:
+                continue
+            if node_deg.get(u, 0) < 3 or node_deg.get(v, 0) < 3:
+                continue
+            nu, nv = node_map.get(u), node_map.get(v)
+            if not nu or not nv:
+                continue
+            dx, dy = nv[0] - nu[0], nv[1] - nu[1]
+            dn = math.hypot(dx, dy)
+            if dn <= 1e-6:
+                continue
+            dir_uv = (dx / dn, dy / dn)
+            excl_lids = {int(e1["link_id"]), int(e2["link_id"])}
+            excl_bases = {b for b in (_base(e1.get("name", "")), _base(e2.get("name", ""))) if b}
+            if _matches_cond_a(u, v, dir_uv, excl_lids, excl_bases):
+                nt = (u, m, v) if u < v else (v, m, u)
+                if nt not in seen_c_tuples:
+                    seen_c_tuples.add(nt)
+                    candidates.append((tot_lm, 2, nt))
+                    cond_hits["C"] += 1
             continue
-        if node_deg.get(u, 0) < 3 or node_deg.get(v, 0) < 3:
+
+        # deg_m >= 3: 2-hop collinear median bridge u --e1--> m --e2--> v
+        inc_all_m = node_inc_all.get(m, ())
+        if any(
+            int(l.get("is_elevated", 0)) != 0
+            or int(l.get("is_tunnel", 0)) != 0
+            or l.get("road_form", "") == "roundabout"
+            or l.get("road_class", "") in _JG_EXCLUDED_ROAD_CLASSES
+            for l in inc_all_m
+        ):
+            continue
+        for i in range(len(inc_m_short)):
+            e1 = inc_m_short[i]
+            u = int(e1["to_node"]) if int(e1["from_node"]) == m else int(e1["from_node"])
+            if u in rb_nodes or node_deg.get(u, 0) < 3:
+                continue
+            nu = node_map.get(u)
+            if not nu:
+                continue
+            b1 = _base(e1.get("name", ""))
+            dx1, dy1 = mx - nu[0], my - nu[1]
+            n1 = math.hypot(dx1, dy1)
+            if n1 <= 1e-6:
+                continue
+            for j in range(i + 1, len(inc_m_short)):
+                e2 = inc_m_short[j]
+                tot_lm = int(e1.get("length_m", 0)) + int(e2.get("length_m", 0))
+                if tot_lm > 42:
+                    continue
+                v = int(e2["to_node"]) if int(e2["from_node"]) == m else int(e2["from_node"])
+                if v == u or v in rb_nodes or node_deg.get(v, 0) < 3:
+                    continue
+                nv = node_map.get(v)
+                if not nv:
+                    continue
+                b2 = _base(e2.get("name", ""))
+                if b1 and b2 and b1 != b2:
+                    continue
+                dx2, dy2 = nv[0] - mx, nv[1] - my
+                n2 = math.hypot(dx2, dy2)
+                if n2 <= 1e-6 or (dx1 * dx2 + dy1 * dy2) / (n1 * n2) < 0.85:
+                    continue
+                dx, dy = nv[0] - nu[0], nv[1] - nu[1]
+                dn = math.hypot(dx, dy)
+                if dn <= 1e-6 or dn > 42.0:
+                    continue
+                dir_uv = (dx / dn, dy / dn)
+                excl_lids = {int(e1["link_id"]), int(e2["link_id"])}
+                excl_bases = {b for b in (b1, b2) if b}
+                matched_av = _matches_cond_a_bases(u, v, dir_uv, excl_lids, excl_bases)
+                if not matched_av:
+                    continue
+                if not _is_valid_median_node(m, excl_lids, dir_uv, matched_av):
+                    continue
+                nt = (u, m, v) if u < v else (v, m, u)
+                if nt not in seen_c_tuples:
+                    seen_c_tuples.add(nt)
+                    candidates.append((tot_lm, 2, nt))
+                    cond_hits["C"] += 1
+
+    # 3-hop collinear median bridge u --e1--> m1 --e2--> m2 --e3--> v (total <= 42m, e.g. 4-carriageway boulevards / under-viaduct dual ramps)
+    for u, deg_u in node_deg.items():
+        if deg_u < 3 or u in rb_nodes:
+            continue
+        u_short = short_clean_by_node.get(u)
+        if not u_short:
+            continue
+        if not any(
+            a.get("oneway", "both") != "both" or a.get("road_form", "") in _JG_PARALLEL_DIVIDED_FORMS
+            for a in node_inc_clean.get(u, ())
+        ):
             continue
         nu = node_map.get(u)
-        nv = node_map.get(v)
-        if not nu or not nv:
+        if not nu:
             continue
-        dx = nv[0] - nu[0]
-        dy = nv[1] - nu[1]
-        dn = math.hypot(dx, dy)
-        if dn <= 1e-6:
-            continue
-        dir_uv = (dx / dn, dy / dn)
-        excl_lids = {int(e1["link_id"]), int(e2["link_id"])}
-        excl_bases = {b for b in (_base(e1.get("name", "")), _base(e2.get("name", ""))) if b}
-        if _matches_cond_a(u, v, dir_uv, excl_lids, excl_bases):
-            candidates.append((tot_lm, 2, (u, m, v)))
-            cond_hits["C"] += 1
+        for e1 in u_short:
+            l1 = int(e1.get("length_m", 0))
+            m1 = int(e1["to_node"]) if int(e1["from_node"]) == u else int(e1["from_node"])
+            if m1 == u or m1 in rb_nodes:
+                continue
+            nm1 = node_map.get(m1)
+            if not nm1:
+                continue
+            dx1, dy1 = nm1[0] - nu[0], nm1[1] - nu[1]
+            n1 = math.hypot(dx1, dy1)
+            if n1 <= 1e-6:
+                continue
+            b1 = _base(e1.get("name", ""))
+            for e2 in short_clean_by_node.get(m1, ()):
+                if int(e2["link_id"]) == int(e1["link_id"]):
+                    continue
+                l12 = l1 + int(e2.get("length_m", 0))
+                if l12 > 42:
+                    continue
+                m2 = int(e2["to_node"]) if int(e2["from_node"]) == m1 else int(e2["from_node"])
+                if m2 in (u, m1) or m2 in rb_nodes:
+                    continue
+                nm2 = node_map.get(m2)
+                if not nm2:
+                    continue
+                dx2, dy2 = nm2[0] - nm1[0], nm2[1] - nm1[1]
+                n2 = math.hypot(dx2, dy2)
+                if n2 <= 1e-6 or (dx1 * dx2 + dy1 * dy2) / (n1 * n2) < 0.85:
+                    continue
+                b2 = _base(e2.get("name", ""))
+                if b1 and b2 and b1 != b2:
+                    continue
+                for e3 in short_clean_by_node.get(m2, ()):
+                    lid3 = int(e3["link_id"])
+                    if lid3 == int(e1["link_id"]) or lid3 == int(e2["link_id"]):
+                        continue
+                    tot_lm = l12 + int(e3.get("length_m", 0))
+                    if tot_lm > 42:
+                        continue
+                    v = int(e3["to_node"]) if int(e3["from_node"]) == m2 else int(e3["from_node"])
+                    if v in (u, m1, m2) or v <= u or v in rb_nodes or node_deg.get(v, 0) < 3:
+                        continue
+                    nv = node_map.get(v)
+                    if not nv:
+                        continue
+                    dx3, dy3 = nv[0] - nm2[0], nv[1] - nm2[1]
+                    n3 = math.hypot(dx3, dy3)
+                    if n3 <= 1e-6 or (dx2 * dx3 + dy2 * dy3) / (n2 * n3) < 0.85:
+                        continue
+                    b3 = _base(e3.get("name", ""))
+                    excl_bases = {b for b in (b1, b2, b3) if b}
+                    if len(excl_bases) > 1:
+                        continue
+                    dx, dy = nv[0] - nu[0], nv[1] - nu[1]
+                    dn = math.hypot(dx, dy)
+                    if dn <= 1e-6 or dn > 42.0:
+                        continue
+                    dir_uv = (dx / dn, dy / dn)
+                    chain_lids = {int(e1["link_id"]), int(e2["link_id"]), lid3}
+                    matched_av = _matches_cond_a_bases(u, v, dir_uv, chain_lids, excl_bases)
+                    if not matched_av:
+                        continue
+                    if not (
+                        _is_valid_median_node(m1, chain_lids, dir_uv, matched_av)
+                        and _is_valid_median_node(m2, chain_lids, dir_uv, matched_av)
+                    ):
+                        continue
+                    nt = (u, m1, m2, v)
+                    if nt not in seen_c_tuples:
+                        seen_c_tuples.add(nt)
+                        candidates.append((tot_lm, 3, nt))
+                        cond_hits["C"] += 1
 
     # Guarded Union-Find (<= 12 nodes, <= 70.0m max pairwise TWD97 distance)
     MAX_GROUP_NODES = 12

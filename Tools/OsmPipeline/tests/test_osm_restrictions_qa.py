@@ -945,6 +945,94 @@ class TestJunctionGroupsPartB(unittest.TestCase):
         self.assertEqual(groups[0]["node_ids"], "1,2,3,4,5,6")
         self.assertEqual(groups[0]["has_signal"], 1)
 
+    def test_under_viaduct_surface_ramp_median_bridge_2hop_and_3hop_and_negative_guards(self):
+        # 1) 2-hop under-viaduct surface ramp median (simulates 中和 民樂路 x 中正路 under 台64線)
+        # 2) 3-hop under-viaduct dual-ramp median (simulates 中和 連城路 x 中正路)
+        # 3) Negative controls: elevated link / freeway link / named alley at middle node MUST NOT merge!
+        nodes = {
+            # Site A: 2-hop (32m total): 1 (SB 中正路) -- 2 (台64線匝道 surface) -- 3 (NB 中正路)
+            1: self._mk_node(121.48480, 25.00130),
+            2: self._mk_node(121.48496, 25.00130),
+            3: self._mk_node(121.48512, 25.00130),
+            10: self._mk_node(121.48480, 25.00050),
+            11: self._mk_node(121.48480, 25.00210),
+            12: self._mk_node(121.48496, 25.00050),
+            13: self._mk_node(121.48496, 25.00210),
+            14: self._mk_node(121.48512, 25.00050),
+            15: self._mk_node(121.48512, 25.00210),
+            16: self._mk_node(121.48440, 25.00130),
+            # Site B: 3-hop (31m total): 21 (SB) -- 22 (mid ramp 1) -- 23 (mid ramp 2) -- 24 (NB)
+            21: self._mk_node(121.48514, 24.99622),
+            22: self._mk_node(121.48524, 24.99622),
+            23: self._mk_node(121.48536, 24.99622),
+            24: self._mk_node(121.48545, 24.99622),
+            25: self._mk_node(121.48514, 24.99550),
+            26: self._mk_node(121.48514, 24.99690),
+            27: self._mk_node(121.48524, 24.99550),
+            28: self._mk_node(121.48536, 24.99690),
+            29: self._mk_node(121.48545, 24.99550),
+            30: self._mk_node(121.48545, 24.99690),
+            # Site C (NEGATIVE): 41 (SB) -- 42 (unrelated alley 中正路11巷) -- 43 (NB) MUST NOT merge!
+            41: self._mk_node(121.49000, 25.01000),
+            42: self._mk_node(121.49016, 25.01000),
+            43: self._mk_node(121.49032, 25.01000),
+            44: self._mk_node(121.49000, 25.00930),
+            45: self._mk_node(121.49000, 25.01070),
+            46: self._mk_node(121.49016, 25.01070),
+            47: self._mk_node(121.49032, 25.00930),
+            48: self._mk_node(121.49032, 25.01070),
+            # Site D (NEGATIVE): 51 (SB) -- 52 (freeway portal!) -- 53 (NB) MUST NOT merge!
+            51: self._mk_node(121.49500, 25.01500),
+            52: self._mk_node(121.49515, 25.01500),
+            53: self._mk_node(121.49530, 25.01500),
+            54: self._mk_node(121.49500, 25.01430),
+            55: self._mk_node(121.49500, 25.01570),
+            56: self._mk_node(121.49515, 25.01570),
+            57: self._mk_node(121.49530, 25.01430),
+            58: self._mk_node(121.49530, 25.01570),
+        }
+        links = [
+            # Site A
+            self._mk_link(1, 11, 1, "中正路", [(121.48480, 25.00210), (121.48480, 25.00130)], ow="forward", rf="under_viaduct", length_m=88, sf=1),
+            self._mk_link(2, 1, 10, "中正路", [(121.48480, 25.00130), (121.48480, 25.00050)], ow="forward", rf="under_viaduct", length_m=88),
+            self._mk_link(3, 13, 2, "台64線匝道", [(121.48496, 25.00210), (121.48496, 25.00130)], ow="both", rf="fast_lane", ramp=1, length_m=88, sf=1),
+            self._mk_link(4, 2, 12, "台64線匝道", [(121.48496, 25.00130), (121.48496, 25.00050)], ow="both", rf="slow_lane", ramp=1, length_m=88, sb=1),
+            self._mk_link(5, 14, 3, "中正路", [(121.48512, 25.00050), (121.48512, 25.00130)], ow="forward", rf="under_viaduct", length_m=88, sf=1),
+            self._mk_link(6, 3, 15, "中正路", [(121.48512, 25.00130), (121.48512, 25.00210)], ow="forward", rf="under_viaduct", length_m=88),
+            self._mk_link(7, 3, 2, "民樂路", [(121.48512, 25.00130), (121.48496, 25.00130)], ow="both", rc="local", length_m=16, sb=1),
+            self._mk_link(8, 2, 1, "民樂路", [(121.48496, 25.00130), (121.48480, 25.00130)], ow="both", rc="local", length_m=16, sf=1),
+            self._mk_link(9, 1, 16, "民樂路", [(121.48480, 25.00130), (121.48440, 25.00130)], ow="both", rc="local", length_m=40, sb=1),
+            # Site B (3-hop)
+            self._mk_link(21, 26, 21, "中正路", [(121.48514, 24.99690), (121.48514, 24.99622)], ow="forward", rf="under_viaduct", length_m=75, sf=1),
+            self._mk_link(22, 21, 25, "中正路", [(121.48514, 24.99622), (121.48514, 24.99550)], ow="forward", rf="under_viaduct", length_m=75),
+            self._mk_link(23, 22, 27, "", [(121.48524, 24.99622), (121.48524, 24.99550)], ow="forward", rf="under_viaduct", length_m=75, sf=1),
+            self._mk_link(24, 28, 23, "", [(121.48536, 24.99690), (121.48536, 24.99622)], ow="forward", rf="interchange_ramp", ramp=1, length_m=75, sf=1),
+            self._mk_link(25, 29, 24, "中正路", [(121.48545, 24.99550), (121.48545, 24.99622)], ow="forward", rf="under_viaduct", length_m=75, sf=1),
+            self._mk_link(26, 24, 30, "中正路", [(121.48545, 24.99622), (121.48545, 24.99690)], ow="forward", rf="under_viaduct", length_m=75),
+            self._mk_link(27, 24, 23, "連城路", [(121.48545, 24.99622), (121.48536, 24.99622)], ow="forward", length_m=9, sf=1),
+            self._mk_link(28, 23, 22, "連城路", [(121.48536, 24.99622), (121.48524, 24.99622)], ow="forward", length_m=12, sf=1),
+            self._mk_link(29, 22, 21, "連城路", [(121.48524, 24.99622), (121.48514, 24.99622)], ow="forward", length_m=10, sf=1),
+            # Site C (negative: named alley at middle node 42)
+            self._mk_link(41, 45, 41, "大道", [(121.49000, 25.01070), (121.49000, 25.01000)], ow="forward", length_m=77, sf=1),
+            self._mk_link(42, 41, 44, "大道", [(121.49000, 25.01000), (121.49000, 25.00930)], ow="forward", length_m=77),
+            self._mk_link(43, 47, 43, "大道", [(121.49032, 25.00930), (121.49032, 25.01000)], ow="forward", length_m=77, sf=1),
+            self._mk_link(44, 43, 48, "大道", [(121.49032, 25.01000), (121.49032, 25.01070)], ow="forward", length_m=77),
+            self._mk_link(45, 41, 42, "橫街", [(121.49000, 25.01000), (121.49016, 25.01000)], ow="both", length_m=16),
+            self._mk_link(46, 42, 43, "橫街", [(121.49016, 25.01000), (121.49032, 25.01000)], ow="both", length_m=16),
+            self._mk_link(47, 42, 46, "橫街11巷", [(121.49016, 25.01000), (121.49016, 25.01070)], ow="both", rc="local", length_m=77),
+            # Site D (negative: freeway link at middle node 52)
+            self._mk_link(51, 55, 51, "聯絡道", [(121.49500, 25.01570), (121.49500, 25.01500)], ow="forward", length_m=77, sf=1),
+            self._mk_link(52, 51, 54, "聯絡道", [(121.49500, 25.01500), (121.49500, 25.01430)], ow="forward", length_m=77),
+            self._mk_link(53, 57, 53, "聯絡道", [(121.49530, 25.01430), (121.49530, 25.01500)], ow="forward", length_m=77, sf=1),
+            self._mk_link(54, 53, 58, "聯絡道", [(121.49530, 25.01500), (121.49530, 25.01570)], ow="forward", length_m=77),
+            self._mk_link(55, 51, 52, "次要路", [(121.49500, 25.01500), (121.49515, 25.01500)], ow="both", length_m=15),
+            self._mk_link(56, 52, 53, "次要路", [(121.49515, 25.01500), (121.49530, 25.01500)], ow="both", length_m=15),
+            self._mk_link(57, 52, 56, "國道聯絡線", [(121.49515, 25.01500), (121.49515, 25.01570)], ow="forward", rc="freeway", length_m=77),
+        ]
+        groups, _ = bom.build_junction_groups(nodes, links, updated_at="2026-12-28")
+        node_sets = {g["node_ids"] for g in groups}
+        self.assertEqual(node_sets, {"1,2,3", "21,22,23,24"}, f"Unexpected groups: {groups}")
+
 
 if __name__ == "__main__":
     unittest.main()
