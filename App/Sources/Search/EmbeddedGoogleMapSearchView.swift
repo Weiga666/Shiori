@@ -175,7 +175,8 @@ private struct EmbeddedGoogleMapSearchContentView: View {
                             .foregroundStyle(.primary)
                             .frame(width: 36, height: 36)
                             .background(Color.secondary.opacity(0.14), in: Circle())
-                            .shMinimumTouchTarget()
+                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(theme.tr("返回上一頁", "Back", "前のページへ"))
@@ -204,7 +205,8 @@ private struct EmbeddedGoogleMapSearchContentView: View {
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundStyle(.secondary)
-                                .shMinimumTouchTarget()
+                                .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(theme.tr("清除搜尋字詞", "Clear Search", "検索語をクリア"))
@@ -221,11 +223,13 @@ private struct EmbeddedGoogleMapSearchContentView: View {
                     Text(theme.tr("搜尋", "Search", "検索"))
                         .font(.subheadline.bold())
                         .padding(.horizontal, 14)
-                        .frame(minHeight: SHLayout.minTouchTarget)
+                        .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                         .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .foregroundStyle(theme.routeGlowForegroundColor)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(theme.tr("在 Google 地圖搜尋", "Search on Google Maps", "Googleマップで検索"))
             }
 
             if let linkErr = linkResolveError {
@@ -313,11 +317,13 @@ private struct EmbeddedGoogleMapSearchContentView: View {
                             Label(theme.tr("重新載入", "Retry", "再読み込み"), systemImage: "arrow.clockwise")
                                 .font(.subheadline.bold())
                                 .padding(.horizontal, 16)
-                                .frame(minHeight: SHLayout.minTouchTarget)
+                                .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                                 .background(theme.routeGlowColor, in: Capsule())
                                 .foregroundStyle(theme.routeGlowForegroundColor)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(theme.tr("重新載入 Google 地圖", "Retry Loading Google Maps", "Googleマップを再読み込み"))
                     }
                     .padding(20)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -358,11 +364,17 @@ private struct EmbeddedGoogleMapSearchContentView: View {
                             .font(.subheadline.bold())
                             .lineLimit(1)
                             .padding(.horizontal, 12)
-                            .frame(minHeight: SHLayout.minTouchTarget)
+                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                             .background(theme.routeGlowColor, in: Capsule())
                             .foregroundStyle(theme.routeGlowForegroundColor)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(confirmButtonTitle ?? theme.tr(
+                            "預覽前往 \(effectiveTitle) 的路線",
+                            "Preview route to \(effectiveTitle)",
+                            "\(effectiveTitle) へのルートをプレビュー"
+                        ))
                     }
                     .padding(12)
                     .shLiquidGlass(theme, cornerRadius: 22, prominent: true)

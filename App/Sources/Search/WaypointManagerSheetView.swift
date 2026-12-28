@@ -212,7 +212,8 @@ public struct LiveRouteStopsOverlayView: View {
                         .foregroundStyle(.primary)
                         .frame(width: 34, height: 34)
                         .background(Color.secondary.opacity(0.14), in: Circle())
-                        .shMinimumTouchTarget()
+                        .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(theme.tr("返回", "Back", "戻る"))
@@ -230,9 +231,15 @@ public struct LiveRouteStopsOverlayView: View {
                         Text(theme.tr("僅留終點", "Clear Stops", "経由地削除"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.red)
-                            .shMinimumTouchTarget()
+                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(theme.tr(
+                        "清除中途停靠點，僅留終點",
+                        "Clear intermediate stops and keep destination only",
+                        "経由地を削除して目的地のみ残す"
+                    ))
                 }
             }
 
@@ -299,7 +306,8 @@ public struct LiveRouteStopsOverlayView: View {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.system(size: 18))
                                     .foregroundStyle(.secondary)
-                                    .shMinimumTouchTarget()
+                                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .padding(.trailing, 6)
@@ -642,8 +650,11 @@ public struct AddRouteStopPickerSheet: View {
                                     in: Capsule()
                                 )
                                 .foregroundStyle(isSelected ? Color.white : Color.primary)
+                                .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
                         }
                     }
                     .padding(.horizontal)
@@ -800,9 +811,11 @@ public struct AddRouteStopPickerSheet: View {
                     .font(.body)
                     .foregroundStyle(Color.blue)
             }
+            .frame(minHeight: SHLayout.minTouchTarget)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(theme.tr("加入停靠點：\(title)", "Add stop: \(title)", "経由地に追加：\(title)"))
     }
 
     private func resolveLink(_ raw: String) {
@@ -956,7 +969,8 @@ public struct WaypointManagerSheetView: View {
                                     Image(systemName: "xmark.circle.fill")
                                         .font(.system(size: 18))
                                         .foregroundStyle(.secondary)
-                                        .shMinimumTouchTarget()
+                                        .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 .padding(.trailing, 8)
@@ -986,7 +1000,8 @@ public struct WaypointManagerSheetView: View {
                     } label: {
                         Label(theme.tr("新增停靠點", "Add Stop", "経由地を追加"), systemImage: "plus.circle.fill")
                             .font(.subheadline.weight(.semibold))
-                            .frame(minHeight: SHLayout.minTouchTarget - 6)
+                            .frame(minHeight: SHLayout.minTouchTarget)
+                            .contentShape(Rectangle())
                     }
                 }
             }

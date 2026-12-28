@@ -244,7 +244,8 @@ public struct CctvPlayerSheet: View {
                         .foregroundStyle(.primary)
                         .frame(width: 34, height: 34)
                         .background(Color.secondary.opacity(0.15), in: Circle())
-                        .shMinimumTouchTarget()
+                        .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(theme.tr("重新連線影像", "Reconnect Stream", "ストリーム再接続"))
@@ -308,8 +309,11 @@ public struct CctvPlayerSheet: View {
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 5)
                                 .background(Color.black.opacity(0.78), in: Capsule())
+                                .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget, alignment: .topLeading)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(theme.tr("串流中斷，點此重新連線", "Stream lost, tap to reconnect", "ストリーム切断、タップして再接続"))
                         } else {
                             HStack(spacing: 5) {
                                 Circle()
@@ -351,8 +355,11 @@ public struct CctvPlayerSheet: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 7)
                             .background(Color.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .frame(minHeight: SHLayout.minTouchTarget, alignment: .bottom)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(theme.tr("重新連線即時影像：\(err)", "Reconnect live stream: \(err)", "ライブ映像に再接続：\(err)"))
                     }
                 }
                 .padding(10)
@@ -411,15 +418,17 @@ public struct CctvPlayerSheet: View {
     }
 
     private func stationRowButton(_ st: SHLiveCctvStation, onSelected: (() -> Void)? = nil) -> some View {
-        Button {
+        let isPlaying = (activeStation?.id == st.id)
+        let distKmStr = String(format: "%.1f", st.distanceMeters / 1000.0)
+        return Button {
             activeStation = st
             streamController.start(url: st.streamURL)
             onSelected?()
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: activeStation?.id == st.id ? "video.circle.fill" : "video.fill")
+                Image(systemName: isPlaying ? "video.circle.fill" : "video.fill")
                     .font(.title3)
-                    .foregroundStyle(activeStation?.id == st.id ? Color.orange : Color.cyan)
+                    .foregroundStyle(isPlaying ? Color.orange : Color.cyan)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(st.displayTitle)
                         .font(.subheadline.bold())
@@ -434,7 +443,7 @@ public struct CctvPlayerSheet: View {
                     .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if activeStation?.id == st.id {
+                if isPlaying {
                     Text(theme.tr("播放中", "Live", "再生中"))
                         .font(.caption2.bold())
                         .padding(.horizontal, 8)
@@ -443,10 +452,16 @@ public struct CctvPlayerSheet: View {
                         .foregroundStyle(.orange)
                 }
             }
-            .frame(minHeight: SHLayout.minTouchTarget - 4)
+            .frame(minHeight: SHLayout.minTouchTarget)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(
+            isPlaying
+                ? theme.tr("\(st.displayTitle)，播放中，距 \(distKmStr) 公里", "\(st.displayTitle), live, \(distKmStr) km away", "\(st.displayTitle)、再生中、約 \(distKmStr) km")
+                : theme.tr("\(st.displayTitle)，距 \(distKmStr) 公里", "\(st.displayTitle), \(distKmStr) km away", "\(st.displayTitle)、約 \(distKmStr) km")
+        )
+        .accessibilityAddTraits(isPlaying ? .isSelected : [])
     }
 
     @ViewBuilder

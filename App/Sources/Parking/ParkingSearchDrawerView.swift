@@ -195,6 +195,7 @@ public struct ParkingSearchDrawerView: View {
                     }
                 }
             )
+            .presentationDragIndicator(.visible)
         }
         .task(id: queryKey) {
             await performQuery(forceLiveRefresh: false)
@@ -260,8 +261,10 @@ public struct ParkingSearchDrawerView: View {
                         isSelected ? vehicleAccent(mode) : Color.primary.opacity(0.08),
                         in: Capsule(style: .continuous)
                     )
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
         .padding(.horizontal, horizontalPadding)
@@ -318,9 +321,23 @@ public struct ParkingSearchDrawerView: View {
                      : "\(Int(filter.radiusMeters))m")
                     .font(.caption.bold().monospacedDigit())
                     .padding(.horizontal, 12)
-                    .frame(minHeight: SHLayout.minTouchTarget)
+                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                     .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel(
+                filter.radiusMeters >= 1000
+                    ? theme.tr(
+                        "搜尋半徑：\(String(format: "%.1f", filter.radiusMeters / 1000.0)) 公里",
+                        "Search radius: \(String(format: "%.1f", filter.radiusMeters / 1000.0)) km",
+                        "検索半径：\(String(format: "%.1f", filter.radiusMeters / 1000.0)) km"
+                    )
+                    : theme.tr(
+                        "搜尋半徑：\(Int(filter.radiusMeters)) 公尺",
+                        "Search radius: \(Int(filter.radiusMeters)) m",
+                        "検索半径：\(Int(filter.radiusMeters)) m"
+                    )
+            )
         }
         .padding(.horizontal, horizontalPadding)
     }
@@ -570,6 +587,7 @@ public struct ParkingSearchDrawerView: View {
                 .shMinimumTouchTarget(minWidth: 44, minHeight: SHLayout.minTouchTarget)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn.wrappedValue ? .isSelected : [])
     }
 
     private func vehicleAccent(_ mode: SHVehicleMode) -> Color {
@@ -753,6 +771,11 @@ private struct ParkingLotRowCard: View {
                         Image(systemName: "bolt.car.fill")
                             .font(.caption2)
                             .foregroundStyle(.green)
+                            .accessibilityLabel(theme.tr(
+                                "附設充電樁（\(lot.evSpaces) 格）",
+                                "EV Charging (\(lot.evSpaces) spaces)",
+                                "EV充電あり（\(lot.evSpaces)台）"
+                            ))
                     }
                     if lot.exceedsHeightLimit(vehicleHeightMeters: vehicleHeightMeters) {
                         Label(String(format: "%.1fm", lot.maxHeightMeters), systemImage: "exclamationmark.triangle.fill")
@@ -788,6 +811,11 @@ private struct ParkingLotRowCard: View {
                             .shMinimumTouchTarget(minHeight: SHLayout.minTouchTarget)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(
+                            lot.hasDedicatedEntrance
+                                ? theme.tr("導航至 \(lot.name) 入口", "Navigate to \(lot.name) entrance", "\(lot.name) の入口へナビ")
+                                : theme.tr("導航至 \(lot.name)", "Navigate to \(lot.name)", "\(lot.name) へナビ")
+                        )
                     }
 
                     if let onQuickWaypoint {
@@ -800,6 +828,7 @@ private struct ParkingLotRowCard: View {
                                 .shMinimumTouchTarget(minHeight: SHLayout.minTouchTarget)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(theme.tr("將 \(lot.name) 加入中途點", "Add \(lot.name) as stop", "\(lot.name) を経由地に追加"))
                     }
 
                     Spacer()

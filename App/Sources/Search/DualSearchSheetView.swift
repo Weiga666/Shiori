@@ -385,6 +385,11 @@ public struct DualSearchSheetView: View {
                         .padding(.vertical, 5)
                         .background(Color.secondary.opacity(0.14), in: Capsule())
                     }
+                    .accessibilityLabel(theme.tr(
+                        "切換車種：\(nav.preferences.vehicle.localizedName(theme.appLanguage))",
+                        "Vehicle Mode: \(nav.preferences.vehicle.localizedName(theme.appLanguage))",
+                        "車種を切替：\(nav.preferences.vehicle.localizedName(theme.appLanguage))"
+                    ))
                 }
             }
             .onChange(of: activeTab) { _, newTab in
@@ -470,6 +475,7 @@ public struct DualSearchSheetView: View {
             .sheet(isPresented: $showingSaveFavoriteSheet) {
                 saveFavoriteSheet
                     .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
             }
         }
         .background(Color.clear)
@@ -610,8 +616,12 @@ public struct DualSearchSheetView: View {
                         .padding(.vertical, compact ? 6 : 7)
                         .background(active ? Color.blue.opacity(0.16) : Color.secondary.opacity(0.10), in: Capsule())
                         .foregroundStyle(active ? Color.blue : Color.primary)
+                        .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(m.localizedTitle(theme.appLanguage))
+                    .accessibilityAddTraits(active ? .isSelected : [])
                 }
             }
             .padding(.horizontal, hPad)
@@ -643,10 +653,14 @@ public struct DualSearchSheetView: View {
                                     .foregroundStyle(.secondary)
                             }
                             .padding(.horizontal, compact ? 8 : 10)
-                            .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
+                            .frame(minWidth: SHLayout.minTouchTarget, maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
                             .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(nav.destinationCoordinate != nil
+                            ? theme.tr("找目的地或附近停車場", "Find Destination or Nearby Parking", "目的地・周辺の駐車場を探す")
+                            : theme.tr("找附近停車場", "Find Nearby Parking", "周辺の駐車場を探す"))
                     }
 
                     if let onToggleParkingLayer {
@@ -662,11 +676,12 @@ public struct DualSearchSheetView: View {
                             }
                             .foregroundStyle(isParkingLayerVisible ? .white : .secondary)
                             .padding(.horizontal, compact ? 10 : 12)
-                            .frame(minHeight: SHLayout.minTouchTarget)
+                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                             .background(
                                 isParkingLayerVisible ? Color.blue : Color.secondary.opacity(0.12),
                                 in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                             )
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(isParkingLayerVisible
@@ -751,8 +766,14 @@ public struct DualSearchSheetView: View {
                                                         .lineLimit(1)
                                                         .frame(width: 64)
                                                 }
+                                                .contentShape(Rectangle())
                                             }
                                             .buttonStyle(.plain)
+                                            .accessibilityLabel(theme.tr(
+                                                "規劃路線至常用收藏 \(fav.title)",
+                                                "Directions to favorite \(fav.title)",
+                                                "お気に入り \(fav.title) へのルート"
+                                            ))
                                         }
                                     }
                                     .padding(.vertical, 4)
@@ -823,7 +844,10 @@ public struct DualSearchSheetView: View {
                                                     .foregroundStyle(.secondary)
                                             }
                                         }
+                                        .frame(minHeight: SHLayout.minTouchTarget)
+                                        .contentShape(Rectangle())
                                     }
+                                    .accessibilityLabel(item.fullAddress)
                                     .listRowBackground(Color.clear)
                                 }
                             }
@@ -942,9 +966,11 @@ public struct DualSearchSheetView: View {
                                         }
                                         Spacer(minLength: 4)
                                     }
+                                    .frame(minHeight: SHLayout.minTouchTarget)
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel(fav.subtitle.isEmpty ? fav.title : "\(fav.title), \(fav.subtitle)")
 
                                 // Req #61 (v1.0.27): Direct, always-visible Rename button right on each favorite row!
                                 Button {
@@ -955,6 +981,8 @@ public struct DualSearchSheetView: View {
                                         .font(.title3)
                                         .foregroundStyle(theme.routeGlowColor)
                                         .padding(4)
+                                        .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel(theme.tr("重新命名 \(fav.title)", "Rename \(fav.title)", "\(fav.title) の名前を変更"))
@@ -1040,6 +1068,7 @@ public struct DualSearchSheetView: View {
                         .padding(.vertical, 8)
                         .background(theme.routeGlowColor.opacity(0.20), in: Capsule())
                         .foregroundStyle(theme.routeGlowColor)
+                        .shMinimumTouchTarget()
                 }
                 .buttonStyle(.plain)
 
@@ -1052,6 +1081,7 @@ public struct DualSearchSheetView: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(Color.secondary.opacity(0.14), in: Capsule())
+                        .shMinimumTouchTarget()
                 }
                 .buttonStyle(.plain)
             }
@@ -1079,8 +1109,10 @@ public struct DualSearchSheetView: View {
             .padding(.vertical, 7)
             .background(active ? theme.routeGlowColor : Color.secondary.opacity(0.14), in: Capsule())
             .foregroundStyle(active ? theme.routeGlowForegroundColor : Color.primary)
+            .shMinimumTouchTarget()
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
         .contextMenu {
             if isCustom {
                 Button(role: .destructive) {
@@ -1206,8 +1238,11 @@ public struct DualSearchSheetView: View {
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .foregroundStyle(.secondary)
+                                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(theme.tr("清除自訂名稱", "Clear Custom Name", "カスタム名をクリア"))
                         }
                     }
 
@@ -1235,6 +1270,7 @@ public struct DualSearchSheetView: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(theme.tr("收藏並命名地點", "Save & Name Place"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1576,6 +1612,7 @@ public struct DualSearchSheetView: View {
                         }
                     )
                 )
+                .presentationDragIndicator(.visible)
             }
         }
     }
