@@ -35,6 +35,8 @@ public struct ShioriMapLibreView: View {
     public let distanceToNextManeuverMeters: Double?
     public let activeRouteID: UUID?
     public let activeRouteCoordinates: [CLLocationCoordinate2D]
+    public let activeRouteSteps: [SHRouteStep]
+    public let activeRouteCurrentStepIndex: Int
     public let activeRouteSegmentIndex: Int
     public let activeRouteSegmentFraction: Double
     public let destinationCoordinate: CLLocationCoordinate2D?
@@ -46,9 +48,12 @@ public struct ShioriMapLibreView: View {
     public let isActiveNavigation: Bool
     public let isRoutePreviewMode: Bool
     public let isLiveStopEditorMode: Bool
-    public let alternativeRoutePolylines: [[CLLocationCoordinate2D]]
+    public let alternativeRoutePolylines: [SHAlternativeRouteOverlay]
     public let previewFitBoundsTrigger: Int
     public let previewFocusCoordinate: CLLocationCoordinate2D?
+    public let focusedStepID: UUID?
+    public let focusedStepTrigger: Int
+    public let previewBottomOcclusionHeight: CGFloat
     public let theme: ThemeManager
     public let mapVersionTag: String
     public let performanceSettings: SHPerformanceSettings
@@ -60,6 +65,8 @@ public struct ShioriMapLibreView: View {
     public var onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)?
     public var onSelectEnforcement: ((SHEnforcementDetailItem) -> Void)?
     public var onSelectParkingLot: ((SHParkingLotItem) -> Void)?
+    public var onSelectRouteStep: (@MainActor (UUID) -> Void)?
+    public var onSelectAlternativeRoute: (@MainActor (UUID) -> Void)?
     public var onMapTappedBackground: (() -> Void)?
 
     public init(
@@ -73,6 +80,8 @@ public struct ShioriMapLibreView: View {
         distanceToNextManeuverMeters: Double? = nil,
         activeRouteID: UUID? = nil,
         activeRouteCoordinates: [CLLocationCoordinate2D] = [],
+        activeRouteSteps: [SHRouteStep] = [],
+        activeRouteCurrentStepIndex: Int = 0,
         activeRouteSegmentIndex: Int = 0,
         activeRouteSegmentFraction: Double = 0.0,
         destinationCoordinate: CLLocationCoordinate2D? = nil,
@@ -84,9 +93,12 @@ public struct ShioriMapLibreView: View {
         isActiveNavigation: Bool = false,
         isRoutePreviewMode: Bool = false,
         isLiveStopEditorMode: Bool = false,
-        alternativeRoutePolylines: [[CLLocationCoordinate2D]] = [],
+        alternativeRoutePolylines: [SHAlternativeRouteOverlay] = [],
         previewFitBoundsTrigger: Int = 0,
         previewFocusCoordinate: CLLocationCoordinate2D? = nil,
+        focusedStepID: UUID? = nil,
+        focusedStepTrigger: Int = 0,
+        previewBottomOcclusionHeight: CGFloat = 0.0,
         theme: ThemeManager,
         mapVersionTag: String = "1",
         performanceSettings: SHPerformanceSettings = SHPerformanceSettings(),
@@ -98,6 +110,8 @@ public struct ShioriMapLibreView: View {
         onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)? = nil,
         onSelectEnforcement: ((SHEnforcementDetailItem) -> Void)? = nil,
         onSelectParkingLot: ((SHParkingLotItem) -> Void)? = nil,
+        onSelectRouteStep: (@MainActor (UUID) -> Void)? = nil,
+        onSelectAlternativeRoute: (@MainActor (UUID) -> Void)? = nil,
         onMapTappedBackground: (() -> Void)? = nil
     ) {
         self.userCoordinate = userCoordinate
@@ -110,6 +124,8 @@ public struct ShioriMapLibreView: View {
         self.distanceToNextManeuverMeters = distanceToNextManeuverMeters
         self.activeRouteID = activeRouteID
         self.activeRouteCoordinates = activeRouteCoordinates
+        self.activeRouteSteps = activeRouteSteps
+        self.activeRouteCurrentStepIndex = activeRouteCurrentStepIndex
         self.activeRouteSegmentIndex = activeRouteSegmentIndex
         self.activeRouteSegmentFraction = activeRouteSegmentFraction
         self.destinationCoordinate = destinationCoordinate
@@ -124,6 +140,9 @@ public struct ShioriMapLibreView: View {
         self.alternativeRoutePolylines = alternativeRoutePolylines
         self.previewFitBoundsTrigger = previewFitBoundsTrigger
         self.previewFocusCoordinate = previewFocusCoordinate
+        self.focusedStepID = focusedStepID
+        self.focusedStepTrigger = focusedStepTrigger
+        self.previewBottomOcclusionHeight = previewBottomOcclusionHeight
         self.theme = theme
         self.mapVersionTag = mapVersionTag
         self.performanceSettings = performanceSettings
@@ -135,6 +154,8 @@ public struct ShioriMapLibreView: View {
         self.onLongPressCoordinate = onLongPressCoordinate
         self.onSelectEnforcement = onSelectEnforcement
         self.onSelectParkingLot = onSelectParkingLot
+        self.onSelectRouteStep = onSelectRouteStep
+        self.onSelectAlternativeRoute = onSelectAlternativeRoute
         self.onMapTappedBackground = onMapTappedBackground
     }
 
@@ -151,6 +172,8 @@ public struct ShioriMapLibreView: View {
             distanceToNextManeuverMeters: distanceToNextManeuverMeters,
             activeRouteID: activeRouteID,
             activeRouteCoordinates: activeRouteCoordinates,
+            activeRouteSteps: activeRouteSteps,
+            activeRouteCurrentStepIndex: activeRouteCurrentStepIndex,
             activeRouteSegmentIndex: activeRouteSegmentIndex,
             activeRouteSegmentFraction: activeRouteSegmentFraction,
             destinationCoordinate: destinationCoordinate,
@@ -165,7 +188,11 @@ public struct ShioriMapLibreView: View {
             alternativeRoutePolylines: alternativeRoutePolylines,
             previewFitBoundsTrigger: previewFitBoundsTrigger,
             previewFocusCoordinate: previewFocusCoordinate,
+            focusedStepID: focusedStepID,
+            focusedStepTrigger: focusedStepTrigger,
+            previewBottomOcclusionHeight: previewBottomOcclusionHeight,
             isDarkMap: theme.effectiveDarkMapMode,
+            appLanguage: theme.appLanguage,
             routeGlowHex: theme.effectiveRouteHex,
             highContrast: theme.isSunlightHighContrast,
             showTrafficOverlay: theme.showOfflineTrafficOverlay,
@@ -183,6 +210,8 @@ public struct ShioriMapLibreView: View {
             onLongPressCoordinate: onLongPressCoordinate,
             onSelectEnforcement: onSelectEnforcement,
             onSelectParkingLot: onSelectParkingLot,
+            onSelectRouteStep: onSelectRouteStep,
+            onSelectAlternativeRoute: onSelectAlternativeRoute,
             onMapTappedBackground: onMapTappedBackground
         )
         .ignoresSafeArea()
@@ -402,6 +431,8 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
     let distanceToNextManeuverMeters: Double?
     let activeRouteID: UUID?
     let activeRouteCoordinates: [CLLocationCoordinate2D]
+    let activeRouteSteps: [SHRouteStep]
+    let activeRouteCurrentStepIndex: Int
     let activeRouteSegmentIndex: Int
     let activeRouteSegmentFraction: Double
     let destinationCoordinate: CLLocationCoordinate2D?
@@ -413,10 +444,14 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
     let isActiveNavigation: Bool
     let isRoutePreviewMode: Bool
     let isLiveStopEditorMode: Bool
-    let alternativeRoutePolylines: [[CLLocationCoordinate2D]]
+    let alternativeRoutePolylines: [SHAlternativeRouteOverlay]
     let previewFitBoundsTrigger: Int
     let previewFocusCoordinate: CLLocationCoordinate2D?
+    let focusedStepID: UUID?
+    let focusedStepTrigger: Int
+    let previewBottomOcclusionHeight: CGFloat
     let isDarkMap: Bool
+    let appLanguage: SHAppLanguage
     let routeGlowHex: String
     let highContrast: Bool
     let showTrafficOverlay: Bool
@@ -434,6 +469,8 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
     var onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)?
     var onSelectEnforcement: ((SHEnforcementDetailItem) -> Void)?
     var onSelectParkingLot: ((SHParkingLotItem) -> Void)?
+    var onSelectRouteStep: (@MainActor (UUID) -> Void)?
+    var onSelectAlternativeRoute: (@MainActor (UUID) -> Void)?
     var onMapTappedBackground: (() -> Void)?
 
     func makeCoordinator() -> Coordinator {
@@ -584,6 +621,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             on: mapView
         )
         context.coordinator.updatePreviewCameraIfNeeded(on: mapView)
+        context.coordinator.updateFocusedStepCameraIfNeeded(on: mapView)
         context.coordinator.extractJunctionBuildingsIfNeeded(on: mapView)
     }
 
@@ -644,14 +682,35 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         private var lastTunnelBuildingFadeActive: Bool? = nil
         private var defaultBuildingOpacityExpression: NSExpression? = nil
         private var defaultElevatedBuildingOpacityExpression: NSExpression? = nil
+        private struct ManeuverBadgeCacheKey: Hashable {
+            let maneuver: SHManeuverKind
+            let isDark: Bool
+            let isFocused: Bool
+        }
+
+        private static let allManeuverKinds: [SHManeuverKind] = [
+            .depart, .straight, .slightRight, .turnRight, .sharpRight,
+            .slightLeft, .turnLeft, .sharpLeft, .uTurn, .twoStageLeftTurn,
+            .enterRamp, .enterTunnel, .arrive, .enterRampLeft, .enterRoundabout
+        ]
+
+        private static var maneuverBadgeCache: [ManeuverBadgeCacheKey: UIImage] = [:]
+
         private var renderedAltRouteSignature: Int = -1
         private var renderedParkingSignature: Int = -1
         private var renderedWasPreviewMode: Bool = false
+        private var renderedStepRouteID: UUID?
+        private var renderedStepWasPreviewMode: Bool = false
+        private var renderedStepWasActiveNav: Bool = false
+        private var renderedStepFocusedID: UUID?
+        private var renderedStepCurrentIndex: Int = -1
+        private var renderedStepDarkMap: Bool?
+        private var renderedStepLanguage: SHAppLanguage?
+        private var renderedDisplayedManeuverSteps: [SHRouteStep] = []
         private var lastAppliedPreviewFitTrigger: Int = -1
         private var lastAppliedPreviewBoundsSize: CGSize = .zero
         private var lastAppliedContentInset: UIEdgeInsets = .zero
-        private var lastAppliedPreviewFocusLat: Double?
-        private var lastAppliedPreviewFocusLon: Double?
+        private var lastAppliedFocusedStepTrigger: Int = 0
         private var lastRippleFrameTime: CFTimeInterval = 0
         private var lastRenderedPuckCoord = kCLLocationCoordinate2DInvalid
         private var lastRenderedPuckHeading: Double = .nan
@@ -734,6 +793,12 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             hasSyncedActiveSectionStyle = false
             renderedAltRouteSignature = -1
             renderedWasPreviewMode = false
+            renderedStepRouteID = nil
+            renderedStepFocusedID = nil
+            renderedStepCurrentIndex = -1
+            renderedStepDarkMap = nil
+            renderedStepLanguage = nil
+            renderedDisplayedManeuverSteps = []
             lastAppliedPreviewFitTrigger = -1
             lastRenderedPuckCoord = kCLLocationCoordinate2DInvalid
             lastRenderedPuckHeading = .nan
@@ -1204,38 +1269,141 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             }
         }
 
+        private static func latToMercY(_ latDeg: Double) -> Double {
+            let rad = max(-85.0, min(85.0, latDeg)) * .pi / 180.0
+            return (1.0 - log(tan(rad) + 1.0 / cos(rad)) / .pi) * 0.5
+        }
+
+        private static func mercYToLat(_ my: Double) -> Double {
+            let n = .pi * (1.0 - 2.0 * my)
+            return atan(sinh(n)) * 180.0 / .pi
+        }
+
+        private func previewVisibleInsets(for mapView: MLNMapView, includeStepRehearsalPadding: Bool = false) -> (left: Double, right: Double, top: Double, bottom: Double) {
+            let w = Double(mapView.bounds.width)
+            let h = Double(mapView.bounds.height)
+            let isLandscape = w > h * 1.12
+            if isLandscape {
+                let safeL = Double(mapView.safeAreaInsets.left)
+                let safeR = Double(mapView.safeAreaInsets.right)
+                let usableW = max(320.0, w - safeL - safeR - 24.0)
+                let sidebarW = Double(SHLayout.landscapePreviewSidebarWidth(usableWidth: CGFloat(usableW)))
+                let leftInset = min(w * 0.55, safeL + sidebarW + 24.0)
+                let rightInset = safeR + 28.0
+                let topInset = Double(mapView.safeAreaInsets.top) + (includeStepRehearsalPadding ? 56.0 : 22.0)
+                let bottomInset = Double(mapView.safeAreaInsets.bottom) + 22.0
+                return (leftInset, rightInset, topInset, bottomInset)
+            } else {
+                let topInset = Double(mapView.safeAreaInsets.top) + (parent.isLiveStopEditorMode ? 315.0 : (includeStepRehearsalPadding ? 196.0 : 148.0))
+                let rawBottom: Double
+                if parent.isLiveStopEditorMode {
+                    rawBottom = Double(mapView.safeAreaInsets.bottom) + 52.0
+                } else if parent.previewBottomOcclusionHeight > 40.0 {
+                    rawBottom = Double(mapView.safeAreaInsets.bottom) + Double(parent.previewBottomOcclusionHeight) + 14.0
+                } else {
+                    rawBottom = Double(mapView.safeAreaInsets.bottom) + 320.0
+                }
+                let maxAllowedBottom = max(60.0, h - topInset - 120.0)
+                let bottomInset = min(rawBottom, maxAllowedBottom)
+                return (36.0, 36.0, topInset, bottomInset)
+            }
+        }
+
+        /// Dedicated focused-step camera transition supporting BOTH `.routePreview` AND `.activeNavigation && !isFollowingUser`.
+        /// Driven strictly by `focusedStepTrigger` so re-tapping the same step after panning always jumps smoothly back.
+        ///
+        /// Gate 1 Dual-Offset Protection:
+        /// - In `.routePreview` (`adaptiveContentInset == .zero`): applies exact Web Mercator pixel offset using
+        ///   `topInset` + measured `previewBottomOcclusionHeight` (or landscape `leftInset`) so the turn node and badge
+        ///   land dead-center in the visible open map window.
+        /// - In `.activeNavigation` (`adaptiveContentInset` already active on `mapView`): NEVER adds a second manual
+        ///   Mercator offset — aims straight at `focus` so MapLibre's native `contentInset` centers it cleanly!
+        func updateFocusedStepCameraIfNeeded(on mapView: MLNMapView) {
+            guard mapView.bounds.width > 50, mapView.bounds.height > 100 else { return }
+
+            let canFocus = parent.isRoutePreviewMode || (parent.isActiveNavigation && !parent.isFollowingUser)
+            guard canFocus else {
+                lastAppliedFocusedStepTrigger = parent.focusedStepTrigger
+                return
+            }
+
+            let targetCoord: CLLocationCoordinate2D? = {
+                if let fid = parent.focusedStepID,
+                   let matched = parent.activeRouteSteps.first(where: { $0.id == fid }),
+                   CLLocationCoordinate2DIsValid(matched.coordinate) {
+                    return matched.coordinate
+                }
+                if let fallback = parent.previewFocusCoordinate, CLLocationCoordinate2DIsValid(fallback) {
+                    return fallback
+                }
+                return nil
+            }()
+
+            guard let focus = targetCoord else {
+                lastAppliedFocusedStepTrigger = parent.focusedStepTrigger
+                return
+            }
+
+            guard lastAppliedFocusedStepTrigger != parent.focusedStepTrigger else { return }
+            lastAppliedFocusedStepTrigger = parent.focusedStepTrigger
+
+            // Cancel any pending auto-recenter timer so user can calmly inspect the selected turn!
+            recenterTask?.cancel()
+            recenterAnimationUntil = CACurrentMediaTime() + 0.55
+
+            let targetZoom: Double = 16.4
+            let cameraCenter: CLLocationCoordinate2D
+            if parent.isRoutePreviewMode {
+                let insets = previewVisibleInsets(for: mapView, includeStepRehearsalPadding: true)
+                let worldPx = 512.0 * pow(2.0, targetZoom)
+                let focusMx = (focus.longitude + 180.0) / 360.0
+                let focusMy = Self.latToMercY(focus.latitude)
+                let horizontalShiftPx = (insets.right - insets.left) * 0.5
+                let verticalShiftPx = (insets.bottom - insets.top) * 0.5
+                let centerMx = focusMx + horizontalShiftPx / worldPx
+                let centerMy = max(0.01, min(0.99, focusMy + verticalShiftPx / worldPx))
+                cameraCenter = CLLocationCoordinate2D(
+                    latitude: Self.mercYToLat(centerMy),
+                    longitude: centerMx * 360.0 - 180.0
+                )
+            } else {
+                // Active navigation: `mapView.contentInset` ALREADY carries adaptiveContentInset — zero extra offset!
+                cameraCenter = focus
+            }
+
+            let targetAltitude = MLNAltitudeForZoomLevel(targetZoom, 0.0, cameraCenter.latitude, mapView.bounds.size)
+            let cam = MLNMapCamera(
+                lookingAtCenter: cameraCenter,
+                altitude: targetAltitude,
+                pitch: 0.0,
+                heading: 0.0
+            )
+            mapView.setCamera(cam, withDuration: 0.45, animationTimingFunction: CAMediaTimingFunction(name: .easeInEaseOut))
+        }
+
         /// Bug #96 (v1.0.31): Exact pitch=0 North-Up Web Mercator camera fitting for Route Preview!
         /// MapLibre's `setVisibleCoordinateBounds` preserves active 3D tilt (46°) & rotated heading, which zoomed
         /// way too close and shifted routes off-center. Computing exact flat Mercator zoom + offset center guarantees
         /// the entire route + alternatives sit pixel-perfect centered in the open window between top & bottom cards!
         func updatePreviewCameraIfNeeded(on mapView: MLNMapView) {
             guard parent.isRoutePreviewMode else {
-                lastAppliedPreviewFocusLat = nil
-                lastAppliedPreviewFocusLon = nil
                 lastAppliedPreviewFitTrigger = -1
                 return
             }
             guard mapView.bounds.width > 50, mapView.bounds.height > 100 else {
                 return
             }
-            if let focus = parent.previewFocusCoordinate, CLLocationCoordinate2DIsValid(focus) {
-                if lastAppliedPreviewFocusLat != focus.latitude || lastAppliedPreviewFocusLon != focus.longitude {
-                    lastAppliedPreviewFocusLat = focus.latitude
-                    lastAppliedPreviewFocusLon = focus.longitude
-                    let cam = MLNMapCamera(lookingAtCenter: focus, acrossDistance: 240.0, pitch: 24.0, heading: 0.0)
-                    mapView.setCamera(cam, withDuration: 0.45, animationTimingFunction: CAMediaTimingFunction(name: .easeInEaseOut))
-                }
+            // When a specific maneuver step is focused, let `updateFocusedStepCameraIfNeeded` own camera framing.
+            if parent.focusedStepID != nil || parent.previewFocusCoordinate != nil {
                 return
             }
-            lastAppliedPreviewFocusLat = nil
-            lastAppliedPreviewFocusLon = nil
 
             let boundsChangedSignificantly = Swift.abs(mapView.bounds.width - lastAppliedPreviewBoundsSize.width) > 40.0 ||
                 Swift.abs(mapView.bounds.height - lastAppliedPreviewBoundsSize.height) > 40.0
             if lastAppliedPreviewFitTrigger != parent.previewFitBoundsTrigger || boundsChangedSignificantly {
                 var allPts = parent.activeRouteCoordinates
                 for alt in parent.alternativeRoutePolylines {
-                    allPts.append(contentsOf: alt)
+                    allPts.append(contentsOf: alt.coordinates)
                 }
                 if allPts.isEmpty {
                     if CLLocationCoordinate2DIsValid(parent.userCoordinate) {
@@ -1269,46 +1437,17 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 let minLonPad = minLon - lonSpanRaw * 0.14
                 let maxLonPad = maxLon + lonSpanRaw * 0.14
 
-                func latToMercY(_ latDeg: Double) -> Double {
-                    let rad = max(-85.0, min(85.0, latDeg)) * .pi / 180.0
-                    return (1.0 - log(tan(rad) + 1.0 / cos(rad)) / .pi) * 0.5
-                }
-                func mercYToLat(_ my: Double) -> Double {
-                    let n = .pi * (1.0 - 2.0 * my)
-                    return atan(sinh(n)) * 180.0 / .pi
-                }
-
                 let mxMin = (minLonPad + 180.0) / 360.0
                 let mxMax = (maxLonPad + 180.0) / 360.0
-                let myMin = latToMercY(maxLatPad) // North -> smaller Mercator Y
-                let myMax = latToMercY(minLatPad) // South -> larger Mercator Y
+                let myMin = Self.latToMercY(maxLatPad) // North -> smaller Mercator Y
+                let myMax = Self.latToMercY(minLatPad) // South -> larger Mercator Y
 
                 let w = Double(mapView.bounds.width)
                 let h = Double(mapView.bounds.height)
-                let isLandscape = w > h * 1.12
+                let insets = previewVisibleInsets(for: mapView, includeStepRehearsalPadding: false)
 
-                let leftInset: Double
-                let rightInset: Double
-                let topInset: Double
-                let bottomInset: Double
-                if isLandscape {
-                    let safeL = Double(mapView.safeAreaInsets.left)
-                    let safeR = Double(mapView.safeAreaInsets.right)
-                    let usableW = max(320.0, w - safeL - safeR - 24.0)
-                    let sidebarW = Double(SHLayout.landscapePreviewSidebarWidth(usableWidth: CGFloat(usableW)))
-                    leftInset = min(w * 0.55, safeL + sidebarW + 24.0)
-                    rightInset = safeR + 28.0
-                    topInset = Double(mapView.safeAreaInsets.top) + 22.0
-                    bottomInset = Double(mapView.safeAreaInsets.bottom) + 22.0
-                } else {
-                    leftInset = 36.0
-                    rightInset = 36.0
-                    topInset = Double(mapView.safeAreaInsets.top) + (parent.isLiveStopEditorMode ? 315.0 : 148.0)
-                    bottomInset = Double(mapView.safeAreaInsets.bottom) + (parent.isLiveStopEditorMode ? 52.0 : 272.0)
-                }
-
-                let availW = max(120.0, w - leftInset - rightInset)
-                let availH = max(140.0, h - topInset - bottomInset)
+                let availW = max(120.0, w - insets.left - insets.right)
+                let availH = max(140.0, h - insets.top - insets.bottom)
 
                 let spanX = max(1e-6, mxMax - mxMin)
                 let spanY = max(1e-6, myMax - myMin)
@@ -1321,12 +1460,12 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 let worldPx = 512.0 * pow(2.0, targetZoom)
                 let midMx = (mxMin + mxMax) * 0.5
                 let midMy = (myMin + myMax) * 0.5
-                let horizontalShiftPx = (rightInset - leftInset) * 0.5
-                let verticalShiftPx = (bottomInset - topInset) * 0.5
+                let horizontalShiftPx = (insets.right - insets.left) * 0.5
+                let verticalShiftPx = (insets.bottom - insets.top) * 0.5
                 let centerMx = midMx + horizontalShiftPx / worldPx
                 let centerMy = max(0.01, min(0.99, midMy + verticalShiftPx / worldPx))
                 let centerCoord = CLLocationCoordinate2D(
-                    latitude: mercYToLat(centerMy),
+                    latitude: Self.mercYToLat(centerMy),
                     longitude: centerMx * 360.0 - 180.0
                 )
 
@@ -1555,6 +1694,9 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 extractJunctionBuildingsIfNeeded(on: mapView)
                 if parent.isRoutePreviewMode {
                     updatePreviewCameraIfNeeded(on: mapView)
+                    updateFocusedStepCameraIfNeeded(on: mapView)
+                } else if parent.isActiveNavigation && !parent.isFollowingUser && parent.focusedStepID != nil {
+                    updateFocusedStepCameraIfNeeded(on: mapView)
                 } else if parent.isFollowingUser && !isPausedForBackground &&
                    CLLocationCoordinate2DIsValid(parent.userCoordinate) &&
                    CACurrentMediaTime() >= recenterAnimationUntil {
@@ -1590,7 +1732,92 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             for idx in 1...9 {
                 style.setImage(Self.makeWaypointPinIcon(number: idx), forName: "shiori-icon-waypoint-\(idx)")
             }
+            registerManeuverBadgeIcons(on: style, isDark: parent.isDarkMap)
             applyUserPuckIcon(on: style)
+        }
+
+        private static func maneuverBadgeImageName(for maneuver: SHManeuverKind, isDark: Bool, isFocused: Bool) -> String {
+            "shiori-step-badge-\(maneuver.rawValue)-\(isDark ? "d" : "l")-\(isFocused ? "f" : "n")"
+        }
+
+        private func registerManeuverBadgeIcons(on style: MLNStyle, isDark: Bool) {
+            for kind in Self.allManeuverKinds {
+                for focused in [false, true] {
+                    let key = ManeuverBadgeCacheKey(maneuver: kind, isDark: isDark, isFocused: focused)
+                    let image: UIImage
+                    if let cached = Self.maneuverBadgeCache[key] {
+                        image = cached
+                    } else {
+                        let rendered = Self.makeManeuverBadgeIcon(maneuver: kind, isDark: isDark, isFocused: focused)
+                        Self.maneuverBadgeCache[key] = rendered
+                        image = rendered
+                    }
+                    style.setImage(image, forName: Self.maneuverBadgeImageName(for: kind, isDark: isDark, isFocused: focused))
+                }
+            }
+        }
+
+        private static func makeManeuverBadgeIcon(maneuver: SHManeuverKind, isDark: Bool, isFocused: Bool) -> UIImage {
+            let side: CGFloat = isFocused ? 40.0 : 28.0
+            let size = CGSize(width: side, height: side)
+            let renderer = UIGraphicsImageRenderer(size: size)
+            return renderer.image { _ in
+                let cx = side * 0.5
+                let cy = side * 0.5
+
+                if isFocused {
+                    let haloRect = CGRect(x: 1.5, y: 1.5, width: side - 3.0, height: side - 3.0)
+                    UIColor.systemBlue.withAlphaComponent(0.26).setFill()
+                    UIBezierPath(ovalIn: haloRect).fill()
+                }
+
+                let inset: CGFloat = isFocused ? 4.5 : 2.5
+                let circleRect = CGRect(x: inset, y: inset, width: side - inset * 2.0, height: side - inset * 2.0)
+                let shadowRect = circleRect.offsetBy(dx: 0, dy: 1.2)
+                UIColor.black.withAlphaComponent(isDark ? 0.36 : 0.18).setFill()
+                UIBezierPath(ovalIn: shadowRect).fill()
+
+                let circlePath = UIBezierPath(ovalIn: circleRect)
+                let fillColor: UIColor
+                let strokeColor: UIColor
+                let glyphColor: UIColor
+
+                if isFocused {
+                    fillColor = UIColor(red: 0.145, green: 0.388, blue: 0.922, alpha: 1.0) // Vivid Apple Blue #2563EB
+                    strokeColor = .white
+                    glyphColor = .white
+                } else if maneuver == .arrive {
+                    fillColor = isDark ? UIColor(red: 0.08, green: 0.36, blue: 0.22, alpha: 0.96) : UIColor(red: 0.92, green: 0.99, blue: 0.95, alpha: 0.98)
+                    strokeColor = UIColor.systemGreen
+                    glyphColor = isDark ? .white : UIColor(red: 0.08, green: 0.45, blue: 0.24, alpha: 1.0)
+                } else if maneuver == .twoStageLeftTurn {
+                    fillColor = isDark ? UIColor(red: 0.38, green: 0.21, blue: 0.05, alpha: 0.96) : UIColor(red: 1.0, green: 0.96, blue: 0.90, alpha: 0.98)
+                    strokeColor = UIColor.systemOrange
+                    glyphColor = isDark ? UIColor.systemOrange : UIColor(red: 0.76, green: 0.32, blue: 0.02, alpha: 1.0)
+                } else if isDark {
+                    fillColor = UIColor(red: 0.10, green: 0.15, blue: 0.24, alpha: 0.96)
+                    strokeColor = UIColor(red: 0.38, green: 0.68, blue: 0.98, alpha: 0.92)
+                    glyphColor = .white
+                } else {
+                    fillColor = UIColor.white.withAlphaComponent(0.97)
+                    strokeColor = UIColor(red: 0.15, green: 0.39, blue: 0.92, alpha: 0.88)
+                    glyphColor = UIColor(red: 0.07, green: 0.12, blue: 0.22, alpha: 1.0)
+                }
+
+                fillColor.setFill()
+                circlePath.fill()
+                strokeColor.setStroke()
+                circlePath.lineWidth = isFocused ? 2.6 : 1.8
+                circlePath.stroke()
+
+                let glyphName = (maneuver == .arrive) ? "flag.checkered" : maneuver.sfSymbolName
+                let cfg = UIImage.SymbolConfiguration(pointSize: isFocused ? 15.5 : 11.5, weight: .bold)
+                if let sym = UIImage(systemName: glyphName, withConfiguration: cfg)?
+                    .withTintColor(glyphColor, renderingMode: .alwaysOriginal) {
+                    let s = sym.size
+                    sym.draw(in: CGRect(x: cx - s.width * 0.5, y: cy - s.height * 0.5, width: s.width, height: s.height))
+                }
+            }
         }
 
         private func applyUserPuckIcon(on style: MLNStyle) {
@@ -1909,17 +2136,20 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             let movedEnough = !CLLocationCoordinate2DIsValid(lastTrimmedRouteCoord) ||
                 Self.planarDistanceMeters(lastTrimmedRouteCoord, puckCoordinate) >= 6.0
 
-            // Render Google Maps-style muted alternative routes during Route Preview Mode!
-            let altSig = parent.alternativeRoutePolylines.reduce(parent.isRoutePreviewMode ? 1 : 0) { acc, pts in
-                acc &* 31 &+ pts.count &+ Int((pts.first?.latitude ?? 0) * 10000) &+ Int((pts.last?.longitude ?? 0) * 10000)
+            // Render Google Maps-style muted alternative routes during Route Preview Mode (with `route_id` for tap-to-switch)!
+            let altSig = parent.alternativeRoutePolylines.reduce(parent.isRoutePreviewMode ? 1 : 0) { acc, overlay in
+                let pts = overlay.coordinates
+                return acc &* 31 &+ overlay.routeID.hashValue &+ pts.count &+ Int((pts.first?.latitude ?? 0) * 10000) &+ Int((pts.last?.longitude ?? 0) * 10000)
             }
             if force || altSig != renderedAltRouteSignature {
                 renderedAltRouteSignature = altSig
                 let altShapes: [MLNPolylineFeature] = parent.isRoutePreviewMode
-                    ? parent.alternativeRoutePolylines.compactMap { coords in
-                        guard coords.count >= 2 else { return nil }
-                        var copy = coords
-                        return MLNPolylineFeature(coordinates: &copy, count: UInt(copy.count))
+                    ? parent.alternativeRoutePolylines.compactMap { overlay in
+                        guard overlay.coordinates.count >= 2 else { return nil }
+                        var copy = overlay.coordinates
+                        let feature = MLNPolylineFeature(coordinates: &copy, count: UInt(copy.count))
+                        feature.attributes = ["route_id": overlay.routeID.uuidString]
+                        return feature
                     }
                     : []
                 let altCollection = MLNShapeCollectionFeature(shapes: altShapes)
@@ -2276,7 +2506,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             }
 
             // Route sits ABOVE roads/3D buildings, BELOW direct section speed road-color & road labels,
-            // with unselected gray alternatives strictly BELOW the selected active route!
+            // with unselected gray alternatives strictly BELOW the selected active route, and focused leg / turn nodes right above route core!
             let sectionOrLabelAnchor: String? = ["section-zones-road-casing", "section-zones-road-color", "road-labels", "traffic-lights-symbol"]
                 .first(where: { style.layer(withIdentifier: $0) != nil })
             if let anchor = sectionOrLabelAnchor {
@@ -2286,7 +2516,10 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                     "shiori-ov-route-far-glow",
                     "shiori-ov-route-far-core",
                     "shiori-ov-route-glow",
-                    "shiori-ov-route-core"
+                    "shiori-ov-route-core",
+                    "shiori-ov-step-focus-leg-casing",
+                    "shiori-ov-step-focus-leg",
+                    "shiori-ov-step-nodes-layer"
                 ], below: anchor)
             }
 
@@ -2303,9 +2536,328 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 moveLayer("shiori-ov-dest-layer", above: "shiori-ov-waypoints-layer")
             }
 
+            // Req #80 Turn-by-Turn roadside badges + focused maneuver badge:
+            // Strictly ABOVE route & road labels, strictly BELOW speed cameras and vehicle puck!
+            let stepBadgeCeilingAnchor: String? = [
+                "speed-cameras-symbol",
+                "shiori-ov-cam-ripple-2",
+                "shiori-ov-cam-active-icon",
+                "shiori-ov-user-puck-halo"
+            ].first(where: { style.layer(withIdentifier: $0) != nil })
+            if let ceiling = stepBadgeCeilingAnchor {
+                placeLayerChain([
+                    "shiori-ov-step-badges-layer",
+                    "shiori-ov-step-focused-halo",
+                    "shiori-ov-step-focused-layer"
+                ], below: ceiling)
+            }
+
             // Vehicle location puck ALWAYS renders topmost on the map!
             bringToTop("shiori-ov-user-puck-halo")
             bringToTop("shiori-ov-user-puck-arrow")
+        }
+
+        private static func shortFocusedStepLabel(for step: SHRouteStep, language: SHAppLanguage) -> String {
+            let action: String = {
+                if step.voiceKey == "ramp_exit_right" {
+                    switch language {
+                    case .traditionalChinese: return "靠右下匝道"
+                    case .english: return "Exit Right"
+                    case .japanese: return "右出口"
+                    }
+                }
+                if step.voiceKey == "ramp_exit_left" {
+                    switch language {
+                    case .traditionalChinese: return "靠左下匝道"
+                    case .english: return "Exit Left"
+                    case .japanese: return "左出口"
+                    }
+                }
+                switch (step.maneuver, language) {
+                case (.turnLeft, .traditionalChinese): return "左轉"
+                case (.turnLeft, .english): return "Turn Left"
+                case (.turnLeft, .japanese): return "左折"
+                case (.slightLeft, .traditionalChinese): return "靠左"
+                case (.slightLeft, .english): return "Keep Left"
+                case (.slightLeft, .japanese): return "左寄り"
+                case (.sharpLeft, .traditionalChinese): return "左後轉"
+                case (.sharpLeft, .english): return "Sharp Left"
+                case (.sharpLeft, .japanese): return "左後方"
+                case (.turnRight, .traditionalChinese): return "右轉"
+                case (.turnRight, .english): return "Turn Right"
+                case (.turnRight, .japanese): return "右折"
+                case (.slightRight, .traditionalChinese): return "靠右"
+                case (.slightRight, .english): return "Keep Right"
+                case (.slightRight, .japanese): return "右寄り"
+                case (.sharpRight, .traditionalChinese): return "右後轉"
+                case (.sharpRight, .english): return "Sharp Right"
+                case (.sharpRight, .japanese): return "右後方"
+                case (.uTurn, .traditionalChinese): return "迴轉"
+                case (.uTurn, .english): return "U-Turn"
+                case (.uTurn, .japanese): return "Uターン"
+                case (.twoStageLeftTurn, .traditionalChinese): return "兩段式左轉"
+                case (.twoStageLeftTurn, .english): return "2-Stage Left"
+                case (.twoStageLeftTurn, .japanese): return "二段階左折"
+                case (.enterRamp, .traditionalChinese): return "靠右上匝道"
+                case (.enterRamp, .english): return "Ramp Right"
+                case (.enterRamp, .japanese): return "右ランプ"
+                case (.enterRampLeft, .traditionalChinese): return "靠左上匝道"
+                case (.enterRampLeft, .english): return "Ramp Left"
+                case (.enterRampLeft, .japanese): return "左ランプ"
+                case (.enterRoundabout, .traditionalChinese): return "進入圓環"
+                case (.enterRoundabout, .english): return "Roundabout"
+                case (.enterRoundabout, .japanese): return "ロータリー"
+                case (.enterTunnel, .traditionalChinese): return "進入隧道"
+                case (.enterTunnel, .english): return "Tunnel"
+                case (.enterTunnel, .japanese): return "トンネル"
+                case (.arrive, .traditionalChinese): return "抵達目的地"
+                case (.arrive, .english): return "Arrive"
+                case (.arrive, .japanese): return "到着"
+                case (_, .traditionalChinese): return "繼續直行"
+                case (_, .english): return "Continue"
+                case (_, .japanese): return "直進"
+                }
+            }()
+            let road = step.roadName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if road.isEmpty {
+                return action
+            }
+            let clippedRoad = road.count > 12 ? String(road.prefix(12)) + "…" : road
+            return "\(action) • \(clippedRoad)"
+        }
+
+        private static func extractFocusedLegCoordinates(
+            for step: SHRouteStep,
+            from coords: [CLLocationCoordinate2D]
+        ) -> [CLLocationCoordinate2D] {
+            guard coords.count >= 2 else { return [] }
+            let clampedCenter = min(max(0, step.polylineVertexIndex), coords.count - 1)
+
+            var startIdx = clampedCenter
+            var backDist = 0.0
+            var backSteps = 0
+            while startIdx > 0 && backDist < 95.0 && backSteps < 24 {
+                backDist += planarDistanceMeters(coords[startIdx - 1], coords[startIdx])
+                startIdx -= 1
+                backSteps += 1
+            }
+
+            var endIdx = clampedCenter
+            var fwdDist = 0.0
+            var fwdSteps = 0
+            while endIdx < coords.count - 1 && fwdDist < 120.0 && fwdSteps < 28 {
+                fwdDist += planarDistanceMeters(coords[endIdx], coords[endIdx + 1])
+                endIdx += 1
+                fwdSteps += 1
+            }
+
+            if startIdx == endIdx {
+                if endIdx < coords.count - 1 {
+                    endIdx += 1
+                } else if startIdx > 0 {
+                    startIdx -= 1
+                }
+            }
+            guard startIdx >= 0, endIdx < coords.count, startIdx < endIdx else { return [] }
+            return Array(coords[startIdx...endIdx])
+        }
+
+        /// Native MapLibre GPU overlays for turn-by-turn maneuver nodes, roadside badges, and focused step highlight.
+        /// Updates strictly on `activeRouteID`, `isRoutePreviewMode`, `isActiveNavigation`, `focusedStepID`, `isDarkMap`,
+        /// `appLanguage`, or (in active navigation) `activeRouteCurrentStepIndex` changes — zero per-frame churn!
+        private func updateRouteStepOverlays(on mapView: MLNMapView, force: Bool) {
+            guard let style = mapView.style else { return }
+            let relevantStepIdx = parent.isActiveNavigation && !parent.isRoutePreviewMode ? parent.activeRouteCurrentStepIndex : -1
+            let needsUpdate = force ||
+                renderedStepRouteID != parent.activeRouteID ||
+                renderedStepWasPreviewMode != parent.isRoutePreviewMode ||
+                renderedStepWasActiveNav != parent.isActiveNavigation ||
+                renderedStepFocusedID != parent.focusedStepID ||
+                renderedStepCurrentIndex != relevantStepIdx ||
+                renderedStepDarkMap != parent.isDarkMap ||
+                renderedStepLanguage != parent.appLanguage
+            guard needsUpdate else { return }
+
+            renderedStepRouteID = parent.activeRouteID
+            renderedStepWasPreviewMode = parent.isRoutePreviewMode
+            renderedStepWasActiveNav = parent.isActiveNavigation
+            renderedStepFocusedID = parent.focusedStepID
+            renderedStepCurrentIndex = relevantStepIdx
+            renderedStepDarkMap = parent.isDarkMap
+            renderedStepLanguage = parent.appLanguage
+
+            let showSteps = (parent.activeRouteID != nil) && (parent.isRoutePreviewMode || parent.isActiveNavigation)
+            let allSteps = showSteps ? parent.activeRouteSteps : []
+
+            // Filter actionable steps using the EXACT shared rule `SHCalculatedRoute.isActionableManeuverStep(_:)`!
+            var visibleSteps: [SHRouteStep] = []
+            if showSteps && !allSteps.isEmpty {
+                if parent.isRoutePreviewMode {
+                    visibleSteps = allSteps.filter { SHCalculatedRoute.isActionableManeuverStep($0) }
+                } else {
+                    let startIdx = min(max(0, parent.activeRouteCurrentStepIndex), allSteps.count)
+                    if startIdx < allSteps.count {
+                        for idx in startIdx..<allSteps.count {
+                            let s = allSteps[idx]
+                            if SHCalculatedRoute.isActionableManeuverStep(s) {
+                                visibleSteps.append(s)
+                                if visibleSteps.count >= 12 { break }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let focusedStep: SHRouteStep? = {
+                guard showSteps, let fid = parent.focusedStepID else { return nil }
+                return allSteps.first(where: { $0.id == fid })
+            }()
+
+            if let fs = focusedStep, !visibleSteps.contains(where: { $0.id == fs.id }) {
+                visibleSteps.append(fs)
+            }
+            renderedDisplayedManeuverSteps = visibleSteps
+
+            // 1. Focused Step Local Route Leg Highlight (`shiori-ov-step-focus-leg`)
+            let focusLegShape: MLNShape? = {
+                guard let fs = focusedStep else { return nil }
+                var segCoords = Self.extractFocusedLegCoordinates(for: fs, from: parent.activeRouteCoordinates)
+                guard segCoords.count >= 2 else { return nil }
+                return MLNPolylineFeature(coordinates: &segCoords, count: UInt(segCoords.count))
+            }()
+            var addedNewLayer = false
+            if let existingLegSrc = style.source(withIdentifier: "shiori-ov-step-focus-leg-src") as? MLNShapeSource {
+                existingLegSrc.shape = focusLegShape
+            } else if let legShape = focusLegShape {
+                let legSrc = MLNShapeSource(identifier: "shiori-ov-step-focus-leg-src", shape: legShape, options: nil)
+                style.addSource(legSrc)
+
+                let legCasing = MLNLineStyleLayer(identifier: "shiori-ov-step-focus-leg-casing", source: legSrc)
+                legCasing.lineColor = NSExpression(forConstantValue: UIColor.white.withAlphaComponent(0.95))
+                legCasing.lineWidth = NSExpression(forConstantValue: NSNumber(value: 12.0))
+                legCasing.lineCap = NSExpression(forConstantValue: "round")
+                legCasing.lineJoin = NSExpression(forConstantValue: "round")
+                style.addLayer(legCasing)
+
+                let legCore = MLNLineStyleLayer(identifier: "shiori-ov-step-focus-leg", source: legSrc)
+                legCore.lineColor = NSExpression(forConstantValue: UIColor(red: 0.145, green: 0.388, blue: 0.922, alpha: 1.0))
+                legCore.lineWidth = NSExpression(forConstantValue: NSNumber(value: 7.5))
+                legCore.lineCap = NSExpression(forConstantValue: "round")
+                legCore.lineJoin = NSExpression(forConstantValue: "round")
+                style.addLayer(legCore)
+                addedNewLayer = true
+            }
+
+            // 2. Junction Node Dots (`shiori-ov-step-nodes-layer`)
+            let nodeFeatures: [MLNPointFeature] = visibleSteps.compactMap { step in
+                guard CLLocationCoordinate2DIsValid(step.coordinate) else { return nil }
+                let f = MLNPointFeature()
+                f.coordinate = step.coordinate
+                f.attributes = ["step_id": step.id.uuidString]
+                return f
+            }
+            let nodeCollection = MLNShapeCollectionFeature(shapes: nodeFeatures)
+            if let existingNodesSrc = style.source(withIdentifier: "shiori-ov-step-nodes-src") as? MLNShapeSource {
+                existingNodesSrc.shape = nodeCollection
+            } else if !nodeFeatures.isEmpty {
+                let nodesSrc = MLNShapeSource(identifier: "shiori-ov-step-nodes-src", shape: nodeCollection, options: nil)
+                style.addSource(nodesSrc)
+
+                let nodesLayer = MLNCircleStyleLayer(identifier: "shiori-ov-step-nodes-layer", source: nodesSrc)
+                nodesLayer.circleRadius = NSExpression(forConstantValue: NSNumber(value: 4.5))
+                nodesLayer.circleColor = NSExpression(forConstantValue: UIColor.white)
+                nodesLayer.circleStrokeColor = NSExpression(forConstantValue: UIColor(red: 0.145, green: 0.388, blue: 0.922, alpha: 0.95))
+                nodesLayer.circleStrokeWidth = NSExpression(forConstantValue: NSNumber(value: 2.0))
+                nodesLayer.circlePitchAlignment = NSExpression(forConstantValue: "map")
+                style.addLayer(nodesLayer)
+                addedNewLayer = true
+            }
+
+            // 3. Roadside Maneuver Badges (`shiori-ov-step-badges-layer`) — non-focused steps, auto collision avoidance!
+            let badgeFeatures: [MLNPointFeature] = visibleSteps.compactMap { step in
+                guard step.id != focusedStep?.id, CLLocationCoordinate2DIsValid(step.coordinate) else { return nil }
+                let f = MLNPointFeature()
+                f.coordinate = step.coordinate
+                f.attributes = [
+                    "step_id": step.id.uuidString,
+                    "icon_name": Self.maneuverBadgeImageName(for: step.maneuver, isDark: parent.isDarkMap, isFocused: false)
+                ]
+                return f
+            }
+            let badgeCollection = MLNShapeCollectionFeature(shapes: badgeFeatures)
+            if let existingBadgeSrc = style.source(withIdentifier: "shiori-ov-step-badges-src") as? MLNShapeSource {
+                existingBadgeSrc.shape = badgeCollection
+            } else if !badgeFeatures.isEmpty {
+                let badgeSrc = MLNShapeSource(identifier: "shiori-ov-step-badges-src", shape: badgeCollection, options: nil)
+                style.addSource(badgeSrc)
+
+                let badgeLayer = MLNSymbolStyleLayer(identifier: "shiori-ov-step-badges-layer", source: badgeSrc)
+                badgeLayer.iconImageName = NSExpression(forKeyPath: "icon_name")
+                badgeLayer.iconAnchor = NSExpression(forConstantValue: "center")
+                badgeLayer.iconOffset = NSExpression(forConstantValue: NSValue(cgVector: CGVector(dx: 18, dy: -16)))
+                badgeLayer.iconPitchAlignment = NSExpression(forConstantValue: "viewport")
+                badgeLayer.iconRotationAlignment = NSExpression(forConstantValue: "viewport")
+                badgeLayer.iconScale = NSExpression(forConstantValue: NSNumber(value: 0.92))
+                badgeLayer.iconAllowsOverlap = NSExpression(forConstantValue: NSNumber(value: false))
+                badgeLayer.iconIgnoresPlacement = NSExpression(forConstantValue: NSNumber(value: false))
+                style.addLayer(badgeLayer)
+                addedNewLayer = true
+            }
+
+            // 4. Dedicated Top-Level Focused Step Highlight (`shiori-ov-step-focused-halo` + `shiori-ov-step-focused-layer`)
+            let focusedFeatures: [MLNPointFeature] = {
+                guard let fs = focusedStep, CLLocationCoordinate2DIsValid(fs.coordinate) else { return [] }
+                let f = MLNPointFeature()
+                f.coordinate = fs.coordinate
+                f.attributes = [
+                    "step_id": fs.id.uuidString,
+                    "icon_name": Self.maneuverBadgeImageName(for: fs.maneuver, isDark: parent.isDarkMap, isFocused: true),
+                    "label": Self.shortFocusedStepLabel(for: fs, language: parent.appLanguage)
+                ]
+                return [f]
+            }()
+            let focusedCollection = MLNShapeCollectionFeature(shapes: focusedFeatures)
+            if let existingFocusedSrc = style.source(withIdentifier: "shiori-ov-step-focused-src") as? MLNShapeSource {
+                existingFocusedSrc.shape = focusedCollection
+            } else if !focusedFeatures.isEmpty {
+                let focusedSrc = MLNShapeSource(identifier: "shiori-ov-step-focused-src", shape: focusedCollection, options: nil)
+                style.addSource(focusedSrc)
+
+                let focusedHalo = MLNCircleStyleLayer(identifier: "shiori-ov-step-focused-halo", source: focusedSrc)
+                focusedHalo.circleRadius = NSExpression(forConstantValue: NSNumber(value: 13.0))
+                focusedHalo.circleColor = NSExpression(forConstantValue: UIColor.systemBlue.withAlphaComponent(0.22))
+                focusedHalo.circleStrokeColor = NSExpression(forConstantValue: UIColor.systemBlue.withAlphaComponent(0.90))
+                focusedHalo.circleStrokeWidth = NSExpression(forConstantValue: NSNumber(value: 2.2))
+                focusedHalo.circlePitchAlignment = NSExpression(forConstantValue: "viewport")
+                style.addLayer(focusedHalo)
+
+                let focusedLayer = MLNSymbolStyleLayer(identifier: "shiori-ov-step-focused-layer", source: focusedSrc)
+                focusedLayer.iconImageName = NSExpression(forKeyPath: "icon_name")
+                focusedLayer.iconAnchor = NSExpression(forConstantValue: "center")
+                focusedLayer.iconOffset = NSExpression(forConstantValue: NSValue(cgVector: CGVector(dx: 0, dy: -22)))
+                focusedLayer.iconScale = NSExpression(forConstantValue: NSNumber(value: 1.0))
+                focusedLayer.iconPitchAlignment = NSExpression(forConstantValue: "viewport")
+                focusedLayer.iconRotationAlignment = NSExpression(forConstantValue: "viewport")
+                focusedLayer.iconAllowsOverlap = NSExpression(forConstantValue: NSNumber(value: true))
+                focusedLayer.iconIgnoresPlacement = NSExpression(forConstantValue: NSNumber(value: true))
+                focusedLayer.text = NSExpression(forKeyPath: "label")
+                focusedLayer.textFontNames = NSExpression(forConstantValue: ["Noto Sans Regular"])
+                focusedLayer.textFontSize = NSExpression(forConstantValue: NSNumber(value: 12.5))
+                focusedLayer.textAnchor = NSExpression(forConstantValue: "top")
+                focusedLayer.textOffset = NSExpression(forConstantValue: NSValue(cgVector: CGVector(dx: 0, dy: 1.55)))
+                focusedLayer.textMaxWidth = NSExpression(forConstantValue: NSNumber(value: 12.0))
+                focusedLayer.textColor = NSExpression(forConstantValue: parent.isDarkMap ? UIColor.white : UIColor(red: 0.06, green: 0.09, blue: 0.16, alpha: 1.0))
+                focusedLayer.textHaloColor = NSExpression(forConstantValue: parent.isDarkMap ? UIColor(red: 0.06, green: 0.11, blue: 0.22, alpha: 0.94) : UIColor.white.withAlphaComponent(0.96))
+                focusedLayer.textHaloWidth = NSExpression(forConstantValue: NSNumber(value: 2.0))
+                focusedLayer.textAllowsOverlap = NSExpression(forConstantValue: NSNumber(value: true))
+                focusedLayer.textIgnoresPlacement = NSExpression(forConstantValue: NSNumber(value: true))
+                style.addLayer(focusedLayer)
+                addedNewLayer = true
+            }
+
+            if addedNewLayer {
+                enforceOverlayZOrder(in: style)
+            }
         }
 
         // DEF-10b + Bug #18 + New Req #8 Fix: Sync route, destination pin, cameras, & smooth vehicle puck!
@@ -2315,6 +2867,9 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             let activePuckCoord = hasInitialPosition ? displayedCoordinate : parent.userCoordinate
             // 1. Live Trimmed Active Route Polyline
             updateRouteOverlay(on: mapView, puckCoordinate: activePuckCoord, force: force)
+
+            // 1a. Turn-by-Turn Roadside Maneuver Nodes, Badges & Focused Step Highlight
+            updateRouteStepOverlays(on: mapView, force: force)
 
             // 1b. New Req #2: Navigation Destination Pin Icon on MapLibre
             let effectiveDest: CLLocationCoordinate2D? = {
@@ -2613,6 +3168,64 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                             parkingCallback(lot)
                             return
                         }
+                    }
+                }
+            }
+            // Priority 3: Turn-by-Turn Maneuver Markers (44x44pt hit rect + screen-space offset fallback)
+            if let stepCallback = parent.onSelectRouteStep, !renderedDisplayedManeuverSteps.isEmpty {
+                let stepHitRect = CGRect(x: pt.x - 22, y: pt.y - 22, width: 44, height: 44)
+                let stepFeatures = mapView.visibleFeatures(
+                    in: stepHitRect,
+                    styleLayerIdentifiers: Set([
+                        "shiori-ov-step-focused-layer",
+                        "shiori-ov-step-badges-layer",
+                        "shiori-ov-step-nodes-layer"
+                    ])
+                )
+                if let feature = stepFeatures.first,
+                   let idStr = feature.attributes["step_id"] as? String,
+                   let stepUUID = UUID(uuidString: idStr) {
+                    stepCallback(stepUUID)
+                    return
+                }
+                // Screen-space fallback honoring badge offsets so tapping the floating badge or node dot always hits cleanly
+                var closestStep: (dist: CGFloat, id: UUID)?
+                for step in renderedDisplayedManeuverSteps where CLLocationCoordinate2DIsValid(step.coordinate) {
+                    let nodePt = mapView.convert(step.coordinate, toPointTo: mapView)
+                    let isFocused = (step.id == parent.focusedStepID)
+                    let badgePt = isFocused
+                        ? CGPoint(x: nodePt.x, y: nodePt.y - 22.0)
+                        : CGPoint(x: nodePt.x + 18.0, y: nodePt.y - 16.0)
+                    let d = min(hypot(nodePt.x - pt.x, nodePt.y - pt.y), hypot(badgePt.x - pt.x, badgePt.y - pt.y))
+                    if d <= 24.0, closestStep == nil || d < closestStep!.dist {
+                        closestStep = (d, step.id)
+                    }
+                }
+                if let hit = closestStep {
+                    stepCallback(hit.id)
+                    return
+                }
+            }
+            // Priority 4: Gray Alternative Route Polylines (Route Preview Mode only) -> switch route directly!
+            if parent.isRoutePreviewMode,
+               let altRouteCallback = parent.onSelectAlternativeRoute,
+               !parent.alternativeRoutePolylines.isEmpty {
+                let selectedHitRect = CGRect(x: pt.x - 10, y: pt.y - 10, width: 20, height: 20)
+                let hitSelectedTrunk = !mapView.visibleFeatures(
+                    in: selectedHitRect,
+                    styleLayerIdentifiers: Set(["shiori-ov-route-core", "shiori-ov-route-far-core"])
+                ).isEmpty
+                if !hitSelectedTrunk {
+                    let altHitRect = CGRect(x: pt.x - 18, y: pt.y - 18, width: 36, height: 36)
+                    let altFeatures = mapView.visibleFeatures(
+                        in: altHitRect,
+                        styleLayerIdentifiers: Set(["shiori-ov-alt-routes-core", "shiori-ov-alt-routes-casing"])
+                    )
+                    if let feature = altFeatures.first,
+                       let routeIDStr = feature.attributes["route_id"] as? String,
+                       let routeUUID = UUID(uuidString: routeIDStr) {
+                        altRouteCallback(routeUUID)
+                        return
                     }
                 }
             }

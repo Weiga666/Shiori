@@ -11,6 +11,92 @@ public enum ShioriigationDriveMode: String, Sendable, Equatable {
     case activeNavigation = "導航中"
 }
 
+/// Alternative route overlay payload carrying `routeID` so tapping muted alternative polylines
+/// on the MapLibre canvas switches the selected preview route directly.
+public struct SHAlternativeRouteOverlay: Identifiable, Sendable {
+    public let routeID: UUID
+    public let coordinates: [CLLocationCoordinate2D]
+    public var id: UUID { routeID }
+
+    public init(routeID: UUID, coordinates: [CLLocationCoordinate2D]) {
+        self.routeID = routeID
+        self.coordinates = coordinates
+    }
+}
+
+/// Stable actionable maneuver step entry pairing original `stepIndex` in `SHCalculatedRoute.steps`
+/// with its immutable `SHRouteStep` (keyed by stable `step.id` UUID).
+public struct SHActionableStepEntry: Identifiable, Sendable {
+    public let stepIndex: Int
+    public let step: SHRouteStep
+    public var id: UUID { step.id }
+
+    public init(stepIndex: Int, step: SHRouteStep) {
+        self.stepIndex = stepIndex
+        self.step = step
+    }
+}
+
+public extension SHCalculatedRoute {
+    /// Single source of truth for actionable maneuver step filtering shared by:
+    /// 1) Route Preview step list (`RoutePreviewOverlayView`),
+    /// 2) Active Navigation top banner dropdown (`TopUnifiedNavAndSpeedBannerCard`),
+    /// 3) MapLibre roadside maneuver badges (`ShioriMapLibreView`).
+    nonisolated static func isActionableManeuverStep(_ step: SHRouteStep) -> Bool {
+        guard step.maneuver != .depart else { return false }
+        if step.maneuver == .arrive || step.voiceKey == "waypoint_reached" {
+            return true
+        }
+        return step.voiceKey != "go_straight"
+    }
+
+    /// All actionable maneuver steps with their original indices in `self.steps`.
+    nonisolated var actionableManeuverEntries: [SHActionableStepEntry] {
+        var result: [SHActionableStepEntry] = []
+        result.reserveCapacity(steps.count)
+        for (idx, step) in steps.enumerated() where Self.isActionableManeuverStep(step) {
+            result.append(SHActionableStepEntry(stepIndex: idx, step: step))
+        }
+        return result
+    }
+
+    /// Actionable maneuver steps only (consistent with `actionableManeuverEntries`).
+    nonisolated var actionableManeuverSteps: [SHRouteStep] {
+        actionableManeuverEntries.map(\.step)
+    }
+
+    /// Next single actionable maneuver entry strictly after `currentStepIndex`.
+    nonisolated func nextActionableManeuverEntry(after currentStepIndex: Int) -> SHActionableStepEntry? {
+        let start = min(max(0, currentStepIndex + 1), steps.count)
+        guard start < steps.count else { return nil }
+        for idx in start..<steps.count {
+            let step = steps[idx]
+            if Self.isActionableManeuverStep(step) {
+                return SHActionableStepEntry(stepIndex: idx, step: step)
+            }
+        }
+        return nil
+    }
+
+    /// Upcoming actionable maneuver entries strictly after `currentStepIndex` (falls back to `currentStepIndex` if none remain).
+    nonisolated func upcomingActionableManeuverEntries(after currentStepIndex: Int) -> [SHActionableStepEntry] {
+        let start = min(max(0, currentStepIndex + 1), steps.count)
+        var list: [SHActionableStepEntry] = []
+        if start < steps.count {
+            for idx in start..<steps.count {
+                let step = steps[idx]
+                if Self.isActionableManeuverStep(step) {
+                    list.append(SHActionableStepEntry(stepIndex: idx, step: step))
+                }
+            }
+        }
+        if list.isEmpty && currentStepIndex >= 0 && currentStepIndex < steps.count {
+            list.append(SHActionableStepEntry(stepIndex: currentStepIndex, step: steps[currentStepIndex]))
+        }
+        return list
+    }
+}
+
 /// Req #50 (v1.0.24): Intermediate stop along an active multi-leg navigation route.
 public struct SHRouteWaypoint: Identifiable, Sendable, Equatable, Codable {
     public let id: UUID
@@ -171,6 +257,8 @@ public final class NavSessionController {
     public internal(set) var selectedPreviewRouteID: UUID?
     public internal(set) var previewDestinationAddress: String = ""
     public internal(set) var previewFocusCoordinate: CLLocationCoordinate2D?
+    public internal(set) var focusedStepID: UUID?
+    public internal(set) var focusedStepTrigger: Int = 0
     public internal(set) var previewFitBoundsTrigger: Int = 0
     public internal(set) var isRecalculatingPreview: Bool = false
     public internal(set) var currentStepIndex: Int = 0
@@ -541,12 +629,18 @@ public final class NavSessionController {
 
     // MARK: - Google Maps-Style Route Preview Mode (Req #31)
 
-    /// Alternative preview routes (all computed preview routes other than the currently selected one).
-    public var alternativePreviewRoutePolylines: [[CLLocationCoordinate2D]] {
+    /// Unified actionable maneuver steps helper (delegates to `SHCalculatedRoute.actionableManeuverSteps`).
+    public static func actionableSteps(for route: SHCalculatedRoute?) -> [SHRouteStep] {
+        route?.actionableManeuverSteps ?? []
+    }
+
+    /// Alternative preview routes (all computed preview routes other than the currently selected one),
+    /// carrying each route's `routeID` so tapping an alternative polyline on the map switches schemes directly.
+    public var alternativePreviewRoutePolylines: [SHAlternativeRouteOverlay] {
         guard driveMode == .routePreview else { return [] }
         return previewRoutes
             .filter { $0.id != selectedPreviewRouteID }
-            .map(\.coordinates)
+            .map { SHAlternativeRouteOverlay(routeID: $0.id, coordinates: $0.coordinates) }
     }
 
     public func enterRoutePreview(
@@ -566,6 +660,7 @@ public final class NavSessionController {
         destinationName = title
         previewDestinationAddress = address
         destinationEtaWeather = weather
+        focusedStepID = nil
         previewFocusCoordinate = nil
         previewRoutes = routes
         if let chosen = routes.first(where: { $0.id == selectedRouteID }) ?? routes.first {
@@ -602,16 +697,44 @@ public final class NavSessionController {
         activeRoute = chosen
         remainingDistanceMeters = chosen.totalDistanceMeters
         remainingDurationSeconds = chosen.expectedTravelTimeSeconds
+        focusedStepID = nil
+        previewFocusCoordinate = nil
+    }
+
+    /// Focuses the map camera smoothly onto any maneuver step (supported in both Route Preview & Active Navigation).
+    /// Always increments `focusedStepTrigger` so re-tapping the same step after panning still jumps back cleanly.
+    public func focusRouteStep(_ step: SHRouteStep) {
+        guard driveMode == .routePreview || driveMode == .activeNavigation else { return }
+        focusedStepID = step.id
+        previewFocusCoordinate = step.coordinate
+        focusedStepTrigger &+= 1
+    }
+
+    /// Looks up a maneuver step by stable `UUID` on the currently displayed route and focuses the map onto it.
+    public func focusRouteStep(id stepID: UUID) {
+        guard driveMode == .routePreview || driveMode == .activeNavigation else { return }
+        let route: SHCalculatedRoute? = (driveMode == .routePreview)
+            ? (previewRoutes.first(where: { $0.id == selectedPreviewRouteID }) ?? activeRoute)
+            : activeRoute
+        guard let step = route?.steps.first(where: { $0.id == stepID }) else { return }
+        focusRouteStep(step)
+    }
+
+    /// Clears the currently focused maneuver step highlight and coordinate target.
+    public func clearFocusedStep() {
+        focusedStepID = nil
         previewFocusCoordinate = nil
     }
 
     public func focusPreviewStep(_ coordinate: CLLocationCoordinate2D) {
-        guard driveMode == .routePreview else { return }
+        guard driveMode == .routePreview || driveMode == .activeNavigation else { return }
         previewFocusCoordinate = coordinate
+        focusedStepTrigger &+= 1
     }
 
     public func fitEntirePreviewRoute(allowDuringActiveNav: Bool = false) {
         guard driveMode == .routePreview || (allowDuringActiveNav && driveMode == .activeNavigation) else { return }
+        focusedStepID = nil
         previewFocusCoordinate = nil
         previewFitBoundsTrigger &+= 1
     }
@@ -635,6 +758,7 @@ public final class NavSessionController {
             selectedPreviewRouteID = nil
             activeRoute = nil
         }
+        focusedStepID = nil
         previewFocusCoordinate = nil
         previewFitBoundsTrigger &+= 1
     }
@@ -646,6 +770,7 @@ public final class NavSessionController {
         let preservedWaypoints = waypoints
         previewRoutes = []
         selectedPreviewRouteID = nil
+        focusedStepID = nil
         previewFocusCoordinate = nil
         await startNavigation(
             to: dest,
@@ -666,6 +791,7 @@ public final class NavSessionController {
         previewRoutes = []
         selectedPreviewRouteID = nil
         previewDestinationAddress = ""
+        focusedStepID = nil
         previewFocusCoordinate = nil
         waypoints = []
         activeRoute = nil
@@ -961,6 +1087,8 @@ public final class NavSessionController {
             }
         }
         activeRoute = route
+        focusedStepID = nil
+        previewFocusCoordinate = nil
         currentStepIndex = (route.steps.count > 1 && route.steps[0].maneuver == .depart) ? 1 : 0
         activePolylineSegmentIndex = 0
         activePolylineSegmentFraction = 0.0
@@ -1071,6 +1199,8 @@ public final class NavSessionController {
             Task { [routingClient] in await routingClient.clearActiveRouteHandle(oldToken) }
         }
         activeRoute = nil
+        focusedStepID = nil
+        previewFocusCoordinate = nil
         waypoints = []
         destinationCoordinate = nil
         destinationName = ""
@@ -1115,6 +1245,8 @@ public final class NavSessionController {
             Task { [routingClient] in await routingClient.clearActiveRouteHandle(oldStopToken) }
         }
         activeRoute = nil
+        focusedStepID = nil
+        previewFocusCoordinate = nil
         waypoints = []
         destinationCoordinate = nil
         destinationName = ""

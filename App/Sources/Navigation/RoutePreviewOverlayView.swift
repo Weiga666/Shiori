@@ -1,17 +1,26 @@
 import SwiftUI
 import SwiftData
+import UIKit
 import CoreLocation
 import ShioriMapCoreSwift
 
-/// Req #32 & #113 (v1.0.62): Apple Maps iOS 26 Minimalist Liquid Glass Route Preview overlay
-/// displayed directly on the live map. Tapping the itinerary card opens the live-map draggable stop editor in place!
+/// Req #32, #80 & #113: Apple Maps iOS 26 Minimalist Liquid Glass Route Preview overlay
+/// with 3-detent draggable sheet (`.compact`, `.medium`, `.expanded`), immediate scrollable
+/// turn-by-turn steps preview, floating step-through rehearsal bar, and two-way map marker linkage.
 public struct RoutePreviewOverlayView: View {
+    private enum PreviewSheetDetent: Equatable {
+        case compact
+        case medium
+        case expanded
+    }
+
     @Bindable public var nav: NavSessionController
     public let theme: ThemeManager
     public var onExitPreview: () -> Void
     public var onStartNavigation: () -> Void
     public var onStartSimulation: () -> Void
     public var onOpenWaypoints: () -> Void
+    public var onBottomOcclusionHeightChanged: ((CGFloat) -> Void)?
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -27,11 +36,15 @@ public struct RoutePreviewOverlayView: View {
     )
     private var favoriteModels: [SHFavoritePlaceModel]
 
-    @State private var showStepsDrawer: Bool = false
+    @State private var sheetDetent: PreviewSheetDetent = .compact
+    @State private var dragTranslationY: CGFloat = 0
+    @State private var isDraggingSheet: Bool = false
+    @State private var isLandscapeFullSteps: Bool = false
     @State private var showOptionsRow: Bool = false
     @State private var showSaveFavoriteSheet: Bool = false
     @State private var favoriteDraftName: String = ""
     @State private var favoriteDraftFolder: String = "預設收藏"
+    @State private var lastReportedOcclusionHeight: CGFloat = -1
 
     public init(
         nav: NavSessionController,
@@ -39,7 +52,8 @@ public struct RoutePreviewOverlayView: View {
         onExitPreview: @escaping () -> Void,
         onStartNavigation: @escaping () -> Void,
         onStartSimulation: @escaping () -> Void,
-        onOpenWaypoints: @escaping () -> Void = {}
+        onOpenWaypoints: @escaping () -> Void = {},
+        onBottomOcclusionHeightChanged: ((CGFloat) -> Void)? = nil
     ) {
         self.nav = nav
         self.theme = theme
@@ -47,6 +61,7 @@ public struct RoutePreviewOverlayView: View {
         self.onStartNavigation = onStartNavigation
         self.onStartSimulation = onStartSimulation
         self.onOpenWaypoints = onOpenWaypoints
+        self.onBottomOcclusionHeightChanged = onBottomOcclusionHeightChanged
     }
 
     private var selectedRoute: SHCalculatedRoute? {
@@ -71,8 +86,56 @@ public struct RoutePreviewOverlayView: View {
     }
 
     private var actionableSteps: [SHRouteStep] {
-        guard let r = selectedRoute else { return [] }
-        return r.steps.filter { $0.maneuver != .depart && ($0.maneuver == .arrive || $0.voiceKey != "go_straight") }
+        NavSessionController.actionableSteps(for: selectedRoute)
+    }
+
+    private var focusedStepIndex: Int? {
+        guard let focusedID = nav.focusedStepID else { return nil }
+        return actionableSteps.firstIndex(where: { $0.id == focusedID })
+    }
+
+    private func stepsViewportHeight(for detent: PreviewSheetDetent, viewportHeight: CGFloat) -> CGFloat {
+        switch detent {
+        case .compact:
+            return min(150, max(132, viewportHeight * 0.165))
+        case .medium:
+            return min(260, max(220, viewportHeight * 0.46 - 208))
+        case .expanded:
+            return max(260, viewportHeight * 0.65 - 196)
+        }
+    }
+
+    private func estimatedBottomOcclusionHeight(for detent: PreviewSheetDetent, viewportHeight: CGFloat, bottomMargin: CGFloat) -> CGFloat {
+        let hasSteps = !actionableSteps.isEmpty && !nav.isRecalculatingPreview
+        let weatherH: CGFloat = nav.destinationEtaWeather != nil ? 34 : 0
+        let fixedChrome: CGFloat = 44 + weatherH + 86 + 62 + 32 + bottomMargin
+        if !hasSteps {
+            return min(viewportHeight * 0.45, fixedChrome)
+        }
+        let stepsBlockH = stepsViewportHeight(for: detent, viewportHeight: viewportHeight) + 34
+        return min(viewportHeight * 0.68, fixedChrome + stepsBlockH)
+    }
+
+    private func reportSettledOcclusionHeight(_ height: CGFloat) {
+        guard !isDraggingSheet && dragTranslationY == 0 else { return }
+        if Swift.abs(height - lastReportedOcclusionHeight) > 3.0 {
+            lastReportedOcclusionHeight = height
+            onBottomOcclusionHeightChanged?(height)
+        }
+    }
+
+    private func handleSelectStep(_ step: SHRouteStep, isLandscape: Bool, viewportHeight: CGFloat, bottomMargin: CGFloat) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if !isLandscape && sheetDetent == .expanded {
+            let compactEst = estimatedBottomOcclusionHeight(for: .compact, viewportHeight: viewportHeight, bottomMargin: bottomMargin)
+            dragTranslationY = 0
+            lastReportedOcclusionHeight = compactEst
+            onBottomOcclusionHeightChanged?(compactEst)
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+                sheetDetent = .compact
+            }
+        }
+        nav.focusRouteStep(step)
     }
 
     private var allFolderNames: [String] {
@@ -107,30 +170,68 @@ public struct RoutePreviewOverlayView: View {
 
             if isLandscape {
                 landscapePreviewLayout(viewportSize: geo.size, horizontalMargin: hMargin)
+                    .onAppear {
+                        reportSettledOcclusionHeight(0)
+                    }
             } else {
+                let showFloatingRehearsalBar = (focusedStepIndex != nil) &&
+                    sheetDetent != .expanded &&
+                    geo.size.height >= 640
                 VStack(spacing: 0) {
                     topRouteHeader
                         .frame(maxWidth: portraitMaxW)
                         .padding(.horizontal, hMargin)
                         .padding(.top, topMargin)
 
-                    Spacer(minLength: 16)
+                    if showFloatingRehearsalBar, let idx = focusedStepIndex {
+                        stepRehearsalFloatingBar(currentIndex: idx, totalCount: actionableSteps.count, isLandscape: false, viewportHeight: geo.size.height, bottomMargin: bottomMargin)
+                            .frame(maxWidth: portraitMaxW)
+                            .padding(.horizontal, hMargin)
+                            .padding(.top, 8)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
 
-                    bottomPreviewSheet
+                    Spacer(minLength: 10)
+
+                    bottomPreviewSheet(viewportHeight: geo.size.height, bottomMargin: bottomMargin)
                         .frame(maxWidth: portraitMaxW)
                         .padding(.horizontal, hMargin)
                         .padding(.bottom, bottomMargin)
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
+                .onAppear {
+                    let est = estimatedBottomOcclusionHeight(for: sheetDetent, viewportHeight: geo.size.height, bottomMargin: bottomMargin)
+                    reportSettledOcclusionHeight(est)
+                }
+                .onChange(of: sheetDetent) { _, newDetent in
+                    let est = estimatedBottomOcclusionHeight(for: newDetent, viewportHeight: geo.size.height, bottomMargin: bottomMargin)
+                    reportSettledOcclusionHeight(est)
+                }
+                .onChange(of: nav.focusedStepID) { _, newID in
+                    if newID != nil && sheetDetent == .expanded {
+                        let compactEst = estimatedBottomOcclusionHeight(for: .compact, viewportHeight: geo.size.height, bottomMargin: bottomMargin)
+                        dragTranslationY = 0
+                        lastReportedOcclusionHeight = compactEst
+                        onBottomOcclusionHeightChanged?(compactEst)
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+                            sheetDetent = .compact
+                        }
+                    }
+                }
             }
         }
         .dynamicTypeSize(theme.effectiveDynamicTypeSize)
         .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
-        .animation(.spring(response: 0.32, dampingFraction: 0.85), value: showStepsDrawer)
+        .animation(.spring(response: 0.32, dampingFraction: 0.85), value: sheetDetent)
+        .animation(.spring(response: 0.30, dampingFraction: 0.85), value: isLandscapeFullSteps)
         .animation(.spring(response: 0.30, dampingFraction: 0.85), value: showOptionsRow)
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: nav.focusedStepID)
         .onChange(of: nav.preferences) { _, _ in
             guard nav.driveMode == .routePreview else { return }
             Task { await nav.recalculatePreviewRoutes() }
+        }
+        .onDisappear {
+            onBottomOcclusionHeightChanged?(0)
         }
         .sheet(isPresented: $showSaveFavoriteSheet) {
             previewSaveFavoriteSheet
@@ -155,103 +256,104 @@ public struct RoutePreviewOverlayView: View {
                     .fill(Color.primary.opacity(0.10))
                     .frame(height: 0.5)
 
-                // 2. Scrollable Middle: Weather + Stacked Route Cards OR Turn-by-Turn Steps
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if let weather = nav.destinationEtaWeather {
-                            let isRainy = weather.precipitationProbabilityPercent >= 50
-                            HStack(spacing: 6) {
-                                Image(systemName: weather.sfSymbolName)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(isRainy ? Color.orange : Color.cyan)
-                                Text(theme.tr(
-                                    "抵達天氣 \(Int(weather.temperatureCelsius.rounded()))°C • 降雨 \(weather.precipitationProbabilityPercent)%",
-                                    "ETA \(Int(weather.temperatureCelsius.rounded()))°C • Rain \(weather.precipitationProbabilityPercent)%",
-                                    "到着時 \(Int(weather.temperatureCelsius.rounded()))°C • 降水 \(weather.precipitationProbabilityPercent)%"
-                                ))
-                                .font(.caption2.weight(.medium).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(Color.primary.opacity(0.06), in: Capsule())
-                        }
-
-                        if showStepsDrawer, !actionableSteps.isEmpty {
-                            LazyVStack(spacing: 5) {
-                                ForEach(Array(actionableSteps.enumerated()), id: \.offset) { _, step in
-                                    Button {
-                                        nav.focusPreviewStep(step.coordinate)
-                                    } label: {
-                                        HStack(spacing: 8) {
-                                            Image(systemName: step.maneuver.sfSymbolName)
-                                                .font(.caption.weight(.semibold))
-                                                .foregroundStyle(.primary)
-                                                .frame(width: 24, height: 24)
-                                                .background(Color.primary.opacity(0.09), in: Circle())
-
-                                            VStack(alignment: .leading, spacing: 1) {
-                                                Text(step.roadName.isEmpty ? maneuverLabel(for: step) : step.roadName)
-                                                    .font(.caption.weight(.semibold))
-                                                    .foregroundStyle(.primary)
-                                                    .lineLimit(1)
-                                                HStack(spacing: 5) {
-                                                    Text(maneuverLabel(for: step))
-                                                        .font(.caption2)
-                                                        .foregroundStyle(.secondary)
-                                                    if step.hasTrafficLight {
-                                                        Text(theme.tr("• 紅綠燈", "• Signal"))
-                                                            .font(.caption2.weight(.semibold))
-                                                            .foregroundStyle(.orange)
-                                                    }
-                                                }
-                                            }
-                                            Spacer(minLength: 4)
-                                            Text(formatMeters(step.distanceMeters))
-                                                .font(.caption2.weight(.semibold).monospacedDigit())
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 6)
-                                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: nestedRadius, style: .continuous))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        } else if nav.isRecalculatingPreview {
-                            HStack(spacing: 8) {
-                                ProgressView()
-                                Text(theme.tr(
-                                    "正在規劃 \(nav.preferences.vehicle.displayName) 路線...",
-                                    "Calculating \(nav.preferences.vehicle.localizedName(.english)) route...",
-                                    "\(nav.preferences.vehicle.localizedName(.japanese))ルートを計算中..."
-                                ))
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 16)
-                        } else if !nav.previewRoutes.isEmpty {
-                            VStack(spacing: 7) {
-                                ForEach(nav.previewRoutes) { route in
-                                    routeStrategyCard(route: route, isSelected: route.id == selectedRoute?.id, fullWidth: true)
-                                }
-                            }
-                        } else {
-                            Text(theme.tr(
-                                "找不到符合目前車種條件的路線，請切換車種或路線選項。",
-                                "No route found for this vehicle mode. Try switching vehicle or options."
-                            ))
+                // 2. Weather + Route Strategy Cards (collapsible when in full-height steps mode) + Always-Scrollable Steps List
+                if let weather = nav.destinationEtaWeather, !isLandscapeFullSteps {
+                    let isRainy = weather.precipitationProbabilityPercent >= 50
+                    HStack(spacing: 6) {
+                        Image(systemName: weather.sfSymbolName)
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.orange)
-                            .padding(.vertical, 8)
+                            .foregroundStyle(isRainy ? Color.orange : Color.cyan)
+                        Text(theme.tr(
+                            "抵達天氣 \(Int(weather.temperatureCelsius.rounded()))°C • 降雨 \(weather.precipitationProbabilityPercent)%",
+                            "ETA \(Int(weather.temperatureCelsius.rounded()))°C • Rain \(weather.precipitationProbabilityPercent)%",
+                            "到着時 \(Int(weather.temperatureCelsius.rounded()))°C • 降水 \(weather.precipitationProbabilityPercent)%"
+                        ))
+                        .font(.caption2.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+                }
+
+                if nav.isRecalculatingPreview {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text(theme.tr(
+                            "正在規劃 \(nav.preferences.vehicle.displayName) 路線...",
+                            "Calculating \(nav.preferences.vehicle.localizedName(.english)) route...",
+                            "\(nav.preferences.vehicle.localizedName(.japanese))ルートを計算中..."
+                        ))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.vertical, 16)
+                } else if nav.previewRoutes.isEmpty {
+                    Text(theme.tr(
+                        "找不到符合目前車種條件的路線，請切換車種或路線選項。",
+                        "No route found for this vehicle mode. Try switching vehicle or options."
+                    ))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .padding(.vertical, 8)
+                } else {
+                    if !isLandscapeFullSteps {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 7) {
+                                ForEach(nav.previewRoutes) { route in
+                                    routeStrategyCard(route: route, isSelected: route.id == selectedRoute?.id, fullWidth: false)
+                                }
+                            }
                         }
                     }
-                    .padding(.vertical, 2)
+
+                    if !actionableSteps.isEmpty {
+                        HStack(spacing: 6) {
+                            Text(theme.tr(
+                                "共 \(actionableSteps.count) 個轉向 • 點擊可檢視路口",
+                                "\(actionableSteps.count) turns • Tap to inspect",
+                                "全\(actionableSteps.count)案内 • タップで確認"
+                            ))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+
+                        ScrollViewReader { proxy in
+                            ScrollView(.vertical, showsIndicators: true) {
+                                LazyVStack(spacing: 5) {
+                                    ForEach(Array(actionableSteps.enumerated()), id: \.element.id) { idx, step in
+                                        previewStepRow(
+                                            step: step,
+                                            stepNumber: idx + 1,
+                                            isFocused: nav.focusedStepID == step.id,
+                                            compact: true,
+                                            cornerRadius: nestedRadius
+                                        ) {
+                                            handleSelectStep(step, isLandscape: true, viewportHeight: viewportSize.height, bottomMargin: 12)
+                                        }
+                                        .id(step.id)
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                            .frame(maxHeight: .infinity)
+                            .onChange(of: nav.focusedStepID) { _, newID in
+                                guard let newID else { return }
+                                withAnimation(.easeInOut(duration: 0.25)) {
+                                    proxy.scrollTo(newID, anchor: .center)
+                                }
+                            }
+                        }
+                    } else {
+                        Spacer(minLength: 0)
+                    }
                 }
-                .frame(maxHeight: .infinity)
 
                 // 3. Pinned Bottom CTA Row (44pt Apple HIG touch targets)
                 HStack(spacing: 8) {
@@ -283,20 +385,21 @@ public struct RoutePreviewOverlayView: View {
                     }
 
                     Button {
-                        showStepsDrawer.toggle()
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        isLandscapeFullSteps.toggle()
                     } label: {
                         Label(
-                            showStepsDrawer ? theme.tr("路線", "Routes") : theme.tr("步驟", "Steps"),
-                            systemImage: showStepsDrawer ? "map" : "list.bullet"
+                            isLandscapeFullSteps ? theme.tr("並存", "Split", "両方") : theme.tr("步驟", "Steps", "手順"),
+                            systemImage: isLandscapeFullSteps ? "rectangle.split.1x2" : "list.bullet"
                         )
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 12)
                         .frame(minHeight: SHLayout.minTouchTarget)
                         .background(
-                            showStepsDrawer ? Color.blue : Color.primary.opacity(0.10),
+                            isLandscapeFullSteps ? Color.blue : Color.primary.opacity(0.10),
                             in: Capsule()
                         )
-                        .foregroundStyle(showStepsDrawer ? Color.white : Color.primary)
+                        .foregroundStyle(isLandscapeFullSteps ? Color.white : Color.primary)
                     }
                     .buttonStyle(.plain)
                     .disabled(actionableSteps.isEmpty)
@@ -310,7 +413,17 @@ public struct RoutePreviewOverlayView: View {
             .padding(.leading, horizontalMargin)
             .padding(.vertical, 8)
 
-            Spacer(minLength: 0)
+            // Right open map area: floating turn-by-turn rehearsal bar when a step is focused
+            VStack {
+                if let idx = focusedStepIndex {
+                    stepRehearsalFloatingBar(currentIndex: idx, totalCount: actionableSteps.count, isLandscape: true, viewportHeight: viewportSize.height, bottomMargin: 12)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 10)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -521,22 +634,175 @@ public struct RoutePreviewOverlayView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Bottom Apple Maps Route Selector + Steps Drawer + Action Row
+    // MARK: - Floating Turn-by-Turn Rehearsal Control Bar
 
-    private var bottomPreviewSheet: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // Centered grabber pill
-            HStack {
-                Spacer()
-                Capsule()
-                    .fill(Color.primary.opacity(0.20))
-                    .frame(width: 36, height: 4)
-                Spacer()
+    private func stepRehearsalFloatingBar(
+        currentIndex: Int,
+        totalCount: Int,
+        isLandscape: Bool,
+        viewportHeight: CGFloat,
+        bottomMargin: CGFloat
+    ) -> some View {
+        let step = actionableSteps[currentIndex]
+        let shortDesc: String = {
+            let act = shortManeuverLabel(for: step)
+            if step.roadName.isEmpty { return act }
+            return "\(act) • \(step.roadName)"
+        }()
+        return HStack(spacing: 6) {
+            Button {
+                let steps = actionableSteps
+                guard currentIndex > 0, currentIndex - 1 < steps.count else { return }
+                handleSelectStep(steps[currentIndex - 1], isLandscape: isLandscape, viewportHeight: viewportHeight, bottomMargin: bottomMargin)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(currentIndex > 0 ? Color.primary : Color.secondary.opacity(0.4))
+                    .shMinimumTouchTarget(minWidth: 38, minHeight: SHLayout.minTouchTarget)
             }
-            .padding(.top, -2)
+            .buttonStyle(.plain)
+            .disabled(currentIndex <= 0)
+            .accessibilityLabel(theme.tr("上一步", "Previous step", "前の案内"))
 
-            // Compact Weather Pill (no duplicate ETA clock — arrival time lives cleanly inside each route card!)
-            if let weather = nav.destinationEtaWeather {
+            VStack(spacing: 1) {
+                Text(theme.tr(
+                    "第 \(currentIndex + 1)/\(totalCount) 步",
+                    "Step \(currentIndex + 1)/\(totalCount)",
+                    "\(currentIndex + 1)/\(totalCount) 番目"
+                ))
+                .font(.caption2.weight(.bold).monospacedDigit())
+                .foregroundStyle(Color.blue)
+                Text(shortDesc)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity)
+
+            Button {
+                let steps = actionableSteps
+                guard currentIndex + 1 >= 0, currentIndex + 1 < steps.count else { return }
+                handleSelectStep(steps[currentIndex + 1], isLandscape: isLandscape, viewportHeight: viewportHeight, bottomMargin: bottomMargin)
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(currentIndex + 1 < totalCount ? Color.primary : Color.secondary.opacity(0.4))
+                    .shMinimumTouchTarget(minWidth: 38, minHeight: SHLayout.minTouchTarget)
+            }
+            .buttonStyle(.plain)
+            .disabled(currentIndex + 1 >= totalCount)
+            .accessibilityLabel(theme.tr("下一步", "Next step", "次の案内"))
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                nav.fitEntirePreviewRoute()
+            } label: {
+                Text(theme.tr("全覽", "Overview", "全体"))
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Color.blue)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 32)
+                    .background(Color.blue.opacity(0.14), in: Capsule())
+                    .shMinimumTouchTarget(minWidth: 44, minHeight: SHLayout.minTouchTarget)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(theme.tr("回到路線全覽", "Fit entire route", "ルート全体を表示"))
+        }
+        .padding(.horizontal, 8)
+        .shAppleMapsCapsuleGlass(theme, interactive: true)
+    }
+
+    // MARK: - Bottom Apple Maps 3-Detent Draggable Route Selector + Embedded Steps Preview + Action Row
+
+    private func bottomSheetDragGesture(viewportHeight: CGFloat, bottomMargin: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .local)
+            .onChanged { value in
+                guard Swift.abs(value.translation.height) >= Swift.abs(value.translation.width) * 0.6 else { return }
+                // Local @State only — NEVER emits to RootNavigationShellView or NavSessionController mid-drag (120Hz isolation!)
+                if !isDraggingSheet {
+                    isDraggingSheet = true
+                }
+                let compactH = stepsViewportHeight(for: .compact, viewportHeight: viewportHeight)
+                let expandedH = stepsViewportHeight(for: .expanded, viewportHeight: viewportHeight)
+                let baseH = stepsViewportHeight(for: sheetDetent, viewportHeight: viewportHeight)
+                let proposedH = baseH - value.translation.height
+                let clampedH = min(expandedH + 28, max(compactH - 28, proposedH))
+                dragTranslationY = baseH - clampedH
+            }
+            .onEnded { value in
+                let compactH = stepsViewportHeight(for: .compact, viewportHeight: viewportHeight)
+                let mediumH = stepsViewportHeight(for: .medium, viewportHeight: viewportHeight)
+                let expandedH = stepsViewportHeight(for: .expanded, viewportHeight: viewportHeight)
+                let baseH = stepsViewportHeight(for: sheetDetent, viewportHeight: viewportHeight)
+                let predictedH = baseH - value.predictedEndTranslation.height
+
+                let candidates: [(PreviewSheetDetent, CGFloat)] = [
+                    (.compact, compactH),
+                    (.medium, mediumH),
+                    (.expanded, expandedH)
+                ]
+                let targetDetent = candidates.min(by: { Swift.abs($0.1 - predictedH) < Swift.abs($1.1 - predictedH) })?.0 ?? sheetDetent
+
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                isDraggingSheet = false
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                    dragTranslationY = 0
+                    sheetDetent = targetDetent
+                }
+                let settledEst = estimatedBottomOcclusionHeight(for: targetDetent, viewportHeight: viewportHeight, bottomMargin: bottomMargin)
+                reportSettledOcclusionHeight(settledEst)
+            }
+    }
+
+    private func bottomPreviewSheet(viewportHeight: CGFloat, bottomMargin: CGFloat) -> some View {
+        let expandedStepsH = stepsViewportHeight(for: .expanded, viewportHeight: viewportHeight)
+        let baseStepsH = stepsViewportHeight(for: sheetDetent, viewportHeight: viewportHeight)
+        let liveStepsH = min(expandedStepsH + 24, max(96, baseStepsH - dragTranslationY))
+        let isExpanded = (sheetDetent == .expanded)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            // Dedicated 44pt HIG grabber header owns DragGesture so inner steps ScrollView NEVER fights gestures!
+            VStack(spacing: 4) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.24))
+                    .frame(width: 40, height: 4.5)
+                if !actionableSteps.isEmpty {
+                    HStack(spacing: 5) {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.up")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.secondary)
+                        Text(isExpanded
+                             ? theme.tr("共 \(actionableSteps.count) 個轉向 • 下拉或點「收合」", "\(actionableSteps.count) turns • Pull down or tap Hide", "全\(actionableSteps.count)案内 • 下に引いて縮小")
+                             : theme.tr("共 \(actionableSteps.count) 個轉向 • 上拉或點「步驟」展開", "\(actionableSteps.count) turns • Pull up or tap Steps", "全\(actionableSteps.count)案内 • 上に引いて展開"))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(minHeight: SHLayout.minTouchTarget)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard !actionableSteps.isEmpty else { return }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                let nextDetent: PreviewSheetDetent = {
+                    switch sheetDetent {
+                    case .compact: return .medium
+                    case .medium: return .expanded
+                    case .expanded: return .compact
+                    }
+                }()
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                    dragTranslationY = 0
+                    sheetDetent = nextDetent
+                }
+            }
+            .highPriorityGesture(bottomSheetDragGesture(viewportHeight: viewportHeight, bottomMargin: bottomMargin))
+
+            // Compact Weather Pill (hide in .expanded to give maximum vertical budget to steps list)
+            if let weather = nav.destinationEtaWeather, !isExpanded {
                 let isRainy = weather.precipitationProbabilityPercent >= 50
                 HStack(spacing: 6) {
                     Image(systemName: weather.sfSymbolName)
@@ -552,7 +818,7 @@ public struct RoutePreviewOverlayView: View {
                     Spacer()
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+                .padding(.vertical, 5)
                 .background(Color.primary.opacity(0.06), in: Capsule())
             }
 
@@ -587,57 +853,38 @@ public struct RoutePreviewOverlayView: View {
                 .padding(.vertical, 8)
             }
 
-            // Expandable Turn-by-Turn Steps Preview (tapping any step zooms map right there!)
-            if showStepsDrawer, !actionableSteps.isEmpty {
+            // Always-available vertically scrollable Turn-by-Turn Steps Preview (already scrollable in .compact!)
+            if !nav.isRecalculatingPreview && !actionableSteps.isEmpty {
                 Rectangle()
                     .fill(Color.primary.opacity(0.10))
                     .frame(height: 0.5)
-                ScrollView {
-                    LazyVStack(spacing: 6) {
-                        ForEach(Array(actionableSteps.enumerated()), id: \.offset) { _, step in
-                            Button {
-                                nav.focusPreviewStep(step.coordinate)
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: step.maneuver.sfSymbolName)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                        .frame(width: 28, height: 28)
-                                        .background(Color.primary.opacity(0.09), in: Circle())
 
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(step.roadName.isEmpty ? maneuverLabel(for: step) : step.roadName)
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                        HStack(spacing: 6) {
-                                            Text(maneuverLabel(for: step))
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                            if step.hasTrafficLight {
-                                                Text(theme.tr("• 紅綠燈", "• Signal"))
-                                                    .font(.caption2.weight(.semibold))
-                                                    .foregroundStyle(.orange)
-                                            }
-                                        }
-                                    }
-
-                                    Spacer()
-
-                                    Text(formatMeters(step.distanceMeters))
-                                        .font(.caption.weight(.semibold).monospacedDigit())
-                                        .foregroundStyle(.secondary)
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(spacing: 6) {
+                            ForEach(Array(actionableSteps.enumerated()), id: \.element.id) { idx, step in
+                                previewStepRow(
+                                    step: step,
+                                    stepNumber: idx + 1,
+                                    isFocused: nav.focusedStepID == step.id,
+                                    compact: false,
+                                    cornerRadius: 12
+                                ) {
+                                    handleSelectStep(step, isLandscape: false, viewportHeight: viewportHeight, bottomMargin: bottomMargin)
                                 }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .id(step.id)
                             }
-                            .buttonStyle(.plain)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .frame(height: liveStepsH)
+                    .onChange(of: nav.focusedStepID) { _, newID in
+                        guard let newID else { return }
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            proxy.scrollTo(newID, anchor: .center)
                         }
                     }
                 }
-                .frame(maxHeight: 200)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
             // Bottom Apple Maps CTA Row (44pt+ HIG touch targets)
@@ -670,28 +917,150 @@ public struct RoutePreviewOverlayView: View {
                 }
 
                 Button {
-                    showStepsDrawer.toggle()
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    let target: PreviewSheetDetent = (sheetDetent == .expanded) ? .compact : .expanded
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                        dragTranslationY = 0
+                        sheetDetent = target
+                    }
                 } label: {
                     Label(
-                        showStepsDrawer ? theme.tr("收合", "Hide") : theme.tr("步驟", "Steps"),
-                        systemImage: showStepsDrawer ? "chevron.down" : "list.bullet"
+                        isExpanded ? theme.tr("收合", "Hide", "縮小") : theme.tr("步驟", "Steps", "手順"),
+                        systemImage: isExpanded ? "chevron.down" : "list.bullet"
                     )
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 15)
                     .frame(minHeight: 48)
                     .background(
-                        showStepsDrawer ? Color.blue : Color.primary.opacity(0.10),
+                        isExpanded ? Color.blue : Color.primary.opacity(0.10),
                         in: Capsule()
                     )
-                    .foregroundStyle(showStepsDrawer ? Color.white : Color.primary)
+                    .foregroundStyle(isExpanded ? Color.white : Color.primary)
                 }
                 .buttonStyle(.plain)
                 .disabled(actionableSteps.isEmpty)
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 13)
+        .padding(.top, 4)
+        .padding(.bottom, 12)
+        .background(
+            GeometryReader { sheetGeo in
+                Color.clear
+                    .onAppear {
+                        reportSettledOcclusionHeight(sheetGeo.size.height + bottomMargin)
+                    }
+                    .onChange(of: sheetGeo.size.height) { _, newHeight in
+                        reportSettledOcclusionHeight(newHeight + bottomMargin)
+                    }
+            }
+        )
         .shAppleMapsSheetGlass(theme, cornerRadius: SHLayout.primaryCardRadius(compact: false))
+    }
+
+    private func previewStepRow(
+        step: SHRouteStep,
+        stepNumber: Int,
+        isFocused: Bool,
+        compact: Bool,
+        cornerRadius: CGFloat,
+        onTap: @escaping () -> Void
+    ) -> some View {
+        Button(action: onTap) {
+            HStack(spacing: compact ? 8 : 10) {
+                Text("\(stepNumber)")
+                    .font(.system(size: SHLayout.minReadableFontPt, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(isFocused ? Color.white : Color.secondary)
+                    .frame(minWidth: compact ? 19 : 22, minHeight: compact ? 19 : 22)
+                    .background(
+                        isFocused ? Color.blue : Color.primary.opacity(0.08),
+                        in: Circle()
+                    )
+
+                Image(systemName: step.maneuver == .arrive ? "flag.checkered" : step.maneuver.sfSymbolName)
+                    .font((compact ? Font.caption : Font.subheadline).weight(.semibold))
+                    .foregroundStyle(isFocused ? Color.white : (step.maneuver == .arrive ? Color.green : Color.primary))
+                    .frame(width: compact ? 24 : 28, height: compact ? 24 : 28)
+                    .background(isFocused ? Color.blue : Color.primary.opacity(0.09), in: Circle())
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(step.roadName.isEmpty ? maneuverLabel(for: step) : step.roadName)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    HStack(spacing: 5) {
+                        Text(maneuverLabel(for: step))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+
+                        if step.hasTrafficLight {
+                            stepMiniTag(theme.tr("紅綠燈", "Signal", "信号"), color: .orange)
+                        }
+                        if step.maneuver == .twoStageLeftTurn {
+                            stepMiniTag(theme.tr("待轉", "2-Stage", "二段階"), color: .orange)
+                        }
+                        if step.isElevated {
+                            stepMiniTag(theme.tr("高架", "Elev", "高架"), color: .cyan)
+                        }
+                        if step.isTunnel {
+                            stepMiniTag(theme.tr("隧道", "Tunnel", "トンネル"), color: .indigo)
+                        }
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                Text(formatMeters(step.distanceMeters))
+                    .font((compact ? Font.caption2 : Font.caption).weight(.semibold).monospacedDigit())
+                    .foregroundStyle(isFocused ? Color.blue : Color.secondary)
+            }
+            .padding(.horizontal, compact ? 8 : 10)
+            .padding(.vertical, compact ? 6 : 7)
+            .frame(minHeight: SHLayout.minTouchTarget)
+            .background(
+                isFocused ? Color.blue.opacity(0.14) : Color.primary.opacity(0.05),
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(isFocused ? Color.blue.opacity(0.92) : Color.clear, lineWidth: isFocused ? 1.8 : 0)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func stepMiniTag(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 4.5)
+            .padding(.vertical, 1)
+            .background(color.opacity(0.15), in: Capsule())
+    }
+
+    private func shortManeuverLabel(for step: SHRouteStep) -> String {
+        if step.voiceKey == "ramp_exit_right" { return theme.tr("右匝道", "Exit R", "右出口") }
+        if step.voiceKey == "ramp_exit_left" { return theme.tr("左匝道", "Exit L", "左出口") }
+        switch step.maneuver {
+        case .depart: return theme.tr("出發", "Depart", "出発")
+        case .straight: return theme.tr("直行", "Straight", "直進")
+        case .slightRight: return theme.tr("靠右", "Keep R", "右寄り")
+        case .turnRight: return theme.tr("右轉", "Turn R", "右折")
+        case .sharpRight: return theme.tr("右後轉", "Sharp R", "右後方")
+        case .slightLeft: return theme.tr("靠左", "Keep L", "左寄り")
+        case .turnLeft: return theme.tr("左轉", "Turn L", "左折")
+        case .sharpLeft: return theme.tr("左後轉", "Sharp L", "左後方")
+        case .uTurn: return theme.tr("迴轉", "U-Turn", "Uターン")
+        case .twoStageLeftTurn: return theme.tr("待轉", "2-Stage", "二段階")
+        case .enterRamp: return theme.tr("右上匝道", "Ramp R", "右ランプ")
+        case .enterRampLeft: return theme.tr("左上匝道", "Ramp L", "左ランプ")
+        case .enterRoundabout: return theme.tr("圓環", "Roundabout", "ロータリー")
+        case .enterTunnel: return theme.tr("隧道", "Tunnel", "トンネル")
+        case .arrive: return theme.tr("抵達", "Arrive", "到着")
+        }
     }
 
     private var previewSaveFavoriteSheet: some View {

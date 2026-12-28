@@ -150,12 +150,15 @@ private struct ShioriMapCanvasContainerView: View {
     let isBottomControlsExpanded: Bool
     let isFooterWheelPickerExpanded: Bool
     let isPlaceActionCardVisible: Bool
+    let previewBottomOcclusionHeight: CGFloat
     @Binding var isFollowingMapCamera: Bool
     @Binding var isNorthUpCamera: Bool
     let visibleParkingLots: [SHParkingLotItem]
     let onLongPressCoordinate: (CLLocationCoordinate2D) -> Void
     let onSelectEnforcement: (SHEnforcementDetailItem) -> Void
     let onSelectParkingLot: (SHParkingLotItem) -> Void
+    let onSelectRouteStep: @MainActor (UUID) -> Void
+    let onSelectAlternativeRoute: @MainActor (UUID) -> Void
     let onMapTappedBackground: () -> Void
 
     var body: some View {
@@ -203,6 +206,8 @@ private struct ShioriMapCanvasContainerView: View {
             distanceToNextManeuverMeters: isActiveNav ? nav.distanceToNextManeuverMeters : nil,
             activeRouteID: nav.activeRoute?.id,
             activeRouteCoordinates: nav.activeRoute?.coordinates ?? [],
+            activeRouteSteps: nav.activeRoute?.steps ?? [],
+            activeRouteCurrentStepIndex: nav.currentStepIndex,
             activeRouteSegmentIndex: nav.activePolylineSegmentIndex,
             activeRouteSegmentFraction: nav.activePolylineSegmentFraction,
             destinationCoordinate: nav.destinationCoordinate,
@@ -217,6 +222,9 @@ private struct ShioriMapCanvasContainerView: View {
             alternativeRoutePolylines: nav.alternativePreviewRoutePolylines,
             previewFitBoundsTrigger: nav.previewFitBoundsTrigger,
             previewFocusCoordinate: nav.previewFocusCoordinate,
+            focusedStepID: nav.focusedStepID,
+            focusedStepTrigger: nav.focusedStepTrigger,
+            previewBottomOcclusionHeight: nav.driveMode == .routePreview ? previewBottomOcclusionHeight : 0.0,
             theme: theme,
             mapVersionTag: mapManager.tileVersionStamp,
             performanceSettings: theme.performanceSettings,
@@ -230,6 +238,8 @@ private struct ShioriMapCanvasContainerView: View {
             onLongPressCoordinate: onLongPressCoordinate,
             onSelectEnforcement: onSelectEnforcement,
             onSelectParkingLot: onSelectParkingLot,
+            onSelectRouteStep: onSelectRouteStep,
+            onSelectAlternativeRoute: onSelectAlternativeRoute,
             onMapTappedBackground: onMapTappedBackground
         )
     }
@@ -347,6 +357,7 @@ public struct RootNavigationShellView: View {
     @State private var isHudControlsVisible: Bool = true
     @State private var isBottomControlsExpanded: Bool = false
     @State private var isFooterWheelPickerExpanded: Bool = false
+    @State private var previewBottomOcclusionHeight: CGFloat = 0.0
     @State private var hudInteractionClock = HUDInteractionClock()
     @State private var showWindshieldHud: Bool = false
     @State private var parkedVehicleStore = SHParkedVehicleStore()
@@ -543,6 +554,8 @@ public struct RootNavigationShellView: View {
             .onChange(of: nav.driveMode) { _, newMode in
                 if newMode == .routePreview {
                     isFooterWheelPickerExpanded = false
+                } else {
+                    previewBottomOcclusionHeight = 0.0
                 }
                 if newMode != .activeNavigation && newMode != .routePreview && pendingLongPressPin != nil {
                     withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
@@ -918,6 +931,7 @@ public struct RootNavigationShellView: View {
                 isBottomControlsExpanded: isBottomControlsExpanded,
                 isFooterWheelPickerExpanded: isFooterWheelPickerExpanded,
                 isPlaceActionCardVisible: pendingLongPressPin != nil,
+                previewBottomOcclusionHeight: previewBottomOcclusionHeight,
                 isFollowingMapCamera: $isFollowingMapCamera,
                 isNorthUpCamera: $isNorthUpCamera,
                 visibleParkingLots: showParkingMapLayer ? visibleParkingLots : [],
@@ -999,6 +1013,18 @@ public struct RootNavigationShellView: View {
                     wakeHudControls()
                     activeSheet = .parkingDetail(lot)
                 },
+                onSelectRouteStep: { stepID in
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    if nav.driveMode == .activeNavigation {
+                        isFollowingMapCamera = false
+                    }
+                    nav.focusRouteStep(id: stepID)
+                },
+                onSelectAlternativeRoute: { routeID in
+                    guard nav.driveMode == .routePreview else { return }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    nav.selectPreviewRoute(routeID)
+                },
                 onMapTappedBackground: {
                     toggleOrWakeHudControlsFromMapTap()
                 }
@@ -1019,24 +1045,32 @@ public struct RootNavigationShellView: View {
                     theme: theme,
                     onExitPreview: {
                         isEditingRouteStops = false
+                        previewBottomOcclusionHeight = 0.0
                         nav.exitRoutePreview()
                         isFollowingMapCamera = true
                         wakeHudControls()
                     },
                     onStartNavigation: {
                         isEditingRouteStops = false
+                        previewBottomOcclusionHeight = 0.0
                         isFollowingMapCamera = true
                         wakeHudControls()
                         Task { await nav.startNavigationFromPreview() }
                     },
                     onStartSimulation: {
                         isEditingRouteStops = false
+                        previewBottomOcclusionHeight = 0.0
                         isFollowingMapCamera = true
                         wakeHudControls()
                         Task { await nav.startSimulationFromPreview() }
                     },
                     onOpenWaypoints: {
                         openLiveRouteStopsEditor()
+                    },
+                    onBottomOcclusionHeightChanged: { height in
+                        if Swift.abs(previewBottomOcclusionHeight - height) > 2.0 {
+                            previewBottomOcclusionHeight = height
+                        }
                     }
                 )
                 .transition(.opacity)

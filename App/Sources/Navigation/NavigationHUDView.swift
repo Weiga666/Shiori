@@ -214,7 +214,11 @@ public struct NavigationHUDView: View {
                         isStepsExpanded: $isTopStepsExpanded,
                         onInspectEnforcement: onInspectEnforcement,
                         onLongPressSpeedometer: onLongPressSpeedometer,
-                        onUserInteraction: onHudInteraction
+                        onUserInteraction: onHudInteraction,
+                        onSelectStep: { step in
+                            isFollowingMapCamera = false
+                            nav.focusRouteStep(step)
+                        }
                     )
                     .frame(maxWidth: cardMaxW)
                 } else {
@@ -323,7 +327,8 @@ public struct NavigationHUDView: View {
                                         RecenterCameraButtonView(
                                             theme: theme,
                                             isFollowingMapCamera: $isFollowingMapCamera,
-                                            onHudInteraction: onHudInteraction
+                                            onHudInteraction: onHudInteraction,
+                                            onRecenter: { nav.clearFocusedStep() }
                                         )
                                         .frame(maxWidth: .infinity, alignment: .center)
                                     }
@@ -381,7 +386,8 @@ public struct NavigationHUDView: View {
                                 RecenterCameraButtonView(
                                     theme: theme,
                                     isFollowingMapCamera: $isFollowingMapCamera,
-                                    onHudInteraction: onHudInteraction
+                                    onHudInteraction: onHudInteraction,
+                                    onRecenter: { nav.clearFocusedStep() }
                                 )
                                 .frame(maxWidth: .infinity, alignment: .bottom)
                             }
@@ -468,6 +474,10 @@ public struct NavigationHUDView: View {
                         onInspectEnforcement: onInspectEnforcement,
                         onLongPressSpeedometer: onLongPressSpeedometer,
                         onUserInteraction: onHudInteraction,
+                        onSelectStep: { step in
+                            isFollowingMapCamera = false
+                            nav.focusRouteStep(step)
+                        },
                         maxExpandedStepsHeight: landscapeExpandedStepsMaxH
                     )
                     .frame(maxWidth: leftColumnWidth, alignment: .leading)
@@ -626,7 +636,8 @@ public struct NavigationHUDView: View {
                     theme: theme,
                     isFollowingMapCamera: $isFollowingMapCamera,
                     compact: true,
-                    onHudInteraction: onHudInteraction
+                    onHudInteraction: onHudInteraction,
+                    onRecenter: { nav.clearFocusedStep() }
                 )
                 .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 .frame(maxWidth: .infinity, alignment: .bottom)
@@ -827,6 +838,7 @@ private struct RecenterCameraButtonView: View {
     @Binding var isFollowingMapCamera: Bool
     var compact: Bool = false
     var onHudInteraction: (() -> Void)? = nil
+    var onRecenter: (() -> Void)? = nil
 
     private var btnScale: CGFloat {
         compact ? min(1.06, max(0.90, theme.effectiveUiScale)) : theme.effectiveUiScale
@@ -835,6 +847,7 @@ private struct RecenterCameraButtonView: View {
     var body: some View {
         Button {
             onHudInteraction?()
+            onRecenter?()
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             withAnimation(.spring(duration: 0.35)) {
                 isFollowingMapCamera = true
@@ -1147,6 +1160,7 @@ private struct EdgeActionIconRailView: View {
             collapseVehicleDrawerIfNeeded()
             isNorthUpCamera.toggle()
             isFollowingMapCamera = true
+            nav.clearFocusedStep()
         } label: {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: isNorthUpCamera ? "location.north.fill" : "safari")

@@ -108,46 +108,13 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
     let onInspectEnforcement: ((SHEnforcementDetailItem) -> Void)?
     var onLongPressSpeedometer: (() -> Void)? = nil
     var onUserInteraction: (() -> Void)? = nil
+    var onSelectStep: ((SHRouteStep) -> Void)? = nil
     var maxExpandedStepsHeight: CGFloat? = nil
 
     @State private var liveDragDelta: CGFloat = 0
 
     private var btnScale: CGFloat {
         theme.hudControlScale(compact: compact)
-    }
-
-    private func nextActionableStepEntry(in route: SHCalculatedRoute, after idx: Int) -> (index: Int, step: SHRouteStep)? {
-        guard idx + 1 < route.steps.count else { return nil }
-        for k in (idx + 1)..<route.steps.count {
-            let cand = route.steps[k]
-            if cand.maneuver == .depart { continue }
-            if cand.maneuver != .arrive && cand.voiceKey == "go_straight" { continue }
-            return (k, cand)
-        }
-        return nil
-    }
-
-    private struct UpcomingStepEntry: Identifiable {
-        let index: Int
-        let step: SHRouteStep
-        var id: Int { index }
-    }
-
-    private func upcomingActionableStepEntries(in route: SHCalculatedRoute, from idx: Int) -> [UpcomingStepEntry] {
-        var list: [UpcomingStepEntry] = []
-        let start = min(max(0, idx + 1), route.steps.count)
-        if start < route.steps.count {
-            for k in start..<route.steps.count {
-                let cand = route.steps[k]
-                if cand.maneuver == .depart { continue }
-                if cand.maneuver != .arrive && cand.voiceKey == "go_straight" && cand.voiceKey != "waypoint_reached" { continue }
-                list.append(UpcomingStepEntry(index: k, step: cand))
-            }
-        }
-        if list.isEmpty && idx < route.steps.count {
-            list.append(UpcomingStepEntry(index: idx, step: route.steps[idx]))
-        }
-        return list
     }
 
     private func handleVerticalDragGesture() -> some Gesture {
@@ -192,7 +159,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
            let route = nav.activeRoute,
            nav.currentStepIndex < route.steps.count {
             let step = route.steps[nav.currentStepIndex]
-            let nextEntry = nextActionableStepEntry(in: route, after: nav.currentStepIndex)
+            let nextEntry = route.nextActionableManeuverEntry(after: nav.currentStepIndex)
             let maxLaneDisplayMeters: Double = (step.roadFRC <= 1) ? 800.0 : 400.0
             let showLaneGuidance = (step.maneuver != .depart && step.maneuver != .arrive &&
                 nav.distanceToNextManeuverMeters <= maxLaneDisplayMeters &&
@@ -284,7 +251,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                     } else if showNextStepRow, let next = nextEntry {
                         TopNextManeuverPreviewRow(
                             nextStep: next.step,
-                            weatherBadge: nav.predictedWeatherBadge(forStepAt: next.index),
+                            weatherBadge: nav.predictedWeatherBadge(forStepAt: next.stepIndex),
                             theme: theme,
                             palette: palette,
                             compact: compact
@@ -322,9 +289,9 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                         .transition(.opacity)
                     }
 
-                    // Req #114 & #116 (v1.0.63): Pulled-down upcoming maneuver steps with predicted per-step weather (icon + % only)!
+                    // Req #114, #116 & #80: Pulled-down upcoming maneuver steps with per-step weather & tap-to-focus map!
                     if isStepsExpanded {
-                        let upcoming = upcomingActionableStepEntries(in: route, from: nav.currentStepIndex)
+                        let upcoming = route.upcomingActionableManeuverEntries(after: nav.currentStepIndex)
                         if !upcoming.isEmpty {
                             Rectangle()
                                 .fill(palette.horizontalDivider)
@@ -333,15 +300,28 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
 
                             ScrollView(.vertical, showsIndicators: true) {
                                 LazyVStack(spacing: 6) {
-                                    ForEach(upcoming) { entry in
-                                        TopExpandedManeuverStepRow(
-                                            step: entry.step,
-                                            weatherBadge: nav.predictedWeatherBadge(forStepAt: entry.index),
-                                            theme: theme,
-                                            palette: palette,
-                                            compact: compact,
-                                            cornerRadius: nestedRowRadius
-                                        )
+                                    ForEach(Array(upcoming.enumerated()), id: \.element.id) { offset, entry in
+                                        Button {
+                                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                            withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                                                isStepsExpanded = false
+                                            }
+                                            onUserInteraction?()
+                                            onSelectStep?(entry.step)
+                                        } label: {
+                                            TopExpandedManeuverStepRow(
+                                                step: entry.step,
+                                                stepNumber: offset + 1,
+                                                isFocused: nav.focusedStepID == entry.step.id,
+                                                weatherBadge: nav.predictedWeatherBadge(forStepAt: entry.stepIndex),
+                                                theme: theme,
+                                                palette: palette,
+                                                compact: compact,
+                                                cornerRadius: nestedRowRadius
+                                            )
+                                            .contentShape(RoundedRectangle(cornerRadius: nestedRowRadius, style: .continuous))
+                                        }
+                                        .buttonStyle(.plain)
                                     }
                                 }
                                 .padding(.vertical, 2)
@@ -746,6 +726,8 @@ private struct TopTunnelLaneSpeedInlineRow: View {
 /// showing maneuver arrow, road/action, leg distance, and rightmost compact weather icon + rain `%` (no text!).
 private struct TopExpandedManeuverStepRow: View {
     let step: SHRouteStep
+    let stepNumber: Int
+    let isFocused: Bool
     let weatherBadge: SHStepWeatherBadge?
     let theme: ThemeManager
     let palette: TopBannerPalette
@@ -775,25 +757,34 @@ private struct TopExpandedManeuverStepRow: View {
 
     var body: some View {
         let fontScale = theme.hudFontScale(compact: compact)
-        HStack(spacing: 10) {
+        HStack(spacing: 9) {
+            Text("\(stepNumber)")
+                .font(.system(size: SHLayout.minReadableFontPt, weight: .bold, design: .rounded).monospacedDigit())
+                .foregroundStyle(isFocused ? Color.white : palette.mutedText)
+                .frame(minWidth: 20, minHeight: 20)
+                .background(
+                    isFocused ? Color.blue : palette.expandedRowIconCircle,
+                    in: Circle()
+                )
+
             Image(systemName: step.maneuver == .arrive ? "flag.checkered" : step.maneuver.sfSymbolName)
                 .font(.system(size: (compact ? 13 : 15) * fontScale, weight: .semibold))
-                .foregroundStyle(step.maneuver == .arrive ? palette.expandedArriveColor : palette.primaryIcon)
+                .foregroundStyle(isFocused ? Color.white : (step.maneuver == .arrive ? palette.expandedArriveColor : palette.primaryIcon))
                 .frame(width: 26, height: 26)
-                .background(palette.expandedRowIconCircle, in: Circle())
+                .background(isFocused ? Color.blue : palette.expandedRowIconCircle, in: Circle())
 
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(step.roadName.isEmpty ? fallbackActionLabel : step.roadName)
                     .font(.system(size: min(compact ? 15 : 18, (compact ? 13 : 14) * fontScale), weight: .semibold))
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(1)
                     .minimumScaleFactor(0.78)
 
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     if step.distanceMeters > 0 {
                         Text(NavigationHUDView.formatDistance(step.distanceMeters))
-                            .font(.caption2.weight(.medium).monospacedDigit())
-                            .foregroundStyle(palette.mutedText)
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(palette.secondaryText)
                     }
                     if !step.roadName.isEmpty && step.maneuver != .straight {
                         Text(fallbackActionLabel)
@@ -802,9 +793,36 @@ private struct TopExpandedManeuverStepRow: View {
                             .lineLimit(1)
                     }
                     if step.hasTrafficLight {
-                        Circle()
-                            .fill(Color.orange)
-                            .frame(width: 5, height: 5)
+                        Text(theme.tr("紅綠燈", "Signal", "信号"))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.orange.opacity(0.16), in: Capsule())
+                    }
+                    if step.maneuver == .twoStageLeftTurn {
+                        Text(theme.tr("待轉", "2-Stage", "二段階"))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.orange.opacity(0.16), in: Capsule())
+                    }
+                    if step.isElevated {
+                        Text(theme.tr("高架", "Elev", "高架"))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.cyan)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.cyan.opacity(0.16), in: Capsule())
+                    }
+                    if step.isTunnel {
+                        Text(theme.tr("隧道", "Tunnel", "トンネル"))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.indigo)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.indigo.opacity(0.18), in: Capsule())
                     }
                 }
             }
@@ -816,8 +834,16 @@ private struct TopExpandedManeuverStepRow: View {
             }
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(palette.expandedRowBackground, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .padding(.vertical, 7)
+        .frame(minHeight: SHLayout.minTouchTarget)
+        .background(
+            isFocused ? Color.blue.opacity(palette.isDarkText ? 0.14 : 0.24) : palette.expandedRowBackground,
+            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(isFocused ? Color.blue.opacity(0.88) : Color.clear, lineWidth: isFocused ? 1.5 : 0)
+        )
     }
 }
 
