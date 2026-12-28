@@ -233,7 +233,7 @@ public struct VoicevoxPackManagerView: View {
                                     Image(systemName: "trash")
                                         .font(.subheadline)
                                         .foregroundStyle(.red)
-                                        .frame(minWidth: 44, minHeight: 44)
+                                        .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
@@ -278,8 +278,16 @@ public struct VoicevoxPackManagerView: View {
                                                             in: Capsule()
                                                         )
                                                         .foregroundStyle(selected ? Color.white : Color.primary)
+                                                        .frame(minHeight: SHLayout.minTouchTarget)
+                                                        .contentShape(Rectangle())
                                                     }
                                                     .buttonStyle(.plain)
+                                                    .accessibilityLabel(theme.tr(
+                                                        "\(char.name)（\(style.name)）",
+                                                        "\(char.name) (\(style.name))",
+                                                        "\(char.name)（\(style.name)）"
+                                                    ))
+                                                    .accessibilityAddTraits(selected ? .isSelected : [])
                                                 }
                                             }
                                         }
@@ -331,7 +339,7 @@ public struct VoicevoxPackManagerView: View {
                                         Image(systemName: "xmark.circle.fill")
                                             .font(.title3)
                                             .foregroundStyle(.red)
-                                            .frame(minWidth: 44, minHeight: 44)
+                                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                                             .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)

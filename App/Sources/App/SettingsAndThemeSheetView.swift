@@ -857,8 +857,19 @@ private struct VoiceSettingsContainerView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.tertiary)
                         }
+                        .frame(minHeight: SHLayout.minTouchTarget)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(
+                        audio.voicevox.isActive
+                            ? theme.tr(
+                                "管理 VOICEVOX 模型：\(audio.voicevox.activeCharacterName)（\(audio.voicevox.activeStyleName)）",
+                                "Manage VOICEVOX Models: \(audio.voicevox.activeCharacterName) (\(audio.voicevox.activeStyleName))",
+                                "VOICEVOXモデル管理：\(audio.voicevox.activeCharacterName)（\(audio.voicevox.activeStyleName)）"
+                            )
+                            : theme.tr("管理 VOICEVOX 模型", "Manage VOICEVOX Models", "VOICEVOXモデル管理")
+                    )
                 }
 
                 // Bug #118: 1-tap import for any .svoice dropped in App Documents folders (VoicePacks/, root, VoicevoxModels/)
@@ -1078,6 +1089,7 @@ private struct VoiceSettingsContainerView: View {
         }
         .sheet(isPresented: $showingVoicevoxSheet) {
             VoicevoxPackManagerView(audioManager: audio, theme: theme)
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showingVoicePackImporter) {
             #if canImport(UIKit)
@@ -1550,9 +1562,16 @@ private struct MusicPlaybackSettingsSubView: View {
                                     .foregroundStyle(app.accentColor)
                             }
                         }
+                        .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(theme.tr(
+                        "預設音樂來源：\(app.displayName)",
+                        "Preferred Music Platform: \(app.displayName)",
+                        "優先音楽サービス：\(app.displayName)"
+                    ))
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             } header: {
                 Text(theme.tr("預設音樂來源", "Preferred Music Platform", "優先音楽サービス"))

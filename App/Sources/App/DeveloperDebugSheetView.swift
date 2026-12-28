@@ -165,8 +165,11 @@ public struct DeveloperDebugSheetView: View {
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .foregroundStyle(.secondary)
+                                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(theme.tr("清除搜尋", "Clear Search", "検索をクリア"))
                         }
                     }
 
@@ -451,6 +454,7 @@ public struct DeveloperDebugSheetView: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(theme.tr("開發者調試模式", "Developer Debug"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

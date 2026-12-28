@@ -652,12 +652,16 @@ public struct SHVehicleCatalogPickerSheet: View {
                         Button { searchText = "" } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundStyle(.secondary)
+                                .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(theme.tr("清除搜尋", "Clear Search", "検索をクリア"))
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+                .padding(.leading, 12)
+                .padding(.trailing, searchText.isEmpty ? 12 : 2)
+                .frame(minHeight: SHLayout.minTouchTarget)
                 .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .padding(.horizontal)
 
@@ -731,15 +735,22 @@ public struct SHVehicleCatalogPickerSheet: View {
                                             Image(systemName: "arrow.down.circle.fill")
                                                 .foregroundStyle(Color.blue)
                                         }
+                                        .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                                         .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityLabel(theme.tr(
+                                        "選擇 \(entry.displayFullName)",
+                                        "Select \(entry.displayFullName)",
+                                        "\(entry.displayFullName) を選択"
+                                    ))
                                 }
                             }
                         }
                     }
                 }
                 .listStyle(.insetGrouped)
+                .scrollDismissesKeyboard(.interactively)
             }
             .padding(.top, 8)
             .navigationTitle(theme.tr("選擇廠牌與車型", "Select Brand & Model", "メーカー・車種選択"))

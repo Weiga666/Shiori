@@ -187,6 +187,7 @@ public struct VoicePackStudioView: View {
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
+                .accessibilityLabel(theme.tr("更多語音包選項", "More Voice Pack Options", "その他の音声パック操作"))
             }
         }
         .onAppear {
@@ -255,6 +256,7 @@ public struct VoicePackStudioView: View {
                 theme: theme
             )
             .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showingVoicePackImporter) {
             #if canImport(UIKit)
@@ -439,7 +441,7 @@ public struct VoicePackStudioView: View {
                         Image(systemName: "xmark.circle.fill")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                            .frame(minWidth: 32, minHeight: 32)
+                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -480,12 +482,16 @@ public struct VoicePackStudioView: View {
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
+                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(theme.tr("清除搜尋", "Clear Search", "検索をクリア"))
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.leading, 10)
+            .padding(.trailing, searchText.isEmpty ? 10 : 2)
+            .frame(minHeight: SHLayout.minTouchTarget)
             .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
             Button {
@@ -498,7 +504,7 @@ public struct VoicePackStudioView: View {
                         .font(.caption.bold())
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 8)
+                .frame(minHeight: SHLayout.minTouchTarget)
                 .background(
                     showOnlyCustomized ? theme.routeGlowColor : Color.secondary.opacity(0.12),
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -609,6 +615,7 @@ public struct VoicePackStudioView: View {
                                 }
                                 Spacer(minLength: 4)
                             }
+                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -620,12 +627,16 @@ public struct VoicePackStudioView: View {
                             Image(systemName: canPreview ? "play.circle.fill" : "speaker.slash.circle")
                                 .font(.title3)
                                 .foregroundStyle(canPreview ? sourceBadgeColor(source) : Color.secondary.opacity(0.45))
-                                .frame(minWidth: 44, minHeight: 44)
+                                .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .disabled(!canPreview)
-                        .accessibilityLabel(theme.tr("試聽", "Preview", "試聴"))
+                        .accessibilityLabel(theme.tr(
+                            "試聽第 \(slot.slotNumber) 句：\(slot.title)",
+                            "Preview Slot \(slot.slotNumber): \(slot.title)",
+                            "スロット \(slot.slotNumber) を試聴：\(slot.title)"
+                        ))
 
                         Image(systemName: "chevron.right")
                             .font(.caption2.bold())
@@ -636,6 +647,7 @@ public struct VoicePackStudioView: View {
             }
         }
         .listStyle(.plain)
+        .scrollDismissesKeyboard(.interactively)
     }
 
     private func sourceBadgeColor(_ source: SHVoiceSlotSource) -> Color {
@@ -809,6 +821,8 @@ private struct VoiceSlotEditorSheet: View {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
+                                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(theme.tr("關閉提示", "Dismiss", "閉じる"))
@@ -898,7 +912,7 @@ private struct VoiceSlotEditorSheet: View {
                                     .font(.caption.bold())
                             }
                             .buttonStyle(.bordered)
-                            .accessibilityLabel(theme.tr("複製台詞", "Copy"))
+                            .accessibilityLabel(theme.tr("複製台詞", "Copy Script", "台本をコピー"))
                         }
 
                         if isTextEdited || draftText.trimmingCharacters(in: .whitespacesAndNewlines) != defaultTextForTarget {
@@ -1041,6 +1055,7 @@ private struct VoiceSlotEditorSheet: View {
                     ))
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(theme.tr("編輯語音項目", "Edit Voice Slot", "音声フレーズ編集"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

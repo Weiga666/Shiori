@@ -299,7 +299,7 @@ public struct VehicleManagerSheetView: View {
                                                     .foregroundStyle(.white)
                                                     .frame(width: 28, height: 28)
                                                     .background(.black.opacity(0.56), in: Circle())
-                                                    .frame(minWidth: 44, minHeight: 44)
+                                                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                                                     .contentShape(Rectangle())
                                             }
                                             .buttonStyle(.plain)
@@ -321,7 +321,7 @@ public struct VehicleManagerSheetView: View {
                                                     .foregroundStyle(.white)
                                                     .frame(width: 28, height: 28)
                                                     .background(.black.opacity(0.56), in: Circle())
-                                                    .frame(minWidth: 44, minHeight: 44)
+                                                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                                                     .contentShape(Rectangle())
                                             }
                                             .buttonStyle(.plain)
@@ -522,12 +522,13 @@ public struct VehicleManagerSheetView: View {
                                             .foregroundStyle(.secondary)
                                             .frame(width: 30, height: 30)
                                             .background(Color.secondary.opacity(0.14), in: Circle())
-                                            .frame(minWidth: 44, minHeight: 44)
+                                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                                             .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
-                                    .accessibilityLabel(theme.tr("編輯車輛", "Edit Vehicle", "車両を編集"))
+                                    .accessibilityLabel(theme.tr("編輯車輛：\(profile.name)", "Edit Vehicle: \(profile.name)", "車両を編集：\(profile.name)"))
                                 }
+                                .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -689,6 +690,7 @@ public struct VehicleManagerSheetView: View {
                         }
                     }
                 )
+                .presentationDragIndicator(.visible)
             }
             #if canImport(SceneKit) && canImport(UIKit)
             .fullScreenCover(isPresented: $isPresentingFullScreen3D) {
@@ -926,7 +928,14 @@ private struct VehicleProfileEditorSheet: View {
                                 .foregroundStyle(.tertiary)
                         }
                         .padding(.vertical, 4)
+                        .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                        .contentShape(Rectangle())
                     }
+                    .accessibilityLabel(
+                        brand.isEmpty
+                            ? theme.tr("選擇廠牌與車型", "Select Brand & Model", "メーカー・車種を選択")
+                            : theme.tr("變更廠牌與車型：\(brand) \(modelName)", "Change Brand & Model: \(brand) \(modelName)", "メーカー・車種を変更：\(brand) \(modelName)")
+                    )
 
                     if displacementCC > 0 || batteryKwh > 0 || officialEfficiency > 0 || importedRoutingRules != nil {
                         VStack(alignment: .leading, spacing: 6) {
@@ -1047,6 +1056,8 @@ private struct VehicleProfileEditorSheet: View {
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 5)
                                         .background(.black.opacity(0.58), in: Capsule())
+                                        .frame(minHeight: SHLayout.minTouchTarget, alignment: .bottom)
+                                        .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -1079,6 +1090,7 @@ private struct VehicleProfileEditorSheet: View {
                                         .font(.caption.weight(.semibold))
                                 }
                                 .buttonStyle(.bordered)
+                                .accessibilityLabel(theme.tr("移除 3D 模型", "Remove 3D Model", "3Dモデルを削除"))
                             }
                         }
                         .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
@@ -1146,7 +1158,10 @@ private struct VehicleProfileEditorSheet: View {
                                     .foregroundStyle(.tertiary)
                             }
                             .padding(.vertical, 4)
+                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                            .contentShape(Rectangle())
                         }
+                        .accessibilityLabel(theme.tr("匯入 3D 車輛模型（.glb）", "Import 3D Vehicle Model (.glb)", "3D車両モデル (.glb) を読み込む"))
                     }
 
                     if let err = modelLoadError {
@@ -1174,6 +1189,7 @@ private struct VehicleProfileEditorSheet: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .shDrawerNavigationBackground()
             .navigationTitle(existing == nil
                              ? theme.tr("新增車輛", "Add Vehicle", "車両を追加")
@@ -1240,6 +1256,7 @@ private struct VehicleProfileEditorSheet: View {
                         applyCatalogEntry(entry)
                     }
                 )
+                .presentationDragIndicator(.visible)
             }
             #if canImport(SceneKit) && canImport(UIKit)
             .onAppear {
@@ -1433,7 +1450,7 @@ private struct SHVehicleFullScreen3DInspectorView: View {
                             .foregroundStyle(.white)
                             .frame(width: 36, height: 36)
                             .background(.black.opacity(0.62), in: Circle())
-                            .frame(minWidth: 44, minHeight: 44)
+                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)

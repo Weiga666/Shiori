@@ -415,7 +415,7 @@ struct VehicleMaintenanceView: View {
                         isAddingReminder = true
                     } label: {
                         Image(systemName: "plus.circle.fill")
-                            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget, alignment: .trailing)
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel(theme.tr("新增保養提醒", "Add Maintenance Reminder", "リマインダーを追加"))
@@ -468,6 +468,7 @@ struct VehicleMaintenanceView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .scrollDismissesKeyboard(.interactively)
         .shDrawerNavigationBackground()
         .navigationTitle(theme.tr("保養里程與提醒", "Maintenance", "整備・リマインダー"))
         .navigationBarTitleDisplayMode(.inline)
@@ -483,6 +484,7 @@ struct VehicleMaintenanceView: View {
                 profile.maintenanceReminders.append(newItem)
                 onCommit()
             }
+            .presentationDragIndicator(.visible)
         }
         .sheet(item: $completingItem) { item in
             CompleteMaintenanceSheet(item: item, currentOdometerKm: profile.odometerKm, theme: theme) { odo, cost, shop, notes in
@@ -504,6 +506,7 @@ struct VehicleMaintenanceView: View {
                 ))
                 onCommit()
             }
+            .presentationDragIndicator(.visible)
         }
     }
 
@@ -549,6 +552,7 @@ private struct AddMaintenanceReminderSheet: View {
                         .multilineTextAlignment(.trailing)
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(theme.tr("新增保養提醒", "New Reminder", "リマインダー追加"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -614,6 +618,7 @@ private struct CompleteMaintenanceSheet: View {
                     TextField(theme.tr("備註（選填）", "Notes (Optional)", "メモ（任意）"), text: $notes)
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(theme.tr("記錄完成保養", "Log Service", "整備完了を記録"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -843,6 +848,11 @@ struct VehicleEnergyStatsView: View {
                 } label: {
                     Image(systemName: "plus")
                 }
+                .accessibilityLabel(
+                    profile.powertrain == .electric
+                        ? theme.tr("新增充電紀錄", "Add Charge Log", "充電記録を追加")
+                        : theme.tr("新增加油紀錄", "Add Fuel Log", "給油記録を追加")
+                )
             }
         }
         .sheet(isPresented: $isAddingFuelLog) {
@@ -857,6 +867,7 @@ struct VehicleEnergyStatsView: View {
                 }
                 onCommit()
             }
+            .presentationDragIndicator(.visible)
         }
     }
 
@@ -928,6 +939,7 @@ private struct AddFuelLogSheet: View {
                 )
                 TextField(theme.tr("站點名稱（選填）", "Station (Optional)", "スタンド名（任意）"), text: $stationName)
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(powertrain == .electric
                              ? theme.tr("新增充電紀錄", "Add Charge Log", "充電記録を追加")
                              : theme.tr("新增加油紀錄", "Add Fuel Log", "給油記録を追加"))
