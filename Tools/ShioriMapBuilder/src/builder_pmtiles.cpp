@@ -536,7 +536,7 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
     std::unordered_map<std::string, uint32_t> name_intern;
     name_intern.reserve(120'000);
 
-    std::unordered_map<uint32_t, MercPt> traffic_lights; // node_id -> MercPt
+    std::unordered_map<int64_t, MercPt> traffic_lights; // node_id (>=0) or synthetic junction_group key (<0) -> MercPt
     traffic_lights.reserve(120'000);
 
     std::vector<shiori::Wgs84Coord> tmp_line;
@@ -597,13 +597,50 @@ bool buildBasemapPMTiles(sqlite3* master_db, const std::filesystem::path& out_pm
             }
             cr.min_x = minx; cr.min_y = miny; cr.max_x = maxx; cr.max_y = maxy;
             if (!is_tunnel) {
-                if (tl_se) traffic_lights.emplace(v_node, road_pts[cr.pt_off + cr.pt_cnt - 1]);
-                if (tl_es) traffic_lights.emplace(u_node, road_pts[cr.pt_off]);
+                if (tl_se) traffic_lights.emplace(static_cast<int64_t>(v_node), road_pts[cr.pt_off + cr.pt_cnt - 1]);
+                if (tl_es) traffic_lights.emplace(static_cast<int64_t>(u_node), road_pts[cr.pt_off]);
             }
             roads.push_back(cr);
             road_endpoints.emplace_back(u_node, v_node);
         }
         sqlite3_finalize(st);
+    }
+
+    // Unify compound-junction traffic lights visually via junction_groups (gracefully skipped for legacy GPKGs without table)
+    {
+        sqlite3_stmt* jg_st = nullptr;
+        const char* jg_sql = "SELECT node_ids, center_lon, center_lat, has_signal FROM junction_groups;";
+        if (sqlite3_prepare_v2(master_db, jg_sql, -1, &jg_st, nullptr) == SQLITE_OK) {
+            const size_t before_tl = traffic_lights.size();
+            size_t jg_groups = 0;
+            size_t jg_removed_nodes = 0;
+            size_t jg_added_signals = 0;
+            while (sqlite3_step(jg_st) == SQLITE_ROW) {
+                ++jg_groups;
+                const std::string nids_csv = colText(jg_st, 0);
+                const char* p = nids_csv.c_str();
+                while (*p) {
+                    char* end = nullptr;
+                    unsigned long nid = std::strtoul(p, &end, 10);
+                    if (end == p) break;
+                    jg_removed_nodes += traffic_lights.erase(static_cast<int64_t>(nid));
+                    p = (*end == ',') ? (end + 1) : end;
+                }
+                if (sqlite3_column_int(jg_st, 3) != 0) {
+                    const double clon = sqlite3_column_double(jg_st, 1);
+                    const double clat = sqlite3_column_double(jg_st, 2);
+                    const int64_t synth_key = -static_cast<int64_t>(jg_groups);
+                    traffic_lights.emplace(synth_key, wgs84ToMerc27(clon, clat));
+                    ++jg_added_signals;
+                }
+            }
+            sqlite3_finalize(jg_st);
+            std::printf("  [PMTiles] Junction groups unified: %zu groups, removed %zu raw signal nodes, added %zu unified signals (%zu -> %zu)\n",
+                        jg_groups, jg_removed_nodes, jg_added_signals, before_tl, traffic_lights.size());
+        } else {
+            std::printf("  [PMTiles] INFO: junction_groups table not present (legacy GPKG); keeping %zu raw traffic lights\n",
+                        traffic_lights.size());
+        }
     }
 
     // Filter out dual-carriageway two-way arterials (e.g. Zhongxiao E Rd / Civic Blvd / Xibin Hwy) where an

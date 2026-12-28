@@ -15,6 +15,7 @@ Builds a complete `ShioriOsmMaster.gpkg` (schema v2, 100% compatible with `shior
 import argparse
 import collections
 import datetime
+import heapq
 import json
 import math
 import os
@@ -4150,7 +4151,7 @@ def apply_custom_overrides(
                 if len(tr_work) < before:
                     applied += 1
 
-    # 8. Turn restrictions (2-link or multi-hop + optional time windows)
+    # 8. Turn restrictions (2-link or multi-hop + optional time windows + R5 adjacency repair)
     tw_lookup: dict[tuple[str, str, str, str], int] = {}
     next_tw_id = 0
     if time_windows is not None:
@@ -4172,31 +4173,181 @@ def apply_custom_overrides(
         time_windows.append((wid, df, dt, tf, tt))
         return str(wid)
 
+    link_by_id_tr: dict[int, dict] | None = None
+    tr_dir_adj: dict[int, list[tuple[int, bool, int, float]]] | None = None
+
+    def _ensure_tr_adj():
+        nonlocal link_by_id_tr, tr_dir_adj
+        if link_by_id_tr is None:
+            link_by_id_tr = {int(l["link_id"]): l for l in links if not l.get("_removed_from_graph")}
+        if tr_dir_adj is None:
+            adj_map: dict[int, list[tuple[int, bool, int, float]]] = collections.defaultdict(list)
+            for l in link_by_id_tr.values():
+                ow = l.get("oneway", "both")
+                if ow == "closed":
+                    continue
+                lid = int(l["link_id"])
+                u = int(l["from_node"])
+                v = int(l["to_node"])
+                lm = float(l.get("length_m", 1))
+                if ow in ("both", "forward"):
+                    adj_map[u].append((lid, True, v, lm))
+                if ow in ("both", "backward"):
+                    adj_map[v].append((lid, False, u, lm))
+            tr_dir_adj = adj_map
+
+    def _is_tr_chain_connected(chain: list[tuple[int, bool]]) -> bool:
+        if len(chain) < 2:
+            return False
+        _ensure_tr_adj()
+        assert link_by_id_tr is not None
+        seen_lids: set[int] = set()
+        for idx, (lid, fwd) in enumerate(chain):
+            l = link_by_id_tr.get(lid)
+            if l is None or lid in seen_lids:
+                return False
+            seen_lids.add(lid)
+            ow = l.get("oneway", "both")
+            if ow == "closed" or (ow == "forward" and not fwd) or (ow == "backward" and fwd):
+                return False
+            if idx > 0:
+                plid, pfwd = chain[idx - 1]
+                pl = link_by_id_tr[plid]
+                p_exit = int(pl["to_node"]) if pfwd else int(pl["from_node"])
+                c_entry = int(l["from_node"]) if fwd else int(l["to_node"])
+                if p_exit != c_entry:
+                    return False
+        return True
+
+    def _repair_tr_chain(start_lid: int, start_fwd: bool, end_lid: int, end_fwd: bool,
+                         max_bridge_m: float = 60.0, max_links: int = 8) -> list[tuple[int, bool]] | None:
+        if start_lid == end_lid:
+            return None
+        _ensure_tr_adj()
+        assert link_by_id_tr is not None and tr_dir_adj is not None
+        ls = link_by_id_tr.get(start_lid)
+        le = link_by_id_tr.get(end_lid)
+        if ls is None or le is None:
+            return None
+        s_ow = ls.get("oneway", "both")
+        e_ow = le.get("oneway", "both")
+        if s_ow == "closed" or (s_ow == "forward" and not start_fwd) or (s_ow == "backward" and start_fwd):
+            return None
+        if e_ow == "closed" or (e_ow == "forward" and not end_fwd) or (e_ow == "backward" and end_fwd):
+            return None
+        s_exit = int(ls["to_node"]) if start_fwd else int(ls["from_node"])
+        e_entry = int(le["from_node"]) if end_fwd else int(le["to_node"])
+        if s_exit == e_entry:
+            return [(start_lid, start_fwd), (end_lid, end_fwd)]
+
+        # Dijkstra over directed link states (mid_len_m, hops, cur_node, path)
+        pq: list[tuple[float, int, int, list[tuple[int, bool]]]] = [(0.0, 1, s_exit, [(start_lid, start_fwd)])]
+        best_cost: dict[tuple[int, int], float] = {}
+        while pq:
+            mid_m, hops, cur_node, cur_path = heapq.heappop(pq)
+            if cur_node == e_entry:
+                return cur_path + [(end_lid, end_fwd)]
+            if hops + 1 >= max_links:
+                continue
+            used_lids = {x[0] for x in cur_path}
+            for olid, ofwd, nxt_node, lm in tr_dir_adj.get(cur_node, ()):
+                if olid == end_lid:
+                    if ofwd == end_fwd and cur_node == e_entry:
+                        return cur_path + [(end_lid, end_fwd)]
+                    continue
+                if olid in used_lids:
+                    continue
+                n_mid = mid_m + lm
+                if n_mid > max_bridge_m:
+                    continue
+                n_hops = hops + 1
+                st_key = (olid, 1 if ofwd else 0)
+                if best_cost.get(st_key, 1e18) <= n_mid:
+                    continue
+                best_cost[st_key] = n_mid
+                heapq.heappush(pq, (n_mid, n_hops, nxt_node, cur_path + [(olid, ofwd)]))
+        return None
+
+    def _match_tr_point(p: dict) -> tuple[int, bool] | None:
+        px, py = wgs84_to_twd97(float(p["lon"]), float(p["lat"]))
+        hdg = float(p["heading_deg"])
+        hint = p.get("link_id_hint")
+        if hint is not None:
+            _ensure_tr_adj()
+            assert link_by_id_tr is not None
+            cand = link_by_id_tr.get(int(hint))
+            if cand is not None and cand.get("pts97"):
+                dist, _off, brg_fwd = sidx._project_point_to_link(px, py, cand["pts97"])
+                if dist <= 40.0:
+                    ow = cand.get("oneway", "both")
+                    ad_f = angle_diff_deg(hdg, brg_fwd) if ow in ("both", "forward") else 999.0
+                    ad_b = angle_diff_deg(hdg, (brg_fwd + 180.0) % 360.0) if ow in ("both", "backward") else 999.0
+                    if min(ad_f, ad_b) <= 45.0:
+                        return (int(hint), ad_f <= ad_b)
+        mp = sidx.match_link(px, py, hdg, max_dist_m=40.0, max_angle_deg=45.0)
+        if not mp:
+            return None
+        return (int(mp[0]), mp[1] == "forward")
+
+    tr_repaired = 0
+    tr_repair_failed = 0
     for rule in cfg.get("turn_restrictions", []):
         if not rule.get("enabled", True):
             continue
-        path = ""
+        matched_chain: list[tuple[int, bool]] = []
         pts = rule.get("links")
         if pts and len(pts) >= 2:
-            tokens = []
-            for p in pts:
-                px, py = wgs84_to_twd97(float(p["lon"]), float(p["lat"]))
-                mp = sidx.match_link(px, py, float(p["heading_deg"]), max_dist_m=40.0, max_angle_deg=45.0)
-                if not mp:
-                    tokens = []
-                    break
-                tokens.append(f"{'+' if mp[1] == 'forward' else '-'}{mp[0]}")
-            if tokens:
-                path = ",".join(tokens)
+            raw_matches = [_match_tr_point(p) for p in pts]
+            if all(m is not None for m in raw_matches):
+                cand_chain = [m for m in raw_matches if m is not None]
+                if _is_tr_chain_connected(cand_chain):
+                    matched_chain = cand_chain
+                else:
+                    repaired = _repair_tr_chain(
+                        cand_chain[0][0], cand_chain[0][1],
+                        cand_chain[-1][0], cand_chain[-1][1],
+                        max_bridge_m=60.0, max_links=8,
+                    )
+                    if repaired is not None:
+                        matched_chain = repaired
+                        tr_repaired += 1
+                    else:
+                        tr_repair_failed += 1
+            elif raw_matches[0] is not None and raw_matches[-1] is not None:
+                repaired = _repair_tr_chain(
+                    raw_matches[0][0], raw_matches[0][1],
+                    raw_matches[-1][0], raw_matches[-1][1],
+                    max_bridge_m=60.0, max_links=8,
+                )
+                if repaired is not None:
+                    matched_chain = repaired
+                    tr_repaired += 1
+                else:
+                    tr_repair_failed += 1
         elif "from_lon" in rule and "to_lon" in rule:
-            fx, fy = wgs84_to_twd97(float(rule["from_lon"]), float(rule["from_lat"]))
-            tx, ty = wgs84_to_twd97(float(rule["to_lon"]), float(rule["to_lat"]))
-            mf = sidx.match_link(fx, fy, float(rule["from_heading_deg"]), max_dist_m=40.0, max_angle_deg=45.0)
-            mt = sidx.match_link(tx, ty, float(rule["to_heading_deg"]), max_dist_m=40.0, max_angle_deg=45.0)
+            mf = _match_tr_point({
+                "lon": rule["from_lon"], "lat": rule["from_lat"],
+                "heading_deg": rule["from_heading_deg"],
+                "link_id_hint": rule.get("from_link_id_hint"),
+            })
+            mt = _match_tr_point({
+                "lon": rule["to_lon"], "lat": rule["to_lat"],
+                "heading_deg": rule["to_heading_deg"],
+                "link_id_hint": rule.get("to_link_id_hint"),
+            })
             if mf and mt:
-                path = f"{'+' if mf[1] == 'forward' else '-'}{mf[0]},{'+' if mt[1] == 'forward' else '-'}{mt[0]}"
-        if not path:
+                if _is_tr_chain_connected([mf, mt]):
+                    matched_chain = [mf, mt]
+                else:
+                    repaired = _repair_tr_chain(mf[0], mf[1], mt[0], mt[1], max_bridge_m=60.0, max_links=8)
+                    if repaired is not None:
+                        matched_chain = repaired
+                        tr_repaired += 1
+                    else:
+                        tr_repair_failed += 1
+        if not matched_chain:
             continue
+        path = ",".join(f"{'+' if f else '-'}{lid}" for lid, f in matched_chain)
         tw_ids_list = []
         for tw in rule.get("time_windows", []):
             wid_s = _intern_time_window(
@@ -4220,7 +4371,11 @@ def apply_custom_overrides(
         ))
         applied += 1
 
-    print(f"[Overrides] Applied {applied} active rules from {overrides_path}", flush=True)
+    print(
+        f"[Overrides] Applied {applied} active rules from {overrides_path}"
+        + (f" (multi-hop TR repaired={tr_repaired}, repair_failed={tr_repair_failed})" if (tr_repaired or tr_repair_failed) else ""),
+        flush=True,
+    )
     return hooks_out, tr_work, applied
 
 
@@ -4520,6 +4675,885 @@ def apply_traffic_time_overrides(
     if applied:
         print(f"[Overrides] Applied {applied} traffic_time_overrides from {overrides_path}", flush=True)
     return out_tto, applied
+
+
+# =============================================================================
+# Island-Wide Compound Junction Groups (`junction_groups`) Auto-Clustering + Overrides
+# =============================================================================
+_JG_EXCLUDED_ROAD_CLASSES = frozenset({"freeway", "expressway"})
+_JG_EXCLUDED_ROAD_FORMS = frozenset({
+    "roundabout", "tunnel", "underpass", "bridge", "small_bridge", "overpass",
+    "freeway_viaduct", "expressway_viaduct", "arterial_viaduct",
+    "freeway_ramp", "interchange_ramp", "system_interchange_ramp", "service_area",
+})
+_JG_PARALLEL_DIVIDED_FORMS = frozenset({
+    "divided_road", "fast_lane", "slow_lane", "under_viaduct",
+    "frontage_road", "lane_connector", "junction_connector",
+})
+_JG_ROAD_CLASS_PRIORITY = {
+    "freeway": 0, "expressway": 1, "highway": 2, "arterial": 3, "major_road": 4,
+    "minor_road": 5, "collector": 6, "local": 7, "lane": 8, "alley": 9, "track": 10,
+}
+_JG_PAREN_RE = re.compile(r"[（(][^）)]*[）)]")
+_JG_SECTION_RE = re.compile(r"[一二三四五六七八九十\d]+段")
+_JG_LANE_SUFFIX_RE = re.compile(r"(?:快車道|慢車道|側車道|機車道|公車專用道|平面車道|平面道路|平面|主線|北上|南下|東行|西行)$")
+
+
+def base_junction_road_name(name: str) -> str:
+    """Normalized base road name for junction clustering: strips section numbers, parenthetical notes & fast/slow suffixes while preserving lane/alley numbers."""
+    if not name:
+        return ""
+    s = name.replace("臺", "台").replace(" ", "").replace("\t", "").strip()
+    if not s:
+        return ""
+    s = _JG_PAREN_RE.sub("", s)
+    while True:
+        ns = _JG_LANE_SUFFIX_RE.sub("", s)
+        if ns == s:
+            break
+        s = ns
+    s = _JG_SECTION_RE.sub("", s)
+    while True:
+        ns = _JG_LANE_SUFFIX_RE.sub("", s)
+        if ns == s:
+            break
+        s = ns
+    return s.strip()
+
+
+def _jg_is_clean_surface_link(l: dict) -> bool:
+    if l.get("_removed_from_graph"):
+        return False
+    return (
+        l.get("oneway", "both") != "closed"
+        and int(l.get("is_elevated", 0)) == 0
+        and int(l.get("is_tunnel", 0)) == 0
+        and int(l.get("is_ramp", 0)) == 0
+        and l.get("road_class", "") not in _JG_EXCLUDED_ROAD_CLASSES
+        and l.get("road_form", "") not in _JG_EXCLUDED_ROAD_FORMS
+    )
+
+
+def _jg_decode_wkb_point(blob: bytes) -> tuple[float, float] | None:
+    if not blob or len(blob) < 21:
+        return None
+    off = 0
+    if blob[:2] == b"GP":
+        flags = blob[3]
+        env_ind = (flags >> 1) & 0x07
+        off = 8 + {0: 0, 1: 32, 2: 48, 3: 48, 4: 64}.get(env_ind, 0)
+    if off + 21 > len(blob):
+        return None
+    bo = "<" if blob[off] == 1 else ">"
+    lon, lat = struct.unpack_from(bo + "dd", blob, off + 5)
+    return float(lon), float(lat)
+
+
+def _jg_decode_wkb_line_ends(blob: bytes) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float], tuple[float, float]] | None:
+    """Returns ((lon0,lat0), (lon1,lat1), (lon_n2,lat_n2), (lon_n1,lat_n1)) from WKB/GPB LineString."""
+    if not blob or len(blob) < 41:
+        return None
+    off = 0
+    if blob[:2] == b"GP":
+        flags = blob[3]
+        env_ind = (flags >> 1) & 0x07
+        off = 8 + {0: 0, 1: 32, 2: 48, 3: 48, 4: 64}.get(env_ind, 0)
+    if off + 9 > len(blob):
+        return None
+    bo = "<" if blob[off] == 1 else ">"
+    npts = struct.unpack_from(bo + "I", blob, off + 5)[0]
+    if npts < 2 or off + 9 + npts * 16 > len(blob):
+        return None
+    p0 = struct.unpack_from(bo + "dd", blob, off + 9)
+    p1 = struct.unpack_from(bo + "dd", blob, off + 25)
+    pn2 = struct.unpack_from(bo + "dd", blob, off + 9 + (npts - 2) * 16)
+    pn1 = struct.unpack_from(bo + "dd", blob, off + 9 + (npts - 1) * 16)
+    return p0, p1, pn2, pn1
+
+
+def _jg_compute_group_fields(
+    g_nodes: list[int],
+    node_map: dict[int, tuple[float, float, float, float]],
+    node_inc_all: dict[int, list[dict]],
+    signal_nodes: set[int],
+    updated_at: str,
+    source: str = "auto_cluster",
+    override_name: str | None = None,
+    override_center: tuple[float, float] | None = None,
+    override_has_signal: int | None = None,
+) -> dict:
+    sorted_nodes = sorted(set(g_nodes))
+    g_set = set(sorted_nodes)
+
+    internal_lids_set: set[int] = set()
+    boundary_links: list[dict] = []
+    all_inc_links: list[dict] = []
+    seen_inc: set[int] = set()
+    for nid in sorted_nodes:
+        for l in node_inc_all.get(nid, ()):
+            lid = int(l["link_id"])
+            if lid in seen_inc:
+                continue
+            seen_inc.add(lid)
+            all_inc_links.append(l)
+            u_in = int(l["from_node"]) in g_set
+            v_in = int(l["to_node"]) in g_set
+            if u_in and v_in:
+                if _jg_is_clean_surface_link(l):
+                    internal_lids_set.add(lid)
+            elif u_in ^ v_in:
+                boundary_links.append(l)
+    sorted_internal = sorted(internal_lids_set)
+
+    has_sig = int(override_has_signal) if override_has_signal is not None else (
+        1 if any(nid in signal_nodes for nid in sorted_nodes) else 0
+    )
+
+    if override_center is not None:
+        clon, clat = float(override_center[0]), float(override_center[1])
+    else:
+        sig_nids = [nid for nid in sorted_nodes if nid in signal_nodes and nid in node_map]
+        pts_nids = sig_nids if sig_nids else [nid for nid in sorted_nodes if nid in node_map]
+        if pts_nids:
+            clon = sum(node_map[n][2] for n in pts_nids) / len(pts_nids)
+            clat = sum(node_map[n][3] for n in pts_nids) / len(pts_nids)
+        else:
+            clon, clat = 0.0, 0.0
+
+    if override_name is not None and override_name.strip():
+        g_name = override_name.strip()
+    else:
+        cand_links = boundary_links if boundary_links else all_inc_links
+        by_base: dict[str, tuple[int, int, str]] = {}  # base -> (best_prio, -count, display_name)
+        base_counts: collections.Counter[str] = collections.Counter()
+        best_disp: dict[str, tuple[int, str]] = {}
+        for l in cand_links:
+            raw_nm = normalize_taiwan_display_name(l.get("name", ""))
+            if not raw_nm:
+                continue
+            bnm = base_junction_road_name(raw_nm)
+            if not bnm:
+                continue
+            base_counts[bnm] += 1
+            prio = _JG_ROAD_CLASS_PRIORITY.get(l.get("road_class", "local"), 9)
+            prev = best_disp.get(bnm)
+            if prev is None or prio < prev[0] or (prio == prev[0] and len(raw_nm) < len(prev[1])):
+                best_disp[bnm] = (prio, raw_nm)
+        for bnm, (prio, disp) in best_disp.items():
+            by_base[bnm] = (prio, -base_counts[bnm], disp)
+        ranked = sorted(by_base.values(), key=lambda x: (x[0], x[1], x[2]))
+        top_names = [x[2] for x in ranked[:2]]
+        g_name = " × ".join(top_names) if top_names else ""
+
+    return {
+        "name": g_name,
+        "node_ids": ",".join(str(n) for n in sorted_nodes),
+        "internal_link_ids": ",".join(str(lid) for lid in sorted_internal),
+        "center_lon": round(clon, 7),
+        "center_lat": round(clat, 7),
+        "has_signal": 1 if has_sig else 0,
+        "source": source,
+        "updated_at": updated_at,
+        "_nodes": sorted_nodes,
+        "_internal_links": sorted_internal,
+    }
+
+
+def build_junction_groups(
+    nodes: list[tuple] | dict[int, tuple[float, float, float, float]],
+    links: list[dict],
+    updated_at: str = "",
+) -> tuple[list[dict], dict]:
+    """
+    Island-wide automatic topological clustering of compound intersections (`junction_groups`).
+    Strictly adheres to Gate 1 contract:
+      - Zero roundabout / elevated / tunnel / ramp / closed links.
+      - Never modifies `road_links.road_form` or `road_links.signal_fwd/bwd`.
+      - 4 internal-edge conditions (A/B/C/D) ordered by length_m with hard anti-chaining guards (<=12 nodes, <=70m diameter) + deg-2 closure.
+    """
+    t0 = time.time()
+    if not updated_at:
+        updated_at = datetime.date.today().strftime("%Y-%m-%d")
+
+    if isinstance(nodes, dict):
+        node_map = nodes
+    else:
+        node_map = {i: (float(x), float(y), float(lon), float(lat)) for i, (x, y, lon, lat) in enumerate(nodes)}
+
+    rb_nodes: set[int] = set()
+    node_inc_all: dict[int, list[dict]] = collections.defaultdict(list)
+    node_inc_clean: dict[int, list[dict]] = collections.defaultdict(list)
+    signal_nodes: set[int] = set()
+    clean_links: list[dict] = []
+    base_name_cache: dict[str, str] = {}
+
+    def _base(nm: str) -> str:
+        res = base_name_cache.get(nm)
+        if res is None:
+            res = base_junction_road_name(nm)
+            base_name_cache[nm] = res
+        return res
+
+    for l in links:
+        if l.get("_removed_from_graph"):
+            continue
+        ow = l.get("oneway", "both")
+        if ow == "closed":
+            continue
+        u = int(l["from_node"])
+        v = int(l["to_node"])
+        if l.get("road_form") == "roundabout":
+            rb_nodes.add(u)
+            rb_nodes.add(v)
+        node_inc_all[u].append(l)
+        if v != u:
+            node_inc_all[v].append(l)
+        if int(l.get("is_tunnel", 0)) == 0:
+            if int(l.get("signal_fwd", 0)) != 0:
+                signal_nodes.add(v)
+            if int(l.get("signal_bwd", 0)) != 0:
+                signal_nodes.add(u)
+        if _jg_is_clean_surface_link(l) and u != v:
+            clean_links.append(l)
+            node_inc_clean[u].append(l)
+            node_inc_clean[v].append(l)
+
+    node_deg = {nid: len(lst) for nid, lst in node_inc_all.items()}
+
+    # Lazy travel-direction unit vector at a specific endpoint (local tangent when pts97/geom available, fallback to node chord)
+    dir_cache: dict[tuple[int, int], tuple[float, float] | None] = {}
+
+    def _travel_dir_at_node(l: dict, at_nid: int) -> tuple[float, float] | None:
+        lid = int(l["link_id"])
+        ck = (lid, at_nid)
+        if ck in dir_cache:
+            return dir_cache[ck]
+        u = int(l["from_node"])
+        v = int(l["to_node"])
+        dx = dy = 0.0
+        pts97 = l.get("pts97")
+        if pts97 and len(pts97) >= 2:
+            if at_nid == u:
+                dx = pts97[1][0] - pts97[0][0]
+                dy = pts97[1][1] - pts97[0][1]
+            else:
+                dx = pts97[-1][0] - pts97[-2][0]
+                dy = pts97[-1][1] - pts97[-2][1]
+        elif l.get("_geom_blob"):
+            ends = _jg_decode_wkb_line_ends(l["_geom_blob"])
+            if ends is not None:
+                p0, p1, pn2, pn1 = ends
+                if at_nid == u:
+                    x0, y0 = wgs84_to_twd97(p0[0], p0[1])
+                    x1, y1 = wgs84_to_twd97(p1[0], p1[1])
+                    dx, dy = x1 - x0, y1 - y0
+                else:
+                    x0, y0 = wgs84_to_twd97(pn2[0], pn2[1])
+                    x1, y1 = wgs84_to_twd97(pn1[0], pn1[1])
+                    dx, dy = x1 - x0, y1 - y0
+        if dx == 0.0 and dy == 0.0:
+            nu = node_map.get(u)
+            nv = node_map.get(v)
+            if nu and nv:
+                dx = nv[0] - nu[0]
+                dy = nv[1] - nu[1]
+        if l.get("oneway") == "backward":
+            dx, dy = -dx, -dy
+        norm = math.hypot(dx, dy)
+        res = (dx / norm, dy / norm) if norm > 1e-6 else None
+        dir_cache[ck] = res
+        return res
+
+    def _matches_cond_a(u: int, v: int, dir_e: tuple[float, float], exclude_lids: set[int], exclude_bases: set[str]) -> bool:
+        inc_u = [
+            a for a in node_inc_clean.get(u, ())
+            if int(a["link_id"]) not in exclude_lids and a.get("oneway", "both") != "both"
+        ]
+        if not inc_u:
+            return False
+        inc_v = [
+            b for b in node_inc_clean.get(v, ())
+            if int(b["link_id"]) not in exclude_lids and b.get("oneway", "both") != "both"
+        ]
+        if not inc_v:
+            return False
+
+        # Group by non-empty base name != exclude_bases
+        by_base_u: dict[str, list[dict]] = collections.defaultdict(list)
+        for a in inc_u:
+            ba = _base(a.get("name", ""))
+            if ba and ba not in exclude_bases:
+                by_base_u[ba].append(a)
+        if not by_base_u:
+            return False
+
+        ex, ey = dir_e
+        for b in inc_v:
+            bb = _base(b.get("name", ""))
+            if not bb or bb not in by_base_u:
+                continue
+            db = _travel_dir_at_node(b, v)
+            if db is None:
+                continue
+            if abs(ex * db[0] + ey * db[1]) > 0.75:
+                continue
+            b_par_form = b.get("road_form", "") in _JG_PARALLEL_DIVIDED_FORMS
+            for a in by_base_u[bb]:
+                da = _travel_dir_at_node(a, u)
+                if da is None:
+                    continue
+                if abs(ex * da[0] + ey * da[1]) > 0.75:
+                    continue
+                dot_ab = da[0] * db[0] + da[1] * db[1]
+                if dot_ab <= -0.5:
+                    return True
+                if abs(dot_ab) >= 0.65 and (b_par_form or a.get("road_form", "") in _JG_PARALLEL_DIVIDED_FORMS):
+                    return True
+        return False
+
+    # Collect Condition A, B, C merge candidates: (length_m, priority, tuple_of_nodes)
+    candidates: list[tuple[int, int, tuple[int, ...]]] = []
+    cond_hits = {"A": 0, "B": 0, "C": 0, "D": 0, "closure": 0}
+
+    for e in clean_links:
+        lm = int(e.get("length_m", 0))
+        if lm > 42:
+            continue
+        u = int(e["from_node"])
+        v = int(e["to_node"])
+        if u in rb_nodes or v in rb_nodes:
+            continue
+        # Condition B (explicit junction_connector / lane_connector <= 38m, both deg >= 3)
+        if lm <= 38 and e.get("road_form") in ("junction_connector", "lane_connector"):
+            if node_deg.get(u, 0) >= 3 and node_deg.get(v, 0) >= 3:
+                candidates.append((lm, 0, (u, v)))
+                cond_hits["B"] += 1
+                continue
+        # Condition A (median crossing <= 42m)
+        nu = node_map.get(u)
+        nv = node_map.get(v)
+        if not nu or not nv:
+            continue
+        dx = nv[0] - nu[0]
+        dy = nv[1] - nu[1]
+        dn = math.hypot(dx, dy)
+        if dn <= 1e-6:
+            de = _travel_dir_at_node(e, u)
+            if de is None:
+                continue
+        else:
+            de = (dx / dn, dy / dn)
+        be = _base(e.get("name", ""))
+        excl_bases = {be} if be else set()
+        if _matches_cond_a(u, v, de, {int(e["link_id"])}, excl_bases):
+            candidates.append((lm, 1, (u, v)))
+            cond_hits["A"] += 1
+
+    # Condition C (deg-2 single split-node bridge, total length <= 42m)
+    for m, deg_m in node_deg.items():
+        if deg_m != 2 or m in rb_nodes:
+            continue
+        inc_m = node_inc_clean.get(m)
+        if not inc_m or len(inc_m) != 2:
+            continue
+        e1, e2 = inc_m[0], inc_m[1]
+        tot_lm = int(e1.get("length_m", 0)) + int(e2.get("length_m", 0))
+        if tot_lm > 42:
+            continue
+        u = int(e1["to_node"]) if int(e1["from_node"]) == m else int(e1["from_node"])
+        v = int(e2["to_node"]) if int(e2["from_node"]) == m else int(e2["from_node"])
+        if u == v or u in rb_nodes or v in rb_nodes:
+            continue
+        if node_deg.get(u, 0) < 3 or node_deg.get(v, 0) < 3:
+            continue
+        nu = node_map.get(u)
+        nv = node_map.get(v)
+        if not nu or not nv:
+            continue
+        dx = nv[0] - nu[0]
+        dy = nv[1] - nu[1]
+        dn = math.hypot(dx, dy)
+        if dn <= 1e-6:
+            continue
+        dir_uv = (dx / dn, dy / dn)
+        excl_lids = {int(e1["link_id"]), int(e2["link_id"])}
+        excl_bases = {b for b in (_base(e1.get("name", "")), _base(e2.get("name", ""))) if b}
+        if _matches_cond_a(u, v, dir_uv, excl_lids, excl_bases):
+            candidates.append((tot_lm, 2, (u, m, v)))
+            cond_hits["C"] += 1
+
+    # Guarded Union-Find (<= 12 nodes, <= 70.0m max pairwise TWD97 distance)
+    MAX_GROUP_NODES = 12
+    MAX_DIAMETER_SQ = 70.0 * 70.0
+    parent: dict[int, int] = {}
+    comp_members: dict[int, list[int]] = {}
+
+    def _find(x: int) -> int:
+        p = parent.get(x, x)
+        while p != parent.get(p, p):
+            p = parent.get(p, p)
+        cur = x
+        while cur != p:
+            nxt = parent.get(cur, cur)
+            parent[cur] = p
+            cur = nxt
+        return p
+
+    def _try_merge_nodes(nlist: tuple[int, ...]) -> bool:
+        roots = []
+        seen_r = set()
+        for n in nlist:
+            r = _find(n)
+            if r not in seen_r:
+                seen_r.add(r)
+                roots.append(r)
+        if len(roots) <= 1:
+            return False
+        member_sets = [comp_members.get(r, [r]) for r in roots]
+        total_n = sum(len(ms) for ms in member_sets)
+        if total_n > MAX_GROUP_NODES:
+            return False
+        combined = []
+        for ms in member_sets:
+            combined.extend(ms)
+        # Check pairwise TWD97 diameter <= 70.0m across distinct root sets
+        for i in range(len(member_sets)):
+            mi = member_sets[i]
+            for j in range(i + 1, len(member_sets)):
+                mj = member_sets[j]
+                for a in mi:
+                    na = node_map.get(a)
+                    if not na:
+                        return False
+                    ax, ay = na[0], na[1]
+                    for b in mj:
+                        nb = node_map.get(b)
+                        if not nb:
+                            return False
+                        dx = ax - nb[0]
+                        dy = ay - nb[1]
+                        if dx * dx + dy * dy > MAX_DIAMETER_SQ:
+                            return False
+        main_r = roots[0]
+        for r in roots[1:]:
+            parent[r] = main_r
+            comp_members.pop(r, None)
+        comp_members[main_r] = combined
+        return True
+
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+    for _lm, _prio, ntuple in candidates:
+        _try_merge_nodes(ntuple)
+
+    # Condition D: Stop-line deg-2 signal node absorption (<= 15m to a single deg >= 3 signal node; NEVER bridge two deg >= 3 junctions!)
+    for m in sorted(signal_nodes):
+        if m in rb_nodes or node_deg.get(m, 0) != 2:
+            continue
+        rm = _find(m)
+        if len(comp_members.get(rm, [rm])) > 1:
+            continue  # Already absorbed via Condition C
+        inc_m = node_inc_clean.get(m)
+        if not inc_m or len(inc_m) != 2:
+            continue
+        best_nb: tuple[int, int] | None = None
+        for e in inc_m:
+            lm = int(e.get("length_m", 0))
+            if lm > 15:
+                continue
+            nb = int(e["to_node"]) if int(e["from_node"]) == m else int(e["from_node"])
+            if nb in rb_nodes or node_deg.get(nb, 0) < 3 or nb not in signal_nodes:
+                continue
+            cand_nb = (lm, nb)
+            if best_nb is None or cand_nb < best_nb:
+                best_nb = cand_nb
+        if best_nb is not None:
+            if _try_merge_nodes((best_nb[1], m)):
+                cond_hits["D"] += 1
+
+    # Post-processing deg-2 internal closure (repeat up to 2 passes)
+    for _pass in range(2):
+        added_any = False
+        for m, deg_m in node_deg.items():
+            if deg_m != 2 or m in rb_nodes:
+                continue
+            inc_m = node_inc_clean.get(m)
+            if not inc_m or len(inc_m) != 2:
+                continue
+            e1, e2 = inc_m[0], inc_m[1]
+            u = int(e1["to_node"]) if int(e1["from_node"]) == m else int(e1["from_node"])
+            v = int(e2["to_node"]) if int(e2["from_node"]) == m else int(e2["from_node"])
+            if u == v:
+                continue
+            ru, rv, rm = _find(u), _find(v), _find(m)
+            if ru == rv and ru != rm and len(comp_members.get(ru, [ru])) >= 2:
+                if _try_merge_nodes((ru, m)):
+                    cond_hits["closure"] += 1
+                    added_any = True
+        if not added_any:
+            break
+
+    # Materialize groups sorted deterministically by smallest node_id
+    raw_groups: list[list[int]] = []
+    for r, members in comp_members.items():
+        if _find(r) == r and len(members) >= 2:
+            raw_groups.append(sorted(set(members)))
+    raw_groups.sort(key=lambda g: g[0])
+
+    groups_out: list[dict] = []
+    for g_nodes in raw_groups:
+        groups_out.append(_jg_compute_group_fields(
+            g_nodes=g_nodes,
+            node_map=node_map,
+            node_inc_all=node_inc_all,
+            signal_nodes=signal_nodes,
+            updated_at=updated_at,
+            source="auto_cluster",
+        ))
+
+    # Compute signal unification summary
+    grouped_sig_nodes = sum(1 for g in groups_out for n in g["_nodes"] if n in signal_nodes)
+    signaled_groups = sum(1 for g in groups_out if g["has_signal"] == 1)
+    total_internal_links = sum(len(g["_internal_links"]) for g in groups_out)
+    stats = {
+        "total_groups": len(groups_out),
+        "signaled_groups": signaled_groups,
+        "total_grouped_nodes": sum(len(g["_nodes"]) for g in groups_out),
+        "total_internal_links": total_internal_links,
+        "raw_signal_nodes": len(signal_nodes),
+        "grouped_signal_nodes": grouped_sig_nodes,
+        "unified_signal_count": len(signal_nodes) - grouped_sig_nodes + signaled_groups,
+        "cond_hits": cond_hits,
+        "elapsed_sec": round(time.time() - t0, 2),
+    }
+    print(
+        f"[JunctionGroups] Auto-clustered {stats['total_groups']:,} groups "
+        f"(signaled={signaled_groups:,}, internal_links={total_internal_links:,}, "
+        f"signals {stats['raw_signal_nodes']:,} -> {stats['unified_signal_count']:,}) in {stats['elapsed_sec']:.2f}s",
+        flush=True,
+    )
+    return groups_out, stats
+
+
+def apply_junction_group_overrides(
+    overrides_path: str,
+    nodes: list[tuple] | dict[int, tuple[float, float, float, float]],
+    links: list[dict],
+    jg_list: list[dict],
+    updated_at: str = "",
+) -> tuple[list[dict], dict, dict[int, tuple[int, int]]]:
+    """
+    Replays `custom_overrides.json["junction_groups"]` strictly AFTER auto-clustering.
+    - `action: "group"`: Upsert with 12m surface-node anchor resolution (`node_id_hint` preferred),
+      absorbing/replacing overlapping auto groups; syncs boundary approach `signal_fwd/bwd` if `has_signal` is explicitly set.
+    - `action: "ungroup"`: Dissolves matching group if >=2 anchors hit same group (or unique hit).
+    """
+    if not updated_at:
+        updated_at = datetime.date.today().strftime("%Y-%m-%d")
+    stats = {"rules_total": 0, "grouped": 0, "ungrouped": 0, "skipped": 0, "signal_links_synced": 0}
+    modified_link_signals: dict[int, tuple[int, int]] = {}
+    if not overrides_path or not os.path.exists(overrides_path):
+        return jg_list, stats, modified_link_signals
+
+    with open(overrides_path, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    rules = [r for r in cfg.get("junction_groups", []) if r.get("enabled", True)]
+    stats["rules_total"] = len(rules)
+    if not rules:
+        return jg_list, stats, modified_link_signals
+
+    if isinstance(nodes, dict):
+        node_map = nodes
+    else:
+        node_map = {i: (float(x), float(y), float(lon), float(lat)) for i, (x, y, lon, lat) in enumerate(nodes)}
+
+    # Build surface-node spatial grid (only nodes incident to at least one non-closed is_elevated=0 & is_tunnel=0 link)
+    node_inc_all: dict[int, list[dict]] = collections.defaultdict(list)
+    surface_nodes: set[int] = set()
+    signal_nodes: set[int] = set()
+    for l in links:
+        if l.get("_removed_from_graph") or l.get("oneway") == "closed":
+            continue
+        u = int(l["from_node"])
+        v = int(l["to_node"])
+        node_inc_all[u].append(l)
+        if v != u:
+            node_inc_all[v].append(l)
+        if int(l.get("is_elevated", 0)) == 0 and int(l.get("is_tunnel", 0)) == 0:
+            surface_nodes.add(u)
+            surface_nodes.add(v)
+        if int(l.get("is_tunnel", 0)) == 0:
+            if int(l.get("signal_fwd", 0)) != 0:
+                signal_nodes.add(v)
+            if int(l.get("signal_bwd", 0)) != 0:
+                signal_nodes.add(u)
+
+    grid: dict[tuple[int, int], list[int]] = collections.defaultdict(list)
+    CELL = 50.0
+    for nid in surface_nodes:
+        nd = node_map.get(nid)
+        if nd is not None:
+            grid[(int(math.floor(nd[0] / CELL)), int(math.floor(nd[1] / CELL)))].append(nid)
+
+    def _resolve_anchor(anchor: dict, radius_m: float) -> int | None:
+        if anchor.get("lon") is None or anchor.get("lat") is None:
+            hint = anchor.get("node_id_hint")
+            return int(hint) if (hint is not None and int(hint) in surface_nodes) else None
+        ax, ay = wgs84_to_twd97(float(anchor["lon"]), float(anchor["lat"]))
+        r2 = radius_m * radius_m
+        hint = anchor.get("node_id_hint")
+        if hint is not None:
+            hid = int(hint)
+            if hid in surface_nodes and hid in node_map:
+                hx, hy = node_map[hid][0], node_map[hid][1]
+                if (hx - ax) ** 2 + (hy - ay) ** 2 <= r2:
+                    return hid
+        gx, gy = int(math.floor(ax / CELL)), int(math.floor(ay / CELL))
+        best_nid: int | None = None
+        best_d2 = r2
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for nid in grid.get((gx + dx, gy + dy), ()):
+                    nx, ny = node_map[nid][0], node_map[nid][1]
+                    d2 = (nx - ax) ** 2 + (ny - ay) ** 2
+                    if d2 <= best_d2:
+                        best_d2 = d2
+                        best_nid = nid
+        return best_nid
+
+    groups = list(jg_list)
+    for g in groups:
+        if "_nodes" not in g:
+            g["_nodes"] = [int(x) for x in str(g["node_ids"]).split(",") if x.strip().isdigit()]
+
+    for rule in rules:
+        action = str(rule.get("action") or "group").strip().lower()
+        rad_m = float(rule.get("radius_m", 12.0))
+        anchors = rule.get("node_anchors") or []
+        resolved: list[int] = []
+        seen_res: set[int] = set()
+        for anc in anchors:
+            nid = _resolve_anchor(anc, rad_m)
+            if nid is not None and nid not in seen_res:
+                seen_res.add(nid)
+                resolved.append(nid)
+
+        if action == "ungroup":
+            if not resolved:
+                stats["skipped"] += 1
+                continue
+            res_set = set(resolved)
+            hit_indices = []
+            for gi, g in enumerate(groups):
+                ov_cnt = len(res_set & set(g["_nodes"]))
+                if ov_cnt >= 2:
+                    hit_indices.append((gi, ov_cnt))
+            if not hit_indices:
+                single_hits = [gi for gi, g in enumerate(groups) if (res_set & set(g["_nodes"]))]
+                if len(single_hits) == 1:
+                    hit_indices.append((single_hits[0], 1))
+            if hit_indices:
+                drop_set = {gi for gi, _ in hit_indices}
+                groups = [g for gi, g in enumerate(groups) if gi not in drop_set]
+                stats["ungrouped"] += len(drop_set)
+            else:
+                stats["skipped"] += 1
+            continue
+
+        if action == "group":
+            if len(resolved) < 2:
+                stats["skipped"] += 1
+                continue
+            res_set = set(resolved)
+            # Remove any overlapping existing groups (Upsert semantics; preserves 1-node-1-group invariant)
+            groups = [g for g in groups if not (res_set & set(g["_nodes"]))]
+
+            explicit_sig = rule.get("has_signal")
+            if explicit_sig is not None:
+                sig_val = 1 if int(explicit_sig) != 0 else 0
+                if sig_val == 0:
+                    for nid in resolved:
+                        signal_nodes.discard(nid)
+                        for l in node_inc_all.get(nid, ()):
+                            changed = False
+                            if int(l["to_node"]) in res_set and int(l.get("signal_fwd", 0)) != 0:
+                                l["signal_fwd"] = 0
+                                changed = True
+                            if int(l["from_node"]) in res_set and int(l.get("signal_bwd", 0)) != 0:
+                                l["signal_bwd"] = 0
+                                changed = True
+                            if changed:
+                                modified_link_signals[int(l["link_id"])] = (int(l["signal_fwd"]), int(l["signal_bwd"]))
+                else:
+                    for nid in resolved:
+                        signal_nodes.add(nid)
+                        for l in node_inc_all.get(nid, ()):
+                            if int(l.get("is_elevated", 0)) != 0 or int(l.get("is_tunnel", 0)) != 0 or int(l.get("is_ramp", 0)) != 0:
+                                continue
+                            ow = l.get("oneway", "both")
+                            if ow == "closed":
+                                continue
+                            u = int(l["from_node"])
+                            v = int(l["to_node"])
+                            changed = False
+                            if v in res_set and u not in res_set and ow in ("both", "forward"):
+                                if int(l.get("signal_fwd", 0)) != 1:
+                                    l["signal_fwd"] = 1
+                                    changed = True
+                            if u in res_set and v not in res_set and ow in ("both", "backward"):
+                                if int(l.get("signal_bwd", 0)) != 1:
+                                    l["signal_bwd"] = 1
+                                    changed = True
+                            if changed:
+                                modified_link_signals[int(l["link_id"])] = (int(l["signal_fwd"]), int(l["signal_bwd"]))
+            else:
+                sig_val = None
+
+            ov_center = None
+            if rule.get("center_lon") is not None and rule.get("center_lat") is not None:
+                ov_center = (float(rule["center_lon"]), float(rule["center_lat"]))
+
+            new_g = _jg_compute_group_fields(
+                g_nodes=resolved,
+                node_map=node_map,
+                node_inc_all=node_inc_all,
+                signal_nodes=signal_nodes,
+                updated_at=updated_at,
+                source="custom_override",
+                override_name=str(rule.get("name") or "") or None,
+                override_center=ov_center,
+                override_has_signal=sig_val,
+            )
+            groups.append(new_g)
+            stats["grouped"] += 1
+        else:
+            stats["skipped"] += 1
+
+    groups.sort(key=lambda g: g["_nodes"][0] if g.get("_nodes") else 0)
+    stats["signal_links_synced"] = len(modified_link_signals)
+    print(
+        f"[Overrides] Applied junction_groups overrides: grouped={stats['grouped']}, "
+        f"ungrouped={stats['ungrouped']}, skipped={stats['skipped']}, "
+        f"signal_links_synced={stats['signal_links_synced']}",
+        flush=True,
+    )
+    return groups, stats, modified_link_signals
+
+
+def populate_junction_groups_in_gpkg(
+    gpkg_path: str,
+    overrides_path: str = "",
+    dry_run: bool = False,
+) -> dict:
+    """
+    Standalone re-entrant migration mode: safely rebuilds `junction_groups` table in an existing
+    ShioriOsmMaster GPKG using island-wide auto-clustering + optional `custom_overrides.json["junction_groups"]`.
+    Never modifies `road_links.road_form`, `turn_restrictions`, or `lane_connections` (only updates
+    `road_links.signal_fwd/bwd` if an override explicitly specifies `has_signal`).
+    """
+    t0 = time.time()
+    today = datetime.date.today().strftime("%Y-%m-%d")
+    con = sqlite3.connect(gpkg_path)
+    try:
+        node_map: dict[int, tuple[float, float, float, float]] = {}
+        for nid, x97, y97, gblob in con.execute("SELECT node_id, x_twd97, y_twd97, geom FROM road_nodes"):
+            pt = _jg_decode_wkb_point(gblob) if gblob else None
+            lon, lat = pt if pt is not None else (0.0, 0.0)
+            node_map[int(nid)] = (float(x97), float(y97), lon, lat)
+
+        links: list[dict] = []
+        for row in con.execute(
+            "SELECT link_id, from_node, to_node, name, road_class, road_form, oneway, length_m, "
+            "is_elevated, is_tunnel, is_ramp, signal_fwd, signal_bwd, geom FROM road_links"
+        ):
+            links.append({
+                "link_id": int(row[0]),
+                "from_node": int(row[1]),
+                "to_node": int(row[2]),
+                "name": row[3] or "",
+                "road_class": row[4] or "",
+                "road_form": row[5] or "",
+                "oneway": row[6] or "both",
+                "length_m": int(row[7] or 0),
+                "is_elevated": int(row[8] or 0),
+                "is_tunnel": int(row[9] or 0),
+                "is_ramp": int(row[10] or 0),
+                "signal_fwd": int(row[11] or 0),
+                "signal_bwd": int(row[12] or 0),
+                "_geom_blob": row[13],
+            })
+
+        groups, auto_stats = build_junction_groups(node_map, links, updated_at=today)
+        groups, ov_stats, mod_sig_links = apply_junction_group_overrides(
+            overrides_path, node_map, links, groups, updated_at=today,
+        )
+
+        # Recompute post-override final signal counts
+        final_signal_nodes: set[int] = set()
+        for l in links:
+            if l.get("oneway") == "closed" or int(l.get("is_tunnel", 0)) != 0:
+                continue
+            if int(l.get("signal_fwd", 0)) != 0:
+                final_signal_nodes.add(int(l["to_node"]))
+            if int(l.get("signal_bwd", 0)) != 0:
+                final_signal_nodes.add(int(l["from_node"]))
+        final_grouped_sig = sum(1 for g in groups for n in g["_nodes"] if n in final_signal_nodes)
+        final_signaled_groups = sum(1 for g in groups if g["has_signal"] == 1)
+        final_unified_signals = len(final_signal_nodes) - final_grouped_sig + final_signaled_groups
+
+        if not dry_run:
+            con.executescript("""
+                CREATE TABLE IF NOT EXISTS junction_groups (
+                    junction_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name              TEXT NOT NULL DEFAULT '',
+                    node_ids          TEXT NOT NULL,
+                    internal_link_ids TEXT NOT NULL DEFAULT '',
+                    center_lon        REAL NOT NULL,
+                    center_lat        REAL NOT NULL,
+                    has_signal        INTEGER NOT NULL DEFAULT 0,
+                    source            TEXT NOT NULL DEFAULT 'auto_cluster',
+                    updated_at        TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_jg_center ON junction_groups(center_lon, center_lat);
+            """)
+            con.execute("DELETE FROM junction_groups")
+            con.execute("DELETE FROM sqlite_sequence WHERE name = 'junction_groups'")
+            con.executemany(
+                "INSERT INTO junction_groups (name, node_ids, internal_link_ids, center_lon, center_lat, has_signal, source, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    (
+                        g["name"], g["node_ids"], g["internal_link_ids"],
+                        g["center_lon"], g["center_lat"], g["has_signal"],
+                        g["source"], g["updated_at"],
+                    )
+                    for g in groups
+                ),
+            )
+            if mod_sig_links:
+                con.executemany(
+                    "UPDATE road_links SET signal_fwd = ?, signal_bwd = ? WHERE link_id = ?",
+                    ((sf, sb, lid) for lid, (sf, sb) in mod_sig_links.items()),
+                )
+            con.commit()
+
+        res = {
+            "gpkg": gpkg_path,
+            "dry_run": dry_run,
+            "total_groups": len(groups),
+            "signaled_groups": final_signaled_groups,
+            "total_grouped_nodes": sum(len(g["_nodes"]) for g in groups),
+            "total_internal_links": sum(len(g["_internal_links"]) for g in groups),
+            "raw_signal_nodes": len(final_signal_nodes),
+            "unified_signal_count": final_unified_signals,
+            "signals_reduced": len(final_signal_nodes) - final_unified_signals,
+            "auto_cluster": auto_stats,
+            "overrides": ov_stats,
+            "elapsed_total_sec": round(time.time() - t0, 2),
+        }
+        print(f"[PopulateJunctionGroups] Done: {json.dumps(res, ensure_ascii=False)}", flush=True)
+        return res
+    finally:
+        con.close()
 
 
 def _camera_matches_override_rule(
@@ -5135,6 +6169,18 @@ def create_master_schema(con: sqlite3.Connection) -> None:
             night_image_key TEXT NOT NULL,
             source TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS junction_groups (
+            junction_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+            name              TEXT NOT NULL DEFAULT '',
+            node_ids          TEXT NOT NULL,
+            internal_link_ids TEXT NOT NULL DEFAULT '',
+            center_lon        REAL NOT NULL,
+            center_lat        REAL NOT NULL,
+            has_signal        INTEGER NOT NULL DEFAULT 0,
+            source            TEXT NOT NULL DEFAULT 'auto_cluster',
+            updated_at        TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_jg_center ON junction_groups(center_lon, center_lat);
         CREATE TABLE road_mileage_markers (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             link_id INTEGER NOT NULL,
@@ -20494,7 +21540,8 @@ def main() -> None:
     parser.add_argument("--legacy", default="", help="Optional existing ShioriMaster.gpkg for rule/search/polygon migration")
     parser.add_argument("--open-data-dir", default=r"C:\Users\server\.gemini\antigravity\scratch\Shiori_OpenData", help="Directory containing official NLSC, Freeway TISV, and TaiRON open datasets")
     parser.add_argument("--overrides", default="", help="Optional custom_overrides.json")
-    parser.add_argument("--out", required=True, help="Output ShioriOsmMaster.gpkg path")
+    parser.add_argument("--out", default="", help="Output ShioriOsmMaster.gpkg path")
+    parser.add_argument("--populate-junction-groups", default="", metavar="GPKG_PATH", help="Standalone re-entrant mode: rebuild junction_groups table in target GPKG using island-wide auto-clustering + optional --overrides")
     parser.add_argument("--epoch", default="", help="Network epoch label (default: osm-YYYY.MM.DD)")
     parser.add_argument("--stats-json", default="", help="Optional JSON summary report path")
     parser.add_argument("--enrich-speeds-only", action="store_true", help="Fast in-place legacy-primary speed update on --out using --legacy")
@@ -20524,6 +21571,19 @@ def main() -> None:
     parser.add_argument("--fix-section-pairs", action="store_true", help="Apply verified section-speed start/end pair corrections from section_pair_fixes.json to --out")
     parser.add_argument("--section-pair-fixes", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "section_pair_fixes.json"), help="Path to section_pair_fixes.json")
     args = parser.parse_args()
+
+    if args.populate_junction_groups:
+        target_gpkg = args.populate_junction_groups
+        if not os.path.exists(target_gpkg):
+            raise SystemExit(f"--populate-junction-groups target not found: {target_gpkg}")
+        res = populate_junction_groups_in_gpkg(target_gpkg, overrides_path=args.overrides, dry_run=args.dry_run)
+        if args.stats_json:
+            with open(args.stats_json, "w", encoding="utf-8") as f:
+                json.dump(res, f, ensure_ascii=False, indent=2)
+        return
+
+    if not args.out:
+        raise SystemExit("--out is required unless --populate-junction-groups is specified")
 
     if args.fix_section_pairs:
         if not os.path.exists(args.out):
@@ -20891,6 +21951,13 @@ def main() -> None:
     mig["traffic_td"], tto_ov_count = apply_traffic_time_overrides(args.overrides, links, sidx, mig["traffic_td"])
     ov_count += tto_ov_count
 
+    # Pass 3B: Island-wide compound junction clustering (`junction_groups`) + custom_overrides["junction_groups"] replay
+    jg_groups, jg_auto_stats = build_junction_groups(nodes, links, updated_at=today)
+    jg_groups, jg_ov_stats, _jg_sig_mods = apply_junction_group_overrides(
+        args.overrides, nodes, links, jg_groups, updated_at=today,
+    )
+    ov_count += jg_ov_stats["grouped"] + jg_ov_stats["ungrouped"]
+
     # -------------------------------------------------------------------------
     # Pass 4: Write ShioriOsmMaster.gpkg + Merge Overture 3D + Re-bind Addresses
     # -------------------------------------------------------------------------
@@ -20981,6 +22048,13 @@ def main() -> None:
     dst.executemany(
         "INSERT INTO junction_views (view_kind, link_ids, image_key, night_image_key, source) VALUES (?,?,?,?,?)",
         mig["junction_views"],
+    )
+    dst.executemany(
+        "INSERT INTO junction_groups (name, node_ids, internal_link_ids, center_lon, center_lat, has_signal, source, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+        (
+            (g["name"], g["node_ids"], g["internal_link_ids"], g["center_lon"], g["center_lat"], g["has_signal"], g["source"], g["updated_at"])
+            for g in jg_groups
+        ),
     )
     dst.executemany(
         "INSERT INTO road_mileage_markers (link_id, offset_m, km_marker) VALUES (?,?,?)",

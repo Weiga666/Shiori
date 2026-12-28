@@ -247,7 +247,7 @@ int detectDivergingForkSide(const SnetRoadGraph& net, uint32_t node_id,
         if (fast_lane_split_only && !alt.isFastLane()) continue;
         // On surface corridors, ignore internal intersection box stubs (fac==11); when entering a ramp,
         // keep fac==11 if it is the competing surface road (e.g. 敦化南路快車道 -> 敦化南路入口匝道 vs 基隆路三段)!
-        if (alt.isJunctionConnector() && !cur_cl.isRamp()) continue;
+        if (alt.isJunctionInternal() && !cur_cl.isRamp()) continue;
 
         // Ignore minor side streets / alleys branching off a major road
         if (!on_elevated_or_highway && !fast_lane_split_only && !alt.isRamp() && !alt.isElevated() && cur_cl.frc > 3) {
@@ -432,7 +432,7 @@ double realisticEdgeTravelSeconds(const SnetRoadGraph& net, uint32_t global_link
     const bool has_tl = forward_se ? cl.hasTrafficLightSE() : cl.hasTrafficLightES();
     // Avoid double-counting traffic lights on tiny internal intersection-box / divided-median stubs (< 24m)
     // where OSM tags `highway=traffic_signals` on both sides of the exact same divided intersection!
-    const bool count_tl = has_tl && cl.frc >= 2 && !cl.isJunctionConnector() && cl.length_m >= 24u;
+    const bool count_tl = has_tl && cl.frc >= 2 && !cl.isJunctionInternal() && cl.length_m >= 24u;
     const double tl_sec = count_tl ? 11.0 : 0.0;
     const double freeflow_sec = static_cast<double>(cl.length_m) / (base_kmh * (1000.0 / 3600.0)) + tl_sec;
     if (out_freeflow_sec) *out_freeflow_sec = freeflow_sec;
@@ -531,7 +531,7 @@ inline float turnTransitionPenaltySec(const SnetRoadGraph& net,
     //   * Exempt ramps, junction connectors, roundabouts, underpasses, tunnels, service areas, and
     //     short signalized crossings (length <= 35m with either SE or ES signal) from frc>=9 gate penalty.
     auto isExemptServiceTransition = [](const SnetLink& cl) noexcept -> bool {
-        if (cl.isRamp() || cl.isJunctionConnector() || cl.isRoundabout() ||
+        if (cl.isRamp() || cl.isJunctionInternal() || cl.isRoundabout() ||
             cl.isUnderpass() || cl.isTunnel() || cl.form() == SnetRoadForm::ServiceArea) {
             return true;
         }
@@ -637,7 +637,7 @@ inline StepLaneGuidance computeStepLaneGuidance(
     // (<= 32m cumulative) to the real approach, REQUIRING `min_match_len = walk_hops + 1` so a 1-hop straight entry
     // ending inside the intersection box NEVER leaks into a downstream right/left turn or ramp!
     if (lg.lane_count < 2u && step_idx >= 2u &&
-        (prev_cl.length_m <= 28u || prev_cl.isJunctionConnector())) {
+        (prev_cl.length_m <= 28u || prev_cl.isJunctionInternal())) {
         uint32_t prev_next[6]{};
         size_t pcnt = 0;
         for (size_t k = step_idx - 1; k < state_seq.size() && pcnt < 6u; ++k) {
@@ -649,7 +649,7 @@ inline StepLaneGuidance computeStepLaneGuidance(
 
         if (lg.lane_count < 2u && step_idx >= 3u) {
             const auto& prev2_cl = net.link(prev2_gl);
-            if ((prev2_cl.length_m <= 24u || prev2_cl.isJunctionConnector()) &&
+            if ((prev2_cl.length_m <= 24u || prev2_cl.isJunctionInternal()) &&
                 static_cast<uint32_t>(prev_cl.length_m) + static_cast<uint32_t>(prev2_cl.length_m) <= 32u) {
                 uint32_t prev2_next[6]{};
                 size_t p2cnt = 0;
@@ -828,7 +828,7 @@ double ShioriRouter::edgeCostSeconds(uint32_t global_link_id, const SnetLink& cl
     }
 
     const bool has_tl = forward_se ? cl.hasTrafficLightSE() : cl.hasTrafficLightES();
-    if (has_tl && opts.fewer_traffic_lights && cl.frc >= 2 && !cl.isJunctionConnector() && cl.length_m >= 24u) {
+    if (has_tl && opts.fewer_traffic_lights && cl.frc >= 2 && !cl.isJunctionInternal() && cl.length_m >= 24u) {
         cost += 15.0;
     }
     return cost;
@@ -1742,10 +1742,10 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         res.total_duration_sec += seg_dur;
         cum_dist_for_tl += seg_dist;
 
-        if (forward_se ? cl.hasTrafficLightSE() : cl.hasTrafficLightES()) {
-            res.traffic_light_count++;
-            // New Req #10 + Bug #133 (v1.0.60): Deduplicate wide divided-intersection double traffic-light markers within 38m
+        if ((forward_se ? cl.hasTrafficLightSE() : cl.hasTrafficLightES()) && !cl.isJunctionInternal()) {
+            // New Req #10 + Bug #133 + Junction Groups: Deduplicate wide divided-intersection double traffic-light markers & counts within 38m
             if (cum_dist_for_tl - last_tl_cum_dist >= 38.0) {
+                res.traffic_light_count++;
                 res.traffic_light_vertex_indices.push_back(end_vtx);
                 last_tl_cum_dist = cum_dist_for_tl;
             }
@@ -1838,7 +1838,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         bool approach_has_hook = false;
         if (prev_exists && opts.vehicle == VehicleType::Scooter && !prev_cl.isElevated() && prev_cl.frc >= 2u) {
             approach_has_hook = net_.hasHookTurn(prev_gl, prev_forward_se);
-            if (!approach_has_hook && i >= 2 && (prev_cl.isJunctionConnector() || prev_cl.length_m <= 32u)) {
+            if (!approach_has_hook && i >= 2 && (prev_cl.isJunctionInternal() || prev_cl.length_m <= 32u)) {
                 const uint32_t prev2_st = state_seq[i - 2];
                 const uint32_t prev2_gl = prev2_st >> 1;
                 const bool prev2_se = ((prev2_st & 1u) == 0);
@@ -1873,7 +1873,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             // across a real `> 20m` road link (e.g. 安興路 41m unnamed connector) or an orthogonal turn (swallowing right/left turns)!
             size_t forward_limit = link_end_vtx[i];
             const double cl_own_brg = polylineChordBearing(poly, true, 22.0);
-            const bool cl_is_box = (cl.isJunctionConnector() && cl.length_m <= 55u);
+            const bool cl_is_box = (cl.isJunctionInternal() && cl.length_m <= 55u);
             const bool cl_is_tiny_stub = (cl.length_m <= 20u &&
                                           (rname.empty() ||
                                            normalizeRoadBaseName(rname) == normalizeRoadBaseName(cur_rname) ||
@@ -1888,14 +1888,14 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                     lookthrough_end_idx = i + 1;
                     forward_limit = link_end_vtx[i + 1];
                     const std::string next_rname = net_.roadName(next_cl.name_str_off);
-                    const bool next_is_box = (next_cl.isJunctionConnector());
+                    const bool next_is_box = (next_cl.isJunctionInternal());
                     const bool next_is_tiny = (next_cl.length_m <= 18u && next_rname.empty());
                     if (cl.length_m + next_cl.length_m <= 55u && !next_cl.isRamp() && !next_cl.isRoundabout() &&
                         i + 2 < n_links && (next_is_box || next_is_tiny)) {
                         const auto& next2_cl = net_.link(state_seq[i + 2] >> 1);
                         const double next2_brg = polylineChordBearing(link_polys[i + 2], true, 22.0);
                         const double max_peek_bend2 = next_is_box ? 55.0 : 42.0;
-                        const bool next2_is_tiny_box = (next2_cl.isJunctionConnector() && next2_cl.length_m <= 15u);
+                        const bool next2_is_tiny_box = (next2_cl.isJunctionInternal() && next2_cl.length_m <= 15u);
                         if (next2_is_tiny_box || next_brg < 0.0 || next2_brg < 0.0 || angleDiffDeg(next_brg, next2_brg) < max_peek_bend2) {
                             lookthrough_end_idx = i + 2;
                             forward_limit = link_end_vtx[i + 2];
@@ -2011,7 +2011,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
 
         // Bug #46 Fix: Also detect shallow-fork channelized right-turn lanes (`>= 20 deg` with fork onto a different road)
         const bool is_channelized_turn_lane = (std::abs(delta) >= 20.0 && has_fork && base_name_changed &&
-                                               (cl.isJunctionConnector() || cl.length_m <= 85u));
+                                               (cl.isJunctionInternal() || cl.length_m <= 85u));
         const bool significant_turn = !skip_dup_turn &&
             (is_divided_uturn || parallel_lane_switch_dir != 0 || std::abs(delta) >= 45.0 ||
              (std::abs(delta) > 30.0 && (has_fork || base_name_changed)) ||
@@ -2126,7 +2126,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                     const auto& lcl = net_.link(lst >> 1);
                     // Bug #132 (v1.0.60): Only inherit TL from genuine intersection-box or tiny <=20m stubs,
                     // never stealing a traffic light 40m down an outgoing road link!
-                    if (lcl.isJunctionConnector() || lcl.length_m <= 20u) {
+                    if (lcl.isJunctionInternal() || lcl.length_m <= 20u) {
                         if (((lst & 1u) == 0) ? lcl.hasTrafficLightSE() : lcl.hasTrafficLightES()) {
                             approach_has_tl = true;
                             break;

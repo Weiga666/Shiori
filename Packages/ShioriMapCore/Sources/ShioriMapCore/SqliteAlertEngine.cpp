@@ -602,7 +602,7 @@ bool SqliteAlertEngine::open(const std::filesystem::path& alerts_sqlite_path, co
                         const auto& e = adj[ei];
                         if (e.link_id >= road_graph->linkCount()) continue;
                         const auto& l = road_graph->link(e.link_id);
-                        if (!((l.isJunctionConnector() && l.length_m <= 45u) || l.length_m <= 28u)) continue;
+                        if (!((l.isJunctionInternal() && l.length_m <= 45u) || l.length_m <= 28u)) continue;
                         auto it = by_exit_node.find(e.to_node);
                         if (it == by_exit_node.end()) continue;
                         const auto& ci = cameras_[ai_cam_indices[i]];

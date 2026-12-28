@@ -744,5 +744,158 @@ class TestV36P1LaneJvTrafficOverrides(unittest.TestCase):
             os.remove(ov_path)
 
 
+class TestJunctionGroupsPartB(unittest.TestCase):
+    """Part B Gate 1 Contract: island-wide junction_groups clustering, overrides & R5 multi-hop TR repair."""
+
+    def _mk_node(self, lon, lat):
+        x, y = bom.wgs84_to_twd97(lon, lat)
+        return (int(round(x)), int(round(y)), lon, lat)
+
+    def _mk_link(self, lid, u, v, name, coords, ow="forward", rc="major_road", rf="normal",
+                 length_m=20, elev=0, tun=0, ramp=0, sf=0, sb=0):
+        pts97 = [bom.wgs84_to_twd97(lon, lat) for lon, lat in coords]
+        return {
+            "link_id": lid, "from_node": u, "to_node": v,
+            "name": name, "name_norm": bom.norm_road_name(name),
+            "route_ref": "", "road_class": rc, "road_form": rf,
+            "oneway": ow, "length_m": length_m,
+            "speed_fwd_kmh": 50, "speed_bwd_kmh": 50,
+            "allow_car": 1, "allow_bigbike": 1, "allow_scooter": 1,
+            "is_elevated": elev, "is_tunnel": tun, "is_ramp": ramp,
+            "signal_fwd": sf, "signal_bwd": sb, "freeway_connected": 0,
+            "coords": coords, "pts97": pts97,
+        }
+
+    def test_auto_cluster_cond_a_roundabout_exclusion_and_overrides(self):
+        import json
+        import tempfile
+
+        # Divided arterial (eastbound at y=25.0000, westbound at y=25.00012 ~13m apart) crossed by N-S street (x=121.5000)
+        nodes = {
+            0: self._mk_node(121.4992, 25.00000),  # EB west approach
+            1: self._mk_node(121.5000, 25.00000),  # South junction node
+            2: self._mk_node(121.5008, 25.00000),  # EB east exit
+            3: self._mk_node(121.5008, 25.00012),  # WB east approach
+            4: self._mk_node(121.5000, 25.00012),  # North junction node (~13m N of node 1)
+            5: self._mk_node(121.4992, 25.00012),  # WB west exit
+            6: self._mk_node(121.5000, 24.99940),  # N-S south
+            7: self._mk_node(121.5000, 25.00070),  # N-S north
+            # Roundabout nodes 10-11 (MUST NEVER enter any group!)
+            10: self._mk_node(121.5100, 25.01000),
+            11: self._mk_node(121.5100, 25.01008),
+            12: self._mk_node(121.5106, 25.01004),
+        }
+        links = [
+            self._mk_link(1, 0, 1, "連城路", [(121.4992, 25.00000), (121.5000, 25.00000)], ow="forward", length_m=80, sf=1),
+            self._mk_link(2, 1, 2, "連城路", [(121.5000, 25.00000), (121.5008, 25.00000)], ow="forward", length_m=80),
+            self._mk_link(3, 3, 4, "連城路", [(121.5008, 25.00012), (121.5000, 25.00012)], ow="forward", length_m=80, sf=1),
+            self._mk_link(4, 4, 5, "連城路", [(121.5000, 25.00012), (121.4992, 25.00012)], ow="forward", length_m=80),
+            self._mk_link(5, 6, 1, "錦和路", [(121.5000, 24.99940), (121.5000, 25.00000)], ow="forward", rc="minor_road", length_m=66, sf=1),
+            self._mk_link(6, 1, 4, "錦和路", [(121.5000, 25.00000), (121.5000, 25.00012)], ow="forward", rc="minor_road", length_m=13, sf=1),
+            self._mk_link(7, 4, 7, "錦和路", [(121.5000, 25.00012), (121.5000, 25.00070)], ow="forward", rc="minor_road", length_m=64),
+            # Roundabout edge + short connector
+            self._mk_link(10, 10, 11, "仁愛圓環", [(121.5100, 25.01000), (121.5100, 25.01008)], ow="forward", rf="roundabout", length_m=9, sf=1),
+            self._mk_link(11, 11, 12, "仁愛圓環", [(121.5100, 25.01008), (121.5106, 25.01004)], ow="forward", rf="roundabout", length_m=60),
+            self._mk_link(12, 12, 10, "仁愛圓環", [(121.5106, 25.01004), (121.5100, 25.01000)], ow="forward", rf="roundabout", length_m=60),
+        ]
+
+        groups, stats = bom.build_junction_groups(nodes, links, updated_at="2026-12-28")
+        self.assertEqual(len(groups), 1)
+        g = groups[0]
+        self.assertEqual(g["node_ids"], "1,4")
+        self.assertEqual(g["internal_link_ids"], "6")
+        self.assertEqual(g["has_signal"], 1)
+        self.assertEqual(g["name"], "連城路 × 錦和路")
+        # Auto-clustering MUST NOT touch road_form or signal_fwd
+        self.assertEqual(links[5]["road_form"], "normal")
+        self.assertEqual(links[5]["signal_fwd"], 1)
+
+        # Test override: group Upsert with has_signal=0 syncs boundary/internal signals
+        cfg_group = {
+            "junction_groups": [{
+                "id": "jg_test_upsert", "enabled": True, "action": "group",
+                "name": "自訂名稱",
+                "node_anchors": [
+                    {"lon": 121.5000, "lat": 25.00000, "node_id_hint": 1},
+                    {"lon": 121.5000, "lat": 25.00012, "node_id_hint": 4},
+                ],
+                "has_signal": 0, "radius_m": 12.0,
+            }]
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+            json.dump(cfg_group, tf, ensure_ascii=False)
+            ov1 = tf.name
+        try:
+            g_after, ov_st, mod_sigs = bom.apply_junction_group_overrides(ov1, nodes, links, groups, updated_at="2026-12-28")
+            self.assertEqual(ov_st["grouped"], 1)
+            self.assertEqual(len(g_after), 1)
+            self.assertEqual(g_after[0]["name"], "自訂名稱")
+            self.assertEqual(g_after[0]["has_signal"], 0)
+            self.assertEqual(g_after[0]["source"], "custom_override")
+            self.assertEqual(links[0]["signal_fwd"], 0)
+            self.assertEqual(links[2]["signal_fwd"], 0)
+            self.assertGreaterEqual(len(mod_sigs), 3)
+        finally:
+            os.remove(ov1)
+
+        # Test override: ungroup dissolves matching group
+        cfg_ungroup = {
+            "junction_groups": [{
+                "id": "jg_test_ungroup", "enabled": True, "action": "ungroup",
+                "node_anchors": [
+                    {"lon": 121.5000, "lat": 25.00000, "node_id_hint": 1},
+                    {"lon": 121.5000, "lat": 25.00012, "node_id_hint": 4},
+                ],
+                "radius_m": 12.0,
+            }]
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+            json.dump(cfg_ungroup, tf, ensure_ascii=False)
+            ov2 = tf.name
+        try:
+            g_empty, ov_st2, _ = bom.apply_junction_group_overrides(ov2, nodes, links, groups, updated_at="2026-12-28")
+            self.assertEqual(ov_st2["ungrouped"], 1)
+            self.assertEqual(len(g_empty), 0)
+        finally:
+            os.remove(ov2)
+
+    def test_r5_multihop_turn_restriction_replay_repairs_broken_middle_link(self):
+        import json
+        import tempfile
+
+        # Link 0 (0->1) -> Link 1 (1->2, 11m box) -> Link 2 (2->3)
+        # Override specifies broken middle coord that misses Link 1 (snaps nowhere or to unrelated link 3),
+        # R5 MUST repair to +0,+1,+2 respecting oneway & <=60m!
+        links = [
+            self._mk_link(0, 0, 1, "連城路", [(121.4992, 25.00000), (121.5000, 25.00000)], ow="forward", length_m=80),
+            self._mk_link(1, 1, 2, "錦和路", [(121.5000, 25.00000), (121.5000, 25.00010)], ow="forward", length_m=11),
+            self._mk_link(2, 2, 3, "錦和路", [(121.5000, 25.00010), (121.5000, 25.00070)], ow="forward", length_m=66),
+            # Unrelated decoy link 3 near offset point (not connected to 1->2!)
+            self._mk_link(3, 8, 9, "干擾路", [(121.5002, 25.00000), (121.5002, 25.00010)], ow="forward", length_m=11),
+        ]
+        sidx = bom.OsmSpatialIndex(links, cell_m=100.0)
+        cfg = {
+            "turn_restrictions": [{
+                "id": "r5_broken_mid_test", "enabled": True, "rule_type": "no_path",
+                "links": [
+                    {"lon": 121.4996, "lat": 25.00000, "heading_deg": 90.0},
+                    {"lon": 121.5002, "lat": 25.00005, "heading_deg": 0.0},  # snaps to disconnected decoy link 3!
+                    {"lon": 121.5000, "lat": 25.00040, "heading_deg": 0.0},
+                ],
+                "applies_car": 1, "applies_bigbike": 1, "applies_scooter": 1, "days": "all",
+            }]
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+            json.dump(cfg, tf, ensure_ascii=False)
+            ov_path = tf.name
+        try:
+            _, tr_out, applied = bom.apply_custom_overrides(ov_path, links, sidx, [], [])
+            self.assertEqual(applied, 1)
+            self.assertEqual(len(tr_out), 1)
+            self.assertEqual(tr_out[0][1], "+0,+1,+2", "R5 MUST repair broken middle hop to +0,+1,+2!")
+        finally:
+            os.remove(ov_path)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -150,7 +150,7 @@ struct SnetLink {
     uint8_t speed_se = 0;
     uint8_t speed_es = 0;
     uint8_t frc = 0;
-    uint8_t flags = 0;            // b0=forward open, b1=backward open, b2=elevated, b3=tunnel, b4=ramp, b6=signal fwd, b7=signal bwd
+    uint8_t flags = 0;            // b0=forward open, b1=backward open, b2=elevated, b3=tunnel, b4=ramp, b5=junction internal, b6=signal fwd, b7=signal bwd
     uint8_t width_dm = 0;         // width level (gpkg `width_level`)
     uint8_t road_form = 0;        // SnetRoadForm
     uint8_t link_flags = 0;       // b0=freeway connected
@@ -171,6 +171,7 @@ struct SnetLink {
     bool isUnderpass() const noexcept { return form() == SnetRoadForm::Underpass; }
     bool isTrueTunnel() const noexcept { return form() == SnetRoadForm::Tunnel; }
     bool isJunctionConnector() const noexcept { return form() == SnetRoadForm::JunctionConnector; }
+    bool isJunctionInternal() const noexcept { return (flags & 0x20u) != 0 || isJunctionConnector(); }
     bool isRestrictedLane() const noexcept { return form() == SnetRoadForm::RestrictedLane; }
     bool isUnderViaduct() const noexcept { return form() == SnetRoadForm::UnderViaduct; }
     bool isFreewayConnected() const noexcept { return (link_flags & 0x01u) != 0; }

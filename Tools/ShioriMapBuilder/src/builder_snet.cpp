@@ -319,6 +319,33 @@ bool buildRoutingSnet(sqlite3* db, const std::filesystem::path& out_snet, BuildS
         }
         sqlite3_finalize(st);
     }
+
+    // 3b. Mark compound-junction internal links via SnetLink::flags bit 5 (0x20u) without altering road_form or signal bits
+    {
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(db, "SELECT internal_link_ids FROM junction_groups;", -1, &st, nullptr) == SQLITE_OK) {
+            size_t jg_groups = 0;
+            size_t jg_links_marked = 0;
+            while (sqlite3_step(st) == SQLITE_ROW) {
+                ++jg_groups;
+                const auto lids = parseUintCsv(colText(st, 0));
+                for (uint32_t lid : lids) {
+                    if (lid < links.size() && links[lid].length_m > 0) {
+                        if ((links[lid].flags & 0x20u) == 0) {
+                            links[lid].flags |= 0x20u;
+                            ++jg_links_marked;
+                        }
+                    }
+                }
+            }
+            sqlite3_finalize(st);
+            std::cout << "  [SNET] Junction groups: marked " << jg_links_marked
+                      << " internal links (flags |= 0x20u) across " << jg_groups << " groups\n";
+        } else {
+            std::cout << "  [SNET] INFO: junction_groups table not present (legacy GPKG); skipping junction internal flags\n";
+        }
+    }
+
     stats.nodes = nodes.size();
     stats.links = links.size();
     hdr.traffic_corridor_count = traffic_monitored > 0 ? 6874u : 0u;
