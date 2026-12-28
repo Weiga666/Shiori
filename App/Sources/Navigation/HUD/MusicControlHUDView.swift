@@ -61,12 +61,13 @@ struct HUDMusicCollapsedOrbButton: View {
                         .allowsHitTesting(false)
                 )
 
-                if music.isAnyAudioPlaying || music.isNavigationDuckingAudio {
+                if music.isAnyAudioPlaying {
+                    let isDucking = music.isActivelyDuckingMusic
                     Circle()
-                        .fill(music.isNavigationDuckingAudio ? Color.orange : activeAppAccent)
+                        .fill(isDucking ? Color.orange : activeAppAccent)
                         .frame(width: 15, height: 15)
                         .overlay(
-                            Image(systemName: music.isNavigationDuckingAudio ? "speaker.wave.2.fill" : "waveform")
+                            Image(systemName: isDucking ? "speaker.wave.2.fill" : "waveform")
                                 .font(.system(size: 8, weight: .bold))
                                 .foregroundStyle(.white)
                         )
@@ -126,7 +127,7 @@ struct HUDMusicExpandedMiniPlayerCard: View {
                     .minimumScaleFactor(0.85)
 
                 HStack(spacing: 4) {
-                    if music.isNavigationDuckingAudio {
+                    if music.isActivelyDuckingMusic {
                         Circle()
                             .fill(Color.orange)
                             .frame(width: 5, height: 5)
@@ -213,7 +214,7 @@ struct HUDMusicExpandedMiniPlayerCard: View {
                         .foregroundStyle(.primary)
                         .lineLimit(1)
 
-                    if music.isNavigationDuckingAudio {
+                    if music.isActivelyDuckingMusic {
                         Image(systemName: "speaker.wave.2.fill")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(.orange)
@@ -228,7 +229,7 @@ struct HUDMusicExpandedMiniPlayerCard: View {
                         .lineLimit(1)
 
                     HStack(spacing: 4) {
-                        if music.isNavigationDuckingAudio {
+                        if music.isActivelyDuckingMusic {
                             Label(
                                 theme.tr("語音避讓中", "Ducking", "音声案内中"),
                                 systemImage: "speaker.wave.2.fill"

@@ -98,7 +98,7 @@ public enum SHMusicAppShortcut: String, CaseIterable, Codable, Sendable, Identif
 }
 
 /// Req #8 (v3.2.0): Waze-style HUD Music Controller powered by `MPMusicPlayerController.systemMusicPlayer`,
-/// `AVAudioSession.isOtherAudioPlaying`, quick external music app switching, Apple Music library picking,
+/// `AVAudioSession.secondaryAudioShouldBeSilencedHint`, quick external music app switching, Apple Music library picking,
 /// and direct `AVAudioSession` focus/ducking coordination with `AudioPromptManager`.
 @MainActor
 @Observable
@@ -151,8 +151,13 @@ public final class SHMusicControlManager {
     @ObservationIgnored private var lastArtworkPersistentID: UInt64 = 0
     @ObservationIgnored private var notificationTokens: [NSObjectProtocol] = []
     @ObservationIgnored private var isGeneratingNotifications: Bool = false
+    @ObservationIgnored private var isNavAudioFocusActive: Bool = false
+    @ObservationIgnored private var isAppInForeground: Bool = true
     @ObservationIgnored private var expandedRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var autoCollapseTask: Task<Void, Never>?
+    @ObservationIgnored private var postSpeechCalibrationTask: Task<Void, Never>?
+    @ObservationIgnored private var activePlaybackWatchdogTask: Task<Void, Never>?
+    @ObservationIgnored private var audioHintCalibrationTask: Task<Void, Never>?
 
     /// Pure policy helper: only use `MPMusicPlayerController.systemMusicPlayer` transport controls
     /// when the user selected Apple Music OR Apple Music is already actively playing.
@@ -173,6 +178,11 @@ public final class SHMusicControlManager {
 
     public var isAnyAudioPlaying: Bool {
         isSystemMusicPlaying || isOtherAudioPlaying
+    }
+
+    /// Dual-guarded ducking indicator: navigation speech only displays ducking when music/external audio is actually playing.
+    public var isActivelyDuckingMusic: Bool {
+        isNavigationDuckingAudio && isAnyAudioPlaying
     }
 
     public var shouldShowOnHUD: Bool {
@@ -225,13 +235,20 @@ public final class SHMusicControlManager {
         refreshNowPlayingState()
     }
 
+    private var shouldRunActivePlaybackWatchdog: Bool {
+        !isExpanded && isAnyAudioPlaying && isAppInForeground
+    }
+
     private func startExpandedPollingAndAutoCollapse() {
+        stopActivePlaybackWatchdog()
         refreshNowPlayingState()
         expandedRefreshTask?.cancel()
+        expandedRefreshTask = nil
+        guard isAppInForeground else { return }
         expandedRefreshTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2.0))
-                guard !Task.isCancelled, let self, self.isExpanded else { break }
+                guard !Task.isCancelled, let self, self.isExpanded, self.isAppInForeground else { break }
                 self.refreshNowPlayingState()
             }
         }
@@ -254,33 +271,92 @@ public final class SHMusicControlManager {
         expandedRefreshTask = nil
         autoCollapseTask?.cancel()
         autoCollapseTask = nil
+        syncPlaybackWatchdogState()
+    }
+
+    private func syncPlaybackWatchdogState() {
+        guard shouldRunActivePlaybackWatchdog else {
+            stopActivePlaybackWatchdog()
+            return
+        }
+        guard activePlaybackWatchdogTask == nil else { return }
+        activePlaybackWatchdogTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3.0))
+                guard !Task.isCancelled, let self else { break }
+                guard self.shouldRunActivePlaybackWatchdog else {
+                    self.stopActivePlaybackWatchdog()
+                    break
+                }
+                self.refreshNowPlayingState()
+            }
+        }
+    }
+
+    private func stopActivePlaybackWatchdog() {
+        activePlaybackWatchdogTask?.cancel()
+        activePlaybackWatchdogTask = nil
+    }
+
+    private func scheduleAudioHintCalibration(delayMilliseconds: Int) {
+        audioHintCalibrationTask?.cancel()
+        audioHintCalibrationTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMilliseconds))
+            guard !Task.isCancelled, let self, !self.isNavAudioFocusActive else { return }
+            self.refreshNowPlayingState()
+        }
     }
 
     /// Synchronized from `AudioPromptManager.onAudioFocusStateChanged` so HUD reflects ducking cleanly
     /// and re-checks external playback right after navigation audio finishes & releases focus.
     public func handleNavigationAudioFocusChanged(isNavSpeaking: Bool) {
-        isNavigationDuckingAudio = isNavSpeaking
-        if !isNavSpeaking {
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(160))
-                self?.refreshNowPlayingState()
-            }
+        postSpeechCalibrationTask?.cancel()
+        postSpeechCalibrationTask = nil
+
+        if isNavSpeaking {
+            isNavAudioFocusActive = true
+            // Only show ducking when music/external audio is genuinely playing.
+            // Never read AVAudioSession here so Shiori's own speech focus never contaminates isOtherAudioPlaying.
+            isNavigationDuckingAudio = isAnyAudioPlaying
         } else {
-            isOtherAudioPlaying = AVAudioSession.sharedInstance().isOtherAudioPlaying
+            isNavAudioFocusActive = false
+            isNavigationDuckingAudio = false
+
+            // Re-calibrate at 250ms and 800ms (250ms + 550ms) after speech releases focus.
+            postSpeechCalibrationTask = Task { @MainActor [weak self] in
+                let delays: [Duration] = [.milliseconds(250), .milliseconds(550)]
+                for delay in delays {
+                    try? await Task.sleep(for: delay)
+                    guard !Task.isCancelled, let self, !self.isNavAudioFocusActive else { return }
+                    self.refreshNowPlayingState()
+                }
+            }
         }
     }
 
     public func refreshNowPlayingState() {
+        if !isNavAudioFocusActive {
+            let session = AVAudioSession.sharedInstance()
+            isOtherAudioPlaying = session.secondaryAudioShouldBeSilencedHint
+        }
+        refreshSystemMusicAndRouteState()
+        if !isAnyAudioPlaying {
+            isNavigationDuckingAudio = false
+        }
+        syncPlaybackWatchdogState()
+    }
+
+    private func refreshSystemMusicAndRouteState() {
         let session = AVAudioSession.sharedInstance()
-        isOtherAudioPlaying = session.isOtherAudioPlaying
         currentAudioOutputName = session.currentRoute.outputs.first?.portName
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         #if canImport(MediaPlayer)
         let player = MPMusicPlayerController.systemMusicPlayer
         let playbackState = player.playbackState
-        isSystemMusicPlaying = (playbackState == .playing)
+        let item = player.nowPlayingItem
+        isSystemMusicPlaying = (playbackState == .playing) && (item != nil || player.currentPlaybackRate > 0.01)
 
-        if let item = player.nowPlayingItem {
+        if let item {
             hasAppleMusicQueueItem = true
             nowPlayingTitle = item.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             nowPlayingArtist = item.artist?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -301,6 +377,75 @@ public final class SHMusicControlManager {
             }
         }
         #endif
+    }
+
+    private func handleSilenceSecondaryAudioHint(rawValue: UInt?) {
+        guard let rawValue,
+              let hintType = AVAudioSession.SilenceSecondaryAudioHintType(rawValue: rawValue) else {
+            if !isNavAudioFocusActive {
+                refreshNowPlayingState()
+            }
+            return
+        }
+        switch hintType {
+        case .begin:
+            if !isNavAudioFocusActive {
+                isOtherAudioPlaying = true
+                refreshSystemMusicAndRouteState()
+                syncPlaybackWatchdogState()
+                scheduleAudioHintCalibration(delayMilliseconds: 250)
+            }
+        case .end:
+            audioHintCalibrationTask?.cancel()
+            audioHintCalibrationTask = nil
+            isOtherAudioPlaying = false
+            refreshSystemMusicAndRouteState()
+            if !isAnyAudioPlaying {
+                isNavigationDuckingAudio = false
+            }
+            syncPlaybackWatchdogState()
+        @unknown default:
+            if !isNavAudioFocusActive {
+                refreshNowPlayingState()
+            }
+        }
+    }
+
+    private func handleAudioSessionInterruption(rawValue: UInt?) {
+        guard !isNavAudioFocusActive else { return }
+        guard let rawValue,
+              let interruptionType = AVAudioSession.InterruptionType(rawValue: rawValue) else {
+            refreshNowPlayingState()
+            return
+        }
+        switch interruptionType {
+        case .began:
+            refreshNowPlayingState()
+            scheduleAudioHintCalibration(delayMilliseconds: 250)
+        case .ended:
+            refreshNowPlayingState()
+            scheduleAudioHintCalibration(delayMilliseconds: 300)
+        @unknown default:
+            refreshNowPlayingState()
+        }
+    }
+
+    private func handleAppDidBecomeActive() {
+        isAppInForeground = true
+        refreshInstalledApps()
+        refreshNowPlayingState()
+        if isExpanded && expandedRefreshTask == nil {
+            startExpandedPollingAndAutoCollapse()
+        }
+    }
+
+    private func handleAppDidLeaveForeground() {
+        isAppInForeground = false
+        stopActivePlaybackWatchdog()
+        audioHintCalibrationTask?.cancel()
+        audioHintCalibrationTask = nil
+        expandedRefreshTask?.cancel()
+        expandedRefreshTask = nil
     }
 
     public func togglePlayPause() {
@@ -455,9 +600,20 @@ public final class SHMusicControlManager {
             forName: AVAudioSession.silenceSecondaryAudioHintNotification,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
+            let hintRaw = (note.userInfo?[AVAudioSessionSilenceSecondaryAudioHintTypeKey] as? NSNumber)?.uintValue
             Task { @MainActor [weak self] in
-                self?.refreshNowPlayingState()
+                self?.handleSilenceSecondaryAudioHint(rawValue: hintRaw)
+            }
+        })
+        notificationTokens.append(nc.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let typeRaw = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
+            Task { @MainActor [weak self] in
+                self?.handleAudioSessionInterruption(rawValue: typeRaw)
             }
         })
         notificationTokens.append(nc.addObserver(
@@ -476,8 +632,25 @@ public final class SHMusicControlManager {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.refreshInstalledApps()
-                self?.refreshNowPlayingState()
+                self?.handleAppDidBecomeActive()
+            }
+        })
+        notificationTokens.append(nc.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleAppDidLeaveForeground()
+            }
+        })
+        notificationTokens.append(nc.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleAppDidLeaveForeground()
             }
         })
         #endif
