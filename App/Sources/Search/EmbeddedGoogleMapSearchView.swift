@@ -22,23 +22,66 @@ public struct EmbeddedGoogleMapSearchView: View {
         return set
     }()
 
+    public static func makeSearchURL(
+        query: String,
+        near center: CLLocationCoordinate2D,
+        languageCode: String
+    ) -> URL? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: safeSearchPathAllowed) ?? trimmed
+        let urlStr = String(
+            format: "https://www.google.com/maps/search/%@/@%.5f,%.5f,15z?hl=%@",
+            encoded,
+            center.latitude,
+            center.longitude,
+            languageCode
+        )
+        return URL(string: urlStr)
+    }
+
+    public static func makePlaceURL(
+        coordinate: CLLocationCoordinate2D,
+        languageCode: String
+    ) -> URL? {
+        let urlStr = String(
+            format: "https://www.google.com/maps/place/%.6f,%.6f/@%.6f,%.6f,17z?hl=%@",
+            coordinate.latitude, coordinate.longitude,
+            coordinate.latitude, coordinate.longitude,
+            languageCode
+        )
+        return URL(string: urlStr)
+    }
+
     public let initialCenter: CLLocationCoordinate2D
     public let theme: ThemeManager
     public let confirmButtonTitle: String?
     public var onSelectDestination: @MainActor (String, CLLocationCoordinate2D) -> Void
 
-    @State private var searchInput: String = ""
-    @State private var submittedSearchURL: URL?
-    @State private var currentWebTitle: String = ""
-    @State private var detectedPinCoordinate: CLLocationCoordinate2D?
-    @State private var isAwaitingPinSelection: Bool = false
-    @State private var isWebLoading: Bool = true
-    @State private var webErrorMessage: String?
-    @State private var linkResolveError: String?
-    @State private var canGoBack: Bool = false
-    @State private var goBackTrigger: Int = 0
-    @State private var reloadTrigger: Int = 0
-    @FocusState private var isSearchFocused: Bool
+    private let externalSearchInput: Binding<String>?
+    private let externalLastSubmittedQuery: Binding<String>?
+    private let externalLastSubmittedURL: Binding<URL?>?
+    @State private var localSearchInput: String = ""
+    @State private var localLastSubmittedQuery: String = ""
+    @State private var localLastSubmittedURL: URL?
+
+    public init(
+        initialCenter: CLLocationCoordinate2D,
+        theme: ThemeManager,
+        searchInput: Binding<String>,
+        lastSubmittedQuery: Binding<String>? = nil,
+        lastSubmittedURL: Binding<URL?>? = nil,
+        confirmButtonTitle: String? = nil,
+        onSelectDestination: @escaping @MainActor (String, CLLocationCoordinate2D) -> Void
+    ) {
+        self.initialCenter = initialCenter
+        self.theme = theme
+        self.confirmButtonTitle = confirmButtonTitle
+        self.onSelectDestination = onSelectDestination
+        self.externalSearchInput = searchInput
+        self.externalLastSubmittedQuery = lastSubmittedQuery
+        self.externalLastSubmittedURL = lastSubmittedURL
+    }
 
     public init(
         initialCenter: CLLocationCoordinate2D,
@@ -50,9 +93,75 @@ public struct EmbeddedGoogleMapSearchView: View {
         self.theme = theme
         self.confirmButtonTitle = confirmButtonTitle
         self.onSelectDestination = onSelectDestination
+        self.externalSearchInput = nil
+        self.externalLastSubmittedQuery = nil
+        self.externalLastSubmittedURL = nil
     }
 
     public var body: some View {
+        EmbeddedGoogleMapSearchContentView(
+            initialCenter: initialCenter,
+            theme: theme,
+            confirmButtonTitle: confirmButtonTitle,
+            searchInput: externalSearchInput ?? $localSearchInput,
+            lastSubmittedQuery: externalLastSubmittedQuery ?? $localLastSubmittedQuery,
+            lastSubmittedURL: externalLastSubmittedURL ?? $localLastSubmittedURL,
+            onSelectDestination: onSelectDestination
+        )
+    }
+}
+
+private struct EmbeddedGoogleMapSearchContentView: View {
+    let initialCenter: CLLocationCoordinate2D
+    let theme: ThemeManager
+    let confirmButtonTitle: String?
+    @Binding var searchInput: String
+    @Binding var lastSubmittedQuery: String
+    @Binding var lastSubmittedURL: URL?
+    var onSelectDestination: @MainActor (String, CLLocationCoordinate2D) -> Void
+
+    @State private var currentWebTitle: String = ""
+    @State private var detectedPinCoordinate: CLLocationCoordinate2D?
+    @State private var isAwaitingPinSelection: Bool = false
+    @State private var isWebLoading: Bool = true
+    @State private var isResolvingLink: Bool = false
+    @State private var hasAttemptedAutoResolve: Bool = false
+    @State private var linkResolveTask: Task<Void, Never>?
+    @State private var webErrorMessage: String?
+    @State private var linkResolveError: String?
+    @State private var canGoBack: Bool = false
+    @State private var manualSubmitTrigger: Int = 0
+    @State private var goBackTrigger: Int = 0
+    @State private var reloadTrigger: Int = 0
+    @FocusState private var isSearchFocused: Bool
+
+    init(
+        initialCenter: CLLocationCoordinate2D,
+        theme: ThemeManager,
+        confirmButtonTitle: String?,
+        searchInput: Binding<String>,
+        lastSubmittedQuery: Binding<String>,
+        lastSubmittedURL: Binding<URL?>,
+        onSelectDestination: @escaping @MainActor (String, CLLocationCoordinate2D) -> Void
+    ) {
+        self.initialCenter = initialCenter
+        self.theme = theme
+        self.confirmButtonTitle = confirmButtonTitle
+        self._searchInput = searchInput
+        self._lastSubmittedQuery = lastSubmittedQuery
+        self._lastSubmittedURL = lastSubmittedURL
+        self.onSelectDestination = onSelectDestination
+    }
+
+    var body: some View {
+        let trimmedInput = searchInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let needsInitialLinkResolve = !hasAttemptedAutoResolve
+            && !trimmedInput.isEmpty
+            && trimmedInput != lastSubmittedQuery
+            && (GoogleMapsLinkParser.containsGoogleMapsLink(trimmedInput)
+                || GoogleMapsLinkParser.looksLikeCoordinatePair(trimmedInput))
+        let deferInitialLoad = isResolvingLink || needsInitialLinkResolve
+
         VStack(spacing: 8) {
             // Native in-sheet search bar + WebView Back button so users search Google Maps without leaving Shiori
             HStack(spacing: 8) {
@@ -84,7 +193,7 @@ public struct EmbeddedGoogleMapSearchView: View {
                     .writingToolsBehavior(.disabled)
                     .submitLabel(.search)
                     .onSubmit {
-                        submitEmbeddedSearch()
+                        submitEmbeddedSearch(isManualSubmit: true)
                     }
                     if !searchInput.isEmpty {
                         Button {
@@ -105,7 +214,7 @@ public struct EmbeddedGoogleMapSearchView: View {
                 .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                 Button {
-                    submitEmbeddedSearch()
+                    submitEmbeddedSearch(isManualSubmit: true)
                 } label: {
                     Text(theme.tr("搜尋", "Search", "検索"))
                         .font(.subheadline.bold())
@@ -133,7 +242,9 @@ public struct EmbeddedGoogleMapSearchView: View {
                 GoogleMapsInteractiveWebView(
                     initialCenter: initialCenter,
                     languageCode: theme.appLanguage.googleMapsHlCode,
-                    requestedURL: submittedSearchURL,
+                    requestedURL: lastSubmittedURL,
+                    deferInitialLoad: deferInitialLoad,
+                    manualSubmitTrigger: manualSubmitTrigger,
                     goBackTrigger: goBackTrigger,
                     reloadTrigger: reloadTrigger,
                     onDetectedPlace: { title, coord in
@@ -275,6 +386,13 @@ public struct EmbeddedGoogleMapSearchView: View {
                 }
             }
         }
+        .onAppear {
+            triggerInitialAutoSearchIfNeeded()
+        }
+        .onDisappear {
+            linkResolveTask?.cancel()
+            linkResolveTask = nil
+        }
     }
 
     private func dismissKeyboard() {
@@ -284,27 +402,59 @@ public struct EmbeddedGoogleMapSearchView: View {
         #endif
     }
 
-    private func submitEmbeddedSearch() {
-        dismissKeyboard()
+    private func triggerInitialAutoSearchIfNeeded() {
+        let trimmed = searchInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if trimmed == lastSubmittedQuery, let existingURL = lastSubmittedURL {
+            hasAttemptedAutoResolve = true
+            if existingURL.absoluteString.lowercased().contains("/maps/search/"),
+               detectedPinCoordinate == nil {
+                isAwaitingPinSelection = true
+            }
+            return
+        }
+        submitEmbeddedSearch(isManualSubmit: false)
+    }
+
+    private func submitEmbeddedSearch(isManualSubmit: Bool) {
+        if isManualSubmit {
+            dismissKeyboard()
+        }
+        linkResolveTask?.cancel()
+        linkResolveTask = nil
         linkResolveError = nil
         let trimmed = searchInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        if GoogleMapsLinkParser.containsGoogleMapsLink(trimmed) {
-            Task {
-                if let resolved = await GoogleMapsLinkParser.resolveSharedInput(trimmed) {
+        if GoogleMapsLinkParser.containsGoogleMapsLink(trimmed) ||
+           GoogleMapsLinkParser.looksLikeCoordinatePair(trimmed) {
+            isResolvingLink = true
+            hasAttemptedAutoResolve = true
+            webErrorMessage = nil
+            isWebLoading = true
+            let hl = theme.appLanguage.googleMapsHlCode
+            linkResolveTask = Task {
+                let resolved = await GoogleMapsLinkParser.resolveSharedInput(trimmed)
+                guard !Task.isCancelled else { return }
+                isResolvingLink = false
+                if let resolved {
                     currentWebTitle = resolved.title
                     detectedPinCoordinate = resolved.coordinate
+                    isAwaitingPinSelection = false
                     linkResolveError = nil
-                    let hl = theme.appLanguage.googleMapsHlCode
-                    let urlStr = String(
-                        format: "https://www.google.com/maps/place/%.6f,%.6f/@%.6f,%.6f,17z?hl=%@",
-                        resolved.coordinate.latitude, resolved.coordinate.longitude,
-                        resolved.coordinate.latitude, resolved.coordinate.longitude,
-                        hl
-                    )
-                    submittedSearchURL = URL(string: urlStr)
+                    webErrorMessage = nil
+                    if let placeURL = EmbeddedGoogleMapSearchView.makePlaceURL(
+                        coordinate: resolved.coordinate,
+                        languageCode: hl
+                    ) {
+                        lastSubmittedQuery = trimmed
+                        lastSubmittedURL = placeURL
+                        if isManualSubmit {
+                            manualSubmitTrigger &+= 1
+                        }
+                    }
                 } else {
+                    isWebLoading = false
                     linkResolveError = theme.tr(
                         "無法解析此 Google 地圖連結，請確認網路連線或改輸入店名／座標。",
                         "Could not resolve this Google Maps link. Check your connection or enter a place name.",
@@ -316,22 +466,23 @@ public struct EmbeddedGoogleMapSearchView: View {
         }
 
         // Clear previous pin so stale coordinates (or initialCenter) NEVER leak into Route Preview!
+        isResolvingLink = false
+        hasAttemptedAutoResolve = true
         detectedPinCoordinate = nil
         currentWebTitle = ""
         isAwaitingPinSelection = true
         webErrorMessage = nil
         isWebLoading = true
-        let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: Self.safeSearchPathAllowed) ?? trimmed
-        let hl = theme.appLanguage.googleMapsHlCode
-        let urlStr = String(
-            format: "https://www.google.com/maps/search/%@/@%.5f,%.5f,15z?hl=%@",
-            encoded,
-            initialCenter.latitude,
-            initialCenter.longitude,
-            hl
-        )
-        if let url = URL(string: urlStr) {
-            submittedSearchURL = url
+        if let url = EmbeddedGoogleMapSearchView.makeSearchURL(
+            query: trimmed,
+            near: initialCenter,
+            languageCode: theme.appLanguage.googleMapsHlCode
+        ) {
+            lastSubmittedQuery = trimmed
+            lastSubmittedURL = url
+            if isManualSubmit {
+                manualSubmitTrigger &+= 1
+            }
         }
     }
 }
@@ -340,6 +491,8 @@ private struct GoogleMapsInteractiveWebView: UIViewRepresentable {
     let initialCenter: CLLocationCoordinate2D
     let languageCode: String
     let requestedURL: URL?
+    let deferInitialLoad: Bool
+    let manualSubmitTrigger: Int
     let goBackTrigger: Int
     let reloadTrigger: Int
     var onDetectedPlace: @MainActor (String, CLLocationCoordinate2D) -> Void
@@ -423,14 +576,20 @@ private struct GoogleMapsInteractiveWebView: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
 
-        let urlStr = String(
+        let fallbackURLStr = String(
             format: "https://www.google.com/maps/@%.5f,%.5f,16z?hl=%@",
             initialCenter.latitude,
             initialCenter.longitude,
             languageCode
         )
-        if let url = URL(string: urlStr) {
-            context.coordinator.initialLoadURL = url
+        let fallbackURL = URL(string: fallbackURLStr)
+        context.coordinator.initialLoadURL = fallbackURL
+
+        if let reqURL = requestedURL {
+            context.coordinator.lastLoadedRequestedURL = reqURL
+            webView.load(URLRequest(url: reqURL))
+        } else if !deferInitialLoad, let url = fallbackURL {
+            context.coordinator.didLoadInitialFallbackURL = true
             webView.load(URLRequest(url: url))
         }
         context.coordinator.observeURLChanges(of: webView)
@@ -443,10 +602,25 @@ private struct GoogleMapsInteractiveWebView: UIViewRepresentable {
         context.coordinator.onClearedPlace = onClearedPlace
         context.coordinator.onNavigationStateChanged = onNavigationStateChanged
 
-        if let reqURL = requestedURL, reqURL != context.coordinator.lastLoadedRequestedURL {
+        let isNewRequestedURL = (requestedURL != nil && requestedURL != context.coordinator.lastLoadedRequestedURL)
+        let isManualResubmit = (manualSubmitTrigger != context.coordinator.lastManualSubmitTrigger)
+        if isManualResubmit {
+            context.coordinator.lastManualSubmitTrigger = manualSubmitTrigger
+        }
+
+        if let reqURL = requestedURL, isNewRequestedURL || isManualResubmit {
             context.coordinator.lastLoadedRequestedURL = reqURL
             uiView.load(URLRequest(url: reqURL))
+        } else if requestedURL == nil,
+                  !deferInitialLoad,
+                  !context.coordinator.didLoadInitialFallbackURL,
+                  context.coordinator.lastLoadedRequestedURL == nil,
+                  uiView.url == nil,
+                  let fallbackURL = context.coordinator.initialLoadURL {
+            context.coordinator.didLoadInitialFallbackURL = true
+            uiView.load(URLRequest(url: fallbackURL))
         }
+
         if goBackTrigger != context.coordinator.lastGoBackTrigger {
             context.coordinator.lastGoBackTrigger = goBackTrigger
             if uiView.canGoBack {
@@ -477,7 +651,9 @@ private struct GoogleMapsInteractiveWebView: UIViewRepresentable {
         var onClearedPlace: @MainActor () -> Void
         var onNavigationStateChanged: @MainActor (_ isLoading: Bool, _ canGoBack: Bool, _ errorText: String?) -> Void
         var initialLoadURL: URL?
+        var didLoadInitialFallbackURL: Bool = false
         var lastLoadedRequestedURL: URL?
+        var lastManualSubmitTrigger: Int = 0
         var lastGoBackTrigger: Int = 0
         var lastReloadTrigger: Int = 0
         private var urlObservation: NSKeyValueObservation?

@@ -55,6 +55,7 @@ public struct DualSearchSheetView: View {
     }
 
     private struct OfflineQueryTrigger: Equatable {
+        let activeTab: SearchTab
         let subMode: OfflineSubMode
         let queryText: String
         let crossRoadA: String
@@ -98,6 +99,8 @@ public struct DualSearchSheetView: View {
     @State private var queryText: String = ""
     @State private var crossRoadA: String = ""
     @State private var crossRoadB: String = ""
+    @State private var lastGoogleSubmittedQuery: String = ""
+    @State private var lastGoogleSubmittedURL: URL?
 
     // Minimized Link Paste Alert
     @State private var showingLinkPasteAlert: Bool = false
@@ -172,11 +175,67 @@ public struct DualSearchSheetView: View {
 
     private var currentQueryTrigger: OfflineQueryTrigger {
         OfflineQueryTrigger(
+            activeTab: activeTab,
             subMode: subMode,
             queryText: queryText,
             crossRoadA: crossRoadA,
             crossRoadB: crossRoadB
         )
+    }
+
+    private var activeTabBinding: Binding<SearchTab> {
+        Binding(
+            get: { activeTab },
+            set: { newTab in
+                if newTab == .embeddedGoogle {
+                    prepareSwitchToEmbeddedGoogle()
+                }
+                activeTab = newTab
+            }
+        )
+    }
+
+    private func syncIntersectionQueryToGoogleIfNeeded() {
+        guard subMode == .intersection else { return }
+        guard queryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let roadA = crossRoadA.trimmingCharacters(in: .whitespacesAndNewlines)
+        let roadB = crossRoadB.trimmingCharacters(in: .whitespacesAndNewlines)
+        let combined = [roadA, roadB].filter { !$0.isEmpty }.joined(separator: " ")
+        if !combined.isEmpty {
+            queryText = combined
+        }
+    }
+
+    private func prepareSwitchToEmbeddedGoogle() {
+        syncIntersectionQueryToGoogleIfNeeded()
+        let trimmed = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if trimmed == lastGoogleSubmittedQuery, lastGoogleSubmittedURL != nil {
+            return
+        }
+        if GoogleMapsLinkParser.containsGoogleMapsLink(trimmed) ||
+           GoogleMapsLinkParser.looksLikeCoordinatePair(trimmed) {
+            // Let EmbeddedGoogleMapSearchView resolve links/coordinates via GoogleMapsLinkParser
+            // without flashing a stale previous search URL in WKWebView.
+            if lastGoogleSubmittedURL != nil {
+                lastGoogleSubmittedURL = nil
+            }
+            return
+        }
+        if let searchURL = EmbeddedGoogleMapSearchView.makeSearchURL(
+            query: trimmed,
+            near: nav.currentCoordinate,
+            languageCode: theme.appLanguage.googleMapsHlCode
+        ) {
+            lastGoogleSubmittedQuery = trimmed
+            lastGoogleSubmittedURL = searchURL
+        }
+    }
+
+    private func switchToEmbeddedGoogle() {
+        dismissKeyboard()
+        prepareSwitchToEmbeddedGoogle()
+        activeTab = .embeddedGoogle
     }
 
     private func resolvePastedLinkAndPreview(_ raw: String) {
@@ -186,6 +245,8 @@ public struct DualSearchSheetView: View {
                 linkErrorBanner = nil
                 sharedLinkInput = ""
                 queryText = ""
+                lastGoogleSubmittedQuery = ""
+                lastGoogleSubmittedURL = nil
                 await prepareRoutePreview(
                     title: res.title,
                     address: String(format: "%.5f, %.5f", res.coordinate.latitude, res.coordinate.longitude),
@@ -251,6 +312,9 @@ public struct DualSearchSheetView: View {
                                 EmbeddedGoogleMapSearchView(
                                     initialCenter: nav.currentCoordinate,
                                     theme: theme,
+                                    searchInput: $queryText,
+                                    lastSubmittedQuery: $lastGoogleSubmittedQuery,
+                                    lastSubmittedURL: $lastGoogleSubmittedURL,
                                     confirmButtonTitle: nav.driveMode == .activeNavigation
                                         ? theme.tr("選擇此地點", "Select Place", "この地点を選択")
                                         : nil,
@@ -322,6 +386,11 @@ public struct DualSearchSheetView: View {
                         .padding(.vertical, 5)
                         .background(Color.secondary.opacity(0.14), in: Capsule())
                     }
+                }
+            }
+            .onChange(of: activeTab) { _, newTab in
+                if newTab == .embeddedGoogle {
+                    prepareSwitchToEmbeddedGoogle()
                 }
             }
             .task(id: currentQueryTrigger) {
@@ -410,7 +479,7 @@ public struct DualSearchSheetView: View {
     // MARK: - Unified Apple Maps Offline Search (Address + Places Together) + Quick Favorites + Crossroad
 
     private func searchEngineSegmentedPicker(compact: Bool) -> some View {
-        Picker(theme.tr("搜尋引擎", "Search Engine"), selection: $activeTab) {
+        Picker(theme.tr("搜尋引擎", "Search Engine"), selection: activeTabBinding) {
             ForEach(SearchTab.allCases) { tab in
                 Text(tab.localizedTitle(theme.appLanguage)).tag(tab)
             }
@@ -448,6 +517,8 @@ public struct DualSearchSheetView: View {
                     if !queryText.isEmpty {
                         Button {
                             queryText = ""
+                            lastGoogleSubmittedQuery = ""
+                            lastGoogleSubmittedURL = nil
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundStyle(.secondary)
@@ -721,8 +792,7 @@ public struct DualSearchSheetView: View {
                                 ))
                             } actions: {
                                 Button(theme.tr("切換至 Google 地圖搜尋", "Search on Google Maps", "Google マップで検索")) {
-                                    dismissKeyboard()
-                                    activeTab = .embeddedGoogle
+                                    switchToEmbeddedGoogle()
                                 }
                                 .buttonStyle(.borderedProminent)
                             }
@@ -782,11 +852,23 @@ public struct DualSearchSheetView: View {
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                     } else if !crossRoadA.isEmpty && !crossRoadB.isEmpty && intersectionResults.isEmpty {
-                        ContentUnavailableView(
-                            theme.tr("查無此交叉路口", "No Matching Crossroad", "交差点が見つかりません"),
-                            systemImage: "point.topleft.down.to.point.bottomright.curvepath",
-                            description: Text(theme.tr("請確認兩條路名拼寫（例如：信義路五段 × 松仁路）。", "Check both road names and try again.", "2つの道路名を確認して再入力してください。"))
-                        )
+                        ContentUnavailableView {
+                            Label(
+                                theme.tr("查無此交叉路口", "No Matching Crossroad", "交差点が見つかりません"),
+                                systemImage: "point.topleft.down.to.point.bottomright.curvepath"
+                            )
+                        } description: {
+                            Text(theme.tr(
+                                "請確認兩條路名拼寫（例如：信義路五段 × 松仁路），或一鍵切換至 Google 地圖搜尋。",
+                                "Check both road names and try again, or switch to Google Maps.",
+                                "2つの道路名を確認するか、Google マップに切り替えて検索できます。"
+                            ))
+                        } actions: {
+                            Button(theme.tr("切換至 Google 地圖搜尋", "Search on Google Maps", "Google マップで検索")) {
+                                switchToEmbeddedGoogle()
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                     } else {
@@ -1537,6 +1619,10 @@ public struct DualSearchSheetView: View {
     }
 
     private func performDebouncedOfflineQuery(trigger: OfflineQueryTrigger) async {
+        guard activeTab == .offlineTaiwan, trigger.activeTab == .offlineTaiwan else {
+            isSearchingOffline = false
+            return
+        }
         switch trigger.subMode {
         case .all:
             let trimmed = trigger.queryText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1554,6 +1640,7 @@ public struct DualSearchSheetView: View {
             } catch {
                 return
             }
+            guard activeTab == .offlineTaiwan, !Task.isCancelled else { return }
             let addrRes: [SHAddressItem]
             let poiRes: [SHPoiItem]
             if trimmed.count >= 2 {
@@ -1574,7 +1661,7 @@ public struct DualSearchSheetView: View {
                     limit: 25
                 )
             }
-            guard !Task.isCancelled else { return }
+            guard activeTab == .offlineTaiwan, !Task.isCancelled else { return }
             addressResults = addrRes
             poiResults = poiRes
             isSearchingOffline = false
@@ -1591,11 +1678,12 @@ public struct DualSearchSheetView: View {
             } catch {
                 return
             }
+            guard activeTab == .offlineTaiwan, !Task.isCancelled else { return }
             let results = await ShioriMapEngine.shared.searchIntersection(
                 roadA: trigger.crossRoadA,
                 roadB: trigger.crossRoadB
             )
-            guard !Task.isCancelled else { return }
+            guard activeTab == .offlineTaiwan, !Task.isCancelled else { return }
             intersectionResults = results
             isSearchingOffline = false
 
