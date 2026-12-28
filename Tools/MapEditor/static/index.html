@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Shiori 視覺化路網編輯器</title>
+  <link rel="stylesheet" href="/vendor/maplibre-gl.css" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Top Header Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div class="brand-text">
+        <div class="brand-title">Shiori 視覺化路網編輯器</div>
+        <div class="brand-sub" id="statusSub">連線中...</div>
+      </div>
+    </div>
+
+    <div class="search-wrap">
+      <input id="searchInput" type="text" placeholder="搜尋路名、測速 (cam:ID)、POI、座標或 #link_id..." autocomplete="off" />
+      <div id="searchResults" class="search-dropdown hidden"></div>
+    </div>
+
+    <div class="top-controls">
+      <label class="ctrl-group">
+        <span>底圖</span>
+        <select id="basemapSelect">
+          <option value="esri_dark" selected>深色極簡底圖 (Esri)</option>
+          <option value="nlsc_photomix">台灣航照＋路名 (NLSC)</option>
+          <option value="nlsc_photo">台灣正射航照 (NLSC)</option>
+          <option value="nlsc_emap">台灣電子地圖 (NLSC)</option>
+          <option value="esri_sat">衛星影像 (Esri)</option>
+          <option value="blank_dark">純黑無底圖 (離線)</option>
+        </select>
+      </label>
+
+      <label class="ctrl-group">
+        <span>著色</span>
+        <select id="colorModeSelect">
+          <option value="road_class">道路等級</option>
+          <option value="scooter">白牌機車通行權</option>
+          <option value="bigbike">大型重機通行權</option>
+          <option value="speed">速限分級</option>
+          <option value="structure">高架 / 隧道 / 匝道</option>
+        </select>
+      </label>
+
+      <div class="layer-pills">
+        <label class="pill"><input type="checkbox" id="chkCameras" checked /><span>測速執法</span></label>
+        <label class="pill"><input type="checkbox" id="chkSignals" checked /><span>🚦 紅綠燈號誌</span></label>
+        <label class="pill"><input type="checkbox" id="chkJunctionGroups" checked /><span>💠 複合路口</span></label>
+        <label class="pill"><input type="checkbox" id="chkArrows" checked /><span>單行箭頭</span></label>
+        <label class="pill"><input type="checkbox" id="chkTR" checked /><span>禁轉弧線</span></label>
+        <label class="pill"><input type="checkbox" id="chkHooks" checked /><span>兩段待轉</span></label>
+        <label class="pill"><input type="checkbox" id="chkNodes" /><span>路口節點</span></label>
+      </div>
+
+      <button id="btnUndo" class="btn btn-secondary" title="復原上一步 (Ctrl+Z)" disabled>
+        復原 <span id="undoBadge" class="badge">0</span>
+      </button>
+
+      <div id="desktopActions" class="btn-row hidden">
+        <button id="btnPickGpkg" class="btn btn-secondary btn-sm" title="切換其他 .gpkg 主圖資檔">📂 開啟圖資</button>
+        <button id="btnExportQgis" class="btn btn-secondary btn-sm" title="將目前畫面範圍匯出為標準 QGIS GeoPackage">🗺️ 匯出 QGIS</button>
+      </div>
+
+      <div id="authControls" class="btn-row hidden">
+        <span id="authUserBadge" class="tag tag-green"></span>
+        <button id="btnLogout" class="btn btn-secondary btn-sm" title="登出並清除 Session Cookie">登出</button>
+      </div>
+    </div>
+
+    <!-- Compact Mobile Header Buttons (< 860px) -->
+    <div id="mobileControls" class="mobile-controls">
+      <button id="btnMobileLayers" class="btn btn-secondary btn-sm" title="底圖與圖層設定">🗂️</button>
+      <button id="btnMobileUndo" class="btn btn-secondary btn-sm" title="復原" disabled>↩ <span id="mobileUndoBadge">0</span></button>
+      <button id="btnMobileLogout" class="btn btn-secondary btn-sm hidden" title="登出">🚪</button>
+    </div>
+  </header>
+
+  <!-- Mobile Layers Popover (< 860px) -->
+  <div id="mobileLayersPopover" class="mobile-popover hidden">
+    <div class="form-grid">
+      <div class="form-row">
+        <label>底圖</label>
+        <select id="mobileBasemapSelect"></select>
+      </div>
+      <div class="form-row">
+        <label>著色模式</label>
+        <select id="mobileColorModeSelect"></select>
+      </div>
+    </div>
+    <div class="mobile-layer-checks">
+      <label class="pill"><input type="checkbox" id="mChkCameras" checked /><span>測速執法</span></label>
+      <label class="pill"><input type="checkbox" id="mChkSignals" checked /><span>🚦 紅綠燈號誌</span></label>
+      <label class="pill"><input type="checkbox" id="mChkJunctionGroups" checked /><span>💠 複合路口</span></label>
+      <label class="pill"><input type="checkbox" id="mChkArrows" checked /><span>單行箭頭</span></label>
+      <label class="pill"><input type="checkbox" id="mChkTR" checked /><span>禁轉弧線</span></label>
+      <label class="pill"><input type="checkbox" id="mChkHooks" checked /><span>兩段待轉</span></label>
+      <label class="pill"><input type="checkbox" id="mChkNodes" /><span>路口節點</span></label>
+    </div>
+  </div>
+
+  <!-- Main Workspace -->
+  <div class="workspace">
+    <!-- Left Floating Tool Dock (Horizontal Touch Bar on < 860px) -->
+    <nav class="tooldock" id="toolDock">
+      <button class="tool-btn active" data-tool="select" title="選取與編輯道路／測速／號誌屬性 (1)">
+        <span class="tool-icon">🖱️</span><span class="tool-label">選取</span><kbd>1</kbd>
+      </button>
+      <button class="tool-btn" data-tool="camera" title="新增、檢視或移動測速／科技執法點 (2)">
+        <span class="tool-icon">📷</span><span class="tool-label">測速</span><kbd>2</kbd>
+      </button>
+      <button class="tool-btn" data-tool="edit_geom" title="拖曳頂點／加點／調整道路線型 (3)">
+        <span class="tool-icon">📐</span><span class="tool-label">拉線</span><kbd>3</kbd>
+      </button>
+      <button class="tool-btn" data-tool="draw_road" title="繪製新道路、新匝道或迴轉道 (4)">
+        <span class="tool-icon">✏️</span><span class="tool-label">畫新路</span><kbd>4</kbd>
+      </button>
+      <button class="tool-btn" data-tool="split" title="點擊路段分割為兩段並建立新節點 (5)">
+        <span class="tool-icon">✂️</span><span class="tool-label">分割</span><kbd>5</kbd>
+      </button>
+      <button class="tool-btn" data-tool="flip_oneway" title="快速點擊切換單行道／雙向／封閉 (6)">
+        <span class="tool-icon">🔁</span><span class="tool-label">單行道</span><kbd>6</kbd>
+      </button>
+      <button class="tool-btn" data-tool="turn_restriction" title="依序點擊進入路段與目標路段設定禁轉 (7)">
+        <span class="tool-icon">🚫</span><span class="tool-label">禁轉</span><kbd>7</kbd>
+      </button>
+      <button class="tool-btn" data-tool="two_stage" title="點擊路段快速開關白牌兩段式待轉 (8)">
+        <span class="tool-icon">🟦</span><span class="tool-label">待轉</span><kbd>8</kbd>
+      </button>
+      <button class="tool-btn" data-tool="merge_nodes" title="合併鄰近重複路口節點並自動遷移禁轉 (9)">
+        <span class="tool-icon">🔀</span><span class="tool-label">合併路口</span><kbd>9</kbd>
+      </button>
+      <button class="tool-btn" data-tool="junction_group" title="選取多個節點或內部短段建立複合路口與統一紅綠燈 (J)">
+        <span class="tool-icon">💠</span><span class="tool-label">複合路口</span><kbd>J</kbd>
+      </button>
+      <button class="tool-btn" data-tool="route_test" title="點選起終點即時測試汽車／重機／白牌路線 (0)">
+        <span class="tool-icon">🧭</span><span class="tool-label">測試導航</span><kbd>0</kbd>
+      </button>
+    </nav>
+
+    <!-- Map Canvas -->
+    <main class="map-stage">
+      <div id="map"></div>
+
+      <!-- Tool Hint Banner -->
+      <div id="toolHint" class="tool-hint">選取模式 (1)：點擊道路、紅綠燈或測速圖示檢視與編輯屬性；W/A/S/D 平移地圖（按住 Shift 加速）。</div>
+
+      <!-- Hover Info HUD -->
+      <div id="hoverHud" class="hover-hud hidden"></div>
+
+      <!-- Floating GPS Locate Button -->
+      <button id="btnGpsLocate" class="gps-fab" title="定位至目前 GPS 位置">🎯</button>
+
+      <!-- Legend -->
+      <div id="legendBox" class="legend-box"></div>
+
+      <!-- Zoom / Coord HUD -->
+      <div class="map-footer-hud">
+        <span id="coordHud">25.04190, 121.54380</span>
+        <span id="zoomHud">Z 16.0</span>
+        <span id="linkCountHud">0 條路段</span>
+      </div>
+
+      <!-- Indexing Overlay -->
+      <div id="indexOverlay" class="index-overlay hidden">
+        <div class="index-card">
+          <h3>正在建立高速空間索引</h3>
+          <p id="indexMsg">準備中...</p>
+          <div class="progress-track"><div id="indexBar" class="progress-fill" style="width: 5%"></div></div>
+          <small>僅初次啟動需約 10–15 秒，完成後即永久快取於本機旁掛索引檔。</small>
+        </div>
+      </div>
+
+      <!-- Toast Notification -->
+      <div id="toast" class="toast hidden"></div>
+    </main>
+
+    <!-- Right Inspector / Management Drawer (3-Stage Bottom Sheet on < 860px) -->
+    <aside class="sidebar" id="sidebarSheet" data-sheet-state="collapsed">
+      <!-- Mobile Bottom Sheet Drag Handle -->
+      <div class="sheet-handle-bar" id="sheetHandleBar" role="button" tabindex="0" aria-label="展開或收合面板">
+        <div class="sheet-pill"></div>
+        <span id="sheetSummaryText" class="sheet-summary">點選道路、測速點或上滑開啟面板</span>
+        <span id="sheetStateLabel" class="sheet-state-tag">展開</span>
+      </div>
+
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="inspector">屬性</button>
+        <button class="tab-btn" data-tab="reports">回報 <span id="repCountBadge" class="badge badge-red">0</span></button>
+        <button class="tab-btn" data-tab="overrides">覆寫 <span id="ovCountBadge" class="badge">0</span></button>
+        <button class="tab-btn" data-tab="build">編譯/R2</button>
+      </div>
+
+      <!-- Tab 1: Inspector & Active Tool Controls -->
+      <div class="tab-pane active" id="pane-inspector">
+        <div id="toolPanel"></div>
+        <div id="inspectorBody">
+          <div class="empty-state">
+            <div class="empty-icon">🗺️</div>
+            <p>請先放大至 <b>Zoom 14+</b> 並點擊地圖上的道路或測速圖示。</p>
+            <ul class="quick-tips">
+              <li><b>W / A / S / D（或方向鍵）</b>：流暢平移地圖，按住 <b>Shift</b> 加速</li>
+              <li><b>1 選取</b>：改路名、單行道、速限、車道箭頭、號誌、汽/重/白權限與測速</li>
+              <li><b>2 測速</b>：在地圖點擊新增測速／科技執法，或點既有圖示編輯／刪除</li>
+              <li><b>3 拉線</b>：拖曳頂點改線型；<b>4 畫新路</b>：直接繪製新路自動接通</li>
+              <li><b>5 分割</b>：一鍵拆段；<b>6 單行道</b>：快切通行方向</li>
+              <li><b>7 禁轉</b>：兩點智慧補齊！點「起點路段 → 目標路段」自動補齊複合路口內部短段，亦支援手動逐段與免符號時段（如 <code>07000900</code>）</li>
+              <li><b>8 待轉</b>：開關兩段式左轉；<b>9 合併路口</b>：消除多餘短段；<b>J 複合路口</b>：群組多節點並合一顯示單一紅綠燈</li>
+              <li><b>0 測試導航</b>：可拖曳 A/B 圖釘即時對比汽車／重機／白牌三車種路線</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Tester Reports Inbox -->
+      <div class="tab-pane" id="pane-reports">
+        <div class="pane-header">
+          <div>
+            <strong>測試者回報收件匣</strong>
+            <div class="muted" id="reportsSub">雙向同步私有 R2 <code>osm/reports/</code></div>
+          </div>
+          <div class="btn-row">
+            <button id="btnSyncReports" class="btn btn-primary btn-sm">☁️ 同步 R2</button>
+            <button id="btnReloadReports" class="btn btn-sm">重整</button>
+          </div>
+        </div>
+        <div class="filter-bar">
+          <button class="btn btn-sm filter-btn active" data-rstatus="pending">待處理 (<span id="repPendingCnt">0</span>)</button>
+          <button class="btn btn-sm filter-btn" data-rstatus="resolved">已解決 (<span id="repResolvedCnt">0</span>)</button>
+          <button class="btn btn-sm filter-btn" data-rstatus="all">全部</button>
+        </div>
+        <div id="reportsList" class="overrides-list"></div>
+      </div>
+
+      <!-- Tab 3: Persistent Overrides Manager -->
+      <div class="tab-pane" id="pane-overrides">
+        <div class="pane-header">
+          <div>
+            <strong>custom_overrides.json</strong>
+            <div class="muted">所有手動修改均即時寫入主圖資並同步存檔至此，日後重抓 OSM 也不會遺失。</div>
+          </div>
+          <div class="btn-row">
+            <button id="btnRevealOverrides" class="btn btn-sm hidden">📂 資料夾</button>
+            <button id="btnReloadOverrides" class="btn btn-sm">重整</button>
+          </div>
+        </div>
+        <div id="overridesList" class="overrides-list"></div>
+      </div>
+
+      <!-- Tab 4: Map Builder & Cloudflare R2 Publisher -->
+      <div class="tab-pane" id="pane-build">
+        <div class="card">
+          <h4>1. 編譯 Shiori 離線圖資包</h4>
+          <p class="muted">將目前修改完的 <code id="buildGpkgName">ShioriOsmMaster.gpkg</code> 以低負載（BelowNormal）編譯成 App 使用的離線圖資模組。</p>
+          <div class="form-row">
+            <label>版本標籤</label>
+            <input id="buildVersion" type="text" placeholder="留空自動使用今日時間戳" />
+          </div>
+          <div class="form-row">
+            <label>編譯範圍</label>
+            <select id="buildOnly">
+              <option value="snet,pmtiles">路網 + 向量圖磚 (routing.snet + basemap.pmtiles)</option>
+              <option value="snet">僅編譯路網（最快，約 15–30 秒）</option>
+              <option value="alerts">僅編譯測速警示 (alerts.sqlite)</option>
+              <option value="all">完整圖資包（含搜尋、測速與圖磚）</option>
+            </select>
+          </div>
+          <div class="btn-row">
+            <button id="btnStartBuild" class="btn btn-primary">開始編譯圖資</button>
+            <button id="btnStopBuild" class="btn btn-danger" disabled>中止</button>
+            <button id="btnRevealBuild" class="btn btn-secondary hidden">📂 開啟資料夾</button>
+          </div>
+          <div id="buildMeta" class="muted" style="margin-top:8px;">尚未啟動編譯</div>
+          <pre id="buildLogs" class="log-console" style="height:160px;margin-top:8px;">等待編譯輸出...</pre>
+        </div>
+
+        <div class="card">
+          <h4>
+            <span>2. 發布圖資至 Cloudflare R2 (<code>osm</code>)</span>
+            <button id="btnRefreshReleases" class="btn btn-sm">重整</button>
+          </h4>
+          <div id="r2RemoteInfo" class="muted" style="margin-bottom:8px;">讀取本機已編譯版本中...</div>
+
+          <div class="form-row">
+            <label>選擇要發布的圖資版本</label>
+            <select id="pubReleaseSelect"></select>
+          </div>
+          <div class="form-row">
+            <label>上一版基準（選填，自動產生微增量補丁）</label>
+            <select id="pubPrevSelect"></select>
+          </div>
+          <div class="form-row">
+            <label>圖資更新說明 (release_notes)</label>
+            <input id="pubNotes" type="text" placeholder="例：修正測速點與車道預告" />
+          </div>
+
+          <details class="meta-details">
+            <summary>進階 Manifest 欄位（App 更新資訊 / 回報端點，留空自動保留線上值）</summary>
+            <div class="form-grid" style="margin-top:8px;">
+              <div class="form-row"><label>App 版本 (latest_app.version)</label><input id="pubAppVer" type="text" placeholder="例：3.2.0" /></div>
+              <div class="form-row"><label>App Build (latest_app.build)</label><input id="pubAppBuild" type="number" placeholder="例：43" /></div>
+            </div>
+            <div class="form-row"><label>App 更新摘要 (latest_app.notes)</label><input id="pubAppNotes" type="text" placeholder="選填" /></div>
+            <div class="form-row"><label>App 下載連結 (latest_app.download_url)</label><input id="pubAppUrl" type="url" placeholder="選填（僅寫入私有 R2 manifest）" /></div>
+            <div class="form-row"><label>回報端點 (reports.endpoint_url)</label><input id="pubReportUrl" type="url" placeholder="留空自動沿用 Worker /osm/reports" /></div>
+            <div class="form-row"><label>備援編輯器 URL (reports.fallback_editor_url)</label><input id="pubFallbackUrl" type="url" placeholder="選填" /></div>
+          </details>
+
+          <div class="btn-row" style="margin-top:8px;">
+            <button id="btnPubDryRun" class="btn btn-amber">🔍 Dry-run 預覽</button>
+            <button id="btnPubStart" class="btn btn-success" disabled>☁️ 確認發布至 R2</button>
+            <button id="btnPubStop" class="btn btn-danger btn-sm" disabled>中止</button>
+          </div>
+
+          <label class="check-box" style="margin-top:8px;">
+            <input id="pubConfirmChk" type="checkbox" />
+            <span>我已檢視 Dry-run 預覽與容量上限，確認發布至正式 R2 (<code>osm</code>)</span>
+          </label>
+
+          <div id="pubDryRunBox" class="dryrun-box hidden"></div>
+          <div id="pubMeta" class="muted" style="margin-top:6px;">尚未執行 R2 發布</div>
+          <pre id="pubLogs" class="log-console" style="height:160px;margin-top:6px;">點擊「Dry-run 預覽」可先安全檢查上傳項目與 8.5 GB 免費額度上限。</pre>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <script src="/vendor/maplibre-gl.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
