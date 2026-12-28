@@ -1108,5 +1108,259 @@ class TestJunctionGroupsPartB(unittest.TestCase):
         self.assertEqual(node_sets, {"1,2,3", "11,12", "21,22", "23,24"}, f"Unexpected groups: {groups}")
 
 
+class TestTRMigrationGuardsTR28908(unittest.TestCase):
+    """Regression suite for TR#28908 four-layer root cause fix in build_osm_master.py."""
+
+    def _mk_osm_link(self, lid, u, v, name, coords, ow="both", rc="major_road", rf="normal", ref="", length_m=None):
+        pts97 = [bom.wgs84_to_twd97(lon, lat) for lon, lat in coords]
+        if length_m is None:
+            length_m = int(round(sum(
+                ((pts97[i + 1][0] - pts97[i][0]) ** 2 + (pts97[i + 1][1] - pts97[i][1]) ** 2) ** 0.5
+                for i in range(len(pts97) - 1)
+            )))
+        return {
+            "link_id": lid, "from_node": u, "to_node": v,
+            "name": name, "name_norm": bom.norm_road_name(name),
+            "route_ref": ref, "road_class": rc, "road_form": rf,
+            "oneway": ow, "length_m": max(1, length_m),
+            "speed_fwd_kmh": 50, "speed_bwd_kmh": 50,
+            "allow_car": 1, "allow_bigbike": 1, "allow_scooter": 1,
+            "is_elevated": 0, "is_tunnel": 0, "is_ramp": 0,
+            "signal_fwd": 0, "signal_bwd": 0, "freeway_connected": 0,
+            "coords": coords, "pts97": pts97,
+        }
+
+    def test_tr_names_conflict_rules(self):
+        # Empty / exact / carriageway suffix stripping
+        self.assertFalse(bom._tr_names_conflict("", "景平路"))
+        self.assertFalse(bom._tr_names_conflict("景平路", ""))
+        self.assertFalse(bom._tr_names_conflict("景平路", "景平路"))
+        self.assertFalse(bom._tr_names_conflict("景平路慢車道", "景平路"))
+        self.assertFalse(bom._tr_names_conflict("市民大道高架", "市民大道平面"))
+        self.assertFalse(bom._tr_names_conflict("永福橋", "永福橋機車道"))
+        self.assertFalse(bom._tr_names_conflict("景平路橋下", "景平路快車道"))
+        # Preserves lane/alley numbers strictly
+        self.assertTrue(bom._tr_names_conflict("中興路405巷", "中興路419巷"))
+        self.assertTrue(bom._tr_names_conflict("景平路", "景平路221巷"))
+        self.assertTrue(bom._tr_names_conflict("中豐路南勢二段355巷", "中豐路南勢二段369巷"))
+        self.assertFalse(bom._tr_names_conflict("355巷", "中豐路南勢二段355巷"))
+        # Distinct roads must conflict unless route_ref matches
+        self.assertTrue(bom._tr_names_conflict("景新街", "景平路", "市道111線", "市道106線"))
+        self.assertFalse(bom._tr_names_conflict("台1線", "忠孝西路一段", "", "台1線"))
+        self.assertFalse(bom._tr_names_conflict("中正路", "中華路", "台3線", "台3線"))
+        self.assertFalse(bom._tr_names_conflict("景新街", "景新街", "縣道111線", "市道111線"))
+        # Lane/alley mismatch is NEVER waived by route_ref
+        self.assertTrue(bom._tr_names_conflict("中興路405巷", "中興路419巷", "市道113線", "市道113線"))
+
+    def test_tr_leg_side_mismatch_connector_and_general(self):
+        # TR#28908 approach (-1082407 north connector vs -423624 south alley): MUST reject!
+        leg_piv = bom.wgs84_to_twd97(121.510368, 24.992791)
+        leg_pts = [leg_piv, bom.wgs84_to_twd97(121.510348, 24.992682)]
+        l_mid, l_iu, l_iv, _ = bom._poly_mid_and_inners(leg_pts)
+        osm_pts = [
+            bom.wgs84_to_twd97(121.510411, 24.99268),
+            bom.wgs84_to_twd97(121.510379, 24.992477),
+            bom.wgs84_to_twd97(121.510083, 24.992203),
+        ]
+        o_mid, o_iu, o_iv, o_len = bom._poly_mid_and_inners(osm_pts)
+        self.assertTrue(bom._tr_leg_side_mismatch(
+            l_mid, o_mid, leg_piv, osm_pts[0], 8.3, True,
+            leg_form="junction_connector", osm_form="normal", osm_len_m=o_len,
+            leg_inner=l_iu, osm_inner=o_iu,
+        ))
+        # TR#28904 exit leg (-1082415 34m connector vs -533440 62m normal, same side NW): MUST allow!
+        e_piv_leg = bom.wgs84_to_twd97(121.510665, 24.992645)
+        e_leg_pts = [e_piv_leg, bom.wgs84_to_twd97(121.510368, 24.992791)]
+        el_mid, el_iu, el_iv, _ = bom._poly_mid_and_inners(e_leg_pts)
+        e_osm_pts = [
+            bom.wgs84_to_twd97(121.510586, 24.992656),
+            bom.wgs84_to_twd97(121.510097, 24.992995),
+        ]
+        eo_mid, eo_iu, eo_iv, eo_len = bom._poly_mid_and_inners(e_osm_pts)
+        e_brg = bom.bearing_deg(e_osm_pts[0][0], e_osm_pts[0][1], e_osm_pts[1][0], e_osm_pts[1][1])
+        self.assertFalse(bom._tr_leg_side_mismatch(
+            el_mid, eo_mid, e_piv_leg, e_osm_pts[0], e_brg, False,
+            leg_form="junction_connector", osm_form="normal", osm_len_m=eo_len,
+            leg_inner=el_iu, osm_inner=eo_iu,
+        ))
+        # General opposite-side guard: proj < -4.0, pivot_dist >= 8.0, mid_dist >= 18.0
+        self.assertTrue(bom._tr_leg_side_mismatch(
+            (0.0, 10.0), (0.0, -15.0), (0.0, 9.0), (0.0, 0.0), 0.0, True,
+            leg_form="normal", osm_form="normal", osm_len_m=30.0,
+        ))
+        # Same-side with slight jitter MUST pass
+        self.assertFalse(bom._tr_leg_side_mismatch(
+            (1.0, -10.0), (0.0, -12.0), (0.0, -2.0), (0.0, 0.0), 0.0, True,
+            leg_form="normal", osm_form="normal", osm_len_m=24.0,
+        ))
+
+    def test_colocated_alias_exemption_thresholds(self):
+        osm_pts = [(0.0, 0.0), (0.0, 50.0)]
+        self.assertTrue(bom._tr_is_colocated_alias_ok(9.5, 14.0, (5.5, 20.0), osm_pts))
+        self.assertFalse(bom._tr_is_colocated_alias_ok(10.5, 14.0, (5.5, 20.0), osm_pts))
+        self.assertFalse(bom._tr_is_colocated_alias_ok(9.5, 16.0, (5.5, 20.0), osm_pts))
+        self.assertFalse(bom._tr_is_colocated_alias_ok(9.5, 14.0, (6.5, 20.0), osm_pts))
+
+    def test_gate1_variants_highway_aliases_bridge_and_v31_curved_lane(self):
+        # CJK variants and 之 <-> -
+        self.assertFalse(bom._tr_names_conflict("恆公路", "恒公路"))
+        self.assertFalse(bom._tr_names_conflict("鹽埕街", "塩埕街"))
+        self.assertFalse(bom._tr_names_conflict("中山路73之6巷", "中山路73-6巷"))
+        self.assertTrue(bom._tr_names_conflict("中山路73之6巷", "中山路73-7巷"))
+        # Highway suffix normalization (公路 <-> 路)
+        self.assertFalse(bom._tr_names_conflict("尖豐公路", "尖豐路"))
+        self.assertFalse(bom._tr_names_conflict("中豐公路", "中豐路"))
+        self.assertFalse(bom._tr_names_conflict("淡金公路", "淡金路"))
+        # Highway code alias requires tight geometry (dist <= 12m, err <= 15 deg)
+        self.assertFalse(bom._tr_names_conflict("台17線", "臨港路二段", dist_m=8.0, angle_diff=10.0))
+        self.assertTrue(bom._tr_names_conflict("台17線", "臨港路二段", dist_m=15.0, angle_diff=10.0))
+        # Bridge / directional / road-street switch (dist <= 12m, err <= 15 deg)
+        self.assertFalse(bom._tr_names_conflict("德民橋", "右昌街", dist_m=7.0, angle_diff=8.0, leg_form="bridge", osm_form="normal"))
+        self.assertFalse(bom._tr_names_conflict("愛國東路", "愛國西路", dist_m=9.2, angle_diff=5.0))
+        self.assertFalse(bom._tr_names_conflict("民生一路", "民生二路", dist_m=9.5, angle_diff=6.0))
+        self.assertFalse(bom._tr_names_conflict("上林路", "上林街", dist_m=6.0, angle_diff=4.0))
+        self.assertFalse(bom._tr_names_conflict("民安路", "民安街", dist_m=6.0, angle_diff=4.0))
+        # Collinear 10m connector -> 35m OSM normal link & tiny -0.1m jitter MUST pass
+        self.assertFalse(bom._tr_leg_side_mismatch(
+            (0.0, -5.0), (0.0, -17.5), (0.0, 0.0), (0.0, 0.0), 0.0, True,
+            leg_form="junction_connector", osm_form="normal", osm_len_m=35.0,
+            leg_inner=(0.0, -5.0), osm_inner=(0.0, -5.0),
+        ))
+        self.assertFalse(bom._tr_leg_side_mismatch(
+            (0.0, 0.1), (0.0, -10.0), (0.0, 0.2), (0.0, 0.0), 0.0, True,
+            leg_form="junction_connector", osm_form="normal", osm_len_m=20.0,
+            leg_inner=(0.0, -2.0), osm_inner=(0.0, -2.0),
+        ))
+        # ShioriMaster quirk: provincial highways 台1..台99 were encoded as 市道1..市道99
+        self.assertFalse(bom._tr_names_conflict("台19線", "中山路", "市道19線", "台19線"))
+        self.assertFalse(bom._tr_names_conflict("麻善公路", "進學路", "市道19甲線", "台19甲線"))
+        self.assertFalse(bom._tr_names_conflict("內山公路", "南部橫貫公路", "台3線", "市道3線"))
+        self.assertTrue(bom._tr_names_conflict("景新街", "景平路", "市道111線", "市道106線"))
+        # v31 curved side lane regression (TR#44529: +17556,-633539 vs ORIG#645243 left turn!)
+        l_633539 = [(120.295352, 22.7975), (120.295108, 22.797441), (120.29512, 22.797216), (120.295426, 22.797196)]
+        p_in = bom.wgs84_to_twd97(*l_633539[0])
+        p1 = bom.wgs84_to_twd97(*l_633539[1])
+        p2 = bom.wgs84_to_twd97(*l_633539[2])
+        p_out = bom.wgs84_to_twd97(*l_633539[3])
+        bd = bom.bearing_deg(p_in[0], p_in[1], p1[0], p1[1])   # ~255 deg (westbound at start)
+        ba = bom.bearing_deg(p2[0], p2[1], p_out[0], p_out[1]) # ~94 deg (eastbound at end)
+        dep_bwd = bom._match_dir_link_bearing(bd, ba, is_fwd=False, is_out=True)
+        self.assertGreater(bom.angle_diff_deg(90.0, dep_bwd), 150.0, "Outgoing -633539 departs west, NOT east!")
+        self.assertFalse(bom._v31_turn_consistent(-79.0, 169.0, dep_bwd), "Left-turn ORIG#645243 MUST NOT match right-turn -633539!")
+
+    def _build_legacy_fixture_db(self, db_path, road_links_rows, tr_rows):
+        import sqlite3
+        con = sqlite3.connect(db_path)
+        con.execute(
+            "CREATE TABLE road_links (link_id INTEGER PRIMARY KEY, from_node INTEGER, to_node INTEGER, "
+            "name TEXT, route_ref TEXT, road_class TEXT, road_form TEXT, oneway TEXT, "
+            "speed_fwd_kmh INTEGER, speed_bwd_kmh INTEGER, allow_car INTEGER, allow_bigbike INTEGER, allow_scooter INTEGER, "
+            "is_ramp INTEGER, is_elevated INTEGER, is_tunnel INTEGER, signal_fwd INTEGER, signal_bwd INTEGER, "
+            "height_limit_m REAL, traffic_tracked_fwd INTEGER, traffic_tracked_bwd INTEGER, "
+            "traffic_region_tier INTEGER, traffic_profile_slot INTEGER, length_m INTEGER, geom BLOB)"
+        )
+        con.execute("CREATE TABLE turn_restrictions (restriction_id INTEGER PRIMARY KEY, rule_type TEXT, link_path TEXT, applies_car INTEGER, applies_bigbike INTEGER, applies_scooter INTEGER, days TEXT, time_window_ids TEXT)")
+        con.execute("CREATE TABLE time_windows (window_id INTEGER PRIMARY KEY, date_from TEXT, date_to TEXT, time_from TEXT, time_to TEXT)")
+        con.execute("INSERT INTO time_windows VALUES (26, '01-01', '12-31', '00:00', '24:00')")
+        con.execute("CREATE TABLE scooter_two_stage_turns (id INTEGER PRIMARY KEY, link_id INTEGER, direction TEXT, source TEXT)")
+        con.execute("CREATE TABLE road_mileage_markers (id INTEGER PRIMARY KEY, link_id INTEGER, offset_m REAL, km_marker INTEGER)")
+        con.execute("CREATE TABLE highway_facilities (facility_id INTEGER PRIMARY KEY, link_id INTEGER, direction TEXT, name TEXT, facility_code TEXT, geom BLOB)")
+        con.execute("CREATE TABLE wildlife_zones (zone_id INTEGER PRIMARY KEY, link_id INTEGER, direction TEXT, offset_m REAL, geom BLOB)")
+        con.execute("CREATE TABLE traffic_time_overrides (id INTEGER PRIMARY KEY, link_id INTEGER, direction TEXT, speed_kmh INTEGER, date_from TEXT, date_to TEXT, time_from TEXT, time_to TEXT, days TEXT, extra_day_flags INTEGER)")
+        con.execute("CREATE TABLE open_shoulders (zone_id INTEGER PRIMARY KEY, speed_limit_kmh INTEGER, length_m REAL, link_path TEXT, schedules TEXT)")
+        con.execute("CREATE TABLE signposts (signpost_id INTEGER PRIMARY KEY, link_path TEXT, exit_label TEXT, destination_text TEXT, board_style TEXT, is_secondary INTEGER, source TEXT)")
+        con.execute("CREATE TABLE junction_views (view_id INTEGER PRIMARY KEY, view_kind TEXT, link_ids TEXT, image_key TEXT, night_image_key TEXT, source TEXT)")
+        con.execute("CREATE TABLE lane_connections (id INTEGER PRIMARY KEY, from_link_id INTEGER, first_lane INTEGER, lane_count INTEGER, lane_arrows TEXT, to_link_ids TEXT, source TEXT)")
+        con.execute("CREATE TABLE enforcement_cameras (camera_id INTEGER PRIMARY KEY, camera_type TEXT, link_id INTEGER, direction TEXT, offset_m INTEGER, speed_limit_kmh INTEGER, section_length_m INTEGER, paired_camera_id INTEGER, heading_deg REAL, road_name TEXT, enforcement_tags TEXT, enforcement_label TEXT, source TEXT, updated_at TEXT, geom BLOB)")
+        con.execute("CREATE TABLE section_corridors (start_camera_id INTEGER PRIMARY KEY, speed_limit_kmh INTEGER, length_m INTEGER, geom BLOB)")
+        con.execute("CREATE TABLE cctv_stations (cctv_id INTEGER PRIMARY KEY, name TEXT, stream_id TEXT, mileage_m INTEGER, is_exit INTEGER, source TEXT, geom BLOB)")
+        con.executemany(
+            "INSERT INTO road_links VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            road_links_rows,
+        )
+        con.executemany("INSERT INTO turn_restrictions VALUES (?,?,?,?,?,?,?,?)", tr_rows)
+        con.commit()
+        con.close()
+
+    def _wkb_ls(self, coords):
+        import struct
+        buf = bytearray(struct.pack("<BII", 1, 2, len(coords)))
+        for lon, lat in coords:
+            buf.extend(struct.pack("<dd", lon, lat))
+        return bytes(buf)
+
+    def test_tr28908_blocked_while_tr28904_passes_end_to_end(self):
+        import tempfile
+        # Exact geometry from ShioriOsmMaster_v37.gpkg & ShioriMaster.gpkg around 景平路221巷 × 景平路 × 景新街
+        links = [
+            self._mk_osm_link(0, 6298, 6299, "景平路", [(121.509877, 24.992736), (121.510411, 24.99268)], ow="forward", rc="major_road", rf="under_viaduct", ref="市道106線"),
+            self._mk_osm_link(1, 6299, 6300, "景平路", [(121.510411, 24.99268), (121.510586, 24.992656)], ow="forward", rc="major_road", rf="under_viaduct", ref="市道106線"),
+            self._mk_osm_link(2, 6299, 399840, "景平路221巷", [(121.510411, 24.99268), (121.510379, 24.992477), (121.510083, 24.992203)], ow="both", rc="lane", rf="normal"),
+            self._mk_osm_link(3, 226632, 6300, "景新街", [(121.510097, 24.992995), (121.510586, 24.992656)], ow="both", rc="major_road", rf="normal", ref="市道111線"),
+        ]
+        adj = {n: [] for n in (6298, 6299, 6300, 399840, 226632)}
+        for l in links:
+            if l["oneway"] in ("both", "forward"):
+                adj[l["from_node"]].append((l["link_id"], True, l["to_node"], float(l["length_m"])))
+            if l["oneway"] in ("both", "backward"):
+                adj[l["to_node"]].append((l["link_id"], False, l["from_node"], float(l["length_m"])))
+        sidx = bom.OsmSpatialIndex(links, cell_m=100.0)
+        leg_rows = [
+            (1082407, 871422, 871421, "景平路221巷", "", "alley", "junction_connector", "both", 40, 40, 1, 1, 1, 0, 0, 0, 0, 0, 0.0, 0, 0, 0, 0, 13, self._wkb_ls([(121.510368, 24.992791), (121.510348, 24.992682)])),
+            (1082415, 871422, 871426, "景新街", "市道111線", "major_road", "junction_connector", "both", 50, 50, 1, 1, 1, 0, 0, 0, 0, 0, 0.0, 0, 0, 0, 0, 35, self._wkb_ls([(121.510368, 24.992791), (121.510665, 24.992645)])),
+            (1082416, 871421, 871426, "景平路", "市道106線", "major_road", "junction_connector", "forward", 50, 50, 1, 1, 1, 0, 0, 0, 0, 0, 0.0, 0, 0, 0, 0, 32, self._wkb_ls([(121.510348, 24.992682), (121.510665, 24.992645)])),
+        ]
+        tr_rows = [
+            (738748, "no_path", "-1082407,+1082415", 1, 1, 1, "all", "26"),  # MUST NOT transplant to -2,+1 (TR#28908)!
+            (738742, "no_path", "+1082416,-1082415", 1, 1, 1, "all", "26"),  # MUST migrate to +1,-3 (TR#28904)!
+        ]
+        with tempfile.NamedTemporaryFile(suffix=".gpkg", delete=False) as tf:
+            db_path = tf.name
+        try:
+            self._build_legacy_fixture_db(db_path, leg_rows, tr_rows)
+            res = bom.migrate_from_legacy(db_path, links, adj, sidx, [], [], [], [(26, "01-01", "12-31", "00:00", "24:00")])
+            paths = [r[1] for r in res["turn_restrictions"]]
+            self.assertNotIn("-2,+1", paths, "ORIG#738748 MUST NOT transplant into TR#28908 (-423624,+5486)!")
+            self.assertIn("+1,-3", paths, "ORIG#738742 MUST migrate normally as TR#28904 (+5486,-533440)!")
+        finally:
+            os.remove(db_path)
+
+    def test_single_exit_sealed_guard(self):
+        import tempfile
+        # Alley link 0 (northbound -> node 2) meets one-way eastbound road link 1 (node 2 -> node 3) — ONLY 1 legal exit!
+        # Legacy has TWO legal exits (1002 and 1003), so banning 1001->1002 does NOT seal legacy,
+        # hence emitting a permanent [1,1,1] ban on +0,+1 MUST be rejected!
+        links = [
+            self._mk_osm_link(0, 1, 2, "測試巷", [(121.5000, 25.0000), (121.5000, 25.0005)], ow="both", rc="lane", rf="normal"),
+            self._mk_osm_link(1, 2, 3, "單行大道", [(121.5000, 25.0005), (121.5006, 25.0005)], ow="forward", rc="major_road", rf="normal"),
+        ]
+        adj = {1: [(0, True, 2, 55.0)], 2: [(0, False, 1, 55.0), (1, True, 3, 60.0)], 3: []}
+        sidx = bom.OsmSpatialIndex(links, cell_m=100.0)
+        leg_rows = [
+            (1001, 10, 20, "測試巷", "", "lane", "normal", "both", 30, 30, 1, 1, 1, 0, 0, 0, 0, 0, 0.0, 0, 0, 0, 0, 55, self._wkb_ls([(121.5000, 25.0000), (121.5000, 25.0005)])),
+            (1002, 20, 30, "單行大道", "", "major_road", "normal", "forward", 50, 50, 1, 1, 1, 0, 0, 0, 0, 0, 0.0, 0, 0, 0, 0, 60, self._wkb_ls([(121.5000, 25.0005), (121.5006, 25.0005)])),
+            (1003, 20, 40, "另一出口路", "", "major_road", "normal", "both", 40, 40, 1, 1, 1, 0, 0, 0, 0, 0, 0.0, 0, 0, 0, 0, 60, self._wkb_ls([(121.5000, 25.0005), (121.4994, 25.0005)])),
+        ]
+        tr_rows = [(9001, "no_path", "+1001,+1002", 1, 1, 1, "all", "26")]
+        with tempfile.NamedTemporaryFile(suffix=".gpkg", delete=False) as tf:
+            db1 = tf.name
+        try:
+            self._build_legacy_fixture_db(db1, leg_rows, tr_rows)
+            res1 = bom.migrate_from_legacy(db1, links, adj, sidx, [], [], [], [(26, "01-01", "12-31", "00:00", "24:00")])
+            self.assertNotIn("+0,+1", [r[1] for r in res1["turn_restrictions"]], "Single-exit [1,1,1] seal MUST be blocked when legacy has another exit!")
+        finally:
+            os.remove(db1)
+
+        # Now legacy ALSO has only 1 legal exit (1002) and seals it -> allowed!
+        with tempfile.NamedTemporaryFile(suffix=".gpkg", delete=False) as tf:
+            db2 = tf.name
+        try:
+            self._build_legacy_fixture_db(db2, leg_rows[:2], tr_rows)
+            res2 = bom.migrate_from_legacy(db2, links, adj, sidx, [], [], [], [(26, "01-01", "12-31", "00:00", "24:00")])
+            self.assertIn("+0,+1", [r[1] for r in res2["turn_restrictions"]], "Single-exit [1,1,1] seal allowed when legacy itself seals all exits!")
+        finally:
+            os.remove(db2)
+
+
 if __name__ == "__main__":
     unittest.main()

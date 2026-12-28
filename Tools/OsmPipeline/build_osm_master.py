@@ -157,6 +157,255 @@ def norm_road_name(s: str) -> str:
     return s
 
 
+_TR_CARRIAGEWAY_SUFFIX_RE = re.compile(r"(?:[（(](?:快車道|慢車道|平面|高架|橋下|機車道)[）)]|快車道|慢車道|平面|高架|橋下|機車道)+$")
+_TR_VARIANT_TRANS = str.maketrans({
+    "臺": "台", "恆": "恒", "鹽": "塩", "啟": "啓", "峰": "峯", "館": "舘",
+    "腳": "脚", "宮": "宫", "愛": "爱", "莊": "庄", "內": "内", "裡": "裏",
+    "群": "羣", "黃": "黄", "眾": "衆", "雙": "双", "之": "-", "－": "-",
+})
+_TR_LANE_ALLEY_TOKEN_RE = re.compile(r"\d+(?:-\d+)?[巷弄]")
+_TR_REF_COUNTY_RE = re.compile(r"^(?:市道|縣道)(\d+)([甲乙丙丁己]?)(?:線)?$")
+_TR_HIGHWAY_NUM_RE = re.compile(
+    r"^(?:國道\d+[甲乙丙丁]?(?:號)?|台\d+[甲乙丙丁己]?(?:線)?|(?:市道|縣道|鄉道)?\d+[甲乙丙丁]?(?:線)?|[北桃竹苗中彰投雲嘉南高屏宜花東澎金馬]\d+(?:-\d+)?[甲乙丙丁]?)$"
+)
+_TR_BASE_STRIP_RE = re.compile(r"(?:[東西南北中])?(?:[一二三四五六七八九十\d]+段?)?(?:公路|大道|路|街)$")
+
+
+def _tr_norm_for_conflict(s: str) -> str:
+    if not s:
+        return ""
+    return norm_road_name(s).translate(_TR_VARIANT_TRANS)
+
+
+def _tr_strip_carriageway_suffix(name_norm: str) -> str:
+    if not name_norm:
+        return ""
+    s = _TR_CARRIAGEWAY_SUFFIX_RE.sub("", name_norm).strip()
+    return re.sub(r"公路$", "路", s)
+
+
+def _tr_base_prefix(name_norm: str) -> str:
+    if not name_norm:
+        return ""
+    if _TR_LANE_ALLEY_TOKEN_RE.search(name_norm):
+        return name_norm
+    return _TR_BASE_STRIP_RE.sub("", name_norm).strip()
+
+
+def _tr_ref_tokens(raw_ref: str) -> set[str]:
+    if not raw_ref:
+        return set()
+    out: set[str] = set()
+    for tok in re.split(r"[;,\s/]+", raw_ref.translate(_TR_VARIANT_TRANS)):
+        t = norm_road_name(tok).translate(_TR_VARIANT_TRANS)
+        if not t:
+            continue
+        out.add(t)
+        m = _TR_REF_COUNTY_RE.match(t)
+        if m:
+            num, br = int(m.group(1)), m.group(2)
+            # Taiwan county/city roads are numbered >=101; ShioriMaster encoded provincial 台1..台99 as 市道1..99!
+            if num < 100:
+                out.add(f"台{num}{br}線")
+            else:
+                out.add(f"縣市道{num}{br}線")
+    return out
+
+
+def _tr_has_highway_code_part(name_norm: str) -> bool:
+    parts = [p.strip() for p in re.split(r"[/,;、\s]+", name_norm) if p.strip()]
+    return any(_TR_HIGHWAY_NUM_RE.match(p) for p in parts)
+
+
+def _tr_names_conflict(
+    leg_name_norm: str,
+    osm_name_norm: str,
+    leg_ref: str = "",
+    osm_ref: str = "",
+    dist_m: float | None = None,
+    angle_diff: float | None = None,
+    leg_form: str = "",
+    osm_form: str = "",
+) -> bool:
+    """Return True if two non-empty road names strictly conflict (preserving lane/alley numbers!)."""
+    a = _tr_strip_carriageway_suffix(_tr_norm_for_conflict(leg_name_norm))
+    b = _tr_strip_carriageway_suffix(_tr_norm_for_conflict(osm_name_norm))
+    if not a or not b:
+        return False
+    if a == b:
+        return False
+    lanes_a = _TR_LANE_ALLEY_TOKEN_RE.findall(a)
+    lanes_b = _TR_LANE_ALLEY_TOKEN_RE.findall(b)
+    if lanes_a != lanes_b:
+        return True
+    if a in b or b in a:
+        return False
+    # Check route_ref equivalence (never waiving explicit lane/alley mismatches, already rejected above)
+    leg_refs = _tr_ref_tokens(leg_ref)
+    osm_refs = _tr_ref_tokens(osm_ref)
+    a_tok = _tr_ref_tokens(a)
+    b_tok = _tr_ref_tokens(b)
+    if (a_tok & osm_refs) or (b_tok & leg_refs) or (leg_refs & osm_refs):
+        return False
+    # Close-proximity geometric exemptions (Gate 1 review): dist <= 12m & angle_diff <= 15 deg
+    if dist_m is not None and angle_diff is not None and dist_m <= 12.0 and angle_diff <= 15.0:
+        if _tr_has_highway_code_part(a) != _tr_has_highway_code_part(b):
+            return False
+        if _tr_has_highway_code_part(a) and _tr_has_highway_code_part(b):
+            if a_tok & b_tok:
+                return False
+        if (
+            leg_form in ("bridge", "roundabout")
+            or osm_form == "roundabout"
+            or "橋" in a or "橋" in b
+            or "圓環" in a or "圓環" in b
+        ):
+            return False
+        base_a = _tr_base_prefix(a)
+        base_b = _tr_base_prefix(b)
+        if len(base_a) >= 2 and base_a == base_b:
+            return False
+    return True
+
+
+def _poly_mid_and_inners(pts: list[tuple[float, float]], inner_m: float = 12.0) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float], float]:
+    """Return (mid_pt, inner_from_u, inner_from_v, total_len_m) for a polyline in metric (TWD97) coordinates."""
+    if not pts:
+        return (0.0, 0.0), (0.0, 0.0), (0.0, 0.0), 0.0
+    if len(pts) == 1:
+        return pts[0], pts[0], pts[0], 0.0
+    segs: list[float] = []
+    total = 0.0
+    for i in range(len(pts) - 1):
+        sl = math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1])
+        segs.append(sl)
+        total += sl
+    if total < 1e-6:
+        return pts[0], pts[0], pts[-1], 0.0
+
+    def _at(dist: float) -> tuple[float, float]:
+        if dist <= 0.0:
+            return pts[0]
+        if dist >= total:
+            return pts[-1]
+        acc = 0.0
+        for i, sl in enumerate(segs):
+            if acc + sl >= dist and sl > 1e-9:
+                t = (dist - acc) / sl
+                return (
+                    pts[i][0] + t * (pts[i + 1][0] - pts[i][0]),
+                    pts[i][1] + t * (pts[i + 1][1] - pts[i][1]),
+                )
+            acc += sl
+        return pts[-1]
+
+    d_in = min(inner_m, total * 0.5)
+    return _at(total * 0.5), _at(d_in), _at(total - d_in), total
+
+
+def _wgs_pts_to_local_m(pts: list[tuple[float, float]], ref_lon: float, ref_lat: float) -> list[tuple[float, float]]:
+    sx = math.cos(math.radians(ref_lat)) * 111320.0
+    sy = 110540.0
+    return [((lon - ref_lon) * sx, (lat - ref_lat) * sy) for lon, lat in pts]
+
+
+def _pt_to_poly_min_dist(pt: tuple[float, float], pts: list[tuple[float, float]]) -> float:
+    if len(pts) < 2:
+        return math.hypot(pt[0] - pts[0][0], pt[1] - pts[0][1]) if pts else 1e9
+    best_d2 = 1e18
+    x, y = pt
+    for i in range(len(pts) - 1):
+        x0, y0 = pts[i]
+        x1, y1 = pts[i + 1]
+        dx, dy = x1 - x0, y1 - y0
+        l2 = dx * dx + dy * dy
+        if l2 < 1e-9:
+            d2 = (x - x0) ** 2 + (y - y0) ** 2
+        else:
+            t = max(0.0, min(1.0, ((x - x0) * dx + (y - y0) * dy) / l2))
+            d2 = (x - (x0 + t * dx)) ** 2 + (y - (y0 + t * dy)) ** 2
+        if d2 < best_d2:
+            best_d2 = d2
+    return math.sqrt(best_d2)
+
+
+def _tr_leg_side_mismatch(
+    leg_mid: tuple[float, float],
+    osm_mid: tuple[float, float],
+    leg_pivot: tuple[float, float],
+    osm_pivot: tuple[float, float],
+    osm_brg_deg: float,
+    is_exit: bool,
+    leg_form: str = "",
+    osm_form: str = "",
+    osm_len_m: float = 0.0,
+    leg_inner: tuple[float, float] | None = None,
+    osm_inner: tuple[float, float] | None = None,
+) -> bool:
+    """Reject cross-side pivot transplants and legacy junction_connector spill onto exterior normal roads.
+
+    All coordinates must be in a shared metric frame (TWD97 or local tangent meters).
+    osm_brg_deg is the directed travel bearing (arriving at osm_pivot if is_exit=True, departing if False).
+    """
+    rad = math.radians(osm_brg_deg)
+    # Unit vector pointing from osm_pivot INTO the OSM link body.
+    if is_exit:
+        wx, wy = -math.sin(rad), -math.cos(rad)
+    else:
+        wx, wy = math.sin(rad), math.cos(rad)
+    lvx, lvy = leg_mid[0] - osm_pivot[0], leg_mid[1] - osm_pivot[1]
+    ovx, ovy = osm_mid[0] - osm_pivot[0], osm_mid[1] - osm_pivot[1]
+    proj = lvx * wx + lvy * wy
+    dot = lvx * ovx + lvy * ovy
+    mid_dist = math.hypot(leg_mid[0] - osm_mid[0], leg_mid[1] - osm_mid[1])
+    pivot_dist = math.hypot(leg_pivot[0] - osm_pivot[0], leg_pivot[1] - osm_pivot[1])
+    same_dist_err = (
+        math.hypot(leg_inner[0] - osm_inner[0], leg_inner[1] - osm_inner[1])
+        if (leg_inner is not None and osm_inner is not None)
+        else mid_dist
+    )
+
+    if leg_form == "junction_connector" and osm_form == "normal":
+        # Opposite side of pivot (e.g. TR#28908: connector north of arterial snapped to alley south)
+        if proj < -2.5:
+            return True
+        # Exterior spill beyond short connector body (allows collinear same-side longer OSM links like TR#28904 & 10m->35m)
+        if mid_dist > 16.0 and same_dist_err > 12.0:
+            return True
+
+    # General segments: midpoint clearly on opposite side of the pivot
+    if proj < -4.0 and pivot_dist >= 8.0 and mid_dist >= 18.0:
+        return True
+    return False
+
+
+def _tr_is_colocated_alias_ok(
+    dist_m: float,
+    angle_diff: float,
+    leg_mid: tuple[float, float] | None,
+    osm_pts: list[tuple[float, float]],
+) -> bool:
+    """Allow non-matching road names only for tight co-located same-direction aliases."""
+    if dist_m > 10.0 or angle_diff > 15.0 or leg_mid is None:
+        return False
+    return _pt_to_poly_min_dist(leg_mid, osm_pts) <= 6.0
+
+
+def _match_dir_link_bearing(bd: float, ba: float, is_fwd: bool, is_out: bool) -> float:
+    """Return junction-side bearing for an OSM directed link (incoming uses arrival end, outgoing uses departure end)."""
+    if is_out:
+        return bd if is_fwd else (ba + 180.0) % 360.0
+    return ba if is_fwd else (bd + 180.0) % 360.0
+
+
+def _v31_turn_consistent(ref_tdeg: float, lin_brg: float, lout_brg: float, max_diff_deg: float = 40.0) -> bool:
+    """Reject sign-inverted turns (e.g. scooter no-left-turn transplanted onto right turn) or large turn mismatch."""
+    osm_tdeg = (lout_brg - lin_brg + 540.0) % 360.0 - 180.0
+    if abs(ref_tdeg) >= 35.0 and abs(osm_tdeg) >= 35.0 and (ref_tdeg * osm_tdeg) < 0.0:
+        return False
+    return angle_diff_deg(ref_tdeg % 360.0, osm_tdeg % 360.0) <= max_diff_deg
+
+
 def normalize_taiwan_display_name(s: str) -> str:
     if not s:
         return ""
@@ -1525,6 +1774,11 @@ class OsmSpatialIndex:
         prefer_tunnel: bool | None = None,
         prefer_ramp: bool | None = None,
         prefer_car: bool | None = None,
+        reject_name_conflict: bool = False,
+        leg_ref: str = "",
+        leg_mid: tuple[float, float] | None = None,
+        leg_inner: tuple[float, float] | None = None,
+        leg_form: str = "",
     ) -> tuple[int, str] | None:
         inv = 1.0 / self.cell_m
         gx = int(math.floor(x * inv))
@@ -1551,7 +1805,26 @@ class OsmSpatialIndex:
                     adiff = angle_diff_deg(heading, brg)
                     if adiff > max_angle_deg:
                         continue
+                    if reject_name_conflict:
+                        if _tr_names_conflict(
+                            pref_norm, l["name_norm"], leg_ref, l.get("route_ref", ""),
+                            dist_m=dist, angle_diff=adiff, leg_form=leg_form, osm_form=l.get("road_form", ""),
+                        ):
+                            if not _tr_is_colocated_alias_ok(dist, adiff, leg_mid, l["pts97"]):
+                                continue
+                    if leg_mid is not None:
+                        o_mid, o_in_u, o_in_v, o_len = _poly_mid_and_inners(l["pts97"])
+                        o_inner = o_in_v if is_fwd else o_in_u
+                        if _tr_leg_side_mismatch(
+                            leg_mid, o_mid, (x, y), (ex, ey), brg, True,
+                            leg_form=leg_form, osm_form=l.get("road_form", ""),
+                            osm_len_m=o_len or float(l.get("length_m", 0)),
+                            leg_inner=leg_inner, osm_inner=o_inner,
+                        ):
+                            continue
                     name_match = bool(pref_norm and l["name_norm"] and (pref_norm in l["name_norm"] or l["name_norm"] in pref_norm))
+                    if reject_name_conflict and pref_norm and l["name_norm"] and not name_match:
+                        name_match = not _tr_names_conflict(pref_norm, l["name_norm"], leg_ref, l.get("route_ref", ""))
                     if dist > require_name_beyond_m and not name_match:
                         continue
                     layer_pen = 0.0
@@ -1580,6 +1853,11 @@ class OsmSpatialIndex:
         max_angle_deg: float = 40.0,
         prefer_name: str = "",
         require_name_beyond_m: float = 999.0,
+        reject_name_conflict: bool = False,
+        leg_ref: str = "",
+        leg_mid: tuple[float, float] | None = None,
+        leg_inner: tuple[float, float] | None = None,
+        leg_form: str = "",
     ) -> tuple[int, bool] | None:
         """Match an OSM link starting near (x, y) departing along heading. Returns (link_id, is_fwd)."""
         inv = 1.0 / self.cell_m
@@ -1598,7 +1876,26 @@ class OsmSpatialIndex:
                     if adiff > max_angle_deg:
                         continue
                     l = self.links[lid]
+                    if reject_name_conflict:
+                        if _tr_names_conflict(
+                            pref_norm, l["name_norm"], leg_ref, l.get("route_ref", ""),
+                            dist_m=dist, angle_diff=adiff, leg_form=leg_form, osm_form=l.get("road_form", ""),
+                        ):
+                            if not _tr_is_colocated_alias_ok(dist, adiff, leg_mid, l["pts97"]):
+                                continue
+                    if leg_mid is not None:
+                        o_mid, o_in_u, o_in_v, o_len = _poly_mid_and_inners(l["pts97"])
+                        o_inner = o_in_u if is_fwd else o_in_v
+                        if _tr_leg_side_mismatch(
+                            leg_mid, o_mid, (x, y), (sx, sy), brg, False,
+                            leg_form=leg_form, osm_form=l.get("road_form", ""),
+                            osm_len_m=o_len or float(l.get("length_m", 0)),
+                            leg_inner=leg_inner, osm_inner=o_inner,
+                        ):
+                            continue
                     name_match = bool(pref_norm and l["name_norm"] and (pref_norm in l["name_norm"] or l["name_norm"] in pref_norm))
+                    if reject_name_conflict and pref_norm and l["name_norm"] and not name_match:
+                        name_match = not _tr_names_conflict(pref_norm, l["name_norm"], leg_ref, l.get("route_ref", ""))
                     if dist > require_name_beyond_m and not name_match:
                         continue
                     score = dist + 0.5 * adiff - (14.0 if name_match else 0.0)
@@ -2814,12 +3111,39 @@ def migrate_from_legacy(
                 if t.isdigit():
                     needed_lids.add(int(t))
 
+    tr_endpoint_lids: set[int] = set()
+    leg_perm111_from_exits: dict[tuple[int, bool], set[tuple[int, bool]]] = collections.defaultdict(set)
+    for (lpath, ac, ab, asc, days, tw_ids) in lcur.execute(
+        "SELECT link_path, applies_car, applies_bigbike, applies_scooter, days, time_window_ids FROM turn_restrictions"
+    ):
+        toks = [t.strip() for t in lpath.split(",") if t.strip()]
+        if len(toks) < 2 or len(toks) > 8:
+            continue
+        s0, s1 = toks[0].lstrip("+-"), toks[-1].lstrip("+-")
+        if s0.isdigit():
+            tr_endpoint_lids.add(int(s0))
+        if s1.isdigit():
+            tr_endpoint_lids.add(int(s1))
+        if (
+            len(toks) == 2 and s0.isdigit() and s1.isdigit()
+            and int(ac or 0) == 1 and int(ab or 0) == 1 and int(asc or 0) == 1
+            and days in ("", "all", None)
+            and (not tw_ids or tw_ids.strip() in ("", "26"))
+        ):
+            leg_perm111_from_exits[(int(s0), not toks[0].startswith("-"))].add((int(s1), not toks[1].startswith("-")))
+
     print(f"[Migrate] Scanning legacy road_links (needed detailed cache={len(needed_lids):,})...", flush=True)
     legacy_cache: dict[int, tuple[list[tuple[float, float]], str, str, str]] = {}
     leg_to_osm: dict[int, tuple[int, bool]] = {}
     # leg_geom_mini: lid -> (u_x, u_y, v_x, v_y, brg_at_u_depart, brg_at_v_arrive, name_norm)
     leg_geom_mini: dict[int, tuple[float, float, float, float, float, float, str]] = {}
     leg_oneway: dict[int, str] = {}
+    leg_form: dict[int, str] = {}
+    leg_ref: dict[int, str] = {}
+    # leg_mid_info: lid -> (mid97, inner_u97, inner_v97, len_m) for TR endpoint links
+    leg_mid_info: dict[int, tuple[tuple[float, float], tuple[float, float], tuple[float, float], float]] = {}
+    leg_perm111_exit_nodes: dict[tuple[int, bool], int] = {}
+    perm111_check_nodes: set[int] = set()
     leg_layer: dict[int, tuple[int, int]] = {}  # lid -> (is_elevated, is_tunnel)
     leg_lane_flags: dict[int, tuple[int, int, int, int]] = {}  # lid -> (is_elevated, is_tunnel, is_ramp, allow_car)
     leg_cam_meta: dict[int, tuple[str, str, int, int]] = {}  # lid -> (name, rclass, is_elevated, is_tunnel)
@@ -2843,10 +3167,10 @@ def migrate_from_legacy(
     }
 
     for (
-        lid, name, rclass, rform, ow, spd_f, spd_b, allow_car_l, allow_sc, is_rmp, is_elev, is_tun, sig_f, sig_b, hlim,
+        lid, fn_l, tn_l, name, rref, rclass, rform, ow, spd_f, spd_b, allow_car_l, allow_sc, is_rmp, is_elev, is_tun, sig_f, sig_b, hlim,
         tt_f, tt_b, t_tier, t_slot, gblob
     ) in lcur.execute(
-        "SELECT link_id, name, road_class, road_form, oneway, speed_fwd_kmh, speed_bwd_kmh,"
+        "SELECT link_id, from_node, to_node, name, route_ref, road_class, road_form, oneway, speed_fwd_kmh, speed_bwd_kmh,"
         " allow_car, allow_scooter, is_ramp, is_elevated, is_tunnel, signal_fwd, signal_bwd, height_limit_m,"
         " traffic_tracked_fwd, traffic_tracked_bwd, traffic_region_tier, traffic_profile_slot, geom FROM road_links"
     ):
@@ -2869,19 +3193,39 @@ def migrate_from_legacy(
             continue
         nm_norm = norm_road_name(name or "")
         leg_oneway[lid] = ow or "both"
+        if rform and rform != "normal":
+            leg_form[lid] = rform
+        if rref:
+            leg_ref[lid] = rref
+        if (lid, True) in leg_perm111_from_exits:
+            leg_perm111_exit_nodes[(lid, True)] = int(tn_l)
+            perm111_check_nodes.add(int(tn_l))
+        if (lid, False) in leg_perm111_from_exits:
+            leg_perm111_exit_nodes[(lid, False)] = int(fn_l)
+            perm111_check_nodes.add(int(fn_l))
         leg_layer[lid] = (int(is_elev or 0), int(is_tun or 0))
         leg_lane_flags[lid] = (int(is_elev or 0), int(is_tun or 0), int(is_rmp or 0), int(allow_car_l if allow_car_l is not None else 1))
         leg_cam_meta[lid] = (name or "", rclass or "", int(is_elev or 0), int(is_tun or 0))
         if not need_full:
-            u_x, u_y = wgs84_to_twd97(wgs[0][0], wgs[0][1])
-            v_x, v_y = wgs84_to_twd97(wgs[-1][0], wgs[-1][1])
-            p1_x, p1_y = wgs84_to_twd97(wgs[1][0], wgs[1][1])
-            pm_x, pm_y = wgs84_to_twd97(wgs[-2][0], wgs[-2][1])
+            if lid in tr_endpoint_lids:
+                pts97_tr = [wgs84_to_twd97(lon, lat) for lon, lat in wgs]
+                u_x, u_y = pts97_tr[0]
+                v_x, v_y = pts97_tr[-1]
+                p1_x, p1_y = pts97_tr[1]
+                pm_x, pm_y = pts97_tr[-2]
+                leg_mid_info[lid] = _poly_mid_and_inners(pts97_tr)
+            else:
+                u_x, u_y = wgs84_to_twd97(wgs[0][0], wgs[0][1])
+                v_x, v_y = wgs84_to_twd97(wgs[-1][0], wgs[-1][1])
+                p1_x, p1_y = wgs84_to_twd97(wgs[1][0], wgs[1][1])
+                pm_x, pm_y = wgs84_to_twd97(wgs[-2][0], wgs[-2][1])
             # Store departing bearing at u (u->p1) and arriving bearing at v (pm->v)
             leg_geom_mini[lid] = (u_x, u_y, v_x, v_y, bearing_deg(u_x, u_y, p1_x, p1_y), bearing_deg(pm_x, pm_y, v_x, v_y), nm_norm)
             continue
 
         pts97 = [wgs84_to_twd97(lon, lat) for lon, lat in wgs]
+        if lid in tr_endpoint_lids:
+            leg_mid_info[lid] = _poly_mid_and_inners(pts97)
         u_x, u_y = pts97[0]
         v_x, v_y = pts97[-1]
         leg_geom_mini[lid] = (
@@ -3398,8 +3742,8 @@ def migrate_from_legacy(
     exit_end_cache: dict[tuple[int, bool], tuple[int, bool] | None] = {}
     entry_end_cache: dict[tuple[int, bool], tuple[int, bool] | None] = {}
 
-    def map_legacy_exit_end(old_lid: int, leg_fwd: bool, wide_named: bool = False) -> tuple[int, bool] | None:
-        key = (old_lid, leg_fwd, wide_named)
+    def map_legacy_exit_end(old_lid: int, leg_fwd: bool, wide_named: bool = False, strict_tr: bool = False) -> tuple[int, bool] | None:
+        key = (old_lid, leg_fwd, wide_named, strict_tr)
         if key in exit_end_cache:
             return exit_end_cache[key]
         gm = leg_geom_mini.get(old_lid)
@@ -3417,10 +3761,17 @@ def migrate_from_legacy(
             p_tun = bool(lf[1]) if lf else None
             p_rmp = bool(lf[2]) if lf else None
             p_car = bool(lf[3]) if lf else None
+            mi = leg_mid_info.get(old_lid) if strict_tr else None
+            l_mid = mi[0] if mi else None
+            l_inner = (mi[2] if leg_fwd else mi[1]) if mi else None
+            l_form = leg_form.get(old_lid, "normal") if strict_tr else ""
+            l_ref = leg_ref.get(old_lid, "") if strict_tr else ""
             m = sidx.match_approach_endpoint(
                 ep_x, ep_y, arr_brg, max_dist_m=max_d, max_angle_deg=42.0,
                 prefer_name=rname, require_name_beyond_m=req_nm_beyond,
                 prefer_elevated=p_elev, prefer_tunnel=p_tun, prefer_ramp=p_rmp, prefer_car=p_car,
+                reject_name_conflict=strict_tr, leg_ref=l_ref,
+                leg_mid=l_mid, leg_inner=l_inner, leg_form=l_form,
             )
             if m:
                 res = (m[0], m[1] == "forward")
@@ -3432,12 +3783,39 @@ def migrate_from_legacy(
                     prefer_elevated=p_elev, prefer_tunnel=p_tun,
                 )
                 if ml:
-                    res = (ml[0], ml[1] == "forward")
+                    cand_lid, cand_dir, _, cand_dist = ml
+                    cand_fwd = (cand_dir == "forward")
+                    ok_fb = True
+                    if strict_tr:
+                        ol = links[cand_lid]
+                        pts_o = ol["pts97"]
+                        o_ep = pts_o[-1] if cand_fwd else pts_o[0]
+                        o_brg = bearing_deg(pts_o[-2][0], pts_o[-2][1], pts_o[-1][0], pts_o[-1][1]) if cand_fwd else bearing_deg(pts_o[1][0], pts_o[1][1], pts_o[0][0], pts_o[0][1])
+                        ep_dist = math.hypot(ep_x - o_ep[0], ep_y - o_ep[1])
+                        adiff = angle_diff_deg(arr_brg, o_brg)
+                        if _tr_names_conflict(
+                            rname, ol["name_norm"], l_ref, ol.get("route_ref", ""),
+                            dist_m=ep_dist, angle_diff=adiff, leg_form=l_form, osm_form=ol.get("road_form", ""),
+                        ):
+                            if not _tr_is_colocated_alias_ok(ep_dist, adiff, l_mid, pts_o):
+                                ok_fb = False
+                        if ok_fb and l_mid is not None:
+                            o_mid, o_in_u, o_in_v, o_len = _poly_mid_and_inners(pts_o)
+                            o_inner = o_in_v if cand_fwd else o_in_u
+                            if _tr_leg_side_mismatch(
+                                l_mid, o_mid, (ep_x, ep_y), o_ep, o_brg, True,
+                                leg_form=l_form, osm_form=ol.get("road_form", ""),
+                                osm_len_m=o_len or float(ol.get("length_m", 0)),
+                                leg_inner=l_inner, osm_inner=o_inner,
+                            ):
+                                ok_fb = False
+                    if ok_fb:
+                        res = (cand_lid, cand_fwd)
         exit_end_cache[key] = res
         return res
 
-    def map_legacy_entry_end(old_lid: int, leg_fwd: bool, wide_named: bool = False) -> tuple[int, bool] | None:
-        key = (old_lid, leg_fwd, wide_named)
+    def map_legacy_entry_end(old_lid: int, leg_fwd: bool, wide_named: bool = False, strict_tr: bool = False) -> tuple[int, bool] | None:
+        key = (old_lid, leg_fwd, wide_named, strict_tr)
         if key in entry_end_cache:
             return entry_end_cache[key]
         gm = leg_geom_mini.get(old_lid)
@@ -3450,9 +3828,16 @@ def migrate_from_legacy(
                 sp_x, sp_y, dep_brg = vx, vy, (brg_v_arr + 180.0) % 360.0
             max_d = 52.0 if (wide_named and rname) else 38.0
             req_nm_beyond = 38.0 if (wide_named and rname) else 999.0
+            mi = leg_mid_info.get(old_lid) if strict_tr else None
+            l_mid = mi[0] if mi else None
+            l_inner = (mi[1] if leg_fwd else mi[2]) if mi else None
+            l_form = leg_form.get(old_lid, "normal") if strict_tr else ""
+            l_ref = leg_ref.get(old_lid, "") if strict_tr else ""
             res = sidx.match_entry_endpoint(
                 sp_x, sp_y, dep_brg, max_dist_m=max_d, max_angle_deg=42.0,
                 prefer_name=rname, require_name_beyond_m=req_nm_beyond,
+                reject_name_conflict=strict_tr, leg_ref=l_ref,
+                leg_mid=l_mid, leg_inner=l_inner, leg_form=l_form,
             )
             if not res:
                 rad_b = math.radians(dep_brg)
@@ -3461,7 +3846,34 @@ def migrate_from_legacy(
                     dep_brg, max_dist_m=38.0, max_angle_deg=38.0, prefer_name=rname,
                 )
                 if ml:
-                    res = (ml[0], ml[1] == "forward")
+                    cand_lid, cand_dir, _, cand_dist = ml
+                    cand_fwd = (cand_dir == "forward")
+                    ok_fb = True
+                    if strict_tr:
+                        ol = links[cand_lid]
+                        pts_o = ol["pts97"]
+                        o_sp = pts_o[0] if cand_fwd else pts_o[-1]
+                        o_brg = bearing_deg(pts_o[0][0], pts_o[0][1], pts_o[1][0], pts_o[1][1]) if cand_fwd else bearing_deg(pts_o[-1][0], pts_o[-1][1], pts_o[-2][0], pts_o[-2][1])
+                        ep_dist = math.hypot(sp_x - o_sp[0], sp_y - o_sp[1])
+                        adiff = angle_diff_deg(dep_brg, o_brg)
+                        if _tr_names_conflict(
+                            rname, ol["name_norm"], l_ref, ol.get("route_ref", ""),
+                            dist_m=ep_dist, angle_diff=adiff, leg_form=l_form, osm_form=ol.get("road_form", ""),
+                        ):
+                            if not _tr_is_colocated_alias_ok(ep_dist, adiff, l_mid, pts_o):
+                                ok_fb = False
+                        if ok_fb and l_mid is not None:
+                            o_mid, o_in_u, o_in_v, o_len = _poly_mid_and_inners(pts_o)
+                            o_inner = o_in_u if cand_fwd else o_in_v
+                            if _tr_leg_side_mismatch(
+                                l_mid, o_mid, (sp_x, sp_y), o_sp, o_brg, False,
+                                leg_form=l_form, osm_form=ol.get("road_form", ""),
+                                osm_len_m=o_len or float(ol.get("length_m", 0)),
+                                leg_inner=l_inner, osm_inner=o_inner,
+                            ):
+                                ok_fb = False
+                    if ok_fb:
+                        res = (cand_lid, cand_fwd)
         entry_end_cache[key] = res
         return res
 
@@ -3515,12 +3927,37 @@ def migrate_from_legacy(
         if d0 == "01-01" and d1 == "12-31" and t0 == "00:00" and t1 in ("23:59", "24:00")
     }
 
+    # Precompute legacy node outgoing legal exits for nodes referenced by permanent [1,1,1] 2-link TRs
+    leg_node_legal_outs: dict[int, set[tuple[int, bool]]] = collections.defaultdict(set)
+    if perm111_check_nodes:
+        for (l_id, fn_l, tn_l, ow_l, ac_l, asc_l) in lcur.execute(
+            "SELECT link_id, from_node, to_node, oneway, allow_car, allow_scooter FROM road_links"
+        ):
+            if ow_l == "closed" or (not ac_l and not asc_l):
+                continue
+            if fn_l in perm111_check_nodes and ow_l in ("both", "forward"):
+                leg_node_legal_outs[int(fn_l)].add((int(l_id), True))
+            if tn_l in perm111_check_nodes and ow_l in ("both", "backward"):
+                leg_node_legal_outs[int(tn_l)].add((int(l_id), False))
+
+    def _legacy_seals_all_exits(old_lid: int, leg_fwd: bool) -> bool:
+        ex_nd = leg_perm111_exit_nodes.get((old_lid, leg_fwd))
+        if ex_nd is None:
+            return False
+        outs = {pair for pair in leg_node_legal_outs.get(ex_nd, ()) if pair[0] != old_lid}
+        if not outs:
+            return False
+        blk = leg_perm111_from_exits.get((old_lid, leg_fwd), set())
+        return all(o in blk for o in outs)
+
     tr_out = list(osm_turn_restrictions)
     seen_tr = {(r[1], r[2], r[3], r[4], r[5], r[6]) for r in tr_out}
     tr_migrated = 0
     tr_timed_migrated = 0
     tr_multihop_migrated = 0
     tr_rejected_angle = 0
+    tr_rejected_name_side = 0
+    tr_rejected_sealed = 0
     tr_skipped_wrong_way = 0
 
     def signed_turn_deg(brg_in: float, brg_out: float) -> float:
@@ -3570,8 +4007,8 @@ def migrate_from_legacy(
 
         wids = [int(x) for x in (tw_ids or "").split(",") if x.isdigit()]
         is_timed = bool(wids and not all(w in all_day_wids for w in wids)) or (days not in ("", "all", None))
-        m0 = map_legacy_exit_end(old0, not bwd0, wide_named=is_timed)
-        m1 = map_legacy_entry_end(old1, not bwd1, wide_named=is_timed)
+        m0 = map_legacy_exit_end(old0, not bwd0, wide_named=is_timed, strict_tr=True)
+        m1 = map_legacy_entry_end(old1, not bwd1, wide_named=is_timed, strict_tr=True)
         if not m0 or not m1 or m0[0] == m1[0]:
             continue
         osm0, fwd0 = m0
@@ -3598,6 +4035,52 @@ def migrate_from_legacy(
         osm_arr_brg = bearing_deg(p0[-2][0], p0[-2][1], p0[-1][0], p0[-1][1]) if fwd0 else bearing_deg(p0[1][0], p0[1][1], p0[0][0], p0[0][1])
         osm_dep_brg = bearing_deg(p1[0][0], p1[0][1], p1[1][0], p1[1][1]) if fwd1 else bearing_deg(p1[-1][0], p1[-1][1], p1[-2][0], p1[-2][1])
         osm_turn = signed_turn_deg(osm_arr_brg, osm_dep_brg)
+
+        # Belt-and-suspenders check: non-empty name conflict & midpoint/same-side guard on both legs
+        leg_ep0 = (gm0[2], gm0[3]) if not bwd0 else (gm0[0], gm0[1])
+        leg_ep1 = (gm1[0], gm1[1]) if not bwd1 else (gm1[2], gm1[3])
+        osm_ep0 = p0[-1] if fwd0 else p0[0]
+        osm_ep1 = p1[0] if fwd1 else p1[-1]
+        mi0 = leg_mid_info.get(old0)
+        mi1 = leg_mid_info.get(old1)
+        if _tr_names_conflict(
+            gm0[6], ol0["name_norm"], leg_ref.get(old0, ""), ol0.get("route_ref", ""),
+            dist_m=math.hypot(leg_ep0[0] - osm_ep0[0], leg_ep0[1] - osm_ep0[1]),
+            angle_diff=angle_diff_deg(leg_arr_brg, osm_arr_brg),
+            leg_form=leg_form.get(old0, "normal"), osm_form=ol0.get("road_form", ""),
+        ):
+            if not _tr_is_colocated_alias_ok(math.hypot(leg_ep0[0] - osm_ep0[0], leg_ep0[1] - osm_ep0[1]), angle_diff_deg(leg_arr_brg, osm_arr_brg), mi0[0] if mi0 else None, p0):
+                tr_rejected_name_side += 1
+                continue
+        if _tr_names_conflict(
+            gm1[6], ol1["name_norm"], leg_ref.get(old1, ""), ol1.get("route_ref", ""),
+            dist_m=math.hypot(leg_ep1[0] - osm_ep1[0], leg_ep1[1] - osm_ep1[1]),
+            angle_diff=angle_diff_deg(leg_dep_brg, osm_dep_brg),
+            leg_form=leg_form.get(old1, "normal"), osm_form=ol1.get("road_form", ""),
+        ):
+            if not _tr_is_colocated_alias_ok(math.hypot(leg_ep1[0] - osm_ep1[0], leg_ep1[1] - osm_ep1[1]), angle_diff_deg(leg_dep_brg, osm_dep_brg), mi1[0] if mi1 else None, p1):
+                tr_rejected_name_side += 1
+                continue
+        if mi0 is not None:
+            o0_mid, o0_iu, o0_iv, o0_len = _poly_mid_and_inners(p0)
+            if _tr_leg_side_mismatch(
+                mi0[0], o0_mid, leg_ep0, osm_ep0, osm_arr_brg, True,
+                leg_form=leg_form.get(old0, "normal"), osm_form=ol0.get("road_form", ""),
+                osm_len_m=o0_len or float(ol0.get("length_m", 0)),
+                leg_inner=(mi0[2] if not bwd0 else mi0[1]), osm_inner=(o0_iv if fwd0 else o0_iu),
+            ):
+                tr_rejected_name_side += 1
+                continue
+        if mi1 is not None:
+            o1_mid, o1_iu, o1_iv, o1_len = _poly_mid_and_inners(p1)
+            if _tr_leg_side_mismatch(
+                mi1[0], o1_mid, leg_ep1, osm_ep1, osm_dep_brg, False,
+                leg_form=leg_form.get(old1, "normal"), osm_form=ol1.get("road_form", ""),
+                osm_len_m=o1_len or float(ol1.get("length_m", 0)),
+                leg_inner=(mi1[1] if not bwd1 else mi1[2]), osm_inner=(o1_iu if fwd1 else o1_iv),
+            ):
+                tr_rejected_name_side += 1
+                continue
 
         allow_surface_slip = (abs(leg_turn) >= 95.0 and abs(osm_turn) >= 95.0)
         is_leg_fast_lane_turn = (leg_form.get(old0, "") == "fast_lane" and abs(leg_turn) >= 35.0 and abs(osm_turn) >= 35.0)
@@ -3644,6 +4127,20 @@ def migrate_from_legacy(
         eff_car = int(ac)
         eff_bigbike = 1 if eff_car else int(ab)
         eff_scooter = int(asc)
+        # Guard against sealing off ALL legal exits of a single-exit from_link (e.g. alley -> one-way arterial)
+        if not is_timed and eff_car == 1 and eff_bigbike == 1 and eff_scooter == 1 and len(osm_seq) == 2:
+            ex_lid, ex_fwd = osm_seq[0]
+            nx_lid, nx_fwd = osm_seq[1]
+            ex_ol = links[ex_lid]
+            ex_nd = ex_ol["to_node"] if ex_fwd else ex_ol["from_node"]
+            legal_outs = [
+                (nl, nf) for nl, nf, _, _ in adj.get(ex_nd, ())
+                if nl != ex_lid and (links[nl]["allow_car"] or links[nl]["allow_scooter"])
+            ]
+            if len(legal_outs) == 1 and legal_outs[0] == (nx_lid, nx_fwd):
+                if not _legacy_seals_all_exits(old0, not bwd0):
+                    tr_rejected_sealed += 1
+                    continue
         tkey = (new_path, eff_car, eff_bigbike, eff_scooter, fixed_days, tw_ids or "")
         if tkey not in seen_tr:
             seen_tr.add(tkey)
@@ -11372,13 +11869,13 @@ def harden_safety_audit_v23_in_gpkg(gpkg_path: str, legacy_path: str, pbf_path: 
     ).fetchall()
     need_leg_tr = {int(tk.strip().lstrip("+-")) for r in leg_tr_rows for tk in r[2].split(",") if tk.strip().lstrip("+-").isdigit()}
     leg_tr_geom = {}
-    for lid, name, rcls, rform, ow, elev, tun, blob in lcon.execute(
-        "SELECT link_id, name, road_class, road_form, oneway, is_elevated, is_tunnel, geom FROM road_links"
+    for lid, name, rref, rcls, rform, ow, elev, tun, blob in lcon.execute(
+        "SELECT link_id, name, route_ref, road_class, road_form, oneway, is_elevated, is_tunnel, geom FROM road_links"
     ):
         if lid in need_leg_tr:
             pts = _parse_ls(blob)
             if len(pts) >= 2:
-                leg_tr_geom[lid] = (name or "", rcls, rform, ow, int(elev), int(tun), pts)
+                leg_tr_geom[lid] = (name or "", rcls, rform, ow, int(elev), int(tun), pts, rref or "")
 
     # Ensure time_windows in OSM has every legacy window_id used by recovered timed TRs
     existing_tw_ids = {r[0] for r in ocon.execute("SELECT window_id FROM time_windows")}
@@ -11409,8 +11906,8 @@ def harden_safety_audit_v23_in_gpkg(gpkg_path: str, legacy_path: str, pbf_path: 
         l1, f1 = int(toks[-1].lstrip("+-")), not toks[-1].startswith("-")
         if l0 == l1:
             continue
-        n0, c0, fm0, _, e0, t0_l, p0 = leg_tr_geom[l0]
-        n1, c1, fm1, _, e1, t1_l, p1 = leg_tr_geom[l1]
+        n0, c0, fm0, _, e0, t0_l, p0, ref0 = leg_tr_geom[l0]
+        n1, c1, fm1, _, e1, t1_l, p1, ref1 = leg_tr_geom[l1]
         if c0 in ("freeway", "expressway") or c1 in ("freeway", "expressway"):
             continue
         pt0 = p0[-1] if f0 else p0[0]
@@ -11485,6 +11982,27 @@ def harden_safety_audit_v23_in_gpkg(gpkg_path: str, legacy_path: str, pbf_path: 
                                 if ab1 <= 26.0:
                                     out_cands.append((ab1, lid_n, False, rb1, ol))
                     for ab0, lid0, fwd0, ob0, ol0 in inc_cands:
+                        # v23 hardening: reject name conflict & cross-side/connector-spill transplants on approach leg
+                        npt0_ref = ol0[18] if fwd0 else ol0[17]
+                        lp0_m = _wgs_pts_to_local_m(p0, npt0_ref[0], npt0_ref[1])
+                        l0_mid_m, l0_iu_m, l0_iv_m, _ = _poly_mid_and_inners(lp0_m)
+                        o0_pts_m = _wgs_pts_to_local_m([ol0[17], ol0[19], ol0[18]], npt0_ref[0], npt0_ref[1])
+                        o0_mid_m, o0_iu_m, o0_iv_m, o0_len_m = _poly_mid_and_inners(o0_pts_m)
+                        o0_piv_m = o0_pts_m[-1] if fwd0 else o0_pts_m[0]
+                        l0_piv_m = lp0_m[-1] if f0 else lp0_m[0]
+                        d_ep0 = _hav(pt0[0], pt0[1], npt0_ref[0], npt0_ref[1])
+                        if _tr_names_conflict(
+                            n0, ol0[1], ref0, ol0[2],
+                            dist_m=d_ep0, angle_diff=ab0, leg_form=fm0, osm_form=ol0[4],
+                        ):
+                            if not _tr_is_colocated_alias_ok(d_ep0, ab0, l0_mid_m, o0_pts_m):
+                                continue
+                        if _tr_leg_side_mismatch(
+                            l0_mid_m, o0_mid_m, l0_piv_m, o0_piv_m, ob0, True,
+                            leg_form=fm0, osm_form=ol0[4], osm_len_m=o0_len_m or float(ol0[16]),
+                            leg_inner=(l0_iv_m if f0 else l0_iu_m), osm_inner=(o0_iv_m if fwd0 else o0_iu_m),
+                        ):
+                            continue
                         for ab1, lid1, fwd1, ob1, ol1 in out_cands:
                             if lid0 == lid1:
                                 continue
@@ -11493,6 +12011,27 @@ def harden_safety_audit_v23_in_gpkg(gpkg_path: str, legacy_path: str, pbf_path: 
                                 continue
                             # Safety guard: fast_lane bans require parallel same-dir lane in OSM!
                             if fm0 == "fast_lane" and not _has_osm_parallel_scooter_lane(ol0):
+                                continue
+                            # v23 hardening: reject name conflict & cross-side/connector-spill transplants on entry leg
+                            npt1_ref = ol1[17] if fwd1 else ol1[18]
+                            lp1_m = _wgs_pts_to_local_m(p1, npt1_ref[0], npt1_ref[1])
+                            l1_mid_m, l1_iu_m, l1_iv_m, _ = _poly_mid_and_inners(lp1_m)
+                            o1_pts_m = _wgs_pts_to_local_m([ol1[17], ol1[19], ol1[18]], npt1_ref[0], npt1_ref[1])
+                            o1_mid_m, o1_iu_m, o1_iv_m, o1_len_m = _poly_mid_and_inners(o1_pts_m)
+                            o1_piv_m = o1_pts_m[0] if fwd1 else o1_pts_m[-1]
+                            l1_piv_m = lp1_m[0] if f1 else lp1_m[-1]
+                            d_ep1 = _hav(pt1[0], pt1[1], npt1_ref[0], npt1_ref[1])
+                            if _tr_names_conflict(
+                                n1, ol1[1], ref1, ol1[2],
+                                dist_m=d_ep1, angle_diff=ab1, leg_form=fm1, osm_form=ol1[4],
+                            ):
+                                if not _tr_is_colocated_alias_ok(d_ep1, ab1, l1_mid_m, o1_pts_m):
+                                    continue
+                            if _tr_leg_side_mismatch(
+                                l1_mid_m, o1_mid_m, l1_piv_m, o1_piv_m, ob1, False,
+                                leg_form=fm1, osm_form=ol1[4], osm_len_m=o1_len_m or float(ol1[16]),
+                                leg_inner=(l1_iu_m if f1 else l1_iv_m), osm_inner=(o1_iu_m if fwd1 else o1_iv_m),
+                            ):
                                 continue
                             sc = dn + ab0 + ab1
                             if best_pair is None or sc < best_pair[0]:
@@ -11506,6 +12045,19 @@ def harden_safety_audit_v23_in_gpkg(gpkg_path: str, legacy_path: str, pbf_path: 
         eff_car = int(ac)
         eff_bb = 1 if eff_car else int(ab)
         eff_sc = int(asc)
+        # v23 hardening: never emit a 24/7 [1,1,1] TR that seals a single-exit from_link
+        if not is_timed and eff_car == 1 and eff_bb == 1 and eff_sc == 1:
+            ol0_sel = osm_links[lid0]
+            ex_nd = ol0_sel[7] if fwd0 else ol0_sel[6]
+            legal_outs_v23 = [
+                ll for ll in node_inc.get(ex_nd, ())
+                if ll != lid0 and (osm_links[ll][11] or osm_links[ll][13]) and (
+                    (osm_links[ll][6] == ex_nd and osm_links[ll][5] in ("both", "forward"))
+                    or (osm_links[ll][7] == ex_nd and osm_links[ll][5] in ("both", "backward"))
+                )
+            ]
+            if len(legal_outs_v23) == 1 and legal_outs_v23[0] == lid1:
+                continue
         tw_s = tw or ""
         if not is_timed and new_lp in existing_mig_timed_paths:
             continue
@@ -11659,7 +12211,7 @@ def harden_hook_speed_prohibitions_v25_in_gpkg(gpkg_path: str, legacy_path: str,
     for r in ocon.execute(
         "SELECT link_id, from_node, to_node, name, road_class, road_form, oneway, length_m, "
         "speed_fwd_kmh, speed_bwd_kmh, allow_car, allow_bigbike, allow_scooter, "
-        "is_elevated, is_tunnel, is_ramp, geom FROM road_links"
+        "is_elevated, is_tunnel, is_ramp, geom, route_ref FROM road_links"
     ):
         pts = _dec_ls(r[16])
         if len(pts) < 2:
@@ -11669,8 +12221,8 @@ def harden_hook_speed_prohibitions_v25_in_gpkg(gpkg_path: str, legacy_path: str,
         b_chord = _brg_wgs(pts[0], pts[-1])
         mid = pts[len(pts) // 2]
         nn = norm_road_name(r[3] or "")
-        # [0:lid, 1:u, 2:v, 3:name, 4:nn, 5:rc, 6:rf, 7:ow, 8:len, 9:sf, 10:sb, 11:car, 12:bb, 13:sc, 14:elev, 15:tun, 16:ramp, 17:p0, 18:p1, 19:mid, 20:bs, 21:be, 22:bc]
-        rec = [r[0], r[1], r[2], r[3] or "", nn, r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15], pts[0], pts[-1], mid, b_start, b_end, b_chord]
+        # [0:lid, 1:u, 2:v, 3:name, 4:nn, 5:rc, 6:rf, 7:ow, 8:len, 9:sf, 10:sb, 11:car, 12:bb, 13:sc, 14:elev, 15:tun, 16:ramp, 17:p0, 18:p1, 19:mid, 20:bs, 21:be, 22:bc, 23:ref, 24:pts]
+        rec = [r[0], r[1], r[2], r[3] or "", nn, r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15], pts[0], pts[-1], mid, b_start, b_end, b_chord, r[17] or "", pts]
         osm_links[r[0]] = rec
         if r[6] in ("both", "forward"):
             osm_adj[r[1]].append((r[0], True, r[2]))
@@ -11685,7 +12237,7 @@ def harden_hook_speed_prohibitions_v25_in_gpkg(gpkg_path: str, legacy_path: str,
     ref_mid_grid: dict[tuple[int, int], list[tuple]] = collections.defaultdict(list)
     for r in lcon.execute(
         "SELECT link_id, name, road_class, road_form, oneway, length_m, speed_fwd_kmh, speed_bwd_kmh, "
-        "is_elevated, is_tunnel, is_ramp, geom FROM road_links"
+        "is_elevated, is_tunnel, is_ramp, geom, route_ref FROM road_links"
     ):
         pts = _dec_ls(r[11])
         if len(pts) < 2:
@@ -11695,8 +12247,8 @@ def harden_hook_speed_prohibitions_v25_in_gpkg(gpkg_path: str, legacy_path: str,
         b_chord = _brg_wgs(pts[0], pts[-1])
         mid = pts[len(pts) // 2]
         nn = norm_road_name(r[1] or "")
-        # (0:lid, 1:name, 2:nn, 3:rc, 4:rf, 5:ow, 6:len, 7:sf, 8:sb, 9:elev, 10:tun, 11:ramp, 12:p0, 13:p1, 14:mid, 15:bs, 16:be, 17:bc)
-        info = (r[0], r[1] or "", nn, r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], pts[0], pts[-1], mid, b_start, b_end, b_chord)
+        # (0:lid, 1:name, 2:nn, 3:rc, 4:rf, 5:ow, 6:len, 7:sf, 8:sb, 9:elev, 10:tun, 11:ramp, 12:p0, 13:p1, 14:mid, 15:bs, 16:be, 17:bc, 18:ref, 19:pts)
+        info = (r[0], r[1] or "", nn, r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], pts[0], pts[-1], mid, b_start, b_end, b_chord, r[12] or "", pts)
         ref_links[r[0]] = info
         ref_mid_grid[(int(mid[0] * 1000), int(mid[1] * 1000))].append(info)
 
@@ -11823,7 +12375,7 @@ def harden_hook_speed_prohibitions_v25_in_gpkg(gpkg_path: str, legacy_path: str,
         if (wids and not all(w in all_day_wids for w in wids)) or (days not in ("", "all", None)):
             timed_tr_pairs.add((toks[0], toks[-1]))
 
-    def _match_end_multi(pt, brg, is_exit, elev, tun, r_nn, max_k=3):
+    def _match_end_multi(pt, brg, is_exit, elev, tun, r_nn, max_k=3, leg_info=None):
         gx, gy = int(pt[0] * 1000), int(pt[1] * 1000)
         cands = []
         seen = set()
@@ -11853,6 +12405,29 @@ def harden_hook_speed_prohibitions_v25_in_gpkg(gpkg_path: str, legacy_path: str,
                         ad = angle_diff_deg(brg, ob)
                         if ad > 34.0:
                             continue
+                        # v25 hardening: reject name conflict & cross-side/connector-spill transplants
+                        if leg_info is not None:
+                            l_ref, l_form, l_pts, l_fwd = leg_info
+                            lp_m = _wgs_pts_to_local_m(l_pts, ep[0], ep[1])
+                            l_mid_m, l_iu_m, l_iv_m, _ = _poly_mid_and_inners(lp_m)
+                            o_pts_m = _wgs_pts_to_local_m(o[24], ep[0], ep[1])
+                            o_mid_m, o_iu_m, o_iv_m, o_len_m = _poly_mid_and_inners(o_pts_m)
+                            o_piv_m = (o_pts_m[-1] if fwd else o_pts_m[0]) if is_exit else (o_pts_m[0] if fwd else o_pts_m[-1])
+                            l_piv_m = (lp_m[-1] if l_fwd else lp_m[0]) if is_exit else (lp_m[0] if l_fwd else lp_m[-1])
+                            if _tr_names_conflict(
+                                r_nn, o[4], l_ref, o[23],
+                                dist_m=d, angle_diff=ad, leg_form=l_form, osm_form=o[6],
+                            ):
+                                if not _tr_is_colocated_alias_ok(d, ad, l_mid_m, o_pts_m):
+                                    continue
+                            l_inner_m = (l_iv_m if l_fwd else l_iu_m) if is_exit else (l_iu_m if l_fwd else l_iv_m)
+                            o_inner_m = (o_iv_m if fwd else o_iu_m) if is_exit else (o_iu_m if fwd else o_iv_m)
+                            if _tr_leg_side_mismatch(
+                                l_mid_m, o_mid_m, l_piv_m, o_piv_m, ob, is_exit,
+                                leg_form=l_form, osm_form=o[6], osm_len_m=o_len_m or float(o[8]),
+                                leg_inner=l_inner_m, osm_inner=o_inner_m,
+                            ):
+                                continue
                         same_nm = bool(r_nn and o[4] == r_nn)
                         sc = d + ad * 0.30 - (6.0 if same_nm else 0.0)
                         cands.append((sc, olid, fwd, ob))
@@ -11924,8 +12499,8 @@ def harden_hook_speed_prohibitions_v25_in_gpkg(gpkg_path: str, legacy_path: str,
         if abs(leg_turn) < 35.0 and not is_timed:
             continue
 
-        c0s = _match_end_multi(ep0, b0, True, r0[9], r0[10], r0[2], max_k=3)
-        c1s = _match_end_multi(ep1, b1, False, r1[9], r1[10], r1[2], max_k=3)
+        c0s = _match_end_multi(ep0, b0, True, r0[9], r0[10], r0[2], max_k=3, leg_info=(r0[18], r0[4], r0[19], f0))
+        c1s = _match_end_multi(ep1, b1, False, r1[9], r1[10], r1[2], max_k=3, leg_info=(r1[18], r1[4], r1[19], f1))
         if not c0s or not c1s:
             continue
 
@@ -11970,6 +12545,18 @@ def harden_hook_speed_prohibitions_v25_in_gpkg(gpkg_path: str, legacy_path: str,
         eff_car = int(ac)
         eff_bb = 1 if eff_car else int(ab)
         eff_sc = int(asc)
+        # v25 hardening: never emit a 24/7 [1,1,1] TR that seals a single-exit from_link
+        if not is_timed and eff_car == 1 and eff_bb == 1 and eff_sc == 1 and len(best_seq) == 2:
+            ex_lid, ex_fwd = best_seq[0]
+            nx_lid, nx_fwd = best_seq[1]
+            ex_ol = osm_links[ex_lid]
+            ex_nd = ex_ol[2] if ex_fwd else ex_ol[1]
+            legal_outs_v25 = [
+                (nl, nf) for nl, nf, _ in osm_adj.get(ex_nd, ())
+                if nl != ex_lid and (osm_links[nl][11] or osm_links[nl][13])
+            ]
+            if len(legal_outs_v25) == 1 and legal_outs_v25[0] == (nx_lid, nx_fwd):
+                continue
         tkey = (new_lp, eff_car, eff_bb, eff_sc, fixed_days, tw_ids or "")
         if tkey not in existing_tr_exact:
             existing_tr_exact.add(tkey)
@@ -14544,7 +15131,7 @@ def harden_taipei_turns_v31_in_gpkg(gpkg_path: str, legacy_path: str, dry_run: b
     MAJ_SET = {"freeway", "expressway", "highway", "arterial", "major_road", "minor_road", "collector"}
     MINOR_SET = {"lane", "alley", "track"}
 
-    def _match_osm_dir_links(pt, brg, elev, tun, rname, is_ramp_ref, need_car, need_sc, max_d=14.0):
+    def _match_osm_dir_links(pt, brg, elev, tun, rname, is_ramp_ref, need_car, need_sc, max_d=14.0, is_out: bool = False):
         gx, gy = int(pt[0] * 1000), int(pt[1] * 1000)
         seen = set()
         res = []
@@ -14566,9 +15153,9 @@ def harden_taipei_turns_v31_in_gpkg(gpkg_path: str, legacy_path: str, dry_run: b
                         continue
                     if not is_ramp_ref and not _names_compat(ol[3], rname):
                         continue
-                    if ol[7] in ("forward", "both") and _ang_diff(brg, ol[15]) <= 26.0:
+                    if ol[7] in ("forward", "both") and _ang_diff(brg, _match_dir_link_bearing(ol[14], ol[15], True, is_out)) <= 26.0:
                         res.append((d, +olid, ol))
-                    if ol[7] in ("backward", "both") and _ang_diff(brg, (ol[14] + 180.0) % 360.0) <= 26.0:
+                    if ol[7] in ("backward", "both") and _ang_diff(brg, _match_dir_link_bearing(ol[14], ol[15], False, is_out)) <= 26.0:
                         res.append((d, -olid, ol))
         res.sort(key=lambda x: x[0])
         return res[:4]
@@ -14618,8 +15205,8 @@ def harden_taipei_turns_v31_in_gpkg(gpkg_path: str, legacy_path: str, dry_run: b
             or l0[10] == 0
             or _ref_has_legal_turn(jx, jy, ab, db, l0[11], l0[12], l1[11], l1[12], exclude_in_lid=abs(toks[0]), max_r=38.0)
         )
-        c_in = _match_osm_dir_links(p_in, ab, l0[11], l0[12], l0[3], is_rmp0, ac, asc, max_d=(10.0 if is_lane_specific else 14.0))
-        c_out = _match_osm_dir_links(p_out, db, l1[11], l1[12], l1[3], is_rmp1, ac, asc, max_d=14.0)
+        c_in = _match_osm_dir_links(p_in, ab, l0[11], l0[12], l0[3], is_rmp0, ac, asc, max_d=(10.0 if is_lane_specific else 14.0), is_out=False)
+        c_out = _match_osm_dir_links(p_out, db, l1[11], l1[12], l1[3], is_rmp1, ac, asc, max_d=14.0, is_out=True)
         if not c_in or not c_out:
             continue
         if is_lane_specific:
@@ -14670,6 +15257,10 @@ def harden_taipei_turns_v31_in_gpkg(gpkg_path: str, legacy_path: str, dry_run: b
                     if sout in out_map:
                         lout = out_map[sout]
                         if (l0[4] in MINOR_SET or l1[4] in MINOR_SET) and (lin[5] in MAJ_SET and lout[5] in MAJ_SET):
+                            continue
+                        lin_brg = _match_dir_link_bearing(lin[14], lin[15], sin > 0, is_out=False)
+                        lout_brg = _match_dir_link_bearing(lout[14], lout[15], sout > 0, is_out=True)
+                        if not _v31_turn_consistent(tdeg, lin_brg, lout_brg):
                             continue
                         found_path = path + [sout]
                         break
@@ -20427,7 +21018,7 @@ def harden_v37_in_gpkg(gpkg_path: str, legacy_path: str, dry_run: bool = False) 
                 if ls and ls[5] in ("local", "lane", "alley") and ls[6] == "normal":
                     ex_nd = ls[2] if s_stem > 0 else ls[1]
                     outs_0 = [sx for sx, _, _ in osm_out_car.get(ex_nd, ()) if abs(sx) != abs(s_stem)]
-                    if len(outs_0) >= 2 and all(sx in perm_111_out_blk.get(s_stem, set()) for sx in outs_0):
+                    if len(outs_0) >= 1 and all(sx in perm_111_out_blk.get(s_stem, set()) for sx in outs_0):
                         sealed_stem = True
             if not sealed_stem and l1[5] in ("local", "lane", "alley") and l1[6] == "normal":
                 s_stem = toks[1]
