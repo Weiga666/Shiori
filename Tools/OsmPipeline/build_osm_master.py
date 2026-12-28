@@ -4967,13 +4967,15 @@ def build_junction_groups(
     def _matches_cond_a(u: int, v: int, dir_e: tuple[float, float], exclude_lids: set[int], exclude_bases: set[str]) -> bool:
         inc_u = [
             a for a in node_inc_clean.get(u, ())
-            if int(a["link_id"]) not in exclude_lids and a.get("oneway", "both") != "both"
+            if int(a["link_id"]) not in exclude_lids
+            and (a.get("oneway", "both") != "both" or a.get("road_form", "") in _JG_PARALLEL_DIVIDED_FORMS)
         ]
         if not inc_u:
             return False
         inc_v = [
             b for b in node_inc_clean.get(v, ())
-            if int(b["link_id"]) not in exclude_lids and b.get("oneway", "both") != "both"
+            if int(b["link_id"]) not in exclude_lids
+            and (b.get("oneway", "both") != "both" or b.get("road_form", "") in _JG_PARALLEL_DIVIDED_FORMS)
         ]
         if not inc_v:
             return False
@@ -4997,17 +4999,26 @@ def build_junction_groups(
                 continue
             if abs(ex * db[0] + ey * db[1]) > 0.75:
                 continue
+            b_ow = b.get("oneway", "both") != "both"
             b_par_form = b.get("road_form", "") in _JG_PARALLEL_DIVIDED_FORMS
             for a in by_base_u[bb]:
+                a_ow = a.get("oneway", "both") != "both"
+                a_par_form = a.get("road_form", "") in _JG_PARALLEL_DIVIDED_FORMS
+                # Require at least one one-way carriageway (blocks normal two-way pairs),
+                # and any two-way side MUST carry an explicit parallel divided road_form (e.g. two-way fast_lane + one-way slow_lane)
+                if not (a_ow or b_ow):
+                    continue
+                if (not a_ow and not a_par_form) or (not b_ow and not b_par_form):
+                    continue
                 da = _travel_dir_at_node(a, u)
                 if da is None:
                     continue
                 if abs(ex * da[0] + ey * da[1]) > 0.75:
                     continue
                 dot_ab = da[0] * db[0] + da[1] * db[1]
-                if dot_ab <= -0.5:
+                if a_ow and b_ow and dot_ab <= -0.5:
                     return True
-                if abs(dot_ab) >= 0.65 and (b_par_form or a.get("road_form", "") in _JG_PARALLEL_DIVIDED_FORMS):
+                if abs(dot_ab) >= 0.65 and (a_par_form or b_par_form):
                     return True
         return False
 

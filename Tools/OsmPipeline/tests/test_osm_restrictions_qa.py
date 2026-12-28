@@ -896,6 +896,55 @@ class TestJunctionGroupsPartB(unittest.TestCase):
         finally:
             os.remove(ov_path)
 
+    def test_two_way_fast_lane_merges_with_parallel_slow_lanes_but_normal_twoway_never_merges(self):
+        # Simulates 敦化南路一段 (two-way central fast_lane + two one-way slow_lanes) x 市民大道四段 (divided E-W)
+        nodes = {
+            1: self._mk_node(121.5486, 25.04480),  # West slow_lane x EB
+            2: self._mk_node(121.5486, 25.04502),  # West slow_lane x WB (~24m N)
+            3: self._mk_node(121.54884, 25.04480), # Center fast_lane (oneway=both!) x EB (~24m E)
+            4: self._mk_node(121.54884, 25.04502), # Center fast_lane (oneway=both!) x WB
+            5: self._mk_node(121.54908, 25.04480), # East slow_lane x EB (~24m E)
+            6: self._mk_node(121.54908, 25.04502), # East slow_lane x WB
+            11: self._mk_node(121.5486, 25.04430),
+            12: self._mk_node(121.5486, 25.04550),
+            13: self._mk_node(121.54884, 25.04430),
+            14: self._mk_node(121.54884, 25.04550),
+            15: self._mk_node(121.54908, 25.04430),
+            16: self._mk_node(121.54908, 25.04550),
+            # Negative control: two normal two-way streets with same name? (or adjacent blocks) MUST NOT merge!
+            21: self._mk_node(121.5600, 25.04000),
+            22: self._mk_node(121.5602, 25.04000), # 20m apart
+            23: self._mk_node(121.5600, 25.04060),
+            24: self._mk_node(121.5602, 25.04060),
+        }
+        links = [
+            # West slow_lane (one-way SB)
+            self._mk_link(1, 12, 2, "敦化南路一段", [(121.5486, 25.04550), (121.5486, 25.04502)], ow="forward", rf="slow_lane", length_m=53, sf=1),
+            self._mk_link(2, 2, 1, "敦化南路一段", [(121.5486, 25.04502), (121.5486, 25.04480)], ow="forward", rf="slow_lane", length_m=24, sf=1),
+            self._mk_link(3, 1, 11, "敦化南路一段", [(121.5486, 25.04480), (121.5486, 25.04430)], ow="forward", rf="slow_lane", length_m=55),
+            # Center fast_lane (TWO-WAY!)
+            self._mk_link(4, 14, 4, "敦化南路一段", [(121.54884, 25.04550), (121.54884, 25.04502)], ow="both", rf="fast_lane", length_m=53, sf=1, sb=1),
+            self._mk_link(5, 4, 3, "敦化南路一段", [(121.54884, 25.04502), (121.54884, 25.04480)], ow="both", rf="fast_lane", length_m=24, sf=1, sb=1),
+            self._mk_link(6, 3, 13, "敦化南路一段", [(121.54884, 25.04480), (121.54884, 25.04430)], ow="both", rf="fast_lane", length_m=55, sf=1, sb=1),
+            # East slow_lane (one-way NB)
+            self._mk_link(7, 15, 5, "敦化南路一段", [(121.54908, 25.04430), (121.54908, 25.04480)], ow="forward", rf="slow_lane", length_m=55, sf=1),
+            self._mk_link(8, 5, 6, "敦化南路一段", [(121.54908, 25.04480), (121.54908, 25.04502)], ow="forward", rf="slow_lane", length_m=24, sf=1),
+            self._mk_link(9, 6, 16, "敦化南路一段", [(121.54908, 25.04502), (121.54908, 25.04550)], ow="forward", rf="slow_lane", length_m=53),
+            # E-W divided 市民大道四段
+            self._mk_link(10, 1, 3, "市民大道四段", [(121.5486, 25.04480), (121.54884, 25.04480)], ow="forward", rf="under_viaduct", length_m=24),
+            self._mk_link(11, 3, 5, "市民大道四段", [(121.54884, 25.04480), (121.54908, 25.04480)], ow="forward", rf="under_viaduct", length_m=24),
+            self._mk_link(12, 6, 4, "市民大道四段", [(121.54908, 25.04502), (121.54884, 25.04502)], ow="forward", rf="under_viaduct", length_m=24),
+            self._mk_link(13, 4, 2, "市民大道四段", [(121.54884, 25.04502), (121.5486, 25.04502)], ow="forward", rf="under_viaduct", length_m=24),
+            # Negative control: two normal two-way streets MUST NOT merge
+            self._mk_link(20, 21, 22, "橫向街", [(121.5600, 25.04000), (121.5602, 25.04000)], ow="both", rf="normal", length_m=20, sf=1, sb=1),
+            self._mk_link(21, 21, 23, "普通雙向路", [(121.5600, 25.04000), (121.5600, 25.04060)], ow="both", rf="normal", length_m=66, sf=1, sb=1),
+            self._mk_link(22, 22, 24, "普通雙向路", [(121.5602, 25.04000), (121.5602, 25.04060)], ow="both", rf="normal", length_m=66, sf=1, sb=1),
+        ]
+        groups, _ = bom.build_junction_groups(nodes, links, updated_at="2026-12-28")
+        self.assertEqual(len(groups), 1, f"Expected 1 unified boulevard group (and 0 for normal two-way), got {groups}")
+        self.assertEqual(groups[0]["node_ids"], "1,2,3,4,5,6")
+        self.assertEqual(groups[0]["has_signal"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
