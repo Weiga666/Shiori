@@ -55,6 +55,8 @@
         <label class="pill"><input type="checkbox" id="chkTR" checked /><span>禁轉弧線</span></label>
         <label class="pill"><input type="checkbox" id="chkHooks" checked /><span>兩段待轉</span></label>
         <label class="pill"><input type="checkbox" id="chkNodes" /><span>路口節點</span></label>
+        <label class="pill pill-ghost"><input type="checkbox" id="chkLegacyGhost" /><span>👻 原圖資疊圖</span></label>
+        <label class="pill pill-diff"><input type="checkbox" id="chkDiffOverlay" /><span>🔥 差異熱點</span></label>
       </div>
 
       <button id="btnUndo" class="btn btn-secondary" title="復原上一步 (Ctrl+Z)" disabled>
@@ -100,6 +102,8 @@
       <label class="pill"><input type="checkbox" id="mChkTR" checked /><span>禁轉弧線</span></label>
       <label class="pill"><input type="checkbox" id="mChkHooks" checked /><span>兩段待轉</span></label>
       <label class="pill"><input type="checkbox" id="mChkNodes" /><span>路口節點</span></label>
+      <label class="pill pill-ghost"><input type="checkbox" id="mChkLegacyGhost" /><span>👻 原圖資疊圖</span></label>
+      <label class="pill pill-diff"><input type="checkbox" id="mChkDiffOverlay" /><span>🔥 差異熱點</span></label>
     </div>
   </div>
 
@@ -190,6 +194,7 @@
 
       <div class="tabs">
         <button class="tab-btn active" data-tab="inspector">屬性</button>
+        <button class="tab-btn" data-tab="diffs">疊圖差異 <span id="diffCountBadge" class="badge badge-amber">0</span></button>
         <button class="tab-btn" data-tab="reports">回報 <span id="repCountBadge" class="badge badge-red">0</span></button>
         <button class="tab-btn" data-tab="overrides">覆寫 <span id="ovCountBadge" class="badge">0</span></button>
         <button class="tab-btn" data-tab="build">編譯/R2</button>
@@ -213,6 +218,47 @@
               <li><b>0 測試導航</b>：可拖曳 A/B 圖釘即時對比汽車／重機／白牌三車種路線</li>
             </ul>
           </div>
+        </div>
+      </div>
+
+      <!-- Tab 1b: Legacy vs OSM Diff Review Panel -->
+      <div class="tab-pane" id="pane-diffs">
+        <div class="pane-header">
+          <div>
+            <strong>原圖資 vs OSM 疊圖差異</strong>
+            <div class="muted" id="diffSummaryLine">尚未載入差異資料庫</div>
+          </div>
+          <div class="btn-row">
+            <button id="btnReloadDiffs" class="btn btn-sm">重整</button>
+          </div>
+        </div>
+        <div id="diffUnavailableBox" class="diff-unavailable-box hidden">
+          尚未偵測到 <code>legacy_osm_diff.sqlite</code>。請等待原圖資差異比對建置完成後按「重整」。
+        </div>
+        <div id="diffStatsBar" class="diff-summary-bar hidden">
+          <div class="diff-stat"><span class="muted">高優先待審</span><strong id="diffStatHigh" style="color:#fca5a5;">0</strong></div>
+          <div class="diff-stat"><span class="muted">總待確認</span><strong id="diffStatPending" style="color:#fcd34d;">0</strong></div>
+          <div class="diff-stat"><span class="muted">已處理/忽略</span><strong id="diffStatDone" style="color:#6ee7b7;">0</strong></div>
+        </div>
+        <div id="diffCatBar" class="diff-cat-bar"></div>
+        <div class="filter-bar" style="flex-wrap:wrap;margin-bottom:8px;">
+          <button class="btn btn-sm diff-status-btn active" data-dstatus="pending">待確認</button>
+          <button class="btn btn-sm diff-status-btn" data-dstatus="resolved">已解決</button>
+          <button class="btn btn-sm diff-status-btn" data-dstatus="ignored">已忽略</button>
+          <button class="btn btn-sm diff-status-btn" data-dstatus="all">全部</button>
+        </div>
+        <div class="form-row" style="margin-bottom:6px;">
+          <input id="diffSearchInput" type="text" placeholder="搜尋路名、差異說明、#legacy_id 或 #osm_id..." />
+        </div>
+        <label class="check-box" style="margin-bottom:9px;">
+          <input type="checkbox" id="diffInBboxChk" />
+          <span>📍 僅顯示目前地圖畫面範圍</span>
+        </label>
+        <div id="diffList" class="overrides-list"></div>
+        <div id="diffPager" class="diff-pager hidden">
+          <button id="btnDiffPrev" class="btn btn-sm">‹ 上頁</button>
+          <span id="diffPageInfo" class="muted"></span>
+          <button id="btnDiffNext" class="btn btn-sm">下頁 ›</button>
         </div>
       </div>
 

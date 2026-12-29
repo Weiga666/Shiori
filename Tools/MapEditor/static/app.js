@@ -77,6 +77,28 @@
     unknown: 'fixed_speed',
   };
 
+  const DIFF_CATEGORIES = [
+    { key: 'missing_major_or_ramp', label: '重要路/匝道缺漏', short: '重要路/匝道', color: '#ef4444', icon: '🔴', defaultOn: true },
+    { key: 'missing_turnbay_or_median', label: '槽化右轉/分隔島缺口', short: '槽化/分隔島', color: '#f97316', icon: '🟠', defaultOn: true },
+    { key: 'oneway_direction_conflict', label: '單雙向/方向衝突', short: '單雙向衝突', color: '#eab308', icon: '🟡', defaultOn: true },
+    { key: 'vehicle_access_mismatch', label: '汽/重機/白牌權限差異', short: '車種權限', color: '#a855f7', icon: '🟣', defaultOn: true },
+    { key: 'structure_or_speed_mismatch', label: '高架/隧道/速限差異', short: '高架/速限', color: '#3b82f6', icon: '🔵', defaultOn: true },
+    { key: 'missing_minor_named_road', label: '一般具名道路缺漏', short: '具名道路缺漏', color: '#ec4899', icon: '🩷', defaultOn: true },
+    { key: 'new_major_in_osm', label: 'OSM 新闢重要路', short: 'OSM新闢路', color: '#22c55e', icon: '🟢', defaultOn: false },
+  ];
+  const DIFF_CAT_MAP = Object.fromEntries(DIFF_CATEGORIES.map((c) => [c.key, c]));
+  const DIFF_COLOR_MATCH_EXPR = [
+    'match', ['get', 'category'],
+    'missing_major_or_ramp', '#ef4444',
+    'missing_turnbay_or_median', '#f97316',
+    'oneway_direction_conflict', '#eab308',
+    'vehicle_access_mismatch', '#a855f7',
+    'structure_or_speed_mismatch', '#3b82f6',
+    'missing_minor_named_road', '#ec4899',
+    'new_major_in_osm', '#22c55e',
+    '#f59e0b',
+  ];
+
   const BASEMAPS = {
     esri_dark: {
       tiles: ['https://services.arcgisonline.com/arcgis/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}'],
@@ -186,6 +208,23 @@
     reportStatusFilter: 'pending',
     reportsData: null,
     reportMarker: null,
+    // Legacy ghost & diff hotspot state
+    diffAvailable: false,
+    diffSummary: null,
+    diffCategories: new Set(DIFF_CATEGORIES.filter((c) => c.defaultOn).map((c) => c.key)),
+    diffStatusFilter: 'pending',
+    diffInBbox: false,
+    diffQuery: '',
+    diffOffset: 0,
+    diffLimit: 80,
+    diffTotal: 0,
+    diffItems: [],
+    selectedDiffId: null,
+    selectedDiffDetail: null,
+    diffFetchTimer: null,
+    diffAbortCtrl: null,
+    diffFlashTimer: null,
+    diffSearchTimer: null,
     poiMarker: null,
     gpsMarker: null,
     // Build & R2 Publish state
@@ -695,7 +734,22 @@
         ['#f59e0b', '高架橋'], ['#a855f7', '隧道 / 地下道'], ['#f43f5e', '匝道'], ['#64748b', '一般平面'],
       ],
     };
-    const items = itemsMap[mode] || itemsMap.road_class;
+    const items = [...(itemsMap[mode] || itemsMap.road_class)];
+    if ($('chkLegacyGhost') && $('chkLegacyGhost').checked) {
+      items.push(['#f43f5e', '原圖資缺漏 (虛線)']);
+      items.push(['#38bdf8', '原圖資已匹配 (虛線)']);
+    }
+    if ($('chkDiffOverlay') && $('chkDiffOverlay').checked) {
+      items.push(['#ef4444', '重要路/匝道缺漏']);
+      items.push(['#f97316', '槽化/分隔島']);
+      items.push(['#eab308', '單雙向衝突']);
+      items.push(['#a855f7', '車種權限']);
+      items.push(['#3b82f6', '高架/速限']);
+      items.push(['#ec4899', '具名道路缺漏']);
+      if (state.diffCategories.has('new_major_in_osm')) {
+        items.push(['#22c55e', 'OSM新闢路']);
+      }
+    }
     $('legendBox').innerHTML = items
       .map(([c, t]) => `<span class="legend-item"><span class="legend-swatch" style="background:${c}"></span>${esc(t)}</span>`)
       .join('');
@@ -757,6 +811,11 @@
     map.addSource('route-car', { type: 'geojson', data: emptyFC() });
     map.addSource('route-bigbike', { type: 'geojson', data: emptyFC() });
     map.addSource('route-scooter', { type: 'geojson', data: emptyFC() });
+    map.addSource('legacy-ghost', { type: 'geojson', data: emptyFC() });
+    map.addSource('diff-clusters', { type: 'geojson', data: emptyFC() });
+    map.addSource('diff-items', { type: 'geojson', data: emptyFC() });
+    map.addSource('diff-points', { type: 'geojson', data: emptyFC() });
+    map.addSource('diff-highlight', { type: 'geojson', data: emptyFC() });
 
     const widthExpr = [
       'interpolate', ['linear'], ['zoom'],
@@ -794,6 +853,55 @@
         'line-dasharray': [2.2, 1.6],
         'line-opacity': 0.88,
       },
+    });
+
+    // Legacy ghost dashed overlay sits BELOW roads-casing so existing OSM roads remain crisp on top
+    map.addLayer({
+      id: 'legacy-ghost-matched',
+      type: 'line',
+      source: 'legacy-ghost',
+      minzoom: 14.0,
+      filter: ['==', ['get', 'matched'], true],
+      layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      paint: {
+        'line-color': '#38bdf8',
+        'line-width': ['interpolate', ['linear'], ['zoom'], 14, 3.2, 17, 6.2],
+        'line-dasharray': [2.2, 1.8],
+        'line-opacity': 0.55,
+      },
+    });
+    map.addLayer({
+      id: 'legacy-ghost-missing',
+      type: 'line',
+      source: 'legacy-ghost',
+      minzoom: 14.0,
+      filter: ['==', ['get', 'matched'], false],
+      layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      paint: {
+        'line-color': '#f43f5e',
+        'line-width': ['interpolate', ['linear'], ['zoom'], 14, 3.8, 17, 6.8],
+        'line-dasharray': [2.4, 1.5],
+        'line-opacity': 0.9,
+      },
+    });
+    map.addLayer({
+      id: 'legacy-ghost-arrows',
+      type: 'symbol',
+      source: 'legacy-ghost',
+      minzoom: 15.2,
+      filter: ['!=', ['get', 'ow_dir'], 0],
+      layout: {
+        'symbol-placement': 'line',
+        'symbol-spacing': 90,
+        'icon-image': 'oneway-arrow',
+        'icon-size': 0.68,
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+        'icon-keep-upright': false,
+        'icon-rotation-alignment': 'map',
+        'icon-rotate': ['case', ['==', ['get', 'ow_dir'], -1], 180, 0],
+      },
+      paint: { 'icon-opacity': 0.72 },
     });
 
     map.addLayer({
@@ -1091,6 +1199,98 @@
       },
     });
 
+    // Diff hotspot overlay layers (items at z>=14, clusters at z<14)
+    map.addLayer({
+      id: 'diff-items-glow',
+      type: 'line',
+      source: 'diff-items',
+      minzoom: 14.0,
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': DIFF_COLOR_MATCH_EXPR,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 14, 9, 17, 15],
+        'line-opacity': 0.34,
+      },
+    });
+    map.addLayer({
+      id: 'diff-items-line',
+      type: 'line',
+      source: 'diff-items',
+      minzoom: 14.0,
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': DIFF_COLOR_MATCH_EXPR,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 14, 3.6, 17, 5.4],
+        'line-opacity': 0.96,
+      },
+    });
+    map.addLayer({
+      id: 'diff-highlight-layer',
+      type: 'line',
+      source: 'diff-highlight',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': '#fef08a',
+        'line-width': 13,
+        'line-opacity': 0.85,
+      },
+    });
+    map.addLayer({
+      id: 'diff-points-circle',
+      type: 'circle',
+      source: 'diff-points',
+      minzoom: 14.0,
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 14, 5.5, 17, 8],
+        'circle-color': DIFF_COLOR_MATCH_EXPR,
+        'circle-stroke-color': '#ffffff',
+        'circle-stroke-width': 2,
+        'circle-opacity': 0.96,
+      },
+    });
+    map.addLayer({
+      id: 'diff-clusters-circle',
+      type: 'circle',
+      source: 'diff-clusters',
+      maxzoom: 14.0,
+      paint: {
+        'circle-radius': [
+          'interpolate', ['linear'], ['get', 'count'],
+          1, 13,
+          10, 18,
+          50, 25,
+          200, 33,
+          1000, 42,
+        ],
+        'circle-color': [
+          'interpolate', ['linear'], ['get', 'count'],
+          1, '#f59e0b',
+          30, '#f97316',
+          150, '#ef4444',
+        ],
+        'circle-opacity': 0.82,
+        'circle-stroke-color': ['case', ['>', ['get', 'high_count'], 0], '#fef08a', '#ffffff'],
+        'circle-stroke-width': ['case', ['>', ['get', 'high_count'], 0], 2.8, 1.8],
+      },
+    });
+    map.addLayer({
+      id: 'diff-clusters-count',
+      type: 'symbol',
+      source: 'diff-clusters',
+      maxzoom: 14.0,
+      layout: {
+        'text-field': ['to-string', ['get', 'count']],
+        'text-size': 12.5,
+        'text-allow-overlap': true,
+        'text-ignore-placement': true,
+      },
+      paint: {
+        'text-color': '#ffffff',
+        'text-halo-color': '#0b1120',
+        'text-halo-width': 1.5,
+      },
+    });
+
     // Selected camera highlight ring
     map.addLayer({
       id: 'selected-camera-ring',
@@ -1126,7 +1326,7 @@
       },
     });
 
-    for (const lid of ['roads-fill', 'roads-closed', 'tr-arcs-line', 'tr-arcs-line-timed', 'hooks-layer', 'cameras-layer', 'signals-layer', 'jg-signals-layer', 'jg-centers-nosig', 'jg-hulls-fill', 'nodes-layer']) {
+    for (const lid of ['roads-fill', 'roads-closed', 'tr-arcs-line', 'tr-arcs-line-timed', 'hooks-layer', 'cameras-layer', 'signals-layer', 'jg-signals-layer', 'jg-centers-nosig', 'jg-hulls-fill', 'nodes-layer', 'diff-clusters-circle', 'diff-points-circle', 'diff-items-line', 'legacy-ghost-missing', 'legacy-ghost-matched']) {
       map.on('mouseenter', lid, () => {
         if (state.tool !== 'draw_road' && state.tool !== 'camera' && !state.jgRelocateMode) map.getCanvas().style.cursor = 'pointer';
       });
@@ -1135,6 +1335,7 @@
       });
     }
 
+    renderDiffCategoryChips();
     renderLegend(state.colorMode);
     initMobileControlsSync();
     initMobileSheetGestures();
@@ -1152,7 +1353,7 @@
     const hud = $('hoverHud');
     if (!hud || isMobileLayout()) return;
     const bbox = [[e.point.x - 6, e.point.y - 6], [e.point.x + 6, e.point.y + 6]];
-    const queryLayers = ['cameras-layer', 'jg-signals-layer', 'jg-centers-nosig', 'signals-layer', 'tr-arcs-line', 'tr-arcs-line-timed', 'nodes-layer', 'roads-fill', 'roads-closed', 'jg-hulls-fill']
+    const queryLayers = ['cameras-layer', 'diff-clusters-circle', 'diff-points-circle', 'jg-signals-layer', 'jg-centers-nosig', 'signals-layer', 'tr-arcs-line', 'tr-arcs-line-timed', 'diff-items-line', 'nodes-layer', 'roads-fill', 'roads-closed', 'legacy-ghost-missing', 'legacy-ghost-matched', 'jg-hulls-fill']
       .filter((id) => map.getLayer(id));
     const hits = map.queryRenderedFeatures(bbox, { layers: queryLayers });
     if (!hits.length) {
@@ -1165,6 +1366,18 @@
     if (f.layer.id === 'cameras-layer') {
       const spd = Number(p.speed_limit_kmh) > 0 ? ` · ${p.speed_limit_kmh}km/h` : '';
       txt = `📷 測速 #${p.camera_id} ${p.road_name || '(無路名)'}${spd}`;
+    } else if (f.layer.id === 'diff-clusters-circle') {
+      txt = `🔥 區域差異 ${p.count} 筆（高優先 ${p.high_count || 0}）· 點擊放大檢視`;
+    } else if (f.layer.id === 'diff-points-circle' || f.layer.id === 'diff-items-line') {
+      const cm = DIFF_CAT_MAP[p.category] || { icon: '⚠️', label: p.category };
+      txt = `${cm.icon} ${cm.label} · ${p.title || ''}`;
+    } else if (f.layer.id === 'legacy-ghost-missing' || f.layer.id === 'legacy-ghost-matched') {
+      const rname = roadDisplayName(p.name, p.route_ref, p.link_id);
+      const owTxt = onewayLabelZh(p.oneway);
+      const spdTxt = p.oneway === 'backward' ? `${p.speed_bwd_kmh}km/h` : `${p.speed_fwd_kmh}km/h`;
+      const veh = `汽${Number(p.allow_car) ? '✓' : '✗'}/重${Number(p.allow_bigbike) ? '✓' : '✗'}/白${Number(p.allow_scooter) ? '✓' : '✗'}`;
+      const mTag = p.matched ? '已匹配' : '缺漏';
+      txt = `[原圖資 #${p.link_id} ${mTag}] ${rname} · ${p.road_class} · ${owTxt} · ${spdTxt} · ${veh}`;
     } else if (f.layer.id === 'jg-signals-layer' || f.layer.id === 'jg-centers-nosig' || f.layer.id === 'jg-hulls-fill') {
       const sigTxt = Number(p.has_signal) ? '🚦 統一紅綠燈' : '無號誌';
       txt = `💠 複合路口 #${p.junction_id} ${p.name || ''}（${p.node_count || 0} 節點 · ${p.internal_link_count || 0} 短段 · ${sigTxt}）`;
@@ -1193,7 +1406,10 @@
 
   map.on('moveend', () => {
     $('zoomHud').textContent = `Z ${map.getZoom().toFixed(1)}`;
-    if (!panRafId) scheduleViewportFetch();
+    if (!panRafId) {
+      scheduleViewportFetch();
+      scheduleDiffViewportFetch();
+    }
   });
 
   // ---------------------------------------------------------------------------
@@ -1215,6 +1431,7 @@
         loadOverridesList();
         loadReportsList(false);
         loadPublishReleases(false);
+        loadDiffSummary();
       }
     } catch (err) {
       $('statusSub').textContent = `無法連線：${err.message}`;
@@ -1765,6 +1982,27 @@
     }
     const { lng, lat } = e.lngLat;
 
+    // 0. Clicking a diff hotspot cluster bubble (z < 14) smoothly zooms in
+    if ($('chkDiffOverlay') && $('chkDiffOverlay').checked && map.getZoom() < 14.0 && map.getLayer('diff-clusters-circle')) {
+      const clHits = map.queryRenderedFeatures(
+        [[e.point.x - 10, e.point.y - 10], [e.point.x + 10, e.point.y + 10]],
+        { layers: ['diff-clusters-circle'] }
+      );
+      if (clHits.length) {
+        const cp = clHits[0].properties || {};
+        const minLon = Number(cp.min_lon);
+        const minLat = Number(cp.min_lat);
+        const maxLon = Number(cp.max_lon);
+        const maxLat = Number(cp.max_lat);
+        if (Number.isFinite(minLon) && Number.isFinite(maxLon) && (Math.abs(maxLon - minLon) > 1e-4 || Math.abs(maxLat - minLat) > 1e-4)) {
+          map.fitBounds([[minLon, minLat], [maxLon, maxLat]], { padding: 72, maxZoom: Math.max(map.getZoom() + 2.5, 14.6) });
+        } else {
+          map.flyTo({ center: clHits[0].geometry.coordinates, zoom: Math.max(map.getZoom() + 2.4, 14.6) });
+        }
+        return;
+      }
+    }
+
     // 1. Camera Tool (click existing camera to edit, or empty space to place new camera)
     if (state.tool === 'camera') {
       const camHit = pickCameraFeatureAt(e.point);
@@ -1918,6 +2156,20 @@
       if (camHit) {
         await selectCamera(Number(camHit.properties.camera_id));
         return;
+      }
+      if ($('chkDiffOverlay') && $('chkDiffOverlay').checked && map.getZoom() >= 14.0) {
+        const dpLayers = ['diff-points-circle', 'diff-items-line'].filter((id) => map.getLayer(id));
+        if (dpLayers.length) {
+          const r = isMobileLayout() ? 14 : 9;
+          const dhits = map.queryRenderedFeatures([[e.point.x - r, e.point.y - r], [e.point.x + r, e.point.y + r]], { layers: dpLayers });
+          if (dhits.length) {
+            const did = Number(dhits[0].properties.diff_id);
+            if (did) {
+              await openDiffItemFromMap(did);
+              return;
+            }
+          }
+        }
       }
       const jgCenterHit = pickJunctionCenterAt(e.point);
       if (jgCenterHit) {
@@ -4482,6 +4734,481 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Legacy vs OSM Ghost Overlay, Hotspot Clusters & Diff Review Tab
+  // ---------------------------------------------------------------------------
+  function activeDiffCategoriesList() {
+    return DIFF_CATEGORIES.filter((c) => state.diffCategories.has(c.key)).map((c) => c.key);
+  }
+
+  function clearDiffSources() {
+    for (const src of ['legacy-ghost', 'diff-clusters', 'diff-items', 'diff-points']) {
+      if (map.getSource(src)) map.getSource(src).setData(emptyFC());
+    }
+  }
+
+  function scheduleDiffViewportFetch() {
+    if (!state.indexReady) return;
+    const wantGhost = $('chkLegacyGhost') && $('chkLegacyGhost').checked;
+    const wantDiffs = $('chkDiffOverlay') && $('chkDiffOverlay').checked;
+    if (!wantGhost && !wantDiffs) {
+      if (state.diffFetchTimer) { clearTimeout(state.diffFetchTimer); state.diffFetchTimer = null; }
+      if (state.diffAbortCtrl) { state.diffAbortCtrl.abort(); state.diffAbortCtrl = null; }
+      clearDiffSources();
+      return;
+    }
+    if (state.diffFetchTimer) clearTimeout(state.diffFetchTimer);
+    state.diffFetchTimer = setTimeout(fetchDiffViewport, 160);
+  }
+
+  async function fetchDiffViewport() {
+    const wantGhost = $('chkLegacyGhost') && $('chkLegacyGhost').checked;
+    const wantDiffs = $('chkDiffOverlay') && $('chkDiffOverlay').checked;
+    if (!wantGhost && !wantDiffs) {
+      if (state.diffAbortCtrl) { state.diffAbortCtrl.abort(); state.diffAbortCtrl = null; }
+      clearDiffSources();
+      return;
+    }
+    if (state.diffAbortCtrl) {
+      state.diffAbortCtrl.abort();
+      state.diffAbortCtrl = null;
+    }
+    const ctrl = new AbortController();
+    state.diffAbortCtrl = ctrl;
+
+    const b = map.getBounds();
+    const z = map.getZoom();
+    const cats = activeDiffCategoriesList();
+    const qs = new URLSearchParams({
+      min_lon: b.getWest().toFixed(6),
+      min_lat: b.getSouth().toFixed(6),
+      max_lon: b.getEast().toFixed(6),
+      max_lat: b.getNorth().toFixed(6),
+      zoom: z.toFixed(2),
+      ghost: wantGhost ? '1' : '0',
+      diffs: wantDiffs ? '1' : '0',
+      categories: cats.length ? cats.join(',') : '__none__',
+      hide_reviewed: state.diffStatusFilter === 'pending' ? '1' : '0',
+    });
+
+    try {
+      const r = await fetch(`/api/diff/viewport?${qs.toString()}`, { signal: ctrl.signal });
+      if (r.status === 401) { window.location.replace('/login'); return; }
+      const data = await r.json();
+      if (state.diffAbortCtrl === ctrl) state.diffAbortCtrl = null;
+      if (!data.ok || !data.available) {
+        clearDiffSources();
+        return;
+      }
+      if (map.getSource('legacy-ghost')) {
+        map.getSource('legacy-ghost').setData(wantGhost && data.ghost ? data.ghost : emptyFC());
+      }
+      if (data.mode === 'clusters') {
+        if (map.getSource('diff-clusters')) map.getSource('diff-clusters').setData(wantDiffs && data.diffs ? data.diffs : emptyFC());
+        if (map.getSource('diff-items')) map.getSource('diff-items').setData(emptyFC());
+        if (map.getSource('diff-points')) map.getSource('diff-points').setData(emptyFC());
+      } else if (data.mode === 'items') {
+        if (map.getSource('diff-clusters')) map.getSource('diff-clusters').setData(emptyFC());
+        if (map.getSource('diff-items')) map.getSource('diff-items').setData(wantDiffs && data.diffs ? data.diffs : emptyFC());
+        if (map.getSource('diff-points')) map.getSource('diff-points').setData(wantDiffs && data.diff_points ? data.diff_points : emptyFC());
+      } else {
+        if (map.getSource('diff-clusters')) map.getSource('diff-clusters').setData(emptyFC());
+        if (map.getSource('diff-items')) map.getSource('diff-items').setData(emptyFC());
+        if (map.getSource('diff-points')) map.getSource('diff-points').setData(emptyFC());
+      }
+      if (state.diffInBbox && $('pane-diffs') && $('pane-diffs').classList.contains('active')) {
+        state.diffOffset = 0;
+        loadDiffList();
+      }
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+      console.error('Diff viewport error:', e);
+    }
+  }
+
+  function updateDiffSummaryUI(data) {
+    const rc = (data && data.review_counts) || {};
+    const avail = !!(data && data.available);
+    state.diffAvailable = avail;
+    state.diffSummary = data || null;
+    if ($('diffCountBadge')) {
+      $('diffCountBadge').textContent = String(avail ? (rc.pending_default ?? rc.pending ?? 0) : 0);
+    }
+    if ($('diffUnavailableBox')) {
+      $('diffUnavailableBox').classList.toggle('hidden', avail);
+    }
+    if ($('diffStatsBar')) {
+      $('diffStatsBar').classList.toggle('hidden', !avail);
+    }
+    if (avail) {
+      if ($('diffStatHigh')) $('diffStatHigh').textContent = Number(rc.pending_high || 0).toLocaleString();
+      if ($('diffStatPending')) $('diffStatPending').textContent = Number(rc.pending || 0).toLocaleString();
+      if ($('diffStatDone')) $('diffStatDone').textContent = Number((rc.resolved || 0) + (rc.ignored || 0)).toLocaleString();
+      const bt = data.built_at ? `建置：${data.built_at}` : '已載入差異資料庫';
+      if ($('diffSummaryLine')) $('diffSummaryLine').textContent = `${bt}（共 ${Number(rc.total || 0).toLocaleString()} 筆）`;
+    } else if ($('diffSummaryLine')) {
+      $('diffSummaryLine').textContent = '尚未偵測到 legacy_osm_diff.sqlite';
+    }
+    renderDiffCategoryChips();
+  }
+
+  async function loadDiffSummary() {
+    try {
+      const data = await apiGet('/api/diff/summary');
+      updateDiffSummaryUI(data);
+    } catch (e) {
+      console.error('Diff summary error:', e);
+    }
+  }
+
+  function renderDiffCategoryChips() {
+    const bar = $('diffCatBar');
+    if (!bar) return;
+    const catCounts = (state.diffSummary && state.diffSummary.category_counts) || {};
+    bar.innerHTML = DIFF_CATEGORIES.map((c) => {
+      const active = state.diffCategories.has(c.key);
+      const cnt = catCounts[c.key] != null ? ` ${Number(catCounts[c.key]).toLocaleString()}` : '';
+      return `<button type="button" class="diff-cat-chip${active ? ' active' : ''}" data-cat="${c.key}" style="--chip-color:${c.color}">`
+        + `<span class="diff-cat-dot" style="background:${c.color}"></span>${esc(c.short)}<span>${cnt}</span></button>`;
+    }).join('');
+    bar.querySelectorAll('.diff-cat-chip').forEach((btn) => {
+      btn.onclick = () => {
+        const key = btn.dataset.cat;
+        if (state.diffCategories.has(key)) state.diffCategories.delete(key);
+        else state.diffCategories.add(key);
+        state.diffOffset = 0;
+        renderDiffCategoryChips();
+        renderLegend(state.colorMode);
+        scheduleDiffViewportFetch();
+        loadDiffList();
+      };
+    });
+  }
+
+  function diffFieldValueLabel(key, val) {
+    if (val == null || val === '') return '—';
+    if (key === 'oneway') return onewayLabelZh(String(val));
+    if (['allow_car', 'allow_bigbike', 'allow_scooter'].includes(key)) return Number(val) ? '可通行' : '禁行';
+    if (['is_elevated', 'is_tunnel', 'is_ramp', 'signal_fwd', 'signal_bwd'].includes(key)) return Number(val) ? '是' : '否';
+    if (['speed_fwd_kmh', 'speed_bwd_kmh'].includes(key)) return `${val} km/h`;
+    return String(val);
+  }
+
+  function renderDiffComparisonTable(detail) {
+    const leg = detail.legacy_props || {};
+    const osm = detail.live_osm_props || detail.osm_props || {};
+    const fields = [
+      ['name', '路名'],
+      ['route_ref', '編號'],
+      ['road_class', '等級'],
+      ['road_form', '型態'],
+      ['oneway', '單雙向'],
+      ['speed_fwd_kmh', '正向速限'],
+      ['speed_bwd_kmh', '反向速限'],
+      ['allow_car', '汽車'],
+      ['allow_bigbike', '重機'],
+      ['allow_scooter', '白牌'],
+      ['is_elevated', '高架'],
+      ['is_tunnel', '隧道'],
+      ['is_ramp', '匝道'],
+      ['signal_fwd', '正向號誌'],
+      ['signal_bwd', '反向號誌'],
+    ];
+    const hasOsm = detail.osm_link_id != null && Object.keys(osm).length > 0;
+    const srcBadge = detail.osm_props_source === 'live_gpkg'
+      ? '<span class="tag tag-green">即時主圖資</span>'
+      : (detail.osm_props_source === 'snapshot' ? '<span class="tag">比對快照</span>' : '<span class="tag tag-red">OSM 缺漏</span>');
+    const rows = fields
+      .filter(([k]) => leg[k] !== undefined || (hasOsm && osm[k] !== undefined))
+      .map(([k, label]) => {
+        const lv = diffFieldValueLabel(k, leg[k]);
+        const ov = hasOsm ? diffFieldValueLabel(k, osm[k]) : '（無對應）';
+        const changed = hasOsm && String(leg[k] ?? '') !== String(osm[k] ?? '');
+        return `<tr class="${changed ? 'diff-row-changed' : ''}"><td>${esc(label)}</td><td>${esc(lv)}</td><td>${esc(ov)}</td></tr>`;
+      }).join('');
+
+    const suggKeys = Object.keys(detail.suggested_updates || {});
+    const hasSugg = detail.osm_link_id != null && suggKeys.length > 0;
+    const statusMap = { pending: '待確認', resolved: '已解決', ignored: '已忽略' };
+    return `
+      <div class="diff-detail-box" data-stop-click="1">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
+          <span class="muted">原圖資 #${detail.legacy_link_id ?? '—'} vs OSM #${detail.osm_link_id ?? '缺漏'}</span>
+          ${srcBadge}
+        </div>
+        <table class="diff-compare-table">
+          <thead><tr><th style="width:28%;">欄位</th><th style="width:36%;">原圖資</th><th style="width:36%;">目前 OSM</th></tr></thead>
+          <tbody>${rows || '<tr><td colspan="3" class="muted">無屬性可對照</td></tr>'}</tbody>
+        </table>
+        <div class="btn-row" style="margin-bottom:6px;">
+          ${detail.osm_link_id != null
+            ? `<button class="btn btn-primary btn-sm diff-act-select-osm" data-lid="${detail.osm_link_id}">🎯 選取此 OSM 路段編輯</button>`
+            : `<button class="btn btn-amber btn-sm diff-act-draw-new">✏️ 切換畫新路工具補繪</button>`}
+          ${hasSugg
+            ? `<button class="btn btn-purple btn-sm diff-act-apply-sugg" data-did="${detail.diff_id}">⚡ 套用原圖資屬性 (${suggKeys.length})</button>`
+            : ''}
+        </div>
+        <div class="form-row" style="margin-bottom:6px;">
+          <input class="diff-note-input" type="text" placeholder="審閱備註（選填）" value="${esc(detail.review_note || '')}" />
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-success btn-sm diff-act-review" data-key="${esc(detail.diff_key)}" data-st="resolved">✅ 標記已解決</button>
+          <button class="btn btn-secondary btn-sm diff-act-review" data-key="${esc(detail.diff_key)}" data-st="ignored">🙈 正常差異(忽略)</button>
+          <button class="btn btn-sm diff-act-review" data-key="${esc(detail.diff_key)}" data-st="pending">↩ 重設待確認</button>
+        </div>
+        <div class="muted" style="margin-top:4px;">目前狀態：<b>${statusMap[detail.review_status] || detail.review_status}</b>${detail.review_updated_at ? ` · ${esc(detail.review_updated_at)}` : ''}</div>
+      </div>`;
+  }
+
+  function flashDiffHighlight(detail) {
+    if (!map.getSource('diff-highlight')) return;
+    if (state.diffFlashTimer) { clearTimeout(state.diffFlashTimer); state.diffFlashTimer = null; }
+    if (!detail || !Array.isArray(detail.coords) || detail.coords.length < 2) {
+      map.getSource('diff-highlight').setData(emptyFC());
+      return;
+    }
+    const fc = {
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: detail.coords }, properties: {} }],
+    };
+    map.getSource('diff-highlight').setData(fc);
+    let blinks = 0;
+    const pulse = () => {
+      if (!map.getLayer('diff-highlight-layer')) return;
+      map.setPaintProperty('diff-highlight-layer', 'line-opacity', blinks % 2 === 0 ? 0.92 : 0.25);
+      blinks += 1;
+      if (blinks < 6) {
+        state.diffFlashTimer = setTimeout(pulse, 260);
+      } else {
+        map.setPaintProperty('diff-highlight-layer', 'line-opacity', 0.72);
+      }
+    };
+    pulse();
+  }
+
+  function ensureGhostAndDiffOn(enableGhost) {
+    let changed = false;
+    if (enableGhost && $('chkLegacyGhost') && !$('chkLegacyGhost').checked) {
+      $('chkLegacyGhost').checked = true;
+      if ($('mChkLegacyGhost')) $('mChkLegacyGhost').checked = true;
+      changed = true;
+    }
+    if ($('chkDiffOverlay') && !$('chkDiffOverlay').checked) {
+      $('chkDiffOverlay').checked = true;
+      if ($('mChkDiffOverlay')) $('mChkDiffOverlay').checked = true;
+      changed = true;
+    }
+    if (changed) {
+      renderLegend(state.colorMode);
+      fetchDiffViewport();
+    }
+  }
+
+  async function openDiffItem(diffId, flyToItem = true) {
+    try {
+      const res = await apiGet(`/api/diff/item/${diffId}`);
+      if (!res.ok || !res.item) {
+        showToast(res.error || '無法讀取差異詳情', true);
+        return;
+      }
+      const d = res.item;
+      state.selectedDiffId = d.diff_id;
+      state.selectedDiffDetail = d;
+      if (flyToItem) {
+        ensureGhostAndDiffOn(true);
+        map.flyTo({ center: [d.center_lon, d.center_lat], zoom: Math.max(map.getZoom(), 17.5) });
+      }
+      flashDiffHighlight(d);
+      if (!state.diffItems.some((it) => it.diff_id === d.diff_id)) {
+        state.diffItems = [d, ...state.diffItems];
+      }
+      renderDiffListUI();
+      const cardEl = document.querySelector(`.diff-card[data-did="${d.diff_id}"]`);
+      if (cardEl) cardEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } catch (e) {
+      showToast(`載入差異詳情失敗：${e.message}`, true);
+    }
+  }
+
+  async function openDiffItemFromMap(diffId) {
+    if (!$('pane-diffs') || !$('pane-diffs').classList.contains('active')) {
+      switchTab('diffs');
+    }
+    await openDiffItem(diffId, false);
+    if (isMobileLayout()) setSheetState('half', '差異對照詳情');
+  }
+
+  async function submitDiffReview(diffKey, status, note) {
+    const res = await apiPost('/api/diff/review', { diff_key: diffKey, status, note: note || '' });
+    if (!res.ok) {
+      showToast(res.error || '更新審閱狀態失敗', true);
+      return;
+    }
+    const labels = { pending: '已重設為待確認', resolved: '已標記為已解決', ignored: '已標記為正常差異（忽略）' };
+    showToast(labels[status] || '已更新狀態');
+    if (state.selectedDiffDetail && state.selectedDiffDetail.diff_key === diffKey) {
+      state.selectedDiffDetail.review_status = status;
+      state.selectedDiffDetail.review_note = res.review.note;
+      state.selectedDiffDetail.review_updated_at = res.review.updated_at;
+    }
+    await loadDiffSummary();
+    await loadDiffList();
+    scheduleDiffViewportFetch();
+  }
+
+  async function applyDiffSuggestedUpdates(detail) {
+    if (!detail || detail.osm_link_id == null || !detail.suggested_updates) return;
+    const upd = detail.suggested_updates;
+    const keys = Object.keys(upd);
+    if (!keys.length) return;
+    const ok = confirm(`確定將原圖資建議屬性套用至 OSM 路段 #${detail.osm_link_id}？\n更新欄位：${keys.join(', ')}\n\n套用後支援 Ctrl+Z 復原，並自動標記此差異為「已解決」。`);
+    if (!ok) return;
+    const res = await apiPost('/api/link/update', {
+      link_id: Number(detail.osm_link_id),
+      updates: upd,
+      note: `依據原圖資差異 #${detail.diff_id} (${detail.title}) 套用屬性`,
+    });
+    if (!res.ok) {
+      showToast(res.error || '套用原圖資屬性失敗', true);
+      return;
+    }
+    showToast(`已套用原圖資屬性至 OSM #${detail.osm_link_id}`);
+    await fetchViewport();
+    await refreshStatus();
+    loadOverridesList();
+    await submitDiffReview(detail.diff_key, 'resolved', `已一鍵套用原圖資屬性：${keys.join(', ')}`);
+    await openDiffItem(detail.diff_id, false);
+  }
+
+  function renderDiffListUI() {
+    const listEl = $('diffList');
+    if (!listEl) return;
+    if (!state.diffAvailable) {
+      listEl.innerHTML = '';
+      if ($('diffPager')) $('diffPager').classList.add('hidden');
+      return;
+    }
+    if (!state.diffItems.length) {
+      listEl.innerHTML = '<div class="muted" style="padding:10px 4px;">目前篩選條件下沒有差異項目。</div>';
+      if ($('diffPager')) $('diffPager').classList.add('hidden');
+      return;
+    }
+    const sevLabel = { high: '高', medium: '中', low: '低' };
+    listEl.innerHTML = state.diffItems.map((it) => {
+      const cm = DIFF_CAT_MAP[it.category] || { label: it.category, color: '#94a3b8', icon: '•' };
+      const active = state.selectedDiffId === it.diff_id;
+      const expanded = active && state.selectedDiffDetail && state.selectedDiffDetail.diff_id === it.diff_id;
+      const revTag = it.review_status === 'resolved'
+        ? '<span class="tag tag-green">已解決</span>'
+        : (it.review_status === 'ignored' ? '<span class="tag">已忽略</span>' : '');
+      return `
+        <div class="diff-card${active ? ' active' : ''}" data-did="${it.diff_id}" style="--diff-color:${cm.color}">
+          <div class="list-item-top">
+            <span class="tag" style="border-color:${cm.color};color:${cm.color};">${cm.icon} ${esc(cm.short || cm.label)}</span>
+            <div class="btn-row" style="gap:4px;">
+              <span class="tag diff-sev-${esc(it.severity)}">${sevLabel[it.severity] || it.severity}</span>
+              ${it.length_m ? `<span class="tag">${it.length_m}m</span>` : ''}
+              ${revTag}
+            </div>
+          </div>
+          <div class="diff-card-title">${esc(it.title || it.road_name || `#${it.diff_id}`)}</div>
+          <div class="diff-card-detail">${esc(it.detail || '')}</div>
+          ${expanded ? renderDiffComparisonTable(state.selectedDiffDetail) : ''}
+        </div>`;
+    }).join('');
+
+    listEl.querySelectorAll('.diff-card').forEach((card) => {
+      card.onclick = (ev) => {
+        if (ev.target.closest('[data-stop-click]')) return;
+        const did = Number(card.dataset.did);
+        if (state.selectedDiffId === did && state.selectedDiffDetail) {
+          state.selectedDiffId = null;
+          state.selectedDiffDetail = null;
+          flashDiffHighlight(null);
+          renderDiffListUI();
+          return;
+        }
+        openDiffItem(did, true);
+      };
+    });
+    listEl.querySelectorAll('.diff-act-select-osm').forEach((btn) => {
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        const lid = Number(btn.dataset.lid);
+        switchTab('inspector');
+        selectLink(lid);
+      };
+    });
+    listEl.querySelectorAll('.diff-act-draw-new').forEach((btn) => {
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        ensureGhostAndDiffOn(true);
+        setTool('draw_road');
+        showToast('已開啟畫新路工具，請參考洋紅虛線與航照描繪補齊');
+      };
+    });
+    listEl.querySelectorAll('.diff-act-apply-sugg').forEach((btn) => {
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        if (state.selectedDiffDetail) applyDiffSuggestedUpdates(state.selectedDiffDetail);
+      };
+    });
+    listEl.querySelectorAll('.diff-act-review').forEach((btn) => {
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        const box = btn.closest('.diff-detail-box');
+        const noteEl = box ? box.querySelector('.diff-note-input') : null;
+        submitDiffReview(btn.dataset.key, btn.dataset.st, noteEl ? noteEl.value : '');
+      };
+    });
+
+    const pager = $('diffPager');
+    if (pager) {
+      const showPager = state.diffTotal > state.diffLimit;
+      pager.classList.toggle('hidden', !showPager);
+      if (showPager) {
+        const start = state.diffOffset + 1;
+        const end = Math.min(state.diffTotal, state.diffOffset + state.diffItems.length);
+        $('diffPageInfo').textContent = `${start}–${end} / ${state.diffTotal.toLocaleString()}`;
+        $('btnDiffPrev').disabled = state.diffOffset <= 0;
+        $('btnDiffNext').disabled = (state.diffOffset + state.diffLimit) >= state.diffTotal;
+      }
+    }
+  }
+
+  async function loadDiffList() {
+    if (!$('pane-diffs')) return;
+    const cats = activeDiffCategoriesList();
+    const qs = new URLSearchParams({
+      category: cats.length ? cats.join(',') : '__none__',
+      status: state.diffStatusFilter,
+      q: state.diffQuery,
+      in_bbox: state.diffInBbox ? '1' : '0',
+      limit: String(state.diffLimit),
+      offset: String(state.diffOffset),
+    });
+    if (state.diffInBbox) {
+      const b = map.getBounds();
+      qs.set('min_lon', b.getWest().toFixed(6));
+      qs.set('min_lat', b.getSouth().toFixed(6));
+      qs.set('max_lon', b.getEast().toFixed(6));
+      qs.set('max_lat', b.getNorth().toFixed(6));
+    }
+    try {
+      const data = await apiGet(`/api/diff/list?${qs.toString()}`);
+      state.diffAvailable = !!data.available;
+      state.diffTotal = Number(data.total || 0);
+      state.diffItems = data.items || [];
+      if (data.review_counts && state.diffSummary) {
+        state.diffSummary.review_counts = data.review_counts;
+        updateDiffSummaryUI(state.diffSummary);
+      }
+      renderDiffListUI();
+    } catch (e) {
+      console.error('Diff list error:', e);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // Overrides Manager Tab
   // ---------------------------------------------------------------------------
   const SECTION_LABELS = {
@@ -4796,6 +5523,8 @@
       ['chkTR', 'mChkTR', () => fetchViewport()],
       ['chkHooks', 'mChkHooks', () => fetchViewport()],
       ['chkNodes', 'mChkNodes', () => fetchViewport()],
+      ['chkLegacyGhost', 'mChkLegacyGhost', () => { renderLegend(state.colorMode); fetchDiffViewport(); }],
+      ['chkDiffOverlay', 'mChkDiffOverlay', () => { renderLegend(state.colorMode); fetchDiffViewport(); }],
     ];
     for (const [dId, mId, fn] of pairs) {
       $(dId).onchange = (e) => { $(mId).checked = e.target.checked; fn(e.target.checked); };
@@ -4817,6 +5546,11 @@
     document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
     document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `pane-${tab}`));
     if (tab === 'reports') loadReportsList(false);
+    if (tab === 'diffs') {
+      ensureGhostAndDiffOn(false);
+      loadDiffSummary();
+      loadDiffList();
+    }
     if (tab === 'overrides') loadOverridesList();
     if (tab === 'build') {
       pollBuildStatus();
@@ -4850,6 +5584,48 @@
 
   $('btnReloadOverrides').onclick = () => loadOverridesList();
   $('btnReloadReports').onclick = () => loadReportsList(false);
+  if ($('btnReloadDiffs')) {
+    $('btnReloadDiffs').onclick = () => { loadDiffSummary(); loadDiffList(); fetchDiffViewport(); };
+  }
+  document.querySelectorAll('.diff-status-btn').forEach((b) => {
+    b.onclick = () => {
+      document.querySelectorAll('.diff-status-btn').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      state.diffStatusFilter = b.dataset.dstatus;
+      state.diffOffset = 0;
+      loadDiffList();
+      scheduleDiffViewportFetch();
+    };
+  });
+  if ($('diffInBboxChk')) {
+    $('diffInBboxChk').onchange = (e) => {
+      state.diffInBbox = !!e.target.checked;
+      state.diffOffset = 0;
+      loadDiffList();
+    };
+  }
+  if ($('diffSearchInput')) {
+    $('diffSearchInput').addEventListener('input', () => {
+      if (state.diffSearchTimer) clearTimeout(state.diffSearchTimer);
+      state.diffSearchTimer = setTimeout(() => {
+        state.diffQuery = $('diffSearchInput').value.trim();
+        state.diffOffset = 0;
+        loadDiffList();
+      }, 220);
+    });
+  }
+  if ($('btnDiffPrev')) {
+    $('btnDiffPrev').onclick = () => {
+      state.diffOffset = Math.max(0, state.diffOffset - state.diffLimit);
+      loadDiffList();
+    };
+  }
+  if ($('btnDiffNext')) {
+    $('btnDiffNext').onclick = () => {
+      state.diffOffset += state.diffLimit;
+      loadDiffList();
+    };
+  }
   $('btnSyncReports').onclick = async () => {
     showToast('正在與 Cloudflare R2 雙向同步回報...');
     const res = await apiPost('/api/reports/sync', {});
@@ -5006,7 +5782,10 @@
       cancelAnimationFrame(panRafId);
       panRafId = null;
       panLastTs = 0;
-      if (triggerFetch) scheduleViewportFetch();
+      if (triggerFetch) {
+        scheduleViewportFetch();
+        scheduleDiffViewportFetch();
+      }
     }
     activePanKeys.clear();
     panShiftHeld = false;
@@ -5017,6 +5796,7 @@
       panRafId = null;
       panLastTs = 0;
       scheduleViewportFetch();
+      scheduleDiffViewportFetch();
       return;
     }
     const dt = panLastTs ? Math.min(0.05, (ts - panLastTs) / 1000) : (1 / 60);
@@ -5116,6 +5896,7 @@
         panRafId = null;
         panLastTs = 0;
         scheduleViewportFetch();
+        scheduleDiffViewportFetch();
       }
     }
   });

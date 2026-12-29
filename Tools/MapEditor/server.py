@@ -36,6 +36,7 @@ if SCRIPT_DIR not in sys.path:
 from auth_manager import DEFAULT_AUTH_FILE, EditorAuthManager
 from build_runner import MapBuildRunner
 from editor_backend import ShioriMapEditorEngine
+from legacy_diff_store import LegacyDiffStore
 from live_router import route_three_vehicles
 from publish_runner import R2PublishRunner
 from reports_store import DEFAULT_REPORTS_DIR, ReportsStore, resolve_default_env_r2
@@ -97,10 +98,12 @@ def make_handler(
     auth: EditorAuthManager | None = None,
     reports: ReportsStore | None = None,
     publisher: R2PublishRunner | None = None,
+    diff_store: LegacyDiffStore | None = None,
 ):
     auth_mgr = auth or EditorAuthManager(auth_required=False)
     reports_store = reports or ReportsStore(reports_dir=DEFAULT_REPORTS_DIR)
     pub_runner = publisher or R2PublishRunner(releases_root=builder.default_out_dir)
+    diffs = diff_store or LegacyDiffStore(gpkg_path=engine.gpkg_path)
 
     class EditorHTTPHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -304,6 +307,71 @@ def make_handler(
 
                 if path == "/api/publish/status":
                     return self._send_json(pub_runner.status())
+
+                if path == "/api/diff/summary":
+                    return self._send_json(diffs.get_summary())
+
+                if path == "/api/diff/viewport":
+                    min_lon = float(qs["min_lon"][0])
+                    min_lat = float(qs["min_lat"][0])
+                    max_lon = float(qs["max_lon"][0])
+                    max_lat = float(qs["max_lat"][0])
+                    zoom = float(qs.get("zoom", ["16"])[0])
+                    want_ghost = qs.get("ghost", ["1"])[0] in ("1", "true", "yes")
+                    want_diffs = qs.get("diffs", ["1"])[0] in ("1", "true", "yes")
+                    hide_rev = qs.get("hide_reviewed", ["0"])[0] in ("1", "true", "yes")
+                    cats_arg = None
+                    if "categories" in qs:
+                        raw_cats = qs["categories"][0].strip()
+                        if not raw_cats or raw_cats == "__none__":
+                            cats_arg = []
+                        else:
+                            cats_arg = [c.strip() for c in raw_cats.split(",") if c.strip()]
+                    return self._send_json(
+                        diffs.query_viewport(
+                            min_lon, min_lat, max_lon, max_lat, zoom,
+                            ghost=want_ghost,
+                            diffs=want_diffs,
+                            categories=cats_arg,
+                            hide_reviewed=hide_rev,
+                        )
+                    )
+
+                if path == "/api/diff/list":
+                    cat_q = qs.get("category", [""])[0]
+                    sev_q = qs.get("severity", [""])[0]
+                    status_q = qs.get("status", ["pending"])[0]
+                    q_str = qs.get("q", [""])[0]
+                    in_bbox = qs.get("in_bbox", ["0"])[0] in ("1", "true", "yes")
+                    bbox_tuple = None
+                    if in_bbox and all(k in qs for k in ("min_lon", "min_lat", "max_lon", "max_lat")):
+                        bbox_tuple = (
+                            float(qs["min_lon"][0]),
+                            float(qs["min_lat"][0]),
+                            float(qs["max_lon"][0]),
+                            float(qs["max_lat"][0]),
+                        )
+                    lim = int(qs.get("limit", ["80"])[0])
+                    off = int(qs.get("offset", ["0"])[0])
+                    return self._send_json(
+                        diffs.list_items(
+                            category=cat_q,
+                            severity=sev_q,
+                            status=status_q,
+                            q=q_str,
+                            in_bbox=in_bbox,
+                            bbox=bbox_tuple,
+                            limit=lim,
+                            offset=off,
+                        )
+                    )
+
+                if path.startswith("/api/diff/item/"):
+                    did_s = path[len("/api/diff/item/") :].strip("/")
+                    if not did_s.isdigit():
+                        return self._send_json({"ok": False, "error": "invalid diff_id"}, 400)
+                    res = diffs.get_item_detail(int(did_s))
+                    return self._send_json(res, 404 if res.get("ok") is False else 200)
 
                 return self._serve_static(path)
             except Exception as e:
@@ -594,6 +662,14 @@ def make_handler(
                     res = pub_runner.stop()
                     return self._send_json(res, 200 if res.get("ok") else 400)
 
+                if path == "/api/diff/review":
+                    res = diffs.save_review(
+                        str(body.get("diff_key", "")),
+                        str(body.get("status", "pending")),
+                        str(body.get("note", "")),
+                    )
+                    return self._send_json(res, 200 if res.get("ok") else 400)
+
                 return self._send_json({"error": f"Unknown API endpoint: {path}"}, 404)
             except Exception as e:
                 traceback.print_exc()
@@ -664,8 +740,12 @@ def main():
     builder = MapBuildRunner(args.builder, args.gpkg, args.releases)
     reports = ReportsStore(reports_dir=args.reports_dir, env_file=args.env_file, r2_prefix="osm")
     publisher = R2PublishRunner(releases_root=args.releases, env_file=args.env_file, default_prefix="osm")
+    diff_store = LegacyDiffStore(gpkg_path=args.gpkg)
 
-    srv = FastThreadingHTTPServer((host, args.port), make_handler(engine, builder, auth=auth, reports=reports, publisher=publisher))
+    srv = FastThreadingHTTPServer(
+        (host, args.port),
+        make_handler(engine, builder, auth=auth, reports=reports, publisher=publisher, diff_store=diff_store),
+    )
     display_host = "127.0.0.1" if host == "0.0.0.0" else host
     url = f"http://{display_host}:{args.port}/"
     print("=======================================================", flush=True)
