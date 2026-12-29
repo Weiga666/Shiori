@@ -3768,7 +3768,7 @@ public struct JunctionFirstPerson3DView: View {
 // MARK: - Process-Wide Texture Cache, Prewarmed SCNView Pool & Metal-Safe Async Coordinator
 
 #if canImport(SceneKit) && canImport(UIKit)
-/// Transfers an immutable `UIImage` produced by `UIGraphicsImageRenderer` across concurrency domains.
+/// Transfers an immutable `UIImage` produced by pure CoreGraphics `CGContext` across concurrency domains.
 private struct SendableImageBox: @unchecked Sendable {
     let image: UIImage
 }
@@ -3776,12 +3776,6 @@ private struct SendableImageBox: @unchecked Sendable {
 /// Holds a `NotificationCenter` observer token solely for deregistration on teardown.
 private struct SendableObserverBox: @unchecked Sendable {
     let token: NSObjectProtocol
-}
-
-/// Transfers a freshly constructed, detached SceneKit node subtree from a background builder task
-/// onto `@MainActor` with single-owner handoff (builder never mutates `containerNode` after return).
-private struct DetachedSceneNodeTransfer: @unchecked Sendable {
-    let containerNode: SCNNode
 }
 
 /// Process-wide thread-safe texture cache shared across junctions to eliminate redundant
@@ -4234,20 +4228,89 @@ private struct GuidanceBuildSpec: Sendable {
     let routeGlowHex: String
 }
 
-private struct RoadBuildResult: Sendable {
+private struct PreparedRGBAColor: Sendable, Equatable {
+    let r: Float
+    let g: Float
+    let b: Float
+    let a: Float
+
+    var uiColor: UIColor {
+        UIColor(red: CGFloat(r), green: CGFloat(g), blue: CGFloat(b), alpha: CGFloat(a))
+    }
+
+    func makeCGColor() -> CGColor {
+        CGColor(srgbRed: CGFloat(r), green: CGFloat(g), blue: CGFloat(b), alpha: CGFloat(a))
+    }
+}
+
+private struct PreparedVec3: Sendable {
+    let x: Float
+    let y: Float
+    let z: Float
+}
+
+private struct PreparedMeshData: Sendable {
+    let vertices: [PreparedVec3]
+    let normals: [PreparedVec3]
+    let texCoords: [CGPoint]?
+    let colorData: Data?
+    let indices: [UInt32]
+}
+
+private enum PreparedLightingModel: Sendable {
+    case lambert
+    case constant
+}
+
+private enum PreparedMaterialDiffuse: Sendable {
+    case solid(PreparedRGBAColor)
+    case image(SendableImageBox, repeatT: Bool)
+}
+
+private struct PreparedMaterialSpec: Sendable {
+    let diffuse: PreparedMaterialDiffuse
+    let lightingModel: PreparedLightingModel
+    let isDoubleSided: Bool
+    let writesToDepthBuffer: Bool
+    let readsFromDepthBuffer: Bool
+    let usesAlphaBlend: Bool
+}
+
+private enum PreparedRoadRenderGeometry: Sendable {
+    case mesh(PreparedMeshData)
+    case cylinderPier(radius: Float, height: Float, radialSegmentCount: Int, position: PreparedVec3)
+    case boxPierCap(width: Float, height: Float, length: Float, chamferRadius: Float, position: PreparedVec3, yawRadians: Float)
+}
+
+private struct PreparedRoadRenderItem: Sendable {
+    let geometry: PreparedRoadRenderGeometry
+    let materialKey: String
+    let renderingOrder: Int
+}
+
+private struct PreparedRoadScenePlan: Sendable {
     let generation: UInt64
     let roadSignature: String
     let pose: SHJunction3DCameraPose
     let groundY: Float
-    let roadNodes: DetachedSceneNodeTransfer
+    let materials: [String: PreparedMaterialSpec]
+    let items: [PreparedRoadRenderItem]
     let skyImage: SendableImageBox
     let guidanceSpec: GuidanceBuildSpec?
 }
 
-private struct BuildingsBuildResult: Sendable {
+private struct PreparedBuildingExtrusion: Sendable {
+    let cleanRing: [CGPoint]
+    let extrudeHeight: Float
+    let minHeightMeters: Float
+    let alpha: Float
+}
+
+private struct PreparedBuildingsPlan: Sendable {
     let generation: UInt64
     let roadSignature: String
-    let buildingNodes: DetachedSceneNodeTransfer
+    let isDark: Bool
+    let items: [PreparedBuildingExtrusion]
 }
 
 private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
@@ -4329,8 +4392,8 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
         private var buildingsBuildGeneration: UInt64 = 0
         private var roadBuildTask: Task<Void, Never>?
         private var buildingsBuildTask: Task<Void, Never>?
-        private var pendingRoadResult: RoadBuildResult?
-        private var pendingBuildingsResult: BuildingsBuildResult?
+        private var pendingRoadPlan: PreparedRoadScenePlan?
+        private var pendingBuildingsPlan: PreparedBuildingsPlan?
         private var deferredSyncRequest: DeferredSyncRequest?
 
         private var lifecycleObservers: [NSObjectProtocol] = []
@@ -4548,8 +4611,8 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                     || (lastRequestedRoadSignature != deferredSig)
                     || (lastRequestedBuildings != deferred.buildings)
                 if deferredHasNewState {
-                    pendingRoadResult = nil
-                    pendingBuildingsResult = nil
+                    pendingRoadPlan = nil
+                    pendingBuildingsPlan = nil
                     sync(
                         on: scnView,
                         payload: deferred.payload,
@@ -4563,12 +4626,12 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 }
             }
 
-            if let pendingRoad = pendingRoadResult {
-                pendingRoadResult = nil
+            if let pendingRoad = pendingRoadPlan {
+                pendingRoadPlan = nil
                 applyBuiltRoadSubtree(pendingRoad)
             }
-            if let pendingBuildings = pendingBuildingsResult {
-                pendingBuildingsResult = nil
+            if let pendingBuildings = pendingBuildingsPlan {
+                pendingBuildingsPlan = nil
                 applyBuiltBuildingsSubtree(pendingBuildings)
             }
             if let scnView = scnViewRef {
@@ -4588,8 +4651,8 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             buildingsBuildTask?.cancel()
             roadBuildTask = nil
             buildingsBuildTask = nil
-            pendingRoadResult = nil
-            pendingBuildingsResult = nil
+            pendingRoadPlan = nil
+            pendingBuildingsPlan = nil
             deferredSyncRequest = nil
 
             if let staticView = scnView as? StaticJunctionSCNView {
@@ -4682,19 +4745,20 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 configureAtmosphere(on: scene, scnView: scnView, isDark: isDark)
             }
 
-            // Stage 1 (High Priority): Off-main road network & procedural textures; guidance mounts synchronously on @MainActor.
-            // Bug 1B Fix: NEVER purge `roadRoot` early before the new subtree finishes — swap atomically inside `applyBuiltRoadSubtree`!
+            // Stage 1 (High Priority): Off-main pure value-type road plan & CoreGraphics textures;
+            // all SceneKit nodes/geometries/materials are instantiated directly on @MainActor in one SCNTransaction.
+            // Bug 1B Fix: NEVER purge `roadRoot` early before the new plan finishes — swap atomically inside `applyBuiltRoadSubtree`!
             if needsRoadRebuild {
                 lastRequestedRoadSignature = roadSignature
                 roadBuildGeneration &+= 1
                 let roadGen = roadBuildGeneration
                 roadBuildTask?.cancel()
-                pendingRoadResult = nil
+                pendingRoadPlan = nil
 
                 // Prevent stale buildings from an earlier junction landing onto the new junction.
                 buildingsBuildGeneration &+= 1
                 buildingsBuildTask?.cancel()
-                pendingBuildingsResult = nil
+                pendingBuildingsPlan = nil
 
                 let payloadSnapshot = payload
                 let geometrySnapshot = geometry
@@ -4703,7 +4767,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
 
                 roadBuildTask = Task.detached(priority: .userInitiated) { [weak self] in
                     guard !Task.isCancelled else { return }
-                    guard let built = SHJunction3DSceneBuilder.buildRoadSubtree(
+                    guard let plan = SHJunction3DSceneBuilder.prepareRoadScenePlan(
                         generation: roadGen,
                         roadSignature: roadSignature,
                         payload: payloadSnapshot,
@@ -4714,17 +4778,18 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                         return
                     }
                     guard !Task.isCancelled else { return }
-                    await self?.applyBuiltRoadSubtree(built)
+                    await self?.applyBuiltRoadSubtree(plan)
                 }
             }
 
-            // Stage 2 (Independent Background Pass): Extruded 3D OSM buildings mount incrementally without rebuilding roads.
+            // Stage 2 (Independent Background Pass): Pure value-type building extrusion plan built off-main;
+            // UIBezierPath / SCNShape / SCNNode materialized strictly on @MainActor.
             if needsBuildingsRebuild {
                 lastRequestedBuildings = buildings
                 buildingsBuildGeneration &+= 1
                 let bldGen = buildingsBuildGeneration
                 buildingsBuildTask?.cancel()
-                pendingBuildingsResult = nil
+                pendingBuildingsPlan = nil
 
                 if buildings.isEmpty {
                     if !needsRoadRebuild {
@@ -4745,7 +4810,7 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
 
                     buildingsBuildTask = Task.detached(priority: .medium) { [weak self] in
                         guard !Task.isCancelled else { return }
-                        guard let built = SHJunction3DSceneBuilder.buildBuildingsSubtree(
+                        guard let plan = SHJunction3DSceneBuilder.prepareBuildingsPlan(
                             generation: bldGen,
                             roadSignature: roadSignature,
                             buildings: buildingsSnapshot,
@@ -4755,21 +4820,21 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                             return
                         }
                         guard !Task.isCancelled else { return }
-                        await self?.applyBuiltBuildingsSubtree(built)
+                        await self?.applyBuiltBuildingsSubtree(plan)
                     }
                 }
             }
         }
 
-        private func applyBuiltRoadSubtree(_ built: RoadBuildResult) {
-            guard built.generation == roadBuildGeneration,
+        private func applyBuiltRoadSubtree(_ plan: PreparedRoadScenePlan) {
+            guard plan.generation == roadBuildGeneration,
                   let scnView = scnViewRef,
                   let roadRoot = roadRootNode,
                   let scene else {
                 return
             }
             guard UIApplication.shared.applicationState == .active, !isPausedForLifecycle else {
-                pendingRoadResult = built
+                pendingRoadPlan = plan
                 return
             }
 
@@ -4779,24 +4844,23 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             SHJunction3DSceneBuilder.purgeChildren(of: roadRoot)
             if let bldRoot = buildingsRootNode,
                lastAppliedRoadSignature != nil,
-               lastAppliedRoadSignature != built.roadSignature,
-               lastAppliedBuildingsRoadSignature != built.roadSignature {
+               lastAppliedRoadSignature != plan.roadSignature,
+               lastAppliedBuildingsRoadSignature != plan.roadSignature {
                 SHJunction3DSceneBuilder.purgeChildren(of: bldRoot)
                 lastAppliedBuildingsRoadSignature = nil
             }
-            for child in built.roadNodes.containerNode.childNodes {
-                roadRoot.addChildNode(child)
-            }
-            // Build lightweight 3D guidance ribbon & vector arrows synchronously on @MainActor to avoid Metal cross-thread drops.
-            if let guidanceSpec = built.guidanceSpec {
+            // Instantiate every road SCNNode directly on @MainActor (parent == nil -> roadRoot.addChildNode, zero cross-thread reparenting).
+            SHJunction3DSceneBuilder.materializeRoadPlan(plan, into: roadRoot)
+            // Build lightweight 3D guidance ribbon & vector arrows synchronously on @MainActor.
+            if let guidanceSpec = plan.guidanceSpec {
                 SHJunction3DSceneBuilder.addPure3DVectorGuidance(to: roadRoot, spec: guidanceSpec)
             }
-            groundNode?.position = SCNVector3(0, built.groundY, 0)
-            scene.background.contents = built.skyImage.image
-            applyStaticCameraTransform(pose: built.pose)
+            groundNode?.position = SCNVector3(0, plan.groundY, 0)
+            scene.background.contents = plan.skyImage.image
+            applyStaticCameraTransform(pose: plan.pose)
             SCNTransaction.commit()
 
-            lastAppliedRoadSignature = built.roadSignature
+            lastAppliedRoadSignature = plan.roadSignature
             if isResizing {
                 renderGate.markPendingWhenReady()
                 (scnView as? StaticJunctionSCNView)?.markDeferredRedraw()
@@ -4805,15 +4869,15 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             }
         }
 
-        private func applyBuiltBuildingsSubtree(_ built: BuildingsBuildResult) {
-            guard built.generation == buildingsBuildGeneration,
-                  built.roadSignature == lastRequestedRoadSignature,
+        private func applyBuiltBuildingsSubtree(_ plan: PreparedBuildingsPlan) {
+            guard plan.generation == buildingsBuildGeneration,
+                  plan.roadSignature == lastRequestedRoadSignature,
                   let scnView = scnViewRef,
                   let bldRoot = buildingsRootNode else {
                 return
             }
             guard UIApplication.shared.applicationState == .active, !isPausedForLifecycle else {
-                pendingBuildingsResult = built
+                pendingBuildingsPlan = plan
                 return
             }
 
@@ -4821,13 +4885,11 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             SCNTransaction.disableActions = true
             SCNTransaction.animationDuration = 0.0
             SHJunction3DSceneBuilder.purgeChildren(of: bldRoot)
-            for child in built.buildingNodes.containerNode.childNodes {
-                bldRoot.addChildNode(child)
-            }
+            SHJunction3DSceneBuilder.materializeBuildingsPlan(plan, into: bldRoot)
             SCNTransaction.commit()
 
-            lastAppliedBuildingsRoadSignature = built.roadSignature
-            if lastAppliedRoadSignature == built.roadSignature {
+            lastAppliedBuildingsRoadSignature = plan.roadSignature
+            if lastAppliedRoadSignature == plan.roadSignature {
                 if isResizing {
                     renderGate.markPendingWhenReady()
                     (scnView as? StaticJunctionSCNView)?.markDeferredRedraw()
@@ -4879,11 +4941,12 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
     }
 }
 
-// MARK: - Off-Main Background SceneKit Geometry & Texture Builder (Nonisolated, Swift 6 Strict Safe)
+// MARK: - Off-Main Pure Plan Builder & @MainActor SceneKit Materializer (Swift 6 Strict Safe)
 
 private enum SHJunction3DSceneBuilder {
-    // MARK: - Crisp Texture Sampler Helper
+    // MARK: - @MainActor SceneKit Materialization & Texture Sampler Helpers
 
+    @MainActor
     private static func configureCrispTextureSampler(_ prop: SCNMaterialProperty, repeatT: Bool) {
         prop.maxAnisotropy = 16
         prop.minificationFilter = .linear
@@ -4891,6 +4954,157 @@ private enum SHJunction3DSceneBuilder {
         prop.mipFilter = .linear
         prop.wrapS = .clamp
         prop.wrapT = repeatT ? .repeat : .clamp
+    }
+
+    @MainActor
+    private static func makeSCNGeometry(from data: PreparedMeshData) -> SCNGeometry? {
+        guard !data.vertices.isEmpty, !data.indices.isEmpty else { return nil }
+        let vertices = data.vertices.map { SCNVector3($0.x, $0.y, $0.z) }
+        let normals = data.normals.map { SCNVector3($0.x, $0.y, $0.z) }
+        var sources: [SCNGeometrySource] = [
+            SCNGeometrySource(vertices: vertices),
+            SCNGeometrySource(normals: normals)
+        ]
+        if let texCoords = data.texCoords, texCoords.count == vertices.count {
+            sources.append(SCNGeometrySource(textureCoordinates: texCoords))
+        }
+        if let colorData = data.colorData,
+           colorData.count == vertices.count * 4 * MemoryLayout<Float>.size {
+            sources.append(
+                SCNGeometrySource(
+                    data: colorData,
+                    semantic: .color,
+                    vectorCount: vertices.count,
+                    usesFloatComponents: true,
+                    componentsPerVector: 4,
+                    bytesPerComponent: MemoryLayout<Float>.size,
+                    dataOffset: 0,
+                    dataStride: MemoryLayout<Float>.size * 4
+                )
+            )
+        }
+        let elem = SCNGeometryElement(indices: data.indices, primitiveType: .triangles)
+        return SCNGeometry(sources: sources, elements: [elem])
+    }
+
+    @MainActor
+    private static func makeSCNMaterial(from spec: PreparedMaterialSpec) -> SCNMaterial {
+        let mat = SCNMaterial()
+        switch spec.diffuse {
+        case .solid(let color):
+            mat.diffuse.contents = color.uiColor
+        case .image(let box, let repeatT):
+            mat.diffuse.contents = box.image
+            configureCrispTextureSampler(mat.diffuse, repeatT: repeatT)
+        }
+        switch spec.lightingModel {
+        case .lambert:
+            mat.lightingModel = .lambert
+        case .constant:
+            mat.lightingModel = .constant
+        }
+        mat.isDoubleSided = spec.isDoubleSided
+        mat.readsFromDepthBuffer = spec.readsFromDepthBuffer
+        mat.writesToDepthBuffer = spec.writesToDepthBuffer
+        if spec.usesAlphaBlend {
+            mat.blendMode = .alpha
+            mat.transparencyMode = .aOne
+        }
+        return mat
+    }
+
+    @MainActor
+    static func materializeRoadPlan(_ plan: PreparedRoadScenePlan, into roadRoot: SCNNode) {
+        var materializedMaterials: [String: SCNMaterial] = [:]
+        materializedMaterials.reserveCapacity(plan.materials.count)
+        for (key, spec) in plan.materials {
+            materializedMaterials[key] = makeSCNMaterial(from: spec)
+        }
+        for item in plan.items {
+            guard let material = materializedMaterials[item.materialKey] else { continue }
+            let node: SCNNode
+            switch item.geometry {
+            case .mesh(let meshData):
+                guard let geom = makeSCNGeometry(from: meshData) else { continue }
+                geom.materials = [material]
+                node = SCNNode(geometry: geom)
+            case .cylinderPier(let radius, let height, let radialSegmentCount, let position):
+                let cyl = SCNCylinder(radius: CGFloat(radius), height: CGFloat(height))
+                cyl.radialSegmentCount = radialSegmentCount
+                cyl.materials = [material]
+                node = SCNNode(geometry: cyl)
+                node.position = SCNVector3(position.x, position.y, position.z)
+            case .boxPierCap(let width, let height, let length, let chamferRadius, let position, let yawRadians):
+                let cap = SCNBox(
+                    width: CGFloat(width),
+                    height: CGFloat(height),
+                    length: CGFloat(length),
+                    chamferRadius: CGFloat(chamferRadius)
+                )
+                cap.materials = [material]
+                node = SCNNode(geometry: cap)
+                node.position = SCNVector3(position.x, position.y, position.z)
+                node.eulerAngles = SCNVector3(0, yawRadians, 0)
+            }
+            node.renderingOrder = item.renderingOrder
+            roadRoot.addChildNode(node)
+        }
+    }
+
+    @MainActor
+    static func materializeBuildingsPlan(_ plan: PreparedBuildingsPlan, into bldRoot: SCNNode) {
+        guard !plan.items.isEmpty else { return }
+        let wallColor = plan.isDark ? UIColor(shioriHex: "#324E78") : UIColor(shioriHex: "#8FA6C2")
+        let roofColor = plan.isDark ? UIColor(shioriHex: "#4E74AB") : UIColor(shioriHex: "#C2D4E8")
+        var materialCache: [UInt32: (roof: SCNMaterial, side: SCNMaterial)] = [:]
+
+        for item in plan.items {
+            guard item.cleanRing.count >= 3 else { continue }
+            let path = UIBezierPath()
+            path.move(to: item.cleanRing[0])
+            for pt in item.cleanRing.dropFirst() {
+                path.addLine(to: pt)
+            }
+            path.close()
+
+            let shape = SCNShape(path: path, extrusionDepth: CGFloat(item.extrudeHeight))
+            shape.chamferRadius = 0.0
+
+            let alphaKey = item.alpha.bitPattern
+            let mats: (roof: SCNMaterial, side: SCNMaterial)
+            if let cached = materialCache[alphaKey] {
+                mats = cached
+            } else {
+                let roofMat = SCNMaterial()
+                roofMat.diffuse.contents = roofColor.withAlphaComponent(CGFloat(item.alpha))
+                roofMat.lightingModel = .lambert
+                roofMat.blendMode = .alpha
+                roofMat.transparencyMode = .aOne
+                roofMat.readsFromDepthBuffer = true
+                roofMat.writesToDepthBuffer = false
+
+                let sideMat = SCNMaterial()
+                sideMat.diffuse.contents = wallColor.withAlphaComponent(CGFloat(item.alpha))
+                sideMat.lightingModel = .lambert
+                sideMat.blendMode = .alpha
+                sideMat.transparencyMode = .aOne
+                sideMat.readsFromDepthBuffer = true
+                sideMat.writesToDepthBuffer = false
+
+                mats = (roofMat, sideMat)
+                materialCache[alphaKey] = mats
+            }
+
+            // SCNShape materials order: [front (+Z -> roof after -90° X rot), back (-Z -> floor), side]
+            shape.materials = [mats.roof, mats.side, mats.side]
+
+            let node = SCNNode(geometry: shape)
+            // Rotate -90° around X: (x, y, z) -> (x, +z, -y) == exact localToSceneKit(x, y, z)!
+            node.eulerAngles.x = -.pi * 0.5
+            node.position = SCNVector3(0, item.minHeightMeters + item.extrudeHeight * 0.5, 0)
+            node.renderingOrder = 25
+            bldRoot.addChildNode(node)
+        }
     }
 
     private static func srgbToLinear(_ c: Float) -> Float {
@@ -4911,31 +5125,34 @@ private enum SHJunction3DSceneBuilder {
         return (srgbToLinear(sr), srgbToLinear(sg), srgbToLinear(sb))
     }
 
+    private static func hexToRGBA(_ hex: String, alpha: Float = 1.0) -> PreparedRGBAColor {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        var rgb: UInt64 = 0
+        Scanner(string: cleaned).scanHexInt64(&rgb)
+        return PreparedRGBAColor(
+            r: Float((rgb >> 16) & 0xFF) / 255.0,
+            g: Float((rgb >> 8) & 0xFF) / 255.0,
+            b: Float(rgb & 0xFF) / 255.0,
+            a: alpha
+        )
+    }
+
     private struct VertexColorFadeSpec {
         let camXY: CGPoint
         let nearLinear: (r: Float, g: Float, b: Float)
         let farLinear: (r: Float, g: Float, b: Float)
     }
 
-    private static func makePass1VertexColorMaterial() -> SCNMaterial {
-        let mat = SCNMaterial()
-        mat.diffuse.contents = UIColor.white
-        mat.lightingModel = .lambert
-        mat.writesToDepthBuffer = true
-        mat.isDoubleSided = false
-        return mat
-    }
-
     /// Emits Pass 1 opaque outer casing / border layer(s) with per-vertex distance-based fade (`40m -> 75m`)
     /// into the active asphalt base color so far-away borders dissolve smoothly instead of dotting into sub-pixel specks.
-    private static func addPass1BorderLayers(
-        to root: SCNNode,
+    private static func addPass1BorderItems(
+        to items: inout [PreparedRoadRenderItem],
         points: [CGPoint],
         zValues: [Float],
         width: Float,
         isDark: Bool,
         camXY: CGPoint,
-        pass1Material: SCNMaterial,
+        pass1MaterialKey: String,
         lateralOffsets: [Float]? = nil,
         widths: [Float]? = nil,
         normalsOverride: [(rx: Float, ry: Float)]? = nil,
@@ -4955,7 +5172,7 @@ private enum SHJunction3DSceneBuilder {
                 nearLinear: hexToLinearRGB("#DCE6F4"),
                 farLinear: hexToLinearRGB("#2C3F5A")
             )
-            if let borderGeom = makeRibbonGeometry(
+            if let borderData = makeRibbonData(
                 points: points,
                 zValues: zValues,
                 zOffset: darkZ,
@@ -4968,10 +5185,7 @@ private enum SHJunction3DSceneBuilder {
                 roundEndCap: roundEndCap,
                 vertexColorFade: fadeSpec
             ) {
-                borderGeom.materials = [pass1Material]
-                let node = SCNNode(geometry: borderGeom)
-                node.renderingOrder = 1
-                root.addChildNode(node)
+                items.append(PreparedRoadRenderItem(geometry: .mesh(borderData), materialKey: pass1MaterialKey, renderingOrder: 1))
             }
         } else {
             let asphaltLinear = hexToLinearRGB("#B4C9E2")
@@ -4981,7 +5195,7 @@ private enum SHJunction3DSceneBuilder {
                 nearLinear: hexToLinearRGB("#748CA8"),
                 farLinear: asphaltLinear
             )
-            if let outerGeom = makeRibbonGeometry(
+            if let outerData = makeRibbonData(
                 points: points,
                 zValues: zValues,
                 zOffset: lightOuterZ,
@@ -4994,10 +5208,7 @@ private enum SHJunction3DSceneBuilder {
                 roundEndCap: roundEndCap,
                 vertexColorFade: outerFade
             ) {
-                outerGeom.materials = [pass1Material]
-                let outerNode = SCNNode(geometry: outerGeom)
-                outerNode.renderingOrder = 1
-                root.addChildNode(outerNode)
+                items.append(PreparedRoadRenderItem(geometry: .mesh(outerData), materialKey: pass1MaterialKey, renderingOrder: 1))
             }
 
             // Pass 1b: Inner crisp white line (#F8FBFF), inset 0.12m per side to reveal 0.12m outer blue-gray casing
@@ -5007,7 +5218,7 @@ private enum SHJunction3DSceneBuilder {
                 farLinear: asphaltLinear
             )
             let defaultInnerInset = SHJunction3DMath.lightOuterCasingInsetMeters
-            if let innerGeom = makeRibbonGeometry(
+            if let innerData = makeRibbonData(
                 points: points,
                 zValues: zValues,
                 zOffset: lightInnerZ,
@@ -5025,41 +5236,38 @@ private enum SHJunction3DSceneBuilder {
                 roundEndCap: roundEndCap,
                 vertexColorFade: innerFade
             ) {
-                innerGeom.materials = [pass1Material]
-                let innerNode = SCNNode(geometry: innerGeom)
-                innerNode.renderingOrder = 1
-                root.addChildNode(innerNode)
+                items.append(PreparedRoadRenderItem(geometry: .mesh(innerData), materialKey: pass1MaterialKey, renderingOrder: 1))
             }
         }
     }
 
-    private static func addConnectedTwoPassRoad(
-        to root: SCNNode,
+    private static func addConnectedTwoPassRoadItems(
+        to items: inout [PreparedRoadRenderItem],
         points: [CGPoint],
         zValues: [Float],
         width: Float,
         isDark: Bool,
         camXY: CGPoint,
-        pass1Material: SCNMaterial,
-        connectedPass2Material: SCNMaterial
+        pass1MaterialKey: String,
+        connectedPass2MaterialKey: String
     ) {
         let resampled = resamplePolyline3D(points: points, zValues: zValues, maxStepMeters: 4.0)
         guard resampled.points.count >= 2 else { return }
 
-        addPass1BorderLayers(
-            to: root,
+        addPass1BorderItems(
+            to: &items,
             points: resampled.points,
             zValues: resampled.zValues,
             width: width,
             isDark: isDark,
             camXY: camXY,
-            pass1Material: pass1Material,
+            pass1MaterialKey: pass1MaterialKey,
             roundStartCap: true,
             roundEndCap: true
         )
 
         let borderW = SHJunction3DMath.borderWidthMeters
-        if let pass2Geom = makeRibbonGeometry(
+        if let pass2Data = makeRibbonData(
             points: resampled.points,
             zValues: resampled.zValues,
             zOffset: 0.115,
@@ -5071,14 +5279,11 @@ private enum SHJunction3DSceneBuilder {
             roundStartCap: true,
             roundEndCap: true
         ) {
-            pass2Geom.materials = [connectedPass2Material]
-            let node = SCNNode(geometry: pass2Geom)
-            node.renderingOrder = 2
-            root.addChildNode(node)
+            items.append(PreparedRoadRenderItem(geometry: .mesh(pass2Data), materialKey: connectedPass2MaterialKey, renderingOrder: 2))
         }
     }
 
-    // MARK: - Road Network, Lane-Strict C¹ Y-Fork Pavement, Vector Chevrons & Piers Builder
+    // MARK: - Road Network, Lane-Strict C¹ Y-Fork Pavement, Vector Chevrons & Piers Plan Builder
 
     private struct ForwardCompetingCandidate {
         let points: [CGPoint]
@@ -5091,49 +5296,54 @@ private enum SHJunction3DSceneBuilder {
         let roadForm: UInt8
     }
 
-    private static func cachedAsphaltMaterial(
+    private static func ensureAsphaltMaterialKey(
+        in materials: inout [String: PreparedMaterialSpec],
         laneCount: Int,
         recommendedLaneMask: UInt8,
         laneArrowMasks: [UInt16],
         showLaneDividers: Bool,
         isDark: Bool,
         routeGlowHex: String
-    ) -> SCNMaterial {
+    ) -> String {
         let clampedLanes = max(1, min(6, laneCount))
         let hasArrows = showLaneDividers && !laneArrowMasks.isEmpty
         // Pavement no longer floods lanes with route color; only keep recommendedLaneMask in cache key when arrows exist
         let effectiveMask: UInt8 = hasArrows ? recommendedLaneMask : 0
         let arrowKey = hasArrows ? laneArrowMasks.map(String.init).joined(separator: ",") : ""
         let key = "\(clampedLanes)|\(effectiveMask)|\(arrowKey)|\(showLaneDividers)|\(isDark)"
-        let image = SHJunction3DTextureCache.shared.asphaltImage(forKey: key) {
-            makeMultiLaneAsphaltTexture(
-                laneCount: clampedLanes,
-                recommendedLaneMask: effectiveMask,
-                laneArrowMasks: hasArrows ? laneArrowMasks : [],
-                showLaneDividers: showLaneDividers,
-                isDark: isDark,
-                routeAccentHex: routeGlowHex
+        let matKey = "asphalt|\(key)"
+        if materials[matKey] == nil {
+            let image = SHJunction3DTextureCache.shared.asphaltImage(forKey: key) {
+                makeMultiLaneAsphaltTexture(
+                    laneCount: clampedLanes,
+                    recommendedLaneMask: effectiveMask,
+                    laneArrowMasks: hasArrows ? laneArrowMasks : [],
+                    showLaneDividers: showLaneDividers,
+                    isDark: isDark,
+                    routeAccentHex: routeGlowHex
+                )
+            }
+            materials[matKey] = PreparedMaterialSpec(
+                diffuse: .image(SendableImageBox(image: image), repeatT: true),
+                lightingModel: .lambert,
+                isDoubleSided: false,
+                writesToDepthBuffer: true,
+                readsFromDepthBuffer: true,
+                usesAlphaBlend: false
             )
         }
-        let mat = SCNMaterial()
-        mat.diffuse.contents = image
-        configureCrispTextureSampler(mat.diffuse, repeatT: true)
-        mat.lightingModel = .lambert
-        mat.isDoubleSided = false
-        return mat
+        return matKey
     }
 
-    static func buildRoadSubtree(
+    static func prepareRoadScenePlan(
         generation: UInt64,
         roadSignature: String,
         payload: SHJunctionFallbackPayload,
         geometry: SHJunctionLocalGeometry,
         isDark: Bool,
         routeGlowHex: String
-    ) -> RoadBuildResult? {
+    ) -> PreparedRoadScenePlan? {
         guard !Task.isCancelled else { return nil }
-        let roadRoot = SCNNode()
-        roadRoot.name = "ShioriDetachedRoadBuild"
 
         let pose = SHJunction3DMath.computeFirstPersonCameraPose(
             geometry: geometry,
@@ -5153,27 +5363,49 @@ private enum SHJunction3DSceneBuilder {
                 )
             }
 
-            let contextMat = SCNMaterial()
-            contextMat.diffuse.contents = isDark ? UIColor(shioriHex: "#1E2F4A") : UIColor(shioriHex: "#DCE5F0")
-            contextMat.lightingModel = .lambert
-            contextMat.isDoubleSided = false
-
-            let girderMat = SCNMaterial()
-            girderMat.diffuse.contents = isDark ? UIColor(shioriHex: "#2E405C") : UIColor(shioriHex: "#8FA4BC")
-            girderMat.lightingModel = .lambert
-
-            let guardrailMat = SCNMaterial()
-            guardrailMat.diffuse.contents = isDark ? UIColor(shioriHex: "#6A82A3") : UIColor(shioriHex: "#CBD8E8")
-            guardrailMat.lightingModel = .lambert
-
-            let shadowMat = SCNMaterial()
-            shadowMat.diffuse.contents = UIColor.black.withAlphaComponent(isDark ? 0.36 : 0.14)
-            shadowMat.lightingModel = .constant
-            shadowMat.writesToDepthBuffer = false
-
-            let pierMat = SCNMaterial()
-            pierMat.diffuse.contents = isDark ? UIColor(shioriHex: "#3E5270") : UIColor(shioriHex: "#9BB0C6")
-            pierMat.lightingModel = .lambert
+            var materials: [String: PreparedMaterialSpec] = [
+                "context": PreparedMaterialSpec(
+                    diffuse: .solid(hexToRGBA(isDark ? "#1E2F4A" : "#DCE5F0")),
+                    lightingModel: .lambert,
+                    isDoubleSided: false,
+                    writesToDepthBuffer: true,
+                    readsFromDepthBuffer: true,
+                    usesAlphaBlend: false
+                ),
+                "girder": PreparedMaterialSpec(
+                    diffuse: .solid(hexToRGBA(isDark ? "#2E405C" : "#8FA4BC")),
+                    lightingModel: .lambert,
+                    isDoubleSided: false,
+                    writesToDepthBuffer: true,
+                    readsFromDepthBuffer: true,
+                    usesAlphaBlend: false
+                ),
+                "guardrail": PreparedMaterialSpec(
+                    diffuse: .solid(hexToRGBA(isDark ? "#6A82A3" : "#CBD8E8")),
+                    lightingModel: .lambert,
+                    isDoubleSided: false,
+                    writesToDepthBuffer: true,
+                    readsFromDepthBuffer: true,
+                    usesAlphaBlend: false
+                ),
+                "shadow": PreparedMaterialSpec(
+                    diffuse: .solid(PreparedRGBAColor(r: 0, g: 0, b: 0, a: isDark ? 0.36 : 0.14)),
+                    lightingModel: .constant,
+                    isDoubleSided: false,
+                    writesToDepthBuffer: false,
+                    readsFromDepthBuffer: true,
+                    usesAlphaBlend: true
+                ),
+                "pier": PreparedMaterialSpec(
+                    diffuse: .solid(hexToRGBA(isDark ? "#3E5270" : "#9BB0C6")),
+                    lightingModel: .lambert,
+                    isDoubleSided: false,
+                    writesToDepthBuffer: true,
+                    readsFromDepthBuffer: true,
+                    usesAlphaBlend: false
+                )
+            ]
+            var renderItems: [PreparedRoadRenderItem] = []
 
             let forkAnchor = SHJunction3DMath.primaryForkPoint(in: geometry.forkPoints)
             let hasActiveRoute = geometry.activeRoutePoints.count >= 2
@@ -5648,29 +5880,38 @@ private enum SHJunction3DSceneBuilder {
             let forkZ: Float = (splitIdx < fullZ.count) ? fullZ[splitIdx] : (rawRouteZ.first ?? 0.0)
             let overheadFadeMinZ: Float = max(pose.userZ, forkZ) + 2.0
 
-            let connectedContextMat = SCNMaterial()
-            connectedContextMat.diffuse.contents = SHJunction3DTextureCache.shared.contextRoadImage(isDark: isDark) {
+            let connectedContextImage = SHJunction3DTextureCache.shared.contextRoadImage(isDark: isDark) {
                 makeConnectedContextRoadTexture(isDark: isDark)
             }
-            configureCrispTextureSampler(connectedContextMat.diffuse, repeatT: false)
-            connectedContextMat.lightingModel = .lambert
-            connectedContextMat.writesToDepthBuffer = true
-            connectedContextMat.isDoubleSided = false
-
-            let pass1BorderMat = makePass1VertexColorMaterial()
+            materials["connectedContext"] = PreparedMaterialSpec(
+                diffuse: .image(SendableImageBox(image: connectedContextImage), repeatT: false),
+                lightingModel: .lambert,
+                isDoubleSided: false,
+                writesToDepthBuffer: true,
+                readsFromDepthBuffer: true,
+                usesAlphaBlend: false
+            )
+            materials["pass1Border"] = PreparedMaterialSpec(
+                diffuse: .solid(PreparedRGBAColor(r: 1.0, g: 1.0, b: 1.0, a: 1.0)),
+                lightingModel: .lambert,
+                isDoubleSided: false,
+                writesToDepthBuffer: true,
+                readsFromDepthBuffer: true,
+                usesAlphaBlend: false
+            )
+            let pass1BorderMatKey = "pass1Border"
+            let connectedContextMatKey = "connectedContext"
             let pass1StructureZOffset: Float = isDark ? 0.090 : 0.082
             let borderW = SHJunction3DMath.borderWidthMeters
 
-            let overheadFadeMat = SCNMaterial()
-            overheadFadeMat.diffuse.contents = isDark
-                ? UIColor(shioriHex: "#1E2F4A").withAlphaComponent(0.30)
-                : UIColor(shioriHex: "#CAD8E8").withAlphaComponent(0.34)
-            overheadFadeMat.lightingModel = .lambert
-            overheadFadeMat.blendMode = .alpha
-            overheadFadeMat.transparencyMode = .aOne
-            overheadFadeMat.readsFromDepthBuffer = true
-            overheadFadeMat.writesToDepthBuffer = false
-            overheadFadeMat.isDoubleSided = false
+            materials["overheadFade"] = PreparedMaterialSpec(
+                diffuse: .solid(hexToRGBA(isDark ? "#1E2F4A" : "#CAD8E8", alpha: isDark ? 0.30 : 0.34)),
+                lightingModel: .lambert,
+                isDoubleSided: false,
+                writesToDepthBuffer: false,
+                readsFromDepthBuffer: true,
+                usesAlphaBlend: true
+            )
 
             for item in contextSegments {
                 let blocksSightlineCorridor: Bool = {
@@ -5718,75 +5959,65 @@ private enum SHJunction3DSceneBuilder {
                 )
 
                 if blocksSightlineCorridor {
-                    if let topGeom = Self.makeRibbonGeometry(
+                    if let topData = Self.makeRibbonData(
                         points: item.points,
                         zValues: item.zValues,
                         zOffset: 0.00,
                         width: item.width,
                         uvRepeatMeters: 16.0
                     ) {
-                        topGeom.materials = [overheadFadeMat]
-                        let node = SCNNode(geometry: topGeom)
-                        node.renderingOrder = 70
-                        roadRoot.addChildNode(node)
+                        renderItems.append(PreparedRoadRenderItem(geometry: .mesh(topData), materialKey: "overheadFade", renderingOrder: 70))
                     }
                 } else if isConnectedToCurrentJunction {
-                    Self.addConnectedTwoPassRoad(
-                        to: roadRoot,
+                    Self.addConnectedTwoPassRoadItems(
+                        to: &renderItems,
                         points: item.points,
                         zValues: item.zValues,
                         width: item.width,
                         isDark: isDark,
                         camXY: camXY,
-                        pass1Material: pass1BorderMat,
-                        connectedPass2Material: connectedContextMat
+                        pass1MaterialKey: pass1BorderMatKey,
+                        connectedPass2MaterialKey: connectedContextMatKey
                     )
                 } else {
-                    if let topGeom = Self.makeRibbonGeometry(
+                    if let topData = Self.makeRibbonData(
                         points: item.points,
                         zValues: item.zValues,
                         zOffset: 0.00,
                         width: item.width,
                         uvRepeatMeters: 16.0
                     ) {
-                        topGeom.materials = [contextMat]
-                        let node = SCNNode(geometry: topGeom)
-                        node.renderingOrder = 0
-                        roadRoot.addChildNode(node)
+                        renderItems.append(PreparedRoadRenderItem(geometry: .mesh(topData), materialKey: "context", renderingOrder: 0))
                     }
                 }
                 if item.isElevated {
                     if !blocksSightlineCorridor {
                         let skirtZ: Float = isConnectedToCurrentJunction ? pass1StructureZOffset : 0.00
-                        if let slabGeom = Self.makeDeckSideSkirtGeometry(
+                        if let slabData = Self.makeDeckSideSkirtData(
                             points: item.points,
                             zValues: item.zValues,
                             zOffset: skirtZ,
                             width: item.width,
                             thickness: 0.65
                         ) {
-                            slabGeom.materials = [girderMat]
-                            roadRoot.addChildNode(SCNNode(geometry: slabGeom))
+                            renderItems.append(PreparedRoadRenderItem(geometry: .mesh(slabData), materialKey: "girder", renderingOrder: 0))
                         }
                     }
-                    if let shadowGeom = Self.makeElevatedShadowRibbonGeometry(
+                    if let shadowData = Self.makeElevatedShadowRibbonData(
                         points: item.points,
                         zValues: item.zValues,
                         yHeight: -0.15,
                         width: item.width * 1.06
                     ) {
-                        shadowGeom.materials = [shadowMat]
-                        let sNode = SCNNode(geometry: shadowGeom)
-                        sNode.renderingOrder = -5
-                        roadRoot.addChildNode(sNode)
+                        renderItems.append(PreparedRoadRenderItem(geometry: .mesh(shadowData), materialKey: "shadow", renderingOrder: -5))
                     }
                     if !blocksSightlineCorridor {
-                        addSafeBridgePiers(
-                            to: roadRoot,
+                        addSafeBridgePierItems(
+                            to: &renderItems,
                             points: item.points,
                             zValues: item.zValues,
                             allProfiles: allProfiles,
-                            pierMat: pierMat
+                            pierMaterialKey: "pier"
                         )
                     }
                 }
@@ -5807,57 +6038,50 @@ private enum SHJunction3DSceneBuilder {
                         forkZ: forkZ
                     )
                     if fallbackConnected {
-                        Self.addConnectedTwoPassRoad(
-                            to: roadRoot,
+                        Self.addConnectedTwoPassRoadItems(
+                            to: &renderItems,
                             points: cand.points,
                             zValues: cand.zValues,
                             width: fallbackW,
                             isDark: isDark,
                             camXY: camXY,
-                            pass1Material: pass1BorderMat,
-                            connectedPass2Material: connectedContextMat
+                            pass1MaterialKey: pass1BorderMatKey,
+                            connectedPass2MaterialKey: connectedContextMatKey
                         )
-                    } else if let topGeom = Self.makeRibbonGeometry(
+                    } else if let topData = Self.makeRibbonData(
                         points: cand.points,
                         zValues: cand.zValues,
                         zOffset: 0.00,
                         width: fallbackW,
                         uvRepeatMeters: 16.0
                     ) {
-                        topGeom.materials = [contextMat]
-                        let node = SCNNode(geometry: topGeom)
-                        node.renderingOrder = 0
-                        roadRoot.addChildNode(node)
+                        renderItems.append(PreparedRoadRenderItem(geometry: .mesh(topData), materialKey: "context", renderingOrder: 0))
                     }
                     if cand.isElevated {
                         let skirtZ: Float = fallbackConnected ? pass1StructureZOffset : 0.00
-                        if let slabGeom = Self.makeDeckSideSkirtGeometry(
+                        if let slabData = Self.makeDeckSideSkirtData(
                             points: cand.points,
                             zValues: cand.zValues,
                             zOffset: skirtZ,
                             width: fallbackW,
                             thickness: 0.65
                         ) {
-                            slabGeom.materials = [girderMat]
-                            roadRoot.addChildNode(SCNNode(geometry: slabGeom))
+                            renderItems.append(PreparedRoadRenderItem(geometry: .mesh(slabData), materialKey: "girder", renderingOrder: 0))
                         }
-                        if let shadowGeom = Self.makeElevatedShadowRibbonGeometry(
+                        if let shadowData = Self.makeElevatedShadowRibbonData(
                             points: cand.points,
                             zValues: cand.zValues,
                             yHeight: -0.15,
                             width: fallbackW * 1.06
                         ) {
-                            shadowGeom.materials = [shadowMat]
-                            let sNode = SCNNode(geometry: shadowGeom)
-                            sNode.renderingOrder = -5
-                            roadRoot.addChildNode(sNode)
+                            renderItems.append(PreparedRoadRenderItem(geometry: .mesh(shadowData), materialKey: "shadow", renderingOrder: -5))
                         }
-                        addSafeBridgePiers(
-                            to: roadRoot,
+                        addSafeBridgePierItems(
+                            to: &renderItems,
                             points: cand.points,
                             zValues: cand.zValues,
                             allProfiles: allProfiles,
-                            pierMat: pierMat
+                            pierMaterialKey: "pier"
                         )
                     }
                     continue
@@ -5893,7 +6117,8 @@ private enum SHJunction3DSceneBuilder {
                     isOneLaneExpansion: isOneLaneExpansion,
                     isRoundaboutBranch: cand.roadForm == 1
                 ) {
-                    let compMat = cachedAsphaltMaterial(
+                    let compMatKey = ensureAsphaltMaterialKey(
+                        in: &materials,
                         laneCount: compLanes,
                         recommendedLaneMask: 0,
                         laneArrowMasks: [],
@@ -5969,14 +6194,14 @@ private enum SHJunction3DSceneBuilder {
                         }
                     }
 
-                    Self.addPass1BorderLayers(
-                        to: roadRoot,
+                    Self.addPass1BorderItems(
+                        to: &renderItems,
                         points: built.points,
                         zValues: built.zValues,
                         width: built.nominalWidth,
                         isDark: isDark,
                         camXY: camXY,
-                        pass1Material: pass1BorderMat,
+                        pass1MaterialKey: pass1BorderMatKey,
                         widths: built.widths,
                         normalsOverride: compNormals,
                         roundStartCap: false,
@@ -5987,7 +6212,7 @@ private enum SHJunction3DSceneBuilder {
                     )
 
                     let compZOffset: Float = isOneLaneExpansion ? 0.118 : 0.120
-                    if let compDeck = Self.makeRibbonGeometry(
+                    if let compDeck = Self.makeRibbonData(
                         points: built.points,
                         zValues: built.zValues,
                         zOffset: compZOffset,
@@ -6002,16 +6227,13 @@ private enum SHJunction3DSceneBuilder {
                         roundStartCap: false,
                         roundEndCap: false
                     ) {
-                        compDeck.materials = [compMat]
-                        let cNode = SCNNode(geometry: compDeck)
-                        cNode.renderingOrder = 2
-                        roadRoot.addChildNode(cNode)
+                        renderItems.append(PreparedRoadRenderItem(geometry: .mesh(compDeck), materialKey: compMatKey, renderingOrder: 2))
                     }
 
                     let compElevated = cand.isElevated || (built.zValues.max() ?? 0.0) >= 1.5
                     let compStructureZ: Float = isOneLaneExpansion ? (isDark ? 0.088 : 0.080) : pass1StructureZOffset
                     if compElevated {
-                        if let slabGeom = Self.makeDeckSideSkirtGeometry(
+                        if let slabData = Self.makeDeckSideSkirtData(
                             points: built.points,
                             zValues: built.zValues,
                             zOffset: compStructureZ,
@@ -6019,10 +6241,9 @@ private enum SHJunction3DSceneBuilder {
                             thickness: 0.65,
                             widths: built.widths
                         ) {
-                            slabGeom.materials = [girderMat]
-                            roadRoot.addChildNode(SCNNode(geometry: slabGeom))
+                            renderItems.append(PreparedRoadRenderItem(geometry: .mesh(slabData), materialKey: "girder", renderingOrder: 0))
                         }
-                        if let railGeom = Self.makeDualGuardrailGeometry(
+                        if let railData = Self.makeDualGuardrailData(
                             points: built.points,
                             zValues: built.zValues,
                             zOffset: compStructureZ,
@@ -6033,27 +6254,23 @@ private enum SHJunction3DSceneBuilder {
                             skipSideSign: -cand.sideSign,
                             skipWithinStartMeters: 4.0
                         ) {
-                            railGeom.materials = [guardrailMat]
-                            roadRoot.addChildNode(SCNNode(geometry: railGeom))
+                            renderItems.append(PreparedRoadRenderItem(geometry: .mesh(railData), materialKey: "guardrail", renderingOrder: 0))
                         }
-                        if let shadowGeom = Self.makeElevatedShadowRibbonGeometry(
+                        if let shadowData = Self.makeElevatedShadowRibbonData(
                             points: built.points,
                             zValues: built.zValues,
                             yHeight: -0.15,
                             width: built.nominalWidth * 1.06,
                             widths: built.widths.map { $0 * 1.06 }
                         ) {
-                            shadowGeom.materials = [shadowMat]
-                            let sNode = SCNNode(geometry: shadowGeom)
-                            sNode.renderingOrder = -5
-                            roadRoot.addChildNode(sNode)
+                            renderItems.append(PreparedRoadRenderItem(geometry: .mesh(shadowData), materialKey: "shadow", renderingOrder: -5))
                         }
-                        addSafeBridgePiers(
-                            to: roadRoot,
+                        addSafeBridgePierItems(
+                            to: &renderItems,
                             points: built.points,
                             zValues: built.zValues,
                             allProfiles: allProfiles,
-                            pierMat: pierMat
+                            pierMaterialKey: "pier"
                         )
                     }
                 } else {
@@ -6067,27 +6284,24 @@ private enum SHJunction3DSceneBuilder {
                         forkZ: forkZ
                     )
                     if fallbackConnected {
-                        Self.addConnectedTwoPassRoad(
-                            to: roadRoot,
+                        Self.addConnectedTwoPassRoadItems(
+                            to: &renderItems,
                             points: cand.points,
                             zValues: cand.zValues,
                             width: fallbackW,
                             isDark: isDark,
                             camXY: camXY,
-                            pass1Material: pass1BorderMat,
-                            connectedPass2Material: connectedContextMat
+                            pass1MaterialKey: pass1BorderMatKey,
+                            connectedPass2MaterialKey: connectedContextMatKey
                         )
-                    } else if let topGeom = Self.makeRibbonGeometry(
+                    } else if let topData = Self.makeRibbonData(
                         points: cand.points,
                         zValues: cand.zValues,
                         zOffset: 0.00,
                         width: fallbackW,
                         uvRepeatMeters: 16.0
                     ) {
-                        topGeom.materials = [contextMat]
-                        let node = SCNNode(geometry: topGeom)
-                        node.renderingOrder = 0
-                        roadRoot.addChildNode(node)
+                        renderItems.append(PreparedRoadRenderItem(geometry: .mesh(topData), materialKey: "context", renderingOrder: 0))
                     }
                 }
             }
@@ -6112,7 +6326,8 @@ private enum SHJunction3DSceneBuilder {
                     return payload.recommendedLaneMask
                 }()
 
-                let approachMat = cachedAsphaltMaterial(
+                let approachMatKey = ensureAsphaltMaterialKey(
+                    in: &materials,
                     laneCount: layout.approachLanes,
                     recommendedLaneMask: effectiveApproachRecMask,
                     laneArrowMasks: hasKnownLaneData ? payload.laneArrowMasks : [],
@@ -6127,7 +6342,8 @@ private enum SHJunction3DSceneBuilder {
                         ? UInt8((1 << min(6, layout.exitLanes)) - 1)
                         : effectiveApproachRecMask
                 }()
-                let exitMat = cachedAsphaltMaterial(
+                let exitMatKey = ensureAsphaltMaterialKey(
+                    in: &materials,
                     laneCount: layout.exitLanes,
                     recommendedLaneMask: exitMask,
                     laneArrowMasks: [],
@@ -6181,18 +6397,18 @@ private enum SHJunction3DSceneBuilder {
                         endS: cleanBox.approachDeckEndS
                     )
                     if appSlice.points.count >= 2 {
-                        Self.addPass1BorderLayers(
-                            to: roadRoot,
+                        Self.addPass1BorderItems(
+                            to: &renderItems,
                             points: appSlice.points,
                             zValues: appSlice.zValues,
                             width: layout.approachWidth,
                             isDark: isDark,
                             camXY: camXY,
-                            pass1Material: pass1BorderMat,
+                            pass1MaterialKey: pass1BorderMatKey,
                             roundStartCap: false,
                             roundEndCap: false
                         )
-                        if let appDeck = Self.makeRibbonGeometry(
+                        if let appDeck = Self.makeRibbonData(
                             points: appSlice.points,
                             zValues: appSlice.zValues,
                             zOffset: 0.120,
@@ -6205,14 +6421,12 @@ private enum SHJunction3DSceneBuilder {
                             roundStartCap: false,
                             roundEndCap: false
                         ) {
-                            appDeck.materials = [approachMat]
-                            let deckNode = SCNNode(geometry: appDeck)
-                            deckNode.renderingOrder = 2
-                            roadRoot.addChildNode(deckNode)
+                            renderItems.append(PreparedRoadRenderItem(geometry: .mesh(appDeck), materialKey: approachMatKey, renderingOrder: 2))
                         }
                     }
 
-                    let cleanExitMat = cachedAsphaltMaterial(
+                    let cleanExitMatKey = ensureAsphaltMaterialKey(
+                        in: &materials,
                         laneCount: cleanExitLanes,
                         recommendedLaneMask: 0,
                         laneArrowMasks: [],
@@ -6228,18 +6442,18 @@ private enum SHJunction3DSceneBuilder {
                         endS: rawTotalLen
                     )
                     if exSlice.points.count >= 2 {
-                        Self.addPass1BorderLayers(
-                            to: roadRoot,
+                        Self.addPass1BorderItems(
+                            to: &renderItems,
                             points: exSlice.points,
                             zValues: exSlice.zValues,
                             width: cleanExitWidth,
                             isDark: isDark,
                             camXY: camXY,
-                            pass1Material: pass1BorderMat,
+                            pass1MaterialKey: pass1BorderMatKey,
                             roundStartCap: false,
                             roundEndCap: false
                         )
-                        if let exDeck = Self.makeRibbonGeometry(
+                        if let exDeck = Self.makeRibbonData(
                             points: exSlice.points,
                             zValues: exSlice.zValues,
                             zOffset: 0.120,
@@ -6252,32 +6466,29 @@ private enum SHJunction3DSceneBuilder {
                             roundStartCap: false,
                             roundEndCap: false
                         ) {
-                            exDeck.materials = [cleanExitMat]
-                            let exNode = SCNNode(geometry: exDeck)
-                            exNode.renderingOrder = 2
-                            roadRoot.addChildNode(exNode)
+                            renderItems.append(PreparedRoadRenderItem(geometry: .mesh(exDeck), materialKey: cleanExitMatKey, renderingOrder: 2))
                         }
                     }
 
-                    if let plazaGeom = Self.makeCleanPlazaGeometry(spec: cleanBox) {
+                    if let plazaData = Self.makeCleanPlazaData(spec: cleanBox) {
                         let plazaImage = SHJunction3DTextureCache.shared.plazaImage(isDark: isDark) {
                             makeCleanPlazaTexture(isDark: isDark)
                         }
-                        let plazaMat = SCNMaterial()
-                        plazaMat.diffuse.contents = plazaImage
-                        configureCrispTextureSampler(plazaMat.diffuse, repeatT: false)
-                        plazaMat.lightingModel = .lambert
-                        plazaMat.writesToDepthBuffer = true
-                        plazaMat.isDoubleSided = false
-                        plazaGeom.materials = [plazaMat]
-                        let plazaNode = SCNNode(geometry: plazaGeom)
-                        plazaNode.renderingOrder = 3
-                        roadRoot.addChildNode(plazaNode)
+                        materials["plaza"] = PreparedMaterialSpec(
+                            diffuse: .image(SendableImageBox(image: plazaImage), repeatT: false),
+                            lightingModel: .lambert,
+                            isDoubleSided: false,
+                            writesToDepthBuffer: true,
+                            readsFromDepthBuffer: true,
+                            usesAlphaBlend: false
+                        )
+                        renderItems.append(PreparedRoadRenderItem(geometry: .mesh(plazaData), materialKey: "plaza", renderingOrder: 3))
                     }
 
                     if !cleanBox.closedEdgeSegments.isEmpty {
-                        Self.addCleanPlazaClosedEdges(
-                            to: roadRoot,
+                        Self.addCleanPlazaClosedEdgeItems(
+                            to: &renderItems,
+                            materials: &materials,
                             edges: cleanBox.closedEdgeSegments,
                             isDark: isDark
                         )
@@ -6285,17 +6496,16 @@ private enum SHJunction3DSceneBuilder {
 
                     if routeElevated {
                         for (slicePts, sliceZ, sliceW) in [(appSlice.points, appSlice.zValues, layout.approachWidth), (exSlice.points, exSlice.zValues, cleanExitWidth)] where slicePts.count >= 2 {
-                            if let slabGeom = Self.makeDeckSideSkirtGeometry(
+                            if let slabData = Self.makeDeckSideSkirtData(
                                 points: slicePts,
                                 zValues: sliceZ,
                                 zOffset: pass1StructureZOffset,
                                 width: sliceW,
                                 thickness: 0.65
                             ) {
-                                slabGeom.materials = [girderMat]
-                                roadRoot.addChildNode(SCNNode(geometry: slabGeom))
+                                renderItems.append(PreparedRoadRenderItem(geometry: .mesh(slabData), materialKey: "girder", renderingOrder: 0))
                             }
-                            if let railGeom = Self.makeDualGuardrailGeometry(
+                            if let railData = Self.makeDualGuardrailData(
                                 points: slicePts,
                                 zValues: sliceZ,
                                 zOffset: pass1StructureZOffset,
@@ -6303,26 +6513,22 @@ private enum SHJunction3DSceneBuilder {
                                 railHeight: 0.70,
                                 railWidth: 0.18
                             ) {
-                                railGeom.materials = [guardrailMat]
-                                roadRoot.addChildNode(SCNNode(geometry: railGeom))
+                                renderItems.append(PreparedRoadRenderItem(geometry: .mesh(railData), materialKey: "guardrail", renderingOrder: 0))
                             }
-                            if let shadowGeom = Self.makeElevatedShadowRibbonGeometry(
+                            if let shadowData = Self.makeElevatedShadowRibbonData(
                                 points: slicePts,
                                 zValues: sliceZ,
                                 yHeight: -0.15,
                                 width: sliceW * 1.08
                             ) {
-                                shadowGeom.materials = [shadowMat]
-                                let sNode = SCNNode(geometry: shadowGeom)
-                                sNode.renderingOrder = -5
-                                roadRoot.addChildNode(sNode)
+                                renderItems.append(PreparedRoadRenderItem(geometry: .mesh(shadowData), materialKey: "shadow", renderingOrder: -5))
                             }
-                            addSafeBridgePiers(
-                                to: roadRoot,
+                            addSafeBridgePierItems(
+                                to: &renderItems,
                                 points: slicePts,
                                 zValues: sliceZ,
                                 allProfiles: allProfiles,
-                                pierMat: pierMat
+                                pierMaterialKey: "pier"
                             )
                         }
                     }
@@ -6384,7 +6590,8 @@ private enum SHJunction3DSceneBuilder {
                         forkAnchor: forkAnchor,
                         segments: geometry.segments
                     )
-                    let unmarkedAsphaltMat: SCNMaterial? = roundaboutEntry != nil ? cachedAsphaltMaterial(
+                    let unmarkedAsphaltMatKey: String? = roundaboutEntry != nil ? ensureAsphaltMaterialKey(
+                        in: &materials,
                         laneCount: 1,
                         recommendedLaneMask: 0,
                         laneArrowMasks: [],
@@ -6401,14 +6608,14 @@ private enum SHJunction3DSceneBuilder {
                         let appOff = Array(repeating: Float(0.0), count: appPts.count)
                         let appW = Array(repeating: layout.approachWidth, count: appPts.count)
 
-                        Self.addPass1BorderLayers(
-                            to: roadRoot,
+                        Self.addPass1BorderItems(
+                            to: &renderItems,
                             points: appPts,
                             zValues: appZ,
                             width: layout.approachWidth,
                             isDark: isDark,
                             camXY: camXY,
-                            pass1Material: pass1BorderMat,
+                            pass1MaterialKey: pass1BorderMatKey,
                             lateralOffsets: appOff,
                             widths: appW,
                             normalsOverride: appNorms,
@@ -6416,7 +6623,7 @@ private enum SHJunction3DSceneBuilder {
                             roundEndCap: false
                         )
 
-                        if let rb = roundaboutEntry, let cleanMat = unmarkedAsphaltMat, rb.sEntry < sFork - 0.5 {
+                        if let rb = roundaboutEntry, let cleanMatKey = unmarkedAsphaltMatKey, rb.sEntry < sFork - 0.5 {
                             let preSlice = Self.slicePolyline3D(
                                 points: appPts,
                                 zValues: appZ,
@@ -6425,7 +6632,7 @@ private enum SHJunction3DSceneBuilder {
                                 endS: rb.sEntry
                             )
                             if preSlice.points.count >= 2,
-                               let preDeck = Self.makeRibbonGeometry(
+                               let preDeck = Self.makeRibbonData(
                                    points: preSlice.points,
                                    zValues: preSlice.zValues,
                                    zOffset: 0.120,
@@ -6438,10 +6645,7 @@ private enum SHJunction3DSceneBuilder {
                                    roundStartCap: false,
                                    roundEndCap: false
                                ) {
-                                preDeck.materials = [approachMat]
-                                let node = SCNNode(geometry: preDeck)
-                                node.renderingOrder = 2
-                                roadRoot.addChildNode(node)
+                                renderItems.append(PreparedRoadRenderItem(geometry: .mesh(preDeck), materialKey: approachMatKey, renderingOrder: 2))
                             }
                             let postSlice = Self.slicePolyline3D(
                                 points: appPts,
@@ -6451,7 +6655,7 @@ private enum SHJunction3DSceneBuilder {
                                 endS: sFork
                             )
                             if postSlice.points.count >= 2,
-                               let postDeck = Self.makeRibbonGeometry(
+                               let postDeck = Self.makeRibbonData(
                                    points: postSlice.points,
                                    zValues: postSlice.zValues,
                                    zOffset: 0.120,
@@ -6464,12 +6668,9 @@ private enum SHJunction3DSceneBuilder {
                                    roundStartCap: false,
                                    roundEndCap: false
                                ) {
-                                postDeck.materials = [cleanMat]
-                                let node = SCNNode(geometry: postDeck)
-                                node.renderingOrder = 2
-                                roadRoot.addChildNode(node)
+                                renderItems.append(PreparedRoadRenderItem(geometry: .mesh(postDeck), materialKey: cleanMatKey, renderingOrder: 2))
                             }
-                        } else if let appDeck = Self.makeRibbonGeometry(
+                        } else if let appDeck = Self.makeRibbonData(
                             points: appPts,
                             zValues: appZ,
                             zOffset: 0.120,
@@ -6485,10 +6686,7 @@ private enum SHJunction3DSceneBuilder {
                             roundStartCap: false,
                             roundEndCap: false
                         ) {
-                            appDeck.materials = [approachMat]
-                            let deckNode = SCNNode(geometry: appDeck)
-                            deckNode.renderingOrder = 2
-                            roadRoot.addChildNode(deckNode)
+                            renderItems.append(PreparedRoadRenderItem(geometry: .mesh(appDeck), materialKey: approachMatKey, renderingOrder: 2))
                         }
 
                         let exPts = Array(fullPts[splitIdx..<fullPts.count])
@@ -6542,14 +6740,14 @@ private enum SHJunction3DSceneBuilder {
                             exPass1bInsetsR = nil
                         }
 
-                        Self.addPass1BorderLayers(
-                            to: roadRoot,
+                        Self.addPass1BorderItems(
+                            to: &renderItems,
                             points: exPts,
                             zValues: exZ,
                             width: layout.exitWidth,
                             isDark: isDark,
                             camXY: camXY,
-                            pass1Material: pass1BorderMat,
+                            pass1MaterialKey: pass1BorderMatKey,
                             lateralOffsets: exOff,
                             widths: exW,
                             normalsOverride: exNorms,
@@ -6559,8 +6757,8 @@ private enum SHJunction3DSceneBuilder {
                             lightInnerInsetsRight: exPass1bInsetsR
                         )
 
-                        let effectiveExitMat = (roundaboutEntry != nil ? unmarkedAsphaltMat : nil) ?? exitMat
-                        if let exDeck = Self.makeRibbonGeometry(
+                        let effectiveExitMatKey = (roundaboutEntry != nil ? unmarkedAsphaltMatKey : nil) ?? exitMatKey
+                        if let exDeck = Self.makeRibbonData(
                             points: exPts,
                             zValues: exZ,
                             zOffset: 0.120,
@@ -6578,15 +6776,12 @@ private enum SHJunction3DSceneBuilder {
                             roundStartCap: false,
                             roundEndCap: false
                         ) {
-                            exDeck.materials = [effectiveExitMat]
-                            let exNode = SCNNode(geometry: exDeck)
-                            exNode.renderingOrder = 2
-                            roadRoot.addChildNode(exNode)
+                            renderItems.append(PreparedRoadRenderItem(geometry: .mesh(exDeck), materialKey: effectiveExitMatKey, renderingOrder: 2))
                         }
 
                         if routeElevated {
                             // Elevated approach structures aligned to Pass 1
-                            if let slabGeom = Self.makeDeckSideSkirtGeometry(
+                            if let slabData = Self.makeDeckSideSkirtData(
                                 points: appPts,
                                 zValues: appZ,
                                 zOffset: pass1StructureZOffset,
@@ -6595,10 +6790,9 @@ private enum SHJunction3DSceneBuilder {
                                 lateralOffsets: appOff,
                                 widths: appW
                             ) {
-                                slabGeom.materials = [girderMat]
-                                roadRoot.addChildNode(SCNNode(geometry: slabGeom))
+                                renderItems.append(PreparedRoadRenderItem(geometry: .mesh(slabData), materialKey: "girder", renderingOrder: 0))
                             }
-                            if let railGeom = Self.makeDualGuardrailGeometry(
+                            if let railData = Self.makeDualGuardrailData(
                                 points: appPts,
                                 zValues: appZ,
                                 zOffset: pass1StructureZOffset,
@@ -6608,10 +6802,9 @@ private enum SHJunction3DSceneBuilder {
                                 lateralOffsets: appOff,
                                 widths: appW
                             ) {
-                                railGeom.materials = [guardrailMat]
-                                roadRoot.addChildNode(SCNNode(geometry: railGeom))
+                                renderItems.append(PreparedRoadRenderItem(geometry: .mesh(railData), materialKey: "guardrail", renderingOrder: 0))
                             }
-                            if let shadowGeom = Self.makeElevatedShadowRibbonGeometry(
+                            if let shadowData = Self.makeElevatedShadowRibbonData(
                                 points: appPts,
                                 zValues: appZ,
                                 yHeight: -0.15,
@@ -6619,14 +6812,11 @@ private enum SHJunction3DSceneBuilder {
                                 lateralOffsets: appOff,
                                 widths: appW.map { $0 * 1.08 }
                             ) {
-                                shadowGeom.materials = [shadowMat]
-                                let sNode = SCNNode(geometry: shadowGeom)
-                                sNode.renderingOrder = -5
-                                roadRoot.addChildNode(sNode)
+                                renderItems.append(PreparedRoadRenderItem(geometry: .mesh(shadowData), materialKey: "shadow", renderingOrder: -5))
                             }
 
                             // Elevated exit structures (skip Y-fork inner guardrail for first 4.0m!)
-                            if let slabGeom = Self.makeDeckSideSkirtGeometry(
+                            if let slabData = Self.makeDeckSideSkirtData(
                                 points: exPts,
                                 zValues: exZ,
                                 zOffset: pass1StructureZOffset,
@@ -6635,10 +6825,9 @@ private enum SHJunction3DSceneBuilder {
                                 lateralOffsets: exOff,
                                 widths: exW
                             ) {
-                                slabGeom.materials = [girderMat]
-                                roadRoot.addChildNode(SCNNode(geometry: slabGeom))
+                                renderItems.append(PreparedRoadRenderItem(geometry: .mesh(slabData), materialKey: "girder", renderingOrder: 0))
                             }
-                            if let railGeom = Self.makeDualGuardrailGeometry(
+                            if let railData = Self.makeDualGuardrailData(
                                 points: exPts,
                                 zValues: exZ,
                                 zOffset: pass1StructureZOffset,
@@ -6650,10 +6839,9 @@ private enum SHJunction3DSceneBuilder {
                                 skipSideSign: primaryCompeting?.sideSign,
                                 skipWithinStartMeters: primaryCompeting != nil ? 4.0 : 0.0
                             ) {
-                                railGeom.materials = [guardrailMat]
-                                roadRoot.addChildNode(SCNNode(geometry: railGeom))
+                                renderItems.append(PreparedRoadRenderItem(geometry: .mesh(railData), materialKey: "guardrail", renderingOrder: 0))
                             }
-                            if let shadowGeom = Self.makeElevatedShadowRibbonGeometry(
+                            if let shadowData = Self.makeElevatedShadowRibbonData(
                                 points: exPts,
                                 zValues: exZ,
                                 yHeight: -0.15,
@@ -6661,10 +6849,7 @@ private enum SHJunction3DSceneBuilder {
                                 lateralOffsets: exOff,
                                 widths: exW.map { $0 * 1.08 }
                             ) {
-                                shadowGeom.materials = [shadowMat]
-                                let sNode = SCNNode(geometry: shadowGeom)
-                                sNode.renderingOrder = -5
-                                roadRoot.addChildNode(sNode)
+                                renderItems.append(PreparedRoadRenderItem(geometry: .mesh(shadowData), materialKey: "shadow", renderingOrder: -5))
                             }
 
                             var pierOffsets: [Float] = []
@@ -6672,30 +6857,30 @@ private enum SHJunction3DSceneBuilder {
                             for i in 0..<fullPts.count {
                                 pierOffsets.append(i < splitIdx ? 0.0 : layout.exitCenterOffset)
                             }
-                            addSafeBridgePiers(
-                                to: roadRoot,
+                            addSafeBridgePierItems(
+                                to: &renderItems,
                                 points: fullPts,
                                 zValues: fullZ,
                                 allProfiles: allProfiles,
-                                pierMat: pierMat,
+                                pierMaterialKey: "pier",
                                 lateralOffsets: pierOffsets
                             )
                         }
                     } else {
-                        Self.addPass1BorderLayers(
-                            to: roadRoot,
+                        Self.addPass1BorderItems(
+                            to: &renderItems,
                             points: fullPts,
                             zValues: fullZ,
                             width: layout.approachWidth,
                             isDark: isDark,
                             camXY: camXY,
-                            pass1Material: pass1BorderMat,
+                            pass1MaterialKey: pass1BorderMatKey,
                             normalsOverride: fullNormals,
                             roundStartCap: false,
                             roundEndCap: false
                         )
 
-                        if let rb = roundaboutEntry, let cleanMat = unmarkedAsphaltMat {
+                        if let rb = roundaboutEntry, let cleanMatKey = unmarkedAsphaltMatKey {
                             let preSlice = Self.slicePolyline3D(
                                 points: fullPts,
                                 zValues: fullZ,
@@ -6704,7 +6889,7 @@ private enum SHJunction3DSceneBuilder {
                                 endS: rb.sEntry
                             )
                             if preSlice.points.count >= 2,
-                               let preDeck = Self.makeRibbonGeometry(
+                               let preDeck = Self.makeRibbonData(
                                    points: preSlice.points,
                                    zValues: preSlice.zValues,
                                    zOffset: 0.120,
@@ -6717,10 +6902,7 @@ private enum SHJunction3DSceneBuilder {
                                    roundStartCap: false,
                                    roundEndCap: false
                                ) {
-                                preDeck.materials = [approachMat]
-                                let node = SCNNode(geometry: preDeck)
-                                node.renderingOrder = 2
-                                roadRoot.addChildNode(node)
+                                renderItems.append(PreparedRoadRenderItem(geometry: .mesh(preDeck), materialKey: approachMatKey, renderingOrder: 2))
                             }
                             let postSlice = Self.slicePolyline3D(
                                 points: fullPts,
@@ -6730,7 +6912,7 @@ private enum SHJunction3DSceneBuilder {
                                 endS: totalRouteLen
                             )
                             if postSlice.points.count >= 2,
-                               let postDeck = Self.makeRibbonGeometry(
+                               let postDeck = Self.makeRibbonData(
                                    points: postSlice.points,
                                    zValues: postSlice.zValues,
                                    zOffset: 0.120,
@@ -6743,12 +6925,9 @@ private enum SHJunction3DSceneBuilder {
                                    roundStartCap: false,
                                    roundEndCap: false
                                ) {
-                                postDeck.materials = [cleanMat]
-                                let node = SCNNode(geometry: postDeck)
-                                node.renderingOrder = 2
-                                roadRoot.addChildNode(node)
+                                renderItems.append(PreparedRoadRenderItem(geometry: .mesh(postDeck), materialKey: cleanMatKey, renderingOrder: 2))
                             }
-                        } else if let activeDeck = Self.makeRibbonGeometry(
+                        } else if let activeDeck = Self.makeRibbonData(
                             points: fullPts,
                             zValues: fullZ,
                             zOffset: 0.120,
@@ -6762,23 +6941,19 @@ private enum SHJunction3DSceneBuilder {
                             roundStartCap: false,
                             roundEndCap: false
                         ) {
-                            activeDeck.materials = [approachMat]
-                            let deckNode = SCNNode(geometry: activeDeck)
-                            deckNode.renderingOrder = 2
-                            roadRoot.addChildNode(deckNode)
+                            renderItems.append(PreparedRoadRenderItem(geometry: .mesh(activeDeck), materialKey: approachMatKey, renderingOrder: 2))
                         }
                         if routeElevated {
-                            if let slabGeom = Self.makeDeckSideSkirtGeometry(
+                            if let slabData = Self.makeDeckSideSkirtData(
                                 points: fullPts,
                                 zValues: fullZ,
                                 zOffset: pass1StructureZOffset,
                                 width: layout.approachWidth,
                                 thickness: 0.65
                             ) {
-                                slabGeom.materials = [girderMat]
-                                roadRoot.addChildNode(SCNNode(geometry: slabGeom))
+                                renderItems.append(PreparedRoadRenderItem(geometry: .mesh(slabData), materialKey: "girder", renderingOrder: 0))
                             }
-                            if let railGeom = Self.makeDualGuardrailGeometry(
+                            if let railData = Self.makeDualGuardrailData(
                                 points: fullPts,
                                 zValues: fullZ,
                                 zOffset: pass1StructureZOffset,
@@ -6786,26 +6961,22 @@ private enum SHJunction3DSceneBuilder {
                                 railHeight: 0.70,
                                 railWidth: 0.18
                             ) {
-                                railGeom.materials = [guardrailMat]
-                                roadRoot.addChildNode(SCNNode(geometry: railGeom))
+                                renderItems.append(PreparedRoadRenderItem(geometry: .mesh(railData), materialKey: "guardrail", renderingOrder: 0))
                             }
-                            if let shadowGeom = Self.makeElevatedShadowRibbonGeometry(
+                            if let shadowData = Self.makeElevatedShadowRibbonData(
                                 points: fullPts,
                                 zValues: fullZ,
                                 yHeight: -0.15,
                                 width: layout.approachWidth * 1.08
                             ) {
-                                shadowGeom.materials = [shadowMat]
-                                let sNode = SCNNode(geometry: shadowGeom)
-                                sNode.renderingOrder = -5
-                                roadRoot.addChildNode(sNode)
+                                renderItems.append(PreparedRoadRenderItem(geometry: .mesh(shadowData), materialKey: "shadow", renderingOrder: -5))
                             }
-                            addSafeBridgePiers(
-                                to: roadRoot,
+                            addSafeBridgePierItems(
+                                to: &renderItems,
                                 points: fullPts,
                                 zValues: fullZ,
                                 allProfiles: allProfiles,
-                                pierMat: pierMat
+                                pierMaterialKey: "pier"
                             )
                         }
                     }
@@ -6829,15 +7000,15 @@ private enum SHJunction3DSceneBuilder {
             }
 
             guard !Task.isCancelled else {
-                purgeSubtree(roadRoot)
                 return nil
             }
-            return RoadBuildResult(
+            return PreparedRoadScenePlan(
                 generation: generation,
                 roadSignature: roadSignature,
                 pose: pose,
                 groundY: groundY,
-                roadNodes: DetachedSceneNodeTransfer(containerNode: roadRoot),
+                materials: materials,
+                items: renderItems,
                 skyImage: SendableImageBox(image: skyImage),
                 guidanceSpec: guidanceSpec
             )
@@ -7078,6 +7249,7 @@ private enum SHJunction3DSceneBuilder {
             return (blendedPts, blendedZ, widths, compW)
         }
 
+        @MainActor
         static func addPure3DVectorGuidance(
             to root: SCNNode,
             spec: GuidanceBuildSpec
@@ -7098,6 +7270,7 @@ private enum SHJunction3DSceneBuilder {
             )
         }
 
+        @MainActor
         private static func addPure3DVectorGuidance(
             to root: SCNNode,
             fullPts: [CGPoint],
@@ -7212,14 +7385,14 @@ private enum SHJunction3DSceneBuilder {
             bandMat.readsFromDepthBuffer = true
             bandMat.writesToDepthBuffer = false
 
-            if let bandGeom = Self.makeRibbonGeometry(
+            if let bandData = Self.makeRibbonData(
                 points: bandPts,
                 zValues: bandZ,
                 zOffset: 0.22,
                 width: baseBandW,
                 uvRepeatMeters: 10.0,
                 lateralOffsets: bandOffsets
-            ) {
+            ), let bandGeom = makeSCNGeometry(from: bandData) {
                 bandGeom.materials = [bandMat]
                 let bandNode = SCNNode(geometry: bandGeom)
                 bandNode.renderingOrder = 40
@@ -7310,12 +7483,12 @@ private enum SHJunction3DSceneBuilder {
             }
         }
 
-        private static func addSafeBridgePiers(
-            to root: SCNNode,
+        private static func addSafeBridgePierItems(
+            to items: inout [PreparedRoadRenderItem],
             points: [CGPoint],
             zValues: [Float],
             allProfiles: [SHJunction3DSegmentElevationProfile],
-            pierMat: SCNMaterial,
+            pierMaterialKey: String,
             lateralOffsets: [Float]? = nil
         ) {
             let cum = SHJunction3DMath.cumulativeArcLengths(points)
@@ -7338,43 +7511,56 @@ private enum SHJunction3DSceneBuilder {
                 let xy = CGPoint(x: CGFloat(px), y: CGFloat(py))
                 if SHJunction3DMath.isBridgePierSafe(atXY: xy, deckZ: sample.z, allSegments: allProfiles) {
                     let pierH = max(2.0, sample.z - 0.50)
-                    let cyl = SCNCylinder(radius: 0.65, height: CGFloat(pierH))
-                    cyl.radialSegmentCount = 10
-                    cyl.materials = [pierMat]
-                    let pNode = SCNNode(geometry: cyl)
                     let scnPos = SHJunction3DMath.localToSceneKit(x: px, y: py, z: pierH * 0.5 - 0.25)
-                    pNode.position = SCNVector3(scnPos.x, scnPos.y, scnPos.z)
-                    root.addChildNode(pNode)
+                    items.append(
+                        PreparedRoadRenderItem(
+                            geometry: .cylinderPier(
+                                radius: 0.65,
+                                height: pierH,
+                                radialSegmentCount: 10,
+                                position: PreparedVec3(x: scnPos.x, y: scnPos.y, z: scnPos.z)
+                            ),
+                            materialKey: pierMaterialKey,
+                            renderingOrder: 0
+                        )
+                    )
 
-                    let cap = SCNBox(width: 2.6, height: 0.45, length: 1.5, chamferRadius: 0.08)
-                    cap.materials = [pierMat]
-                    let capNode = SCNNode(geometry: cap)
                     let capPos = SHJunction3DMath.localToSceneKit(x: px, y: py, z: sample.z - 0.65)
-                    capNode.position = SCNVector3(capPos.x, capPos.y, capPos.z)
-                    capNode.eulerAngles = SCNVector3(0, atan2(-sample.tx, sample.ty), 0)
-                    root.addChildNode(capNode)
+                    items.append(
+                        PreparedRoadRenderItem(
+                            geometry: .boxPierCap(
+                                width: 2.6,
+                                height: 0.45,
+                                length: 1.5,
+                                chamferRadius: 0.08,
+                                position: PreparedVec3(x: capPos.x, y: capPos.y, z: capPos.z),
+                                yawRadians: atan2(-sample.tx, sample.ty)
+                            ),
+                            materialKey: pierMaterialKey,
+                            renderingOrder: 0
+                        )
+                    )
                 }
                 s += 24.0
             }
         }
 
-        // MARK: - Semi-Transparent 3D OSM Buildings Background Builder
+        // MARK: - Semi-Transparent 3D OSM Buildings Pure Value-Type Plan Builder
 
-        static func buildBuildingsSubtree(
+        static func prepareBuildingsPlan(
             generation: UInt64,
             roadSignature: String,
             buildings: [SHJunctionLocalBuilding],
             geometry: SHJunctionLocalGeometry,
             isDark: Bool
-        ) -> BuildingsBuildResult? {
+        ) -> PreparedBuildingsPlan? {
             guard !Task.isCancelled else { return nil }
-            let bldRoot = SCNNode()
-            bldRoot.name = "ShioriDetachedBuildingsBuild"
             guard !buildings.isEmpty else {
-                return BuildingsBuildResult(
+                return PreparedBuildingsPlan(
                     generation: generation,
                     roadSignature: roadSignature,
-                    buildingNodes: DetachedSceneNodeTransfer(containerNode: bldRoot)
+                    isDark: isDark,
+                    items: []
                 )
             }
 
@@ -7386,12 +7572,11 @@ private enum SHJunction3DSceneBuilder {
             let forkXY = SHJunction3DMath.primaryForkPoint(in: geometry.forkPoints)
             let routePts = geometry.activeRoutePoints
 
-            let wallColor = isDark ? UIColor(shioriHex: "#324E78") : UIColor(shioriHex: "#8FA6C2")
-            let roofColor = isDark ? UIColor(shioriHex: "#4E74AB") : UIColor(shioriHex: "#C2D4E8")
+            var extrusions: [PreparedBuildingExtrusion] = []
+            extrusions.reserveCapacity(buildings.count)
 
             for b in buildings {
                 if Task.isCancelled {
-                    purgeSubtree(bldRoot)
                     return nil
                 }
                 guard b.footprint.count >= 3 else { continue }
@@ -7441,51 +7626,24 @@ private enum SHJunction3DSceneBuilder {
                 let absArea = Swift.abs(twiceSignedArea) * 0.5
                 guard absArea.isFinite, absArea >= 1.0 else { continue }
 
-                let path = UIBezierPath()
-                path.move(to: cleanRing[0])
-                for pt in cleanRing.dropFirst() {
-                    path.addLine(to: pt)
-                }
-                path.close()
-
-                let shape = SCNShape(path: path, extrusionDepth: CGFloat(extrudeH))
-                shape.chamferRadius = 0.0
-
-                let roofMat = SCNMaterial()
-                roofMat.diffuse.contents = roofColor.withAlphaComponent(CGFloat(alpha))
-                roofMat.lightingModel = .lambert
-                roofMat.blendMode = .alpha
-                roofMat.transparencyMode = .aOne
-                roofMat.readsFromDepthBuffer = true
-                roofMat.writesToDepthBuffer = false
-
-                let sideMat = SCNMaterial()
-                sideMat.diffuse.contents = wallColor.withAlphaComponent(CGFloat(alpha))
-                sideMat.lightingModel = .lambert
-                sideMat.blendMode = .alpha
-                sideMat.transparencyMode = .aOne
-                sideMat.readsFromDepthBuffer = true
-                sideMat.writesToDepthBuffer = false
-
-                // SCNShape materials order: [front (+Z -> roof after -90° X rot), back (-Z -> floor), side]
-                shape.materials = [roofMat, sideMat, sideMat]
-
-                let node = SCNNode(geometry: shape)
-                // Rotate -90° around X: (x, y, z) -> (x, +z, -y) == exact localToSceneKit(x, y, z)!
-                node.eulerAngles.x = -.pi * 0.5
-                node.position = SCNVector3(0, b.minHeightMeters + extrudeH * 0.5, 0)
-                node.renderingOrder = 25
-                bldRoot.addChildNode(node)
+                extrusions.append(
+                    PreparedBuildingExtrusion(
+                        cleanRing: cleanRing,
+                        extrudeHeight: extrudeH,
+                        minHeightMeters: b.minHeightMeters,
+                        alpha: alpha
+                    )
+                )
             }
 
             guard !Task.isCancelled else {
-                purgeSubtree(bldRoot)
                 return nil
             }
-            return BuildingsBuildResult(
+            return PreparedBuildingsPlan(
                 generation: generation,
                 roadSignature: roadSignature,
-                buildingNodes: DetachedSceneNodeTransfer(containerNode: bldRoot)
+                isDark: isDark,
+                items: extrusions
             )
         }
 
@@ -7646,8 +7804,8 @@ private enum SHJunction3DSceneBuilder {
             _ a: (x: Float, y: Float, z: Float),
             _ b: (x: Float, y: Float, z: Float),
             _ c: (x: Float, y: Float, z: Float),
-            vertices: inout [SCNVector3],
-            normals: inout [SCNVector3],
+            vertices: inout [PreparedVec3],
+            normals: inout [PreparedVec3],
             indices: inout [UInt32]
         ) {
             // In local (+X right, +Y forward), positive 2D cross product guarantees CCW +Y up in SceneKit
@@ -7662,10 +7820,10 @@ private enum SHJunction3DSceneBuilder {
             let s2 = SHJunction3DMath.localToSceneKit(x: p2.x, y: p2.y, z: p2.z)
 
             let base = UInt32(vertices.count)
-            vertices.append(SCNVector3(s0.x, s0.y, s0.z))
-            vertices.append(SCNVector3(s1.x, s1.y, s1.z))
-            vertices.append(SCNVector3(s2.x, s2.y, s2.z))
-            let up = SCNVector3(0, 1, 0)
+            vertices.append(PreparedVec3(x: s0.x, y: s0.y, z: s0.z))
+            vertices.append(PreparedVec3(x: s1.x, y: s1.y, z: s1.z))
+            vertices.append(PreparedVec3(x: s2.x, y: s2.y, z: s2.z))
+            let up = PreparedVec3(x: 0, y: 1, z: 0)
             normals.append(contentsOf: [up, up, up])
             indices.append(contentsOf: [base, base + 1, base + 2])
         }
@@ -7719,9 +7877,9 @@ private enum SHJunction3DSceneBuilder {
 
         /// Builds a 2×2 subdivided CCW `+Y`-upward mesh for the clean urban intersection plaza
         /// using the exact local slope-plane elevations (`cornerDeckZ = z(x, y) + 0.132m`).
-        private static func makeCleanPlazaGeometry(
+        private static func makeCleanPlazaData(
             spec: SHJunctionCleanIntersectionBoxSpec
-        ) -> SCNGeometry? {
+        ) -> PreparedMeshData? {
             guard spec.cornerXY.count == 4, spec.cornerDeckZ.count == 4 else { return nil }
             let bl = spec.cornerXY[0]
             let br = spec.cornerXY[1]
@@ -7735,8 +7893,8 @@ private enum SHJunction3DSceneBuilder {
             let zFR = spec.cornerDeckZ[2]
             let zFL = spec.cornerDeckZ[3]
 
-            var vertices: [SCNVector3] = []
-            var normals: [SCNVector3] = []
+            var vertices: [PreparedVec3] = []
+            var normals: [PreparedVec3] = []
             var texCoords: [CGPoint] = []
             var indices: [UInt32] = []
             vertices.reserveCapacity(9)
@@ -7744,7 +7902,7 @@ private enum SHJunction3DSceneBuilder {
             texCoords.reserveCapacity(9)
             indices.reserveCapacity(24)
 
-            let up = SCNVector3(0, 1, 0)
+            let up = PreparedVec3(x: 0, y: 1, z: 0)
             for iv in 0...2 {
                 let v = Float(iv) * 0.5
                 let omv = 1.0 - v
@@ -7760,7 +7918,7 @@ private enum SHJunction3DSceneBuilder {
                     let py = wBL * Float(bl.y) + wBR * Float(br.y) + wFR * Float(fr.y) + wFL * Float(fl.y)
                     let pz = wBL * zBL + wBR * zBR + wFR * zFR + wFL * zFL
                     let scn = SHJunction3DMath.localToSceneKit(x: px, y: py, z: pz)
-                    vertices.append(SCNVector3(scn.x, scn.y, scn.z))
+                    vertices.append(PreparedVec3(x: scn.x, y: scn.y, z: scn.z))
                     normals.append(up)
                     texCoords.append(CGPoint(x: CGFloat(u), y: CGFloat(v)))
                 }
@@ -7777,25 +7935,22 @@ private enum SHJunction3DSceneBuilder {
                 }
             }
 
-            let vSrc = SCNGeometrySource(vertices: vertices)
-            let nSrc = SCNGeometrySource(normals: normals)
-            let uvSrc = SCNGeometrySource(textureCoordinates: texCoords)
-            let elem = SCNGeometryElement(indices: indices, primitiveType: .triangles)
-            return SCNGeometry(sources: [vSrc, nSrc, uvSrc], elements: [elem])
+            return PreparedMeshData(vertices: vertices, normals: normals, texCoords: texCoords, colorData: nil, indices: indices)
         }
 
         /// Draws continuous outer curb/edge striping along closed sides of a clean intersection plaza
         /// (e.g. top bar of a T-junction) at `z(x, y) + 0.137m`, `renderingOrder = 3`, `writesToDepthBuffer = true`.
-        private static func addCleanPlazaClosedEdges(
-            to root: SCNNode,
+        private static func addCleanPlazaClosedEdgeItems(
+            to items: inout [PreparedRoadRenderItem],
+            materials: inout [String: PreparedMaterialSpec],
             edges: [SHJunctionCleanBoxEdgeSegment],
             isDark: Bool
         ) {
             guard !edges.isEmpty else { return }
 
-            func buildStripGeometry(insetOuter: Float, insetInner: Float) -> SCNGeometry? {
-                var vertices: [SCNVector3] = []
-                var normals: [SCNVector3] = []
+            func buildStripData(insetOuter: Float, insetInner: Float) -> PreparedMeshData? {
+                var vertices: [PreparedVec3] = []
+                var normals: [PreparedVec3] = []
                 var indices: [UInt32] = []
                 let zOff = SHJunction3DMath.cleanPlazaEdgeZOffsetMeters
 
@@ -7819,54 +7974,51 @@ private enum SHJunction3DSceneBuilder {
                 }
 
                 guard !vertices.isEmpty else { return nil }
-                let vSrc = SCNGeometrySource(vertices: vertices)
-                let nSrc = SCNGeometrySource(normals: normals)
-                let elem = SCNGeometryElement(indices: indices, primitiveType: .triangles)
-                return SCNGeometry(sources: [vSrc, nSrc], elements: [elem])
+                return PreparedMeshData(vertices: vertices, normals: normals, texCoords: nil, colorData: nil, indices: indices)
             }
 
             if isDark {
-                if let stripeGeom = buildStripGeometry(insetOuter: 0.00, insetInner: SHJunction3DMath.borderWidthMeters) {
-                    let mat = SCNMaterial()
-                    mat.diffuse.contents = UIColor(shioriHex: "#DCE6F4")
-                    mat.lightingModel = .lambert
-                    mat.writesToDepthBuffer = true
-                    mat.isDoubleSided = false
-                    stripeGeom.materials = [mat]
-                    let node = SCNNode(geometry: stripeGeom)
-                    node.renderingOrder = 3
-                    root.addChildNode(node)
+                if let stripeData = buildStripData(insetOuter: 0.00, insetInner: SHJunction3DMath.borderWidthMeters) {
+                    materials["plazaEdgeDark"] = PreparedMaterialSpec(
+                        diffuse: .solid(hexToRGBA("#DCE6F4")),
+                        lightingModel: .lambert,
+                        isDoubleSided: false,
+                        writesToDepthBuffer: true,
+                        readsFromDepthBuffer: true,
+                        usesAlphaBlend: false
+                    )
+                    items.append(PreparedRoadRenderItem(geometry: .mesh(stripeData), materialKey: "plazaEdgeDark", renderingOrder: 3))
                 }
             } else {
                 // Light Mode: exact match to Pass 1a/1b — outer blue-gray casing (#748CA8, 0.00...0.12m) + inner white (#F8FBFF, 0.12...0.24m)
                 let midInset = SHJunction3DMath.lightOuterCasingInsetMeters
                 let fullInset = SHJunction3DMath.borderWidthMeters
-                if let casingGeom = buildStripGeometry(insetOuter: 0.00, insetInner: midInset) {
-                    let casingMat = SCNMaterial()
-                    casingMat.diffuse.contents = UIColor(shioriHex: "#748CA8")
-                    casingMat.lightingModel = .lambert
-                    casingMat.writesToDepthBuffer = true
-                    casingMat.isDoubleSided = false
-                    casingGeom.materials = [casingMat]
-                    let cNode = SCNNode(geometry: casingGeom)
-                    cNode.renderingOrder = 3
-                    root.addChildNode(cNode)
+                if let casingData = buildStripData(insetOuter: 0.00, insetInner: midInset) {
+                    materials["plazaEdgeCasing"] = PreparedMaterialSpec(
+                        diffuse: .solid(hexToRGBA("#748CA8")),
+                        lightingModel: .lambert,
+                        isDoubleSided: false,
+                        writesToDepthBuffer: true,
+                        readsFromDepthBuffer: true,
+                        usesAlphaBlend: false
+                    )
+                    items.append(PreparedRoadRenderItem(geometry: .mesh(casingData), materialKey: "plazaEdgeCasing", renderingOrder: 3))
                 }
-                if let whiteGeom = buildStripGeometry(insetOuter: midInset, insetInner: fullInset) {
-                    let whiteMat = SCNMaterial()
-                    whiteMat.diffuse.contents = UIColor(shioriHex: "#F8FBFF")
-                    whiteMat.lightingModel = .lambert
-                    whiteMat.writesToDepthBuffer = true
-                    whiteMat.isDoubleSided = false
-                    whiteGeom.materials = [whiteMat]
-                    let wNode = SCNNode(geometry: whiteGeom)
-                    wNode.renderingOrder = 3
-                    root.addChildNode(wNode)
+                if let whiteData = buildStripData(insetOuter: midInset, insetInner: fullInset) {
+                    materials["plazaEdgeWhite"] = PreparedMaterialSpec(
+                        diffuse: .solid(hexToRGBA("#F8FBFF")),
+                        lightingModel: .lambert,
+                        isDoubleSided: false,
+                        writesToDepthBuffer: true,
+                        readsFromDepthBuffer: true,
+                        usesAlphaBlend: false
+                    )
+                    items.append(PreparedRoadRenderItem(geometry: .mesh(whiteData), materialKey: "plazaEdgeWhite", renderingOrder: 3))
                 }
             }
         }
 
-        private static func makeRibbonGeometry(
+        private static func makeRibbonData(
             points: [CGPoint],
             zValues: [Float],
             zOffset: Float,
@@ -7884,7 +8036,7 @@ private enum SHJunction3DSceneBuilder {
             roundStartCap: Bool = false,
             roundEndCap: Bool = false,
             vertexColorFade: VertexColorFadeSpec? = nil
-        ) -> SCNGeometry? {
+        ) -> PreparedMeshData? {
             let n = points.count
             guard n >= 2, zValues.count == n else { return nil }
             let normals2D = (normalsOverride?.count == n) ? normalsOverride! : computeMiteredNormals(points)
@@ -7896,8 +8048,8 @@ private enum SHJunction3DSceneBuilder {
             let capSegments = 8
             let extraCapVerts = (roundStartCap ? (capSegments + 2) : 0) + (roundEndCap ? (capSegments + 2) : 0)
 
-            var vertices: [SCNVector3] = []
-            var normals: [SCNVector3] = []
+            var vertices: [PreparedVec3] = []
+            var normals: [PreparedVec3] = []
             var texCoords: [CGPoint] = []
             var colorFloats: [Float] = []
             var indices: [UInt32] = []
@@ -7998,10 +8150,10 @@ private enum SHJunction3DSceneBuilder {
                 let scnL = SHJunction3DMath.localToSceneKit(x: lx, y: ly, z: pz)
                 let scnR = SHJunction3DMath.localToSceneKit(x: rx, y: ry, z: pz)
 
-                vertices.append(SCNVector3(scnL.x, scnL.y, scnL.z))
-                vertices.append(SCNVector3(scnR.x, scnR.y, scnR.z))
-                normals.append(SCNVector3(0, 1, 0))
-                normals.append(SCNVector3(0, 1, 0))
+                vertices.append(PreparedVec3(x: scnL.x, y: scnL.y, z: scnL.z))
+                vertices.append(PreparedVec3(x: scnR.x, y: scnR.y, z: scnR.z))
+                normals.append(PreparedVec3(x: 0, y: 1, z: 0))
+                normals.append(PreparedVec3(x: 0, y: 1, z: 0))
                 texCoords.append(CGPoint(x: 0.0, y: vCoord))
                 texCoords.append(CGPoint(x: 1.0, y: vCoord))
                 appendVertexColorIfNeeded(localX: lx, localY: ly)
@@ -8036,8 +8188,8 @@ private enum SHJunction3DSceneBuilder {
 
                 let centerIdx = UInt32(vertices.count)
                 let scnC = SHJunction3DMath.localToSceneKit(x: cx, y: cy, z: edge.z)
-                vertices.append(SCNVector3(scnC.x, scnC.y, scnC.z))
-                normals.append(SCNVector3(0, 1, 0))
+                vertices.append(PreparedVec3(x: scnC.x, y: scnC.y, z: scnC.z))
+                normals.append(PreparedVec3(x: 0, y: 1, z: 0))
                 texCoords.append(CGPoint(x: 0.5, y: edge.vCoord))
                 appendVertexColorIfNeeded(localX: cx, localY: cy)
 
@@ -8049,8 +8201,8 @@ private enum SHJunction3DSceneBuilder {
                     let px = cx + (ux * c + dirX * sn) * rad
                     let py = cy + (uy * c + dirY * sn) * rad
                     let scnP = SHJunction3DMath.localToSceneKit(x: px, y: py, z: edge.z)
-                    vertices.append(SCNVector3(scnP.x, scnP.y, scnP.z))
-                    normals.append(SCNVector3(0, 1, 0))
+                    vertices.append(PreparedVec3(x: scnP.x, y: scnP.y, z: scnP.z))
+                    normals.append(PreparedVec3(x: 0, y: 1, z: 0))
                     texCoords.append(CGPoint(x: 0.5, y: edge.vCoord))
                     appendVertexColorIfNeeded(localX: px, localY: py)
                 }
@@ -8073,44 +8225,34 @@ private enum SHJunction3DSceneBuilder {
                 appendSemicircleCap(edge: lastEdge, isStartCap: false)
             }
 
-            let vSrc = SCNGeometrySource(vertices: vertices)
-            let nSrc = SCNGeometrySource(normals: normals)
-            let uvSrc = SCNGeometrySource(textureCoordinates: texCoords)
-            var sources: [SCNGeometrySource] = [vSrc, nSrc, uvSrc]
-            if vertexColorFade != nil && colorFloats.count == vertices.count * 4 {
-                let colorData = colorFloats.withUnsafeBufferPointer { Data(buffer: $0) }
-                let cSrc = SCNGeometrySource(
-                    data: colorData,
-                    semantic: .color,
-                    vectorCount: vertices.count,
-                    usesFloatComponents: true,
-                    componentsPerVector: 4,
-                    bytesPerComponent: MemoryLayout<Float>.size,
-                    dataOffset: 0,
-                    dataStride: MemoryLayout<Float>.size * 4
-                )
-                sources.append(cSrc)
-            }
-            let elem = SCNGeometryElement(indices: indices, primitiveType: .triangles)
-            return SCNGeometry(sources: sources, elements: [elem])
+            let colorData: Data? = (vertexColorFade != nil && colorFloats.count == vertices.count * 4)
+                ? colorFloats.withUnsafeBufferPointer { Data(buffer: $0) }
+                : nil
+            return PreparedMeshData(
+                vertices: vertices,
+                normals: normals,
+                texCoords: texCoords,
+                colorData: colorData,
+                indices: indices
+            )
         }
 
-        private static func makeElevatedShadowRibbonGeometry(
+        private static func makeElevatedShadowRibbonData(
             points: [CGPoint],
             zValues: [Float],
             yHeight: Float,
             width: Float,
             lateralOffsets: [Float]? = nil,
             widths: [Float]? = nil
-        ) -> SCNGeometry? {
+        ) -> PreparedMeshData? {
             let n = points.count
             guard n >= 2, zValues.count == n else { return nil }
             let normals2D = computeMiteredNormals(points)
             let useOffsets = (lateralOffsets?.count == n)
             let useWidths = (widths?.count == n)
 
-            var vertices: [SCNVector3] = []
-            var normals: [SCNVector3] = []
+            var vertices: [PreparedVec3] = []
+            var normals: [PreparedVec3] = []
             var indices: [UInt32] = []
 
             for i in 0..<(n - 1) {
@@ -8137,13 +8279,10 @@ private enum SHJunction3DSceneBuilder {
             }
 
             guard !vertices.isEmpty else { return nil }
-            let vSrc = SCNGeometrySource(vertices: vertices)
-            let nSrc = SCNGeometrySource(normals: normals)
-            let elem = SCNGeometryElement(indices: indices, primitiveType: .triangles)
-            return SCNGeometry(sources: [vSrc, nSrc], elements: [elem])
+            return PreparedMeshData(vertices: vertices, normals: normals, texCoords: nil, colorData: nil, indices: indices)
         }
 
-        private static func makeDeckSideSkirtGeometry(
+        private static func makeDeckSideSkirtData(
             points: [CGPoint],
             zValues: [Float],
             zOffset: Float,
@@ -8151,21 +8290,21 @@ private enum SHJunction3DSceneBuilder {
             thickness: Float,
             lateralOffsets: [Float]? = nil,
             widths: [Float]? = nil
-        ) -> SCNGeometry? {
+        ) -> PreparedMeshData? {
             let n = points.count
             guard n >= 2, zValues.count == n else { return nil }
             let normals2D = computeMiteredNormals(points)
             let useOffsets = (lateralOffsets?.count == n)
             let useWidths = (widths?.count == n)
 
-            var vertices: [SCNVector3] = []
-            var normals: [SCNVector3] = []
+            var vertices: [PreparedVec3] = []
+            var normals: [PreparedVec3] = []
             var indices: [UInt32] = []
             vertices.reserveCapacity((n - 1) * 12)
             normals.reserveCapacity((n - 1) * 12)
             indices.reserveCapacity((n - 1) * 18)
 
-            func appendQuad(_ a: SCNVector3, _ b: SCNVector3, _ c: SCNVector3, _ d: SCNVector3, normal: SCNVector3) {
+            func appendQuad(_ a: PreparedVec3, _ b: PreparedVec3, _ c: PreparedVec3, _ d: PreparedVec3, normal: PreparedVec3) {
                 let base = UInt32(vertices.count)
                 vertices.append(contentsOf: [a, b, c, d])
                 normals.append(contentsOf: [normal, normal, normal, normal])
@@ -8203,38 +8342,35 @@ private enum SHJunction3DSceneBuilder {
 
                 // Left girder outer wall (CCW outward normal -X)
                 appendQuad(
-                    SCNVector3(l0Top.x, l0Top.y, l0Top.z),
-                    SCNVector3(l1Top.x, l1Top.y, l1Top.z),
-                    SCNVector3(l1Bot.x, l1Bot.y, l1Bot.z),
-                    SCNVector3(l0Bot.x, l0Bot.y, l0Bot.z),
-                    normal: SCNVector3(nLeft.x, nLeft.y, nLeft.z)
+                    PreparedVec3(x: l0Top.x, y: l0Top.y, z: l0Top.z),
+                    PreparedVec3(x: l1Top.x, y: l1Top.y, z: l1Top.z),
+                    PreparedVec3(x: l1Bot.x, y: l1Bot.y, z: l1Bot.z),
+                    PreparedVec3(x: l0Bot.x, y: l0Bot.y, z: l0Bot.z),
+                    normal: PreparedVec3(x: nLeft.x, y: nLeft.y, z: nLeft.z)
                 )
                 // Right girder outer wall (CCW outward normal +X)
                 appendQuad(
-                    SCNVector3(r1Top.x, r1Top.y, r1Top.z),
-                    SCNVector3(r0Top.x, r0Top.y, r0Top.z),
-                    SCNVector3(r0Bot.x, r0Bot.y, r0Bot.z),
-                    SCNVector3(r1Bot.x, r1Bot.y, r1Bot.z),
-                    normal: SCNVector3(nRight.x, nRight.y, nRight.z)
+                    PreparedVec3(x: r1Top.x, y: r1Top.y, z: r1Top.z),
+                    PreparedVec3(x: r0Top.x, y: r0Top.y, z: r0Top.z),
+                    PreparedVec3(x: r0Bot.x, y: r0Bot.y, z: r0Bot.z),
+                    PreparedVec3(x: r1Bot.x, y: r1Bot.y, z: r1Bot.z),
+                    normal: PreparedVec3(x: nRight.x, y: nRight.y, z: nRight.z)
                 )
                 // Underside soffit (visible when driving below viaduct)
                 appendQuad(
-                    SCNVector3(l0Bot.x, l0Bot.y, l0Bot.z),
-                    SCNVector3(l1Bot.x, l1Bot.y, l1Bot.z),
-                    SCNVector3(r1Bot.x, r1Bot.y, r1Bot.z),
-                    SCNVector3(r0Bot.x, r0Bot.y, r0Bot.z),
-                    normal: SCNVector3(0, -1, 0)
+                    PreparedVec3(x: l0Bot.x, y: l0Bot.y, z: l0Bot.z),
+                    PreparedVec3(x: l1Bot.x, y: l1Bot.y, z: l1Bot.z),
+                    PreparedVec3(x: r1Bot.x, y: r1Bot.y, z: r1Bot.z),
+                    PreparedVec3(x: r0Bot.x, y: r0Bot.y, z: r0Bot.z),
+                    normal: PreparedVec3(x: 0, y: -1, z: 0)
                 )
             }
 
             guard !vertices.isEmpty else { return nil }
-            let vSrc = SCNGeometrySource(vertices: vertices)
-            let nSrc = SCNGeometrySource(normals: normals)
-            let elem = SCNGeometryElement(indices: indices, primitiveType: .triangles)
-            return SCNGeometry(sources: [vSrc, nSrc], elements: [elem])
+            return PreparedMeshData(vertices: vertices, normals: normals, texCoords: nil, colorData: nil, indices: indices)
         }
 
-        private static func makeDualGuardrailGeometry(
+        private static func makeDualGuardrailData(
             points: [CGPoint],
             zValues: [Float],
             zOffset: Float,
@@ -8245,7 +8381,7 @@ private enum SHJunction3DSceneBuilder {
             widths: [Float]? = nil,
             skipSideSign: Float? = nil,
             skipWithinStartMeters: Float = 0.0
-        ) -> SCNGeometry? {
+        ) -> PreparedMeshData? {
             let n = points.count
             guard n >= 2, zValues.count == n else { return nil }
             let normals2D = computeMiteredNormals(points)
@@ -8255,11 +8391,11 @@ private enum SHJunction3DSceneBuilder {
                 ? SHJunction3DMath.cumulativeArcLengths(points)
                 : []
 
-            var vertices: [SCNVector3] = []
-            var normals: [SCNVector3] = []
+            var vertices: [PreparedVec3] = []
+            var normals: [PreparedVec3] = []
             var indices: [UInt32] = []
 
-            func appendQuad(_ a: SCNVector3, _ b: SCNVector3, _ c: SCNVector3, _ d: SCNVector3, normal: SCNVector3) {
+            func appendQuad(_ a: PreparedVec3, _ b: PreparedVec3, _ c: PreparedVec3, _ d: PreparedVec3, normal: PreparedVec3) {
                 let base = UInt32(vertices.count)
                 vertices.append(contentsOf: [a, b, c, d])
                 normals.append(contentsOf: [normal, normal, normal, normal])
@@ -8311,66 +8447,64 @@ private enum SHJunction3DSceneBuilder {
                     // Top cap + inward & outward walls
                     if sideSign > 0 {
                         appendQuad(
-                            SCNVector3(in0T.x, in0T.y, in0T.z),
-                            SCNVector3(out0T.x, out0T.y, out0T.z),
-                            SCNVector3(out1T.x, out1T.y, out1T.z),
-                            SCNVector3(in1T.x, in1T.y, in1T.z),
-                            normal: SCNVector3(0, 1, 0)
+                            PreparedVec3(x: in0T.x, y: in0T.y, z: in0T.z),
+                            PreparedVec3(x: out0T.x, y: out0T.y, z: out0T.z),
+                            PreparedVec3(x: out1T.x, y: out1T.y, z: out1T.z),
+                            PreparedVec3(x: in1T.x, y: in1T.y, z: in1T.z),
+                            normal: PreparedVec3(x: 0, y: 1, z: 0)
                         )
                         // Right guardrail inward-facing wall (facing driver, CCW normal -X)
                         appendQuad(
-                            SCNVector3(in0T.x, in0T.y, in0T.z),
-                            SCNVector3(in1T.x, in1T.y, in1T.z),
-                            SCNVector3(in1B.x, in1B.y, in1B.z),
-                            SCNVector3(in0B.x, in0B.y, in0B.z),
-                            normal: SCNVector3(inwardNormal.x, inwardNormal.y, inwardNormal.z)
+                            PreparedVec3(x: in0T.x, y: in0T.y, z: in0T.z),
+                            PreparedVec3(x: in1T.x, y: in1T.y, z: in1T.z),
+                            PreparedVec3(x: in1B.x, y: in1B.y, z: in1B.z),
+                            PreparedVec3(x: in0B.x, y: in0B.y, z: in0B.z),
+                            normal: PreparedVec3(x: inwardNormal.x, y: inwardNormal.y, z: inwardNormal.z)
                         )
                         // Right guardrail outward-facing wall (CCW normal +X)
                         appendQuad(
-                            SCNVector3(out1T.x, out1T.y, out1T.z),
-                            SCNVector3(out0T.x, out0T.y, out0T.z),
-                            SCNVector3(out0B.x, out0B.y, out0B.z),
-                            SCNVector3(out1B.x, out1B.y, out1B.z),
-                            normal: SCNVector3(outwardNormal.x, outwardNormal.y, outwardNormal.z)
+                            PreparedVec3(x: out1T.x, y: out1T.y, z: out1T.z),
+                            PreparedVec3(x: out0T.x, y: out0T.y, z: out0T.z),
+                            PreparedVec3(x: out0B.x, y: out0B.y, z: out0B.z),
+                            PreparedVec3(x: out1B.x, y: out1B.y, z: out1B.z),
+                            normal: PreparedVec3(x: outwardNormal.x, y: outwardNormal.y, z: outwardNormal.z)
                         )
                     } else {
                         appendQuad(
-                            SCNVector3(out0T.x, out0T.y, out0T.z),
-                            SCNVector3(in0T.x, in0T.y, in0T.z),
-                            SCNVector3(in1T.x, in1T.y, in1T.z),
-                            SCNVector3(out1T.x, out1T.y, out1T.z),
-                            normal: SCNVector3(0, 1, 0)
+                            PreparedVec3(x: out0T.x, y: out0T.y, z: out0T.z),
+                            PreparedVec3(x: in0T.x, y: in0T.y, z: in0T.z),
+                            PreparedVec3(x: in1T.x, y: in1T.y, z: in1T.z),
+                            PreparedVec3(x: out1T.x, y: out1T.y, z: out1T.z),
+                            normal: PreparedVec3(x: 0, y: 1, z: 0)
                         )
                         // Left guardrail inward-facing wall (facing driver, CCW normal +X)
                         appendQuad(
-                            SCNVector3(in1T.x, in1T.y, in1T.z),
-                            SCNVector3(in0T.x, in0T.y, in0T.z),
-                            SCNVector3(in0B.x, in0B.y, in0B.z),
-                            SCNVector3(in1B.x, in1B.y, in1B.z),
-                            normal: SCNVector3(inwardNormal.x, inwardNormal.y, inwardNormal.z)
+                            PreparedVec3(x: in1T.x, y: in1T.y, z: in1T.z),
+                            PreparedVec3(x: in0T.x, y: in0T.y, z: in0T.z),
+                            PreparedVec3(x: in0B.x, y: in0B.y, z: in0B.z),
+                            PreparedVec3(x: in1B.x, y: in1B.y, z: in1B.z),
+                            normal: PreparedVec3(x: inwardNormal.x, y: inwardNormal.y, z: inwardNormal.z)
                         )
                         // Left guardrail outward-facing wall (CCW normal -X)
                         appendQuad(
-                            SCNVector3(out0T.x, out0T.y, out0T.z),
-                            SCNVector3(out1T.x, out1T.y, out1T.z),
-                            SCNVector3(out1B.x, out1B.y, out1B.z),
-                            SCNVector3(out0B.x, out0B.y, out0B.z),
-                            normal: SCNVector3(outwardNormal.x, outwardNormal.y, outwardNormal.z)
+                            PreparedVec3(x: out0T.x, y: out0T.y, z: out0T.z),
+                            PreparedVec3(x: out1T.x, y: out1T.y, z: out1T.z),
+                            PreparedVec3(x: out1B.x, y: out1B.y, z: out1B.z),
+                            PreparedVec3(x: out0B.x, y: out0B.y, z: out0B.z),
+                            normal: PreparedVec3(x: outwardNormal.x, y: outwardNormal.y, z: outwardNormal.z)
                         )
                     }
                 }
             }
 
             guard !vertices.isEmpty else { return nil }
-            let vSrc = SCNGeometrySource(vertices: vertices)
-            let nSrc = SCNGeometrySource(normals: normals)
-            let elem = SCNGeometryElement(indices: indices, primitiveType: .triangles)
-            return SCNGeometry(sources: [vSrc, nSrc], elements: [elem])
+            return PreparedMeshData(vertices: vertices, normals: normals, texCoords: nil, colorData: nil, indices: indices)
         }
 
         /// Builds razor-sharp pure-3D vector polygon geometry for repeated V-chevrons and a prominent
         /// solid terminal exit arrowhead using a rigid local tangent frame `(cx, cy, tx, ty, rx, ry)` per symbol
         /// (zero bowtie distortion across 90° bends, elevation `z` still sampled along the roadway slope).
+        @MainActor
         private static func makeCrisp3DChevronMesh(
             points: [CGPoint],
             zValues: [Float],
@@ -8391,8 +8525,8 @@ private enum SHJunction3DSceneBuilder {
                 return nil
             }
 
-            var vertices: [SCNVector3] = []
-            var normals: [SCNVector3] = []
+            var vertices: [PreparedVec3] = []
+            var normals: [PreparedVec3] = []
             var indices: [UInt32] = []
 
             func localRigidFrame(atArc sCenter: Float) -> (cx: Float, cy: Float, tx: Float, ty: Float, rx: Float, ry: Float, s: Float) {
@@ -8490,34 +8624,64 @@ private enum SHJunction3DSceneBuilder {
             appendUpwardCCWTriangle(stemTopL, stemBotR, stemTopR, vertices: &vertices, normals: &normals, indices: &indices)
 
             guard !vertices.isEmpty else { return nil }
-            let vSrc = SCNGeometrySource(vertices: vertices)
-            let nSrc = SCNGeometrySource(normals: normals)
-            let elem = SCNGeometryElement(indices: indices, primitiveType: .triangles)
-            return SCNGeometry(sources: [vSrc, nSrc], elements: [elem])
+            return makeSCNGeometry(
+                from: PreparedMeshData(vertices: vertices, normals: normals, texCoords: nil, colorData: nil, indices: indices)
+            )
         }
 
-        // MARK: - Procedural Cached High-Resolution Textures (scale = 1.0 + 16x Anisotropic)
+        // MARK: - Thread-Safe Pure CoreGraphics Procedural Textures (scale = 1.0 + 16x Anisotropic)
 
-        private static func makePixelExactRenderer(size: CGSize, opaque: Bool = true) -> UIGraphicsImageRenderer {
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1.0
-            format.opaque = opaque
-            return UIGraphicsImageRenderer(size: size, format: format)
+        private static func renderRGBAImage(
+            width: Int,
+            height: Int,
+            opaque: Bool = true,
+            draw: (CGContext) -> Void
+        ) -> UIImage {
+            guard width > 0, height > 0 else { return UIImage() }
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let alphaInfo = opaque
+                ? CGImageAlphaInfo.noneSkipLast.rawValue
+                : CGImageAlphaInfo.premultipliedLast.rawValue
+            guard let cg = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: alphaInfo
+            ) else {
+                return UIImage()
+            }
+            // Match UIKit UIGraphicsImageRenderer coordinate space (top-left origin, +Y down) before drawing.
+            cg.translateBy(x: 0, y: CGFloat(height))
+            cg.scaleBy(x: 1, y: -1)
+            draw(cg)
+            guard let cgImg = cg.makeImage() else { return UIImage() }
+            return UIImage(cgImage: cgImg, scale: 1.0, orientation: .up)
         }
 
         static func makeSkyGradientImage(isDark: Bool) -> UIImage {
-            let size = CGSize(width: 4, height: 128)
-            let renderer = makePixelExactRenderer(size: size, opaque: true)
-            return renderer.image { ctx in
+            let width = 4
+            let height = 128
+            return renderRGBAImage(width: width, height: height, opaque: true) { cg in
                 let colors: [CGColor] = isDark
-                    ? [UIColor(shioriHex: "#101E38").cgColor, UIColor(shioriHex: "#172A49").cgColor, UIColor(shioriHex: "#1E355A").cgColor]
-                    : [UIColor(shioriHex: "#BFD8F2").cgColor, UIColor(shioriHex: "#DCEAF8").cgColor, UIColor(shioriHex: "#EDF1F6").cgColor]
+                    ? [
+                        hexToRGBA("#101E38").makeCGColor(),
+                        hexToRGBA("#172A49").makeCGColor(),
+                        hexToRGBA("#1E355A").makeCGColor()
+                    ]
+                    : [
+                        hexToRGBA("#BFD8F2").makeCGColor(),
+                        hexToRGBA("#DCEAF8").makeCGColor(),
+                        hexToRGBA("#EDF1F6").makeCGColor()
+                    ]
                 let locations: [CGFloat] = [0.0, 0.52, 1.0]
                 if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: locations) {
-                    ctx.cgContext.drawLinearGradient(
+                    cg.drawLinearGradient(
                         grad,
                         start: CGPoint(x: 0, y: 0),
-                        end: CGPoint(x: 0, y: size.height),
+                        end: CGPoint(x: 0, y: CGFloat(height)),
                         options: []
                     )
                 }
@@ -8527,12 +8691,11 @@ private enum SHJunction3DSceneBuilder {
         /// Compact 16×16 pixel-exact uniform asphalt texture for clean urban intersection plazas.
         /// Matches `makeMultiLaneAsphaltTexture`'s exact renderer & `#2C3F5A` / `#B4C9E2` fill for ΔRGB = 0 seamless joins.
         static func makeCleanPlazaTexture(isDark: Bool) -> UIImage {
-            let size = CGSize(width: 16, height: 16)
-            let renderer = makePixelExactRenderer(size: size, opaque: true)
-            return renderer.image { ctx in
-                let bg = isDark ? UIColor(shioriHex: "#2C3F5A") : UIColor(shioriHex: "#B4C9E2")
-                ctx.cgContext.setFillColor(bg.cgColor)
-                ctx.cgContext.fill(CGRect(origin: .zero, size: size))
+            let sizePx = 16
+            return renderRGBAImage(width: sizePx, height: sizePx, opaque: true) { cg in
+                let bg = hexToRGBA(isDark ? "#2C3F5A" : "#B4C9E2")
+                cg.setFillColor(bg.makeCGColor())
+                cg.fill(CGRect(x: 0, y: 0, width: sizePx, height: sizePx))
             }
         }
 
@@ -8557,19 +8720,19 @@ private enum SHJunction3DSceneBuilder {
         ) -> UIImage {
             _ = routeAccentHex
             let clampedLanes = max(1, min(6, laneCount))
-            let size = CGSize(width: 1024, height: 1024)
-            let renderer = makePixelExactRenderer(size: size, opaque: true)
+            let sizePx = 1024
+            let width = CGFloat(sizePx)
+            let height = CGFloat(sizePx)
 
             let physicalRoadW = Float(clampedLanes) * SHJunction3DMath.standardLaneWidthMeters
             let physicalInnerW = max(0.20, physicalRoadW - 2.0 * SHJunction3DMath.borderWidthMeters)
-            let divPx = max(8.0, round(size.width * CGFloat(0.14 / physicalInnerW)))
-            let calibratedLanePx = size.width * CGFloat(SHJunction3DMath.standardLaneWidthMeters / physicalInnerW)
+            let divPx = max(8.0, round(width * CGFloat(0.14 / physicalInnerW)))
+            let calibratedLanePx = width * CGFloat(SHJunction3DMath.standardLaneWidthMeters / physicalInnerW)
 
-            return renderer.image { ctx in
-                let cg = ctx.cgContext
-                let bg = isDark ? UIColor(shioriHex: "#2C3F5A") : UIColor(shioriHex: "#B4C9E2")
-                cg.setFillColor(bg.cgColor)
-                cg.fill(CGRect(origin: .zero, size: size))
+            return renderRGBAImage(width: sizePx, height: sizePx, opaque: true) { cg in
+                let bg = hexToRGBA(isDark ? "#2C3F5A" : "#B4C9E2")
+                cg.setFillColor(bg.makeCGColor())
+                cg.fill(CGRect(x: 0, y: 0, width: width, height: height))
 
                 // 1. Exact (N - 1) dashed lane dividers calibrated onto Pass 2 inset width `(roadWidth - 2 * borderW)`
                 //    (NEVER drawn for 1-lane roads OR when showLaneDividers == false / payload.laneCount == 0!)
@@ -8577,27 +8740,27 @@ private enum SHJunction3DSceneBuilder {
                     let dashH: CGFloat = 304.0
                     if !isDark {
                         let softDivPx = divPx + 4.0
-                        cg.setFillColor(UIColor(shioriHex: "#5B7391").withAlphaComponent(0.34).cgColor)
+                        cg.setFillColor(hexToRGBA("#5B7391", alpha: 0.34).makeCGColor())
                         for divIdx in 1..<clampedLanes {
                             let u = SHJunction3DMath.calibratedPass2LaneDividerU(
                                 dividerIndex: divIdx,
                                 laneCount: clampedLanes
                             )
-                            let cx = CGFloat(u) * size.width
+                            let cx = CGFloat(u) * width
                             cg.fill(CGRect(x: cx - softDivPx * 0.5, y: 66.0, width: softDivPx, height: dashH + 4.0))
                             cg.fill(CGRect(x: cx - softDivPx * 0.5, y: 578.0, width: softDivPx, height: dashH + 4.0))
                         }
                     }
                     let dashColor = isDark
-                        ? UIColor.white.withAlphaComponent(0.84)
-                        : UIColor(shioriHex: "#F8FBFF").withAlphaComponent(0.96)
-                    cg.setFillColor(dashColor.cgColor)
+                        ? PreparedRGBAColor(r: 1.0, g: 1.0, b: 1.0, a: 0.84)
+                        : hexToRGBA("#F8FBFF", alpha: 0.96)
+                    cg.setFillColor(dashColor.makeCGColor())
                     for divIdx in 1..<clampedLanes {
                         let u = SHJunction3DMath.calibratedPass2LaneDividerU(
                             dividerIndex: divIdx,
                             laneCount: clampedLanes
                         )
-                        let cx = CGFloat(u) * size.width
+                        let cx = CGFloat(u) * width
                         cg.fill(CGRect(x: cx - divPx * 0.5, y: 68.0, width: divPx, height: dashH))
                         cg.fill(CGRect(x: cx - divPx * 0.5, y: 580.0, width: divPx, height: dashH))
                     }
@@ -8609,28 +8772,28 @@ private enum SHJunction3DSceneBuilder {
                         let mask: UInt16 = laneIdx < laneArrowMasks.count ? laneArrowMasks[laneIdx] : 0
                         guard mask != 0 else { continue }
                         let isRec = recommendedLaneMask == 0 || ((Int(recommendedLaneMask) & (1 << laneIdx)) != 0)
-                        let arrowColor: UIColor
+                        let arrowColor: PreparedRGBAColor
                         if isDark {
                             arrowColor = isRec
-                                ? UIColor.white.withAlphaComponent(0.96)
-                                : UIColor.white.withAlphaComponent(0.44)
+                                ? PreparedRGBAColor(r: 1.0, g: 1.0, b: 1.0, a: 0.96)
+                                : PreparedRGBAColor(r: 1.0, g: 1.0, b: 1.0, a: 0.44)
                         } else {
                             arrowColor = isRec
-                                ? UIColor(shioriHex: "#2C476B").withAlphaComponent(0.90)
-                                : UIColor(shioriHex: "#536D8E").withAlphaComponent(0.50)
+                                ? hexToRGBA("#2C476B", alpha: 0.90)
+                                : hexToRGBA("#536D8E", alpha: 0.50)
                         }
                         let uCenter = SHJunction3DMath.calibratedPass2LaneCenterU(
                             laneIndex: laneIdx,
                             laneCount: clampedLanes
                         )
-                        let cx = CGFloat(uCenter) * size.width
+                        let cx = CGFloat(uCenter) * width
                         drawPavementLaneArrow(
                             in: cg,
                             mask: mask,
                             centerX: cx,
-                            centerY: size.height * 0.50,
+                            centerY: height * 0.50,
                             laneWidth: calibratedLanePx,
-                            textureHeight: size.height,
+                            textureHeight: height,
                             color: arrowColor
                         )
                     }
@@ -8645,7 +8808,7 @@ private enum SHJunction3DSceneBuilder {
             centerY: CGFloat,
             laneWidth: CGFloat,
             textureHeight: CGFloat,
-            color: UIColor
+            color: PreparedRGBAColor
         ) {
             let hasStraight = (mask & 0x02) != 0 || (mask & 0x40) != 0
             let hasRight = (mask & 0x08) != 0
@@ -8664,9 +8827,10 @@ private enum SHJunction3DSceneBuilder {
             let midY = centerY + halfH * 0.08
             let straightTipY = centerY + halfH
 
+            let arrowCGColor = color.makeCGColor()
             cg.saveGState()
-            cg.setStrokeColor(color.cgColor)
-            cg.setFillColor(color.cgColor)
+            cg.setStrokeColor(arrowCGColor)
+            cg.setFillColor(arrowCGColor)
             cg.setLineWidth(strokeW)
             cg.setLineCap(.round)
             cg.setLineJoin(.round)
@@ -8752,6 +8916,7 @@ private enum SHJunction3DSceneBuilder {
 
         // MARK: - Deterministic GPU Resource Cleanup
 
+        @MainActor
         static func purgeChildren(of parent: SCNNode) {
             let children = parent.childNodes
             for child in children {
@@ -8762,6 +8927,7 @@ private enum SHJunction3DSceneBuilder {
             }
         }
 
+        @MainActor
         static func purgeSubtree(_ node: SCNNode) {
             if node.parent != nil {
                 node.removeFromParentNode()
@@ -8769,6 +8935,7 @@ private enum SHJunction3DSceneBuilder {
             stripDetachedSubtreeResources(node)
         }
 
+        @MainActor
         private static func stripDetachedSubtreeResources(_ node: SCNNode) {
             let children = node.childNodes
             for child in children {
