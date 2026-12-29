@@ -1037,6 +1037,48 @@ class TestJunctionGroupsPartB(unittest.TestCase):
         self.assertIn("民樂路", site_a["name"])
         self.assertNotIn("匝道", site_a["name"])
 
+    def test_wide_under_viaduct_crossings_cluster_only_beneath_overhead_viaduct(self):
+        # Simulates 建國高架下 wide crossings (55m between SB and NB 建國南路):
+        # - Site A (with overhead expressway_viaduct 建國快速道路): MUST cluster into a single compound group
+        # - Site B (identical 55m crossing WITHOUT overhead viaduct): MUST NOT merge (prevents false chaining)
+        nodes = {
+            # Site A: 市民大道 x 建國南路 (55m E-W under 建國快速道路)
+            1: self._mk_node(121.53636, 25.04478),  # West SB
+            2: self._mk_node(121.53691, 25.04478),  # East NB (~55.5m)
+            3: self._mk_node(121.53636, 25.04420),
+            4: self._mk_node(121.53636, 25.04530),
+            5: self._mk_node(121.53691, 25.04420),
+            6: self._mk_node(121.53691, 25.04530),
+            7: self._mk_node(121.53663, 25.04400),  # Overhead viaduct south
+            8: self._mk_node(121.53663, 25.04550),  # Overhead viaduct north
+            # Site B: 55m wide gap with NO overhead viaduct (negative control)
+            21: self._mk_node(121.54500, 25.04478),
+            22: self._mk_node(121.54555, 25.04478),
+            23: self._mk_node(121.54500, 25.04420),
+            24: self._mk_node(121.54500, 25.04530),
+            25: self._mk_node(121.54555, 25.04420),
+            26: self._mk_node(121.54555, 25.04530),
+        }
+        links = [
+            # Site A surface + overhead viaduct
+            self._mk_link(1, 4, 1, "建國南路一段", [(121.53636, 25.04530), (121.53636, 25.04478)], ow="forward", rf="under_viaduct", length_m=58, sf=1),
+            self._mk_link(2, 1, 3, "建國南路一段", [(121.53636, 25.04478), (121.53636, 25.04420)], ow="forward", rf="under_viaduct", length_m=64),
+            self._mk_link(3, 5, 2, "建國南路一段", [(121.53691, 25.04420), (121.53691, 25.04478)], ow="forward", rf="under_viaduct", length_m=64, sf=1),
+            self._mk_link(4, 2, 6, "建國南路一段", [(121.53691, 25.04478), (121.53691, 25.04530)], ow="forward", rf="under_viaduct", length_m=58),
+            self._mk_link(5, 1, 2, "市民大道三段", [(121.53636, 25.04478), (121.53691, 25.04478)], ow="both", rf="fast_lane", length_m=55, sf=1, sb=1),
+            self._mk_link(6, 7, 8, "建國快速道路", [(121.53663, 25.04400), (121.53663, 25.04550)], ow="forward", rc="expressway", rf="expressway_viaduct", elev=1, length_m=166),
+            # Site B negative control (no overhead viaduct)
+            self._mk_link(21, 24, 21, "普通大道", [(121.54500, 25.04530), (121.54500, 25.04478)], ow="forward", length_m=58, sf=1),
+            self._mk_link(22, 21, 23, "普通大道", [(121.54500, 25.04478), (121.54500, 25.04420)], ow="forward", length_m=64),
+            self._mk_link(23, 25, 22, "普通大道", [(121.54555, 25.04420), (121.54555, 25.04478)], ow="forward", length_m=64, sf=1),
+            self._mk_link(24, 22, 26, "普通大道", [(121.54555, 25.04478), (121.54555, 25.04530)], ow="forward", length_m=58),
+            self._mk_link(25, 21, 22, "橫街", [(121.54500, 25.04478), (121.54555, 25.04478)], ow="both", length_m=55, sf=1, sb=1),
+        ]
+        groups, _ = bom.build_junction_groups(nodes, links, updated_at="2026-12-30")
+        node_sets = {g["node_ids"] for g in groups}
+        self.assertEqual(node_sets, {"1,2"}, f"Expected only under-viaduct Site A to cluster, got {groups}")
+        self.assertEqual(groups[0]["internal_link_ids"], "5")
+
     def test_oblique_crossing_and_solid_median_signal_pairing_with_antichaining(self):
         # 1) Oblique 35° crossing (17m) + staggered 3rd signal (15m across solid median) -> single 3-node group {1,2,3}
         # 2) Solid-median unconnected opposite-carriageway signal pair (10m apart) -> single 2-node group {11,12}

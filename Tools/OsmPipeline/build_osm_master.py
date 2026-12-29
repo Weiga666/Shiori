@@ -5297,6 +5297,28 @@ def _jg_decode_wkb_point(blob: bytes) -> tuple[float, float] | None:
     return float(lon), float(lat)
 
 
+def _jg_decode_wkb_line_pts(blob: bytes) -> list[tuple[float, float]] | None:
+    """Returns all (lon, lat) vertices from a WKB/GPB LineString."""
+    if not blob or len(blob) < 41:
+        return None
+    off = 0
+    if blob[:2] == b"GP":
+        flags = blob[3]
+        env_ind = (flags >> 1) & 0x07
+        off = 8 + {0: 0, 1: 32, 2: 48, 3: 48, 4: 64}.get(env_ind, 0)
+    if off + 9 > len(blob):
+        return None
+    bo = "<" if blob[off] == 1 else ">"
+    npts = struct.unpack_from(bo + "I", blob, off + 5)[0]
+    if npts < 2 or off + 9 + npts * 16 > len(blob):
+        return None
+    pts: list[tuple[float, float]] = []
+    for k in range(npts):
+        lon, lat = struct.unpack_from(bo + "dd", blob, off + 9 + k * 16)
+        pts.append((float(lon), float(lat)))
+    return pts
+
+
 def _jg_decode_wkb_line_ends(blob: bytes) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float], tuple[float, float]] | None:
     """Returns ((lon0,lat0), (lon1,lat1), (lon_n2,lat_n2), (lon_n1,lat_n1)) from WKB/GPB LineString."""
     if not blob or len(blob) < 41:
@@ -5354,7 +5376,7 @@ def _jg_compute_group_fields(
                     and int(l.get("is_tunnel", 0)) == 0
                     and l.get("road_class", "") not in _JG_EXCLUDED_ROAD_CLASSES
                     and l.get("road_form", "") not in _JG_EXCLUDED_ROAD_FORMS
-                    and int(l.get("length_m", 0)) <= 50
+                    and int(l.get("length_m", 0)) <= 65
                 ):
                     internal_lids_set.add(lid)
             elif u_in ^ v_in:
@@ -5477,6 +5499,93 @@ def build_junction_groups(
             node_inc_clean[v].append(l)
 
     node_deg = {nid: len(lst) for nid, lst in node_inc_all.items()}
+
+    # Spatial index of overhead elevated viaduct segments (for wide under-viaduct crossings 43m..64m, e.g. 建國高架下)
+    _VIADUCT_OVERHEAD_FORMS = frozenset({"expressway_viaduct", "freeway_viaduct", "arterial_viaduct", "overpass"})
+    VIADUCT_CELL = 50.0
+    viaduct_grid: dict[tuple[int, int], list[tuple[float, float, float, float, float, float]]] = collections.defaultdict(list)
+    for l in links:
+        if l.get("_removed_from_graph") or l.get("oneway", "both") == "closed":
+            continue
+        if int(l.get("is_elevated", 0)) == 0:
+            continue
+        rf = l.get("road_form", "")
+        rc = l.get("road_class", "")
+        nm = l.get("name", "") or ""
+        if rf not in _VIADUCT_OVERHEAD_FORMS and rc not in ("freeway", "expressway") and "高架" not in nm:
+            continue
+        pts97 = l.get("pts97")
+        if pts97 and len(pts97) >= 2:
+            v_pts = [(float(p[0]), float(p[1])) for p in pts97]
+        elif l.get("_geom_blob"):
+            wpts = _jg_decode_wkb_line_pts(l["_geom_blob"])
+            v_pts = [wgs84_to_twd97(lon, lat) for lon, lat in wpts] if wpts else []
+        else:
+            nu = node_map.get(int(l["from_node"]))
+            nv = node_map.get(int(l["to_node"]))
+            v_pts = [(nu[0], nu[1]), (nv[0], nv[1])] if (nu and nv) else []
+        for idx_p in range(len(v_pts) - 1):
+            ax, ay = v_pts[idx_p]
+            bx, by = v_pts[idx_p + 1]
+            sl = math.hypot(bx - ax, by - ay)
+            if sl < 1.0:
+                continue
+            seg = (ax, ay, bx, by, (bx - ax) / sl, (by - ay) / sl)
+            gx0 = int(math.floor((min(ax, bx) - 22.0) / VIADUCT_CELL))
+            gx1 = int(math.floor((max(ax, bx) + 22.0) / VIADUCT_CELL))
+            gy0 = int(math.floor((min(ay, by) - 22.0) / VIADUCT_CELL))
+            gy1 = int(math.floor((max(ay, by) + 22.0) / VIADUCT_CELL))
+            for gx in range(gx0, gx1 + 1):
+                for gy in range(gy0, gy1 + 1):
+                    viaduct_grid[(gx, gy)].append(seg)
+
+    def _is_under_viaduct_crossing(u: int, v: int, dir_uv: tuple[float, float]) -> bool:
+        """True iff the midpoint of (u, v) passes directly beneath an overhead viaduct running roughly perpendicular to (u, v)."""
+        if not viaduct_grid:
+            return False
+        nu = node_map.get(u)
+        nv = node_map.get(v)
+        if not nu or not nv:
+            return False
+        mx = 0.5 * (nu[0] + nv[0])
+        my = 0.5 * (nu[1] + nv[1])
+        bucket = viaduct_grid.get((int(math.floor(mx / VIADUCT_CELL)), int(math.floor(my / VIADUCT_CELL))))
+        if not bucket:
+            return False
+        ex, ey = dir_uv
+        for ax, ay, bx, by, tx, ty in bucket:
+            if abs(tx * ex + ty * ey) > 0.65:
+                continue
+            dx = bx - ax
+            dy = by - ay
+            len2 = dx * dx + dy * dy
+            if len2 <= 1e-6:
+                continue
+            t = max(0.0, min(1.0, ((mx - ax) * dx + (my - ay) * dy) / len2))
+            px = ax + t * dx
+            py = ay + t * dy
+            if (mx - px) ** 2 + (my - py) ** 2 <= 20.0 * 20.0:
+                return True
+        return False
+
+    def _is_blocking_elevated_link(l: dict) -> bool:
+        if int(l.get("is_elevated", 0)) == 0:
+            return False
+        rf = l.get("road_form", "")
+        rc = l.get("road_class", "")
+        # Allow local surface-connected low-speed bridges (e.g. motorcycle lane bridge at 長安東路)
+        if rf == "bridge" and rc not in ("freeway", "expressway"):
+            return False
+        return True
+
+    def _is_blocking_median_road_class(l: dict) -> bool:
+        rc = l.get("road_class", "")
+        if rc not in _JG_EXCLUDED_ROAD_CLASSES:
+            return False
+        # Allow surface-level expressway on/off ramps inside under-viaduct medians (e.g. 建國高架 長安東路/辛亥路匝道)
+        if rc == "expressway" and int(l.get("is_ramp", 0)) == 1 and int(l.get("is_elevated", 0)) == 0 and int(l.get("is_tunnel", 0)) == 0:
+            return False
+        return True
 
     # Lazy travel-direction unit vector at a specific endpoint (local tangent when pts97/geom available, fallback to node chord)
     dir_cache: dict[tuple[int, int], tuple[float, float] | None] = {}
@@ -5604,10 +5713,10 @@ def build_junction_groups(
             return False
         inc_all = node_inc_all.get(m, ())
         if any(
-            int(l.get("is_elevated", 0)) != 0
+            _is_blocking_elevated_link(l)
             or int(l.get("is_tunnel", 0)) != 0
             or l.get("road_form", "") == "roundabout"
-            or l.get("road_class", "") in _JG_EXCLUDED_ROAD_CLASSES
+            or _is_blocking_median_road_class(l)
             for l in inc_all
         ):
             return False
@@ -5635,13 +5744,15 @@ def build_junction_groups(
                 return False
         return True
 
-    # Collect Condition A, B, C merge candidates: (length_m, priority, tuple_of_nodes)
-    candidates: list[tuple[int, int, tuple[int, ...]]] = []
+    # Collect Condition A, B, C merge candidates: (length_m, priority, tuple_of_nodes, is_under_viaduct)
+    candidates: list[tuple[int, int, tuple[int, ...], bool]] = []
     cond_hits = {"A": 0, "B": 0, "C": 0, "D": 0, "E": 0, "closure": 0}
+    MAX_STANDARD_BRIDGE_M = 42
+    MAX_UNDER_VIADUCT_BRIDGE_M = 64
 
     for e in clean_links:
         lm = int(e.get("length_m", 0))
-        if lm > 42:
+        if lm > MAX_UNDER_VIADUCT_BRIDGE_M:
             continue
         u = int(e["from_node"])
         v = int(e["to_node"])
@@ -5650,10 +5761,10 @@ def build_junction_groups(
         # Condition B (explicit junction_connector / lane_connector <= 38m, both deg >= 3)
         if lm <= 38 and e.get("road_form") in ("junction_connector", "lane_connector"):
             if node_deg.get(u, 0) >= 3 and node_deg.get(v, 0) >= 3:
-                candidates.append((lm, 0, (u, v)))
+                candidates.append((lm, 0, (u, v), False))
                 cond_hits["B"] += 1
                 continue
-        # Condition A (median crossing <= 42m)
+        # Condition A (median crossing <= 42m, or 43..64m directly beneath a perpendicular overhead viaduct)
         nu = node_map.get(u)
         nv = node_map.get(v)
         if not nu or not nv:
@@ -5667,13 +5778,16 @@ def build_junction_groups(
                 continue
         else:
             de = (dx / dn, dy / dn)
+        is_uv = lm > MAX_STANDARD_BRIDGE_M
+        if is_uv and not _is_under_viaduct_crossing(u, v, de):
+            continue
         be = _base(e.get("name", ""))
         excl_bases = {be} if be else set()
         if _matches_cond_a(u, v, de, {int(e["link_id"])}, excl_bases):
-            candidates.append((lm, 1, (u, v)))
+            candidates.append((lm, 1, (u, v), is_uv))
             cond_hits["A"] += 1
 
-    # Condition C (2-hop & 3-hop median crossing bridges, total length <= 42m):
+    # Condition C (2-hop & 3-hop median crossing bridges, <= 42m standard or <= 64m directly beneath an overhead viaduct):
     # - Classic deg-2 split-node bridge (2-hop)
     # - Collinear median-carriageway bridge across deg>=3 surface nodes (e.g. under-viaduct surface ramps, central bus/fast lanes)
     short_clean_by_node: dict[int, list[dict]] = collections.defaultdict(list)
@@ -5681,7 +5795,7 @@ def build_junction_groups(
         if nid in rb_nodes:
             continue
         for l in lst:
-            if int(l.get("length_m", 0)) <= 42:
+            if int(l.get("length_m", 0)) <= MAX_UNDER_VIADUCT_BRIDGE_M:
                 short_clean_by_node[nid].append(l)
 
     seen_c_tuples: set[tuple[int, ...]] = set()
@@ -5702,7 +5816,7 @@ def build_junction_groups(
                 continue
             e1, e2 = inc_m[0], inc_m[1]
             tot_lm = int(e1.get("length_m", 0)) + int(e2.get("length_m", 0))
-            if tot_lm > 42:
+            if tot_lm > MAX_UNDER_VIADUCT_BRIDGE_M:
                 continue
             u = int(e1["to_node"]) if int(e1["from_node"]) == m else int(e1["from_node"])
             v = int(e2["to_node"]) if int(e2["from_node"]) == m else int(e2["from_node"])
@@ -5718,23 +5832,26 @@ def build_junction_groups(
             if dn <= 1e-6:
                 continue
             dir_uv = (dx / dn, dy / dn)
+            is_uv = tot_lm > MAX_STANDARD_BRIDGE_M or dn > float(MAX_STANDARD_BRIDGE_M)
+            if is_uv and not _is_under_viaduct_crossing(u, v, dir_uv):
+                continue
             excl_lids = {int(e1["link_id"]), int(e2["link_id"])}
             excl_bases = {b for b in (_base(e1.get("name", "")), _base(e2.get("name", ""))) if b}
             if _matches_cond_a(u, v, dir_uv, excl_lids, excl_bases):
                 nt = (u, m, v) if u < v else (v, m, u)
                 if nt not in seen_c_tuples:
                     seen_c_tuples.add(nt)
-                    candidates.append((tot_lm, 2, nt))
+                    candidates.append((tot_lm, 2, nt, is_uv))
                     cond_hits["C"] += 1
             continue
 
         # deg_m >= 3: 2-hop collinear median bridge u --e1--> m --e2--> v
         inc_all_m = node_inc_all.get(m, ())
         if any(
-            int(l.get("is_elevated", 0)) != 0
+            _is_blocking_elevated_link(l)
             or int(l.get("is_tunnel", 0)) != 0
             or l.get("road_form", "") == "roundabout"
-            or l.get("road_class", "") in _JG_EXCLUDED_ROAD_CLASSES
+            or _is_blocking_median_road_class(l)
             for l in inc_all_m
         ):
             continue
@@ -5754,7 +5871,7 @@ def build_junction_groups(
             for j in range(i + 1, len(inc_m_short)):
                 e2 = inc_m_short[j]
                 tot_lm = int(e1.get("length_m", 0)) + int(e2.get("length_m", 0))
-                if tot_lm > 42:
+                if tot_lm > MAX_UNDER_VIADUCT_BRIDGE_M:
                     continue
                 v = int(e2["to_node"]) if int(e2["from_node"]) == m else int(e2["from_node"])
                 if v == u or v in rb_nodes or node_deg.get(v, 0) < 3:
@@ -5771,9 +5888,12 @@ def build_junction_groups(
                     continue
                 dx, dy = nv[0] - nu[0], nv[1] - nu[1]
                 dn = math.hypot(dx, dy)
-                if dn <= 1e-6 or dn > 42.0:
+                if dn <= 1e-6 or dn > float(MAX_UNDER_VIADUCT_BRIDGE_M):
                     continue
                 dir_uv = (dx / dn, dy / dn)
+                is_uv = tot_lm > MAX_STANDARD_BRIDGE_M or dn > float(MAX_STANDARD_BRIDGE_M)
+                if is_uv and not _is_under_viaduct_crossing(u, v, dir_uv):
+                    continue
                 excl_lids = {int(e1["link_id"]), int(e2["link_id"])}
                 excl_bases = {b for b in (b1, b2) if b}
                 matched_av = _matches_cond_a_bases(u, v, dir_uv, excl_lids, excl_bases)
@@ -5784,10 +5904,10 @@ def build_junction_groups(
                 nt = (u, m, v) if u < v else (v, m, u)
                 if nt not in seen_c_tuples:
                     seen_c_tuples.add(nt)
-                    candidates.append((tot_lm, 2, nt))
+                    candidates.append((tot_lm, 2, nt, is_uv))
                     cond_hits["C"] += 1
 
-    # 3-hop collinear median bridge u --e1--> m1 --e2--> m2 --e3--> v (total <= 42m, e.g. 4-carriageway boulevards / under-viaduct dual ramps)
+    # 3-hop collinear median bridge u --e1--> m1 --e2--> m2 --e3--> v (<= 42m standard or <= 64m under overhead viaduct)
     for u, deg_u in node_deg.items():
         if deg_u < 3 or u in rb_nodes:
             continue
@@ -5819,7 +5939,7 @@ def build_junction_groups(
                 if int(e2["link_id"]) == int(e1["link_id"]):
                     continue
                 l12 = l1 + int(e2.get("length_m", 0))
-                if l12 > 42:
+                if l12 > MAX_UNDER_VIADUCT_BRIDGE_M:
                     continue
                 m2 = int(e2["to_node"]) if int(e2["from_node"]) == m1 else int(e2["from_node"])
                 if m2 in (u, m1) or m2 in rb_nodes:
@@ -5839,7 +5959,7 @@ def build_junction_groups(
                     if lid3 == int(e1["link_id"]) or lid3 == int(e2["link_id"]):
                         continue
                     tot_lm = l12 + int(e3.get("length_m", 0))
-                    if tot_lm > 42:
+                    if tot_lm > MAX_UNDER_VIADUCT_BRIDGE_M:
                         continue
                     v = int(e3["to_node"]) if int(e3["from_node"]) == m2 else int(e3["from_node"])
                     if v in (u, m1, m2) or v <= u or v in rb_nodes or node_deg.get(v, 0) < 3:
@@ -5857,9 +5977,12 @@ def build_junction_groups(
                         continue
                     dx, dy = nv[0] - nu[0], nv[1] - nu[1]
                     dn = math.hypot(dx, dy)
-                    if dn <= 1e-6 or dn > 42.0:
+                    if dn <= 1e-6 or dn > float(MAX_UNDER_VIADUCT_BRIDGE_M):
                         continue
                     dir_uv = (dx / dn, dy / dn)
+                    is_uv = tot_lm > MAX_STANDARD_BRIDGE_M or dn > float(MAX_STANDARD_BRIDGE_M)
+                    if is_uv and not _is_under_viaduct_crossing(u, v, dir_uv):
+                        continue
                     chain_lids = {int(e1["link_id"]), int(e2["link_id"]), lid3}
                     matched_av = _matches_cond_a_bases(u, v, dir_uv, chain_lids, excl_bases)
                     if not matched_av:
@@ -5872,12 +5995,13 @@ def build_junction_groups(
                     nt = (u, m1, m2, v)
                     if nt not in seen_c_tuples:
                         seen_c_tuples.add(nt)
-                        candidates.append((tot_lm, 3, nt))
+                        candidates.append((tot_lm, 3, nt, is_uv))
                         cond_hits["C"] += 1
 
-    # Guarded Union-Find (<= 12 nodes, <= 70.0m max pairwise TWD97 distance)
+    # Guarded Union-Find (<= 12 nodes, <= 70.0m standard or <= 82.0m for wide under-viaduct crossings)
     MAX_GROUP_NODES = 12
     MAX_DIAMETER_SQ = 70.0 * 70.0
+    UNDER_VIADUCT_MAX_DIAMETER_SQ = 82.0 * 82.0
     parent: dict[int, int] = {}
     comp_members: dict[int, list[int]] = {}
 
@@ -5935,8 +6059,8 @@ def build_junction_groups(
         return True
 
     candidates.sort(key=lambda item: (item[0], item[1], item[2]))
-    for _lm, _prio, ntuple in candidates:
-        _try_merge_nodes(ntuple)
+    for _lm, _prio, ntuple, is_uv in candidates:
+        _try_merge_nodes(ntuple, max_diam_sq=(UNDER_VIADUCT_MAX_DIAMETER_SQ if is_uv else MAX_DIAMETER_SQ))
 
     # Condition E: Solid-median opposite-carriageway signal pairing (no vehicular link across raised median).
     # Ultra-conservative guards:

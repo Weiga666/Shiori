@@ -6427,4 +6427,50 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             XCTAssertEqual(primary.text, alley13)
         }
     }
+
+    func testV3513Build67TwoWayDoubleYellowAndDirectionalFlowArrows() {
+        // 1. Undivided two-way layouts: 1+1, 2+2, and shared alley
+        let two11 = SHJunction3DMath.resolveUndividedTwoWayLayout(dirLanesIn: 1, isSharedAlley: false)
+        XCTAssertTrue(two11.isDividedCenter)
+        XCTAssertEqual(two11.fwdLanes, 1)
+        XCTAssertEqual(two11.oppLanes, 1)
+        XCTAssertEqual(two11.totalLanes, 2)
+        XCTAssertEqual(two11.laneW, 3.20, accuracy: 0.001)
+        XCTAssertEqual(two11.yellowCenterLat ?? -99, 0.0, accuracy: 0.001)
+
+        let two22 = SHJunction3DMath.resolveUndividedTwoWayLayout(dirLanesIn: 2, isSharedAlley: false)
+        XCTAssertTrue(two22.isDividedCenter)
+        XCTAssertEqual(two22.fwdLanes, 2)
+        XCTAssertEqual(two22.oppLanes, 2)
+        XCTAssertEqual(two22.totalLanes, 4)
+        XCTAssertEqual(two22.laneW, 3.05, accuracy: 0.001)
+        XCTAssertEqual(two22.yellowCenterLat ?? -99, 0.0, accuracy: 0.001)
+
+        let alley = SHJunction3DMath.resolveUndividedTwoWayLayout(dirLanesIn: 1, isSharedAlley: true)
+        XCTAssertFalse(alley.isDividedCenter)
+        XCTAssertEqual(alley.totalLanes, 1)
+        XCTAssertEqual(alley.totalWidth, 4.10, accuracy: 0.001)
+        XCTAssertNil(alley.yellowCenterLat)
+
+        // 2. forwardPhysicalLaneCenterOnDeck: both left-turn (lane 0) and right-turn (lane 1) stay strictly on +R side of yellowCenterLat
+        let leftTurnLat = SHJunction3DMath.forwardPhysicalLaneCenterOnDeck(fwdLaneIdx: 0, fwdLanes: 2, deckWidth: two22.totalWidth, twoWaySpec: two22)
+        let rightTurnLat = SHJunction3DMath.forwardPhysicalLaneCenterOnDeck(fwdLaneIdx: 1, fwdLanes: 2, deckWidth: two22.totalWidth, twoWaySpec: two22)
+        XCTAssertGreaterThan(leftTurnLat, two22.yellowCenterLat ?? 0.0)
+        XCTAssertGreaterThan(rightTurnLat, leftTurnLat)
+
+        // 3. onewayFlags == 2 reverse normalization flips points & zValues and returns normalizedOneway == 1
+        let rev = SHJunction3DMath.normalizeSegmentOnewayDirection(
+            points: [CGPoint(x: 0, y: 10), CGPoint(x: 0, y: 0)],
+            zValues: [2.0, 0.0],
+            onewayFlags: 2
+        )
+        XCTAssertEqual(rev.normalizedOneway, 1)
+        XCTAssertEqual(rev.points.first, CGPoint(x: 0, y: 0))
+        XCTAssertEqual(rev.zValues.first ?? -1.0, 0.0, accuracy: 0.001)
+
+        // 4. Forward physical lane center on 1+1 two-way road stays strictly right (+R) of yellowCenterLat (0.0)
+        let fwd11 = SHJunction3DMath.forwardPhysicalLaneCenterOnDeck(fwdLaneIdx: 0, fwdLanes: 1, deckWidth: two11.totalWidth, twoWaySpec: two11)
+        XCTAssertGreaterThan(fwd11, two11.yellowCenterLat ?? 0.0)
+        XCTAssertEqual(fwd11, 1.60, accuracy: 0.001)
+    }
 }
