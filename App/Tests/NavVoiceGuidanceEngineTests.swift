@@ -3093,7 +3093,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         let routeZ: [Float] = [0.0, 0.0, 0.0]
         let forkPts: [CGPoint] = [CGPoint(x: 0, y: -45), CGPoint(x: 0, y: 0)]
 
-        // 1. Open sky flat road: static camera anchors at sCam = sFork - 30m (y = -30m), eyeZ = deckZ + 8.5m,
+        // 1. Open sky flat road: static camera anchors at sCam = sFork - 30m (y = -30m), eyeZ = deckZ + 9.0m,
         //    lookAtZ = 0.6m, ignores distant pre-fork alley at y = -45m, and MUST NOT drift regardless of userLocalPoint!
         let openPoseNil = SHJunction3DMath.computeFirstPersonCameraPose(
             activeRoutePoints: routePts,
@@ -3120,8 +3120,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(openPoseNil, openPoseNear)
         XCTAssertFalse(openPoseNil.wasOverheadClamped)
         XCTAssertEqual(openPoseNil.eyeY, -30.0, accuracy: 0.2)
-        XCTAssertEqual(openPoseNil.eyeZ, 8.5, accuracy: 0.05)
-        XCTAssertEqual(openPoseNil.sceneEyeY, 8.5, accuracy: 0.05)
+        XCTAssertEqual(openPoseNil.eyeZ, 9.0, accuracy: 0.05)
+        XCTAssertEqual(openPoseNil.sceneEyeY, 9.0, accuracy: 0.05)
         XCTAssertEqual(openPoseNil.sceneEyeZ, 30.0, accuracy: 0.2)
         XCTAssertEqual(openPoseNil.lookAtZ, 0.6, accuracy: 0.05)
 
@@ -3173,8 +3173,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertTrue(uphillClamped.wasOverheadClamped)
         XCTAssertEqual(uphillClamped.eyeZ, 7.5, accuracy: 0.05)
 
-        // 2. Low overhead viaduct deck at z = 5.0m directly above flat static camera (y = -30m, within 8m horizontal):
-        //    eyeZ must clamp to max(deckZ + 1.8, min(8.5, 5.0 - 1.5)) = 3.5m!
+        // 2. Low overhead viaduct deck at z = 5.0m (4.2 <= clearance < 6.0) directly above flat static camera (y = -30m):
+        //    eyeZ must clamp to max(deckZ + 3.2, min(9.0, 5.0 - 1.2)) = 3.8m!
         let overheadBridge = SHJunction3DSegmentElevationProfile(
             points: [CGPoint(x: -20, y: -30), CGPoint(x: 20, y: -30)],
             zValues: [5.0, 5.0],
@@ -3189,7 +3189,25 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             overheadCandidates: [overheadBridge]
         )
         XCTAssertTrue(clampedPose.wasOverheadClamped)
-        XCTAssertEqual(clampedPose.eyeZ, 3.5, accuracy: 0.05)
+        XCTAssertEqual(clampedPose.eyeZ, 3.8, accuracy: 0.05)
+
+        // 2B. Ultra-low overhead deck at z = 3.8m (clearance < 4.2):
+        //     safeFloor = deckZ + 2.4, ceiling = 3.8 - 1.3 = 2.5 -> eyeZ = 2.5m!
+        let ultraLowBridge = SHJunction3DSegmentElevationProfile(
+            points: [CGPoint(x: -20, y: -30), CGPoint(x: 20, y: -30)],
+            zValues: [3.8, 3.8],
+            isElevated: true,
+            isOnActiveRoute: false
+        )
+        let ultraLowPose = SHJunction3DMath.computeFirstPersonCameraPose(
+            activeRoutePoints: routePts,
+            activeRouteZ: routeZ,
+            forkPoints: forkPts,
+            userLocalPoint: nil,
+            overheadCandidates: [ultraLowBridge]
+        )
+        XCTAssertTrue(ultraLowPose.wasOverheadClamped)
+        XCTAssertEqual(ultraLowPose.eyeZ, 2.5, accuracy: 0.05)
 
         // 3. Recommended-lane lateral offset & ribbon width alignment
         let leftTwoOfThree = SHJunction3DMath.recommendedLaneLateralOffset(
@@ -3561,11 +3579,12 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             userLocalPoint: nil,
             overheadCandidates: []
         )
-        // lookAt = 0.55 * (0, 0) + 0.45 * (14, 0) = (6.3, 0.0), lookAtZ = forkZ + 0.5 = 0.5
+        // v3.5.12 dynamic pitch-yaw: 90° turn raises eyeZ = 9.0 + 7.5 * 1.0 = 16.5m,
+        // lookAt = 0.52 * (0, 0) + 0.48 * (18, 0) = (8.64, 0.0), lookAtZ = forkZ + 0.5 = 0.5
         XCTAssertEqual(sharpPose.eyeX, 0.0, accuracy: 0.05)
         XCTAssertEqual(sharpPose.eyeY, -30.0, accuracy: 0.1)
-        XCTAssertEqual(sharpPose.eyeZ, 8.5, accuracy: 0.05)
-        XCTAssertEqual(sharpPose.lookAtX, 6.3, accuracy: 0.1)
+        XCTAssertEqual(sharpPose.eyeZ, 16.5, accuracy: 0.05)
+        XCTAssertEqual(sharpPose.lookAtX, 8.64, accuracy: 0.1)
         XCTAssertEqual(sharpPose.lookAtY, 0.0, accuracy: 0.1)
         XCTAssertEqual(sharpPose.lookAtZ, 0.5, accuracy: 0.05)
     }
@@ -3845,9 +3864,19 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
                 forkZ: 0.0
             )
         )
-        XCTAssertFalse(
+        // v3.5.12 widened same-level connected cross-street radius to 38m (35m -> true, 45m -> false)
+        XCTAssertTrue(
             SHJunction3DMath.isSegmentConnectedToJunction(
                 segmentPoints: [CGPoint(x: -30, y: 35), CGPoint(x: 30, y: 35)],
+                segmentZ: [0.0, 0.0],
+                isCompetingFork: false,
+                forkAnchor: forkOrigin,
+                forkZ: 0.0
+            )
+        )
+        XCTAssertFalse(
+            SHJunction3DMath.isSegmentConnectedToJunction(
+                segmentPoints: [CGPoint(x: -30, y: 45), CGPoint(x: 30, y: 45)],
                 segmentZ: [0.0, 0.0],
                 isCompetingFork: false,
                 forkAnchor: forkOrigin,
@@ -5070,20 +5099,20 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(asymSplit.insetRight, 0.0, accuracy: 1e-5)
         XCTAssertEqual(asymSplit.effectiveWidth, laneW * 2.0 - borderW, accuracy: 1e-4)
 
-        // 3. Pass 1 far-distance anti-dotting smoothstep fade (`<= 40m -> 0.0`, `>= 75m -> 1.0`)
+        // 3. Pass 1 far-distance anti-dotting smoothstep fade (`<= 72m -> 0.0`, `>= 125m -> 1.0`)
         XCTAssertEqual(SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 0.0), 0.0, accuracy: 1e-6)
-        XCTAssertEqual(SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 25.0), 0.0, accuracy: 1e-6)
         XCTAssertEqual(SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 40.0), 0.0, accuracy: 1e-6)
-        let midFade = SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 57.5)
+        XCTAssertEqual(SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 72.0), 0.0, accuracy: 1e-6)
+        let midFade = SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 98.5)
         XCTAssertEqual(midFade, 0.5, accuracy: 1e-6)
-        let q1Fade = SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 48.75)
-        let q3Fade = SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 66.25)
+        let q1Fade = SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 85.25)
+        let q3Fade = SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 111.75)
         XCTAssertGreaterThan(q1Fade, 0.0)
         XCTAssertLessThan(q1Fade, midFade)
         XCTAssertGreaterThan(q3Fade, midFade)
         XCTAssertLessThan(q3Fade, 1.0)
-        XCTAssertEqual(SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 75.0), 1.0, accuracy: 1e-6)
-        XCTAssertEqual(SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 120.0), 1.0, accuracy: 1e-6)
+        XCTAssertEqual(SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 125.0), 1.0, accuracy: 1e-6)
+        XCTAssertEqual(SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: 180.0), 1.0, accuracy: 1e-6)
         XCTAssertEqual(SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: .infinity), 1.0, accuracy: 1e-6)
         XCTAssertEqual(SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: .nan), 0.0, accuracy: 1e-6)
 
@@ -5942,5 +5971,78 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
                 )
             )
         }
+    }
+
+    /// v3.5.12: Regression coverage for tightened `primaryForkPoint` (`<= 12m`), multi-window `turnAngleDegreesAtFork`,
+    /// `isExplicitTurnManeuver` guard, adaptive landscape vertical FOV (`effectiveVerticalFovDegrees`),
+    /// and sight-triangle (`exitLocalXY`) inner-corner building culling.
+    func testV3512Junction3DMultiWindowTurnAdaptiveFovSightTriangleAndExplicitManeuver() {
+        // 1. primaryForkPoint <= 12m threshold
+        XCTAssertEqual(SHJunction3DMath.primaryForkPoint(in: [CGPoint(x: 0, y: -15)]), .zero)
+        XCTAssertEqual(SHJunction3DMath.primaryForkPoint(in: [CGPoint(x: 0, y: -10)]), CGPoint(x: 0, y: -10))
+
+        // 2. Multi-window turnAngleDegreesAtFork catches delayed 90° turn past a 20m median crossing
+        let delayedTurnPts: [CGPoint] = [
+            CGPoint(x: 0, y: -40),
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: 0, y: 20),
+            CGPoint(x: -40, y: 20)
+        ]
+        let delayedCum = SHJunction3DMath.cumulativeArcLengths(delayedTurnPts)
+        let delayedAngle = SHJunction3DMath.turnAngleDegreesAtFork(points: delayedTurnPts, cumulativeLengths: delayedCum, sFork: 40.0)
+        XCTAssertGreaterThanOrEqual(delayedAngle, 85.0)
+
+        // 3. isExplicitTurnManeuver classification & camera framing override
+        XCTAssertTrue(SHJunction3DMath.isExplicitTurnManeuver(.turnLeft))
+        XCTAssertTrue(SHJunction3DMath.isExplicitTurnManeuver(.turnRight))
+        XCTAssertTrue(SHJunction3DMath.isExplicitTurnManeuver(.sharpLeft))
+        XCTAssertTrue(SHJunction3DMath.isExplicitTurnManeuver(.sharpRight))
+        XCTAssertTrue(SHJunction3DMath.isExplicitTurnManeuver(.uTurn))
+        XCTAssertTrue(SHJunction3DMath.isExplicitTurnManeuver(.twoStageLeftTurn))
+        XCTAssertFalse(SHJunction3DMath.isExplicitTurnManeuver(.keepLeft))
+        XCTAssertFalse(SHJunction3DMath.isExplicitTurnManeuver(.keepRight))
+        XCTAssertFalse(SHJunction3DMath.isExplicitTurnManeuver(.straight))
+
+        let straightPts: [CGPoint] = [CGPoint(x: 0, y: -60), CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 60)]
+        let straightZ: [Float] = [0.0, 0.0, 0.0]
+        let explicitTurnPose = SHJunction3DMath.computeFirstPersonCameraPose(
+            activeRoutePoints: straightPts,
+            activeRouteZ: straightZ,
+            forkPoints: [CGPoint(x: 0, y: 0)],
+            userLocalPoint: nil,
+            overheadCandidates: [],
+            isExplicitTurnManeuver: true
+        )
+        XCTAssertGreaterThan(explicitTurnPose.eyeZ, 12.0)
+
+        // 4. Adaptive vertical FOV for wide landscape cards vs portrait cards
+        let wideFov = SHJunction3DMath.effectiveVerticalFovDegrees(for: CGSize(width: 420, height: 180))
+        XCTAssertGreaterThanOrEqual(wideFov, 30.0)
+        XCTAssertLessThanOrEqual(wideFov, 54.0)
+        let tallFov = SHJunction3DMath.effectiveVerticalFovDegrees(for: CGSize(width: 240, height: 260))
+        XCTAssertEqual(tallFov, SHJunction3DMath.defaultCameraFovDegrees, accuracy: 1e-4)
+
+        // 5. Sight-triangle inner-corner building culling when `exitLocalXY` is provided
+        let innerCornerBuilding = SHJunctionLocalBuilding(
+            id: 9901,
+            footprint: [
+                CGPoint(x: 12, y: -12),
+                CGPoint(x: 20, y: -12),
+                CGPoint(x: 20, y: -4),
+                CGPoint(x: 12, y: -4)
+            ],
+            centroid: CGPoint(x: 16, y: -8),
+            heightMeters: 18.0,
+            minHeightMeters: 0.0
+        )
+        let visWithExit = SHJunction3DMath.evaluateBuildingVisibility(
+            building: innerCornerBuilding,
+            activeRoutePoints: [CGPoint(x: 0, y: -60), CGPoint(x: 0, y: 0), CGPoint(x: 60, y: 0)],
+            cameraLocalXY: CGPoint(x: 0, y: -30),
+            forkLocalXY: CGPoint(x: 0, y: 0),
+            isDark: true,
+            exitLocalXY: CGPoint(x: 36, y: 0)
+        )
+        XCTAssertEqual(visWithExit, .culled)
     }
 }
