@@ -4333,25 +4333,76 @@ def apply_custom_overrides(
         for nid, (nx, ny, _nlon, _nlat) in enumerate(nodes):
             node_grid[(int(math.floor(nx / 50.0)), int(math.floor(ny / 50.0)))].append(nid)
 
-    def _find_or_create_node(lon: float, lat: float, snap_m: float = 12.0, allow_split: bool = False) -> int:
+    node_inc_links: dict[int, list[int]] = collections.defaultdict(list)
+    if nodes is not None and (cfg.get("split_links") or cfg.get("added_links")):
+        for _li, _lk in enumerate(links):
+            node_inc_links[int(_lk["from_node"])].append(_li)
+            node_inc_links[int(_lk["to_node"])].append(_li)
+
+    _HIGH_VIADUCT_FORMS = frozenset({"expressway_viaduct", "freeway_viaduct", "arterial_viaduct", "overpass"})
+
+    def _is_high_elev_link(lk: dict) -> bool:
+        return int(lk.get("is_elevated", 0) or 0) == 1 and (
+            (lk.get("road_form") or "") in _HIGH_VIADUCT_FORMS
+            or (lk.get("road_class") or "") in ("freeway", "expressway")
+        )
+
+    def _link_snap_tier(lk: dict, rule: dict | None) -> int:
+        """Return 0=preferred, 1=fallback, -1=forbidden."""
+        if (lk.get("oneway") or "both") == "closed":
+            return -1
+        if not rule:
+            return 0
+        req_elev = int(rule.get("is_elevated", 0) or 0)
+        req_tun = int(rule.get("is_tunnel", 0) or 0)
+        req_rmp = int(rule.get("is_ramp", 0) or 0)
+        req_rf = str(rule.get("road_form", "normal") or "normal")
+        if req_tun == 0 and int(lk.get("is_tunnel", 0) or 0) == 1:
+            return -1
+        is_hi = _is_high_elev_link(lk)
+        if req_elev == 0 and (req_rf == "under_viaduct" or req_rmp == 0):
+            return -1 if is_hi else 0
+        if req_elev == 1:
+            return 0 if (is_hi or int(lk.get("is_elevated", 0) or 0) == 1) else 1
+        return 0
+
+    def _node_snap_tier(nid: int, rule: dict | None) -> int:
+        inc = node_inc_links.get(nid)
+        if not inc:
+            return 0
+        best_t = -1
+        for li in inc:
+            t = _link_snap_tier(links[li], rule)
+            if t == 0:
+                return 0
+            if t == 1:
+                best_t = 1
+        return best_t
+
+    def _find_or_create_node(lon: float, lat: float, snap_m: float = 12.0, allow_split: bool = False, rule: dict | None = None) -> int:
         assert nodes is not None
         x97, y97 = wgs84_to_twd97(lon, lat)
         gx, gy = int(math.floor(x97 / 50.0)), int(math.floor(y97 / 50.0))
         best_nid = -1
+        best_tier = 99
         best_d = snap_m
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                for nid in node_grid.get((gx + dx, gy + dy), ()):
+        for ox in (-1, 0, 1):
+            for oy in (-1, 0, 1):
+                for nid in node_grid.get((gx + ox, gy + oy), ()):
+                    nt = _node_snap_tier(nid, rule)
+                    if nt < 0:
+                        continue
                     nx, ny, _, _ = nodes[nid]
                     d = math.hypot(nx - x97, ny - y97)
-                    if d <= best_d:
+                    if d <= snap_m and (nt < best_tier or (nt == best_tier and d < best_d)):
+                        best_tier = nt
                         best_d = d
                         best_nid = nid
         if best_nid >= 0:
             return best_nid
         if allow_split:
             m = sidx.match_link(x97, y97, heading=None, max_dist_m=snap_m, max_angle_deg=180.0)
-            if m:
+            if m and _link_snap_tier(links[m[0]], rule) >= 0:
                 split_nid = _split_link_by_id(m[0], x97, y97)
                 if split_nid is not None:
                     return split_nid
@@ -4418,8 +4469,8 @@ def apply_custom_overrides(
             coords = [(float(pt[0]), float(pt[1])) for pt in raw_coords]
             snap_m = float(rule.get("snap_radius_m", 12.0))
             auto_split = bool(rule.get("auto_split_on_snap", True))
-            u_nid = _find_or_create_node(coords[0][0], coords[0][1], snap_m=snap_m, allow_split=auto_split)
-            v_nid = _find_or_create_node(coords[-1][0], coords[-1][1], snap_m=snap_m, allow_split=auto_split)
+            u_nid = _find_or_create_node(coords[0][0], coords[0][1], snap_m=snap_m, allow_split=auto_split, rule=rule)
+            v_nid = _find_or_create_node(coords[-1][0], coords[-1][1], snap_m=snap_m, allow_split=auto_split, rule=rule)
             if u_nid == v_nid:
                 continue
             coords[0] = (nodes[u_nid][2], nodes[u_nid][3])
@@ -22547,18 +22598,63 @@ def harden_v38_in_gpkg(
             next_nid = max(nodes.keys()) + 1
             next_lid = max(links.keys()) + 1
 
-            def _find_or_snap_node(lon: float, lat: float, snap_m: float) -> int:
+            _P4_HIGH_VIADUCT_FORMS = frozenset({"expressway_viaduct", "freeway_viaduct", "arterial_viaduct", "overpass"})
+            _p4_link_meta: dict[int, tuple[int, int, str, str, str]] = {}
+            for _r in cur.execute("SELECT link_id, is_elevated, is_tunnel, oneway, road_form, road_class FROM road_links"):
+                _p4_link_meta[int(_r[0])] = (int(_r[1] or 0), int(_r[2] or 0), _r[3] or "both", _r[4] or "", _r[5] or "")
+
+            def _p4_link_tier(clid: int, rule: dict | None) -> int:
+                meta = _p4_link_meta.get(clid)
+                if not meta:
+                    return 0
+                elev, tun, ow, rf, rc = meta
+                if ow == "closed":
+                    return -1
+                if not rule:
+                    return 0
+                req_elev = int(rule.get("is_elevated", 0) or 0)
+                req_tun = int(rule.get("is_tunnel", 0) or 0)
+                req_rmp = int(rule.get("is_ramp", 0) or 0)
+                req_rf = str(rule.get("road_form", "normal") or "normal")
+                if req_tun == 0 and tun == 1:
+                    return -1
+                is_hi = (elev == 1) and (rf in _P4_HIGH_VIADUCT_FORMS or rc in ("freeway", "expressway"))
+                if req_elev == 0 and (req_rf == "under_viaduct" or req_rmp == 0):
+                    return -1 if is_hi else 0
+                if req_elev == 1:
+                    return 0 if (is_hi or elev == 1) else 1
+                return 0
+
+            def _p4_node_tier(nid: int, rule: dict | None) -> int:
+                inc = node_inc.get(nid)
+                if not inc:
+                    return 0
+                best_t = -1
+                for olid, _, _ in inc:
+                    t = _p4_link_tier(olid, rule)
+                    if t == 0:
+                        return 0
+                    if t == 1:
+                        best_t = 1
+                return best_t
+
+            def _find_or_snap_node(lon: float, lat: float, snap_m: float, rule: dict | None = None) -> int:
                 nonlocal next_nid, next_lid
                 x97, y97 = wgs84_to_twd97(lon, lat)
                 gx, gy = int(x97 // 40), int(y97 // 40)
                 best_nid = -1
+                best_tier = 99
                 best_d = snap_m
                 for ox in (-1, 0, 1):
                     for oy in (-1, 0, 1):
                         for nid in nd_grid40.get((gx + ox, gy + oy), ()):
+                            nt = _p4_node_tier(nid, rule)
+                            if nt < 0:
+                                continue
                             nx, ny = nodes[nid]
                             d = math.hypot(nx - x97, ny - y97)
-                            if d <= best_d:
+                            if d <= snap_m and (nt < best_tier or (nt == best_tier and d < best_d)):
+                                best_tier = nt
                                 best_d = d
                                 best_nid = nid
                 if best_nid >= 0:
@@ -22571,6 +22667,9 @@ def harden_v38_in_gpkg(
                             cand_lids.add(clid)
                 best_split = None
                 for clid in cand_lids:
+                    lt = _p4_link_tier(clid, rule)
+                    if lt < 0:
+                        continue
                     row = cur.execute("SELECT geom FROM road_links WHERE link_id=?", (clid,)).fetchone()
                     if not row or not row[0]:
                         continue
@@ -22580,10 +22679,10 @@ def harden_v38_in_gpkg(
                     p97 = [wgs84_to_twd97(a, b) for a, b in wgs]
                     d, off_u, tot, _ = _proj_poly(x97, y97, p97)
                     if d <= snap_m and off_u >= 2.0 and (tot - off_u) >= 2.0:
-                        if best_split is None or d < best_split[0]:
-                            best_split = (d, clid, wgs, p97)
+                        if best_split is None or (lt, d) < (best_split[0], best_split[1]):
+                            best_split = (lt, d, clid, wgs, p97)
                 if best_split is not None:
-                    _, clid, wgs, p97 = best_split
+                    _, _, clid, wgs, p97 = best_split
                     # Split clid at closest segment point
                     bd2 = 1e18
                     bi, bt = 0, 0.5
@@ -22683,8 +22782,8 @@ def harden_v38_in_gpkg(
                 if already:
                     continue
                 snap_m = float(rule.get("snap_radius_m", 15.0))
-                u_nid = _find_or_snap_node(coords[0][0], coords[0][1], snap_m)
-                v_nid = _find_or_snap_node(coords[-1][0], coords[-1][1], snap_m)
+                u_nid = _find_or_snap_node(coords[0][0], coords[0][1], snap_m, rule=rule)
+                v_nid = _find_or_snap_node(coords[-1][0], coords[-1][1], snap_m, rule=rule)
                 if u_nid == v_nid:
                     continue
                 # Snap endpoint coords to exact node coords

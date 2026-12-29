@@ -130,6 +130,26 @@ def _ensure_junction_groups_table(con: sqlite3.Connection) -> None:
     con.execute(JUNCTION_GROUPS_CREATE_INDEX_SQL)
 
 
+HIGH_ELEVATED_FORMS = frozenset({
+    "expressway_viaduct",
+    "freeway_viaduct",
+    "arterial_viaduct",
+    "overpass",
+})
+HIGH_ELEVATED_CLASSES = frozenset({
+    "freeway",
+    "expressway",
+})
+
+
+def _is_high_elevated_link(is_elevated: int, road_form: str | None, road_class: str | None) -> bool:
+    if int(is_elevated or 0) != 1:
+        return False
+    rf = str(road_form or "").strip().lower()
+    rc = str(road_class or "").strip().lower()
+    return rf in HIGH_ELEVATED_FORMS or rc in HIGH_ELEVATED_CLASSES
+
+
 def _allowed_dirs(oneway: str | None) -> list[bool]:
     ow = str(oneway or "both").strip().lower()
     if ow == "forward":
@@ -2087,7 +2107,16 @@ class ShioriMapEditorEngine:
                 res_out["_undo_snap"] = split_undo_snap
             return res_out
 
-    def _find_nearest_node(self, lon: float, lat: float, snap_m: float) -> tuple[int, tuple[float, float]] | None:
+    def _find_nearest_node(
+        self,
+        lon: float,
+        lat: float,
+        snap_m: float,
+        want_elevated: int | None = None,
+        road_form: str = "",
+        is_ramp: int = 0,
+        want_tunnel: int = 0,
+    ) -> tuple[int, tuple[float, float]] | None:
         if not self.index_ready:
             return None
         deg = snap_m / 90_000.0 + 0.0002
@@ -2105,19 +2134,93 @@ class ShioriMapEditorEngine:
         qx, qy = wgs84_to_twd97(lon, lat)
         con = sqlite3.connect(self.gpkg_path)
         ph = ",".join("?" for _ in nids)
-        best = None
-        best_d = snap_m
+        rf_norm = str(road_form or "").strip().lower()
+        strict_ground = want_elevated == 0 and (rf_norm == "under_viaduct" or not int(is_ramp or 0))
+        prefer_elevated = want_elevated == 1
+
+        incident_by_node: dict[int, list[tuple[int, int, str, str, str]]] = {}
+        if strict_ground or prefer_elevated:
+            nid_set = {int(x) for x in nids}
+            for u, v, is_elev, is_tun, rf, rc, ow in con.execute(
+                f"SELECT from_node, to_node, is_elevated, is_tunnel, road_form, road_class, oneway "
+                f"FROM road_links WHERE from_node IN ({ph}) OR to_node IN ({ph})",
+                list(nids) + list(nids),
+            ):
+                rec = (int(is_elev or 0), int(is_tun or 0), str(rf or ""), str(rc or ""), str(ow or "both"))
+                if int(u) in nid_set:
+                    incident_by_node.setdefault(int(u), []).append(rec)
+                if int(v) in nid_set and int(v) != int(u):
+                    incident_by_node.setdefault(int(v), []).append(rec)
+
+        best_primary = None
+        best_primary_d = snap_m
+        best_fallback = None
+        best_fallback_d = snap_m
         for nid, nx, ny, geom in con.execute(f"SELECT node_id, x_twd97, y_twd97, geom FROM road_nodes WHERE node_id IN ({ph})", nids):
             d = math.hypot(nx - qx, ny - qy)
-            if d <= best_d:
-                pt = decode_point(geom)
-                if pt:
-                    best_d = d
-                    best = (int(nid), pt)
+            if d > snap_m:
+                continue
+            pt = decode_point(geom)
+            if not pt:
+                continue
+            nid_i = int(nid)
+            if strict_ground:
+                inc = incident_by_node.get(nid_i, [])
+                if inc:
+                    has_ground = False
+                    has_allowed = False
+                    for is_elev, is_tun, rf, rc, ow in inc:
+                        if ow.strip().lower() == "closed":
+                            continue
+                        if is_tun == 1 and int(want_tunnel or 0) != 1:
+                            continue
+                        if _is_high_elevated_link(is_elev, rf, rc):
+                            continue
+                        has_allowed = True
+                        if is_elev == 0:
+                            has_ground = True
+                            break
+                    if not has_allowed:
+                        # Skip elevated-only (viaduct/overpass/freeway/expressway), tunnel-only, or closed-only nodes
+                        continue
+                    if has_ground:
+                        if d <= best_primary_d:
+                            best_primary_d = d
+                            best_primary = (nid_i, pt)
+                    elif d <= best_fallback_d:
+                        best_fallback_d = d
+                        best_fallback = (nid_i, pt)
+                else:
+                    if d <= best_fallback_d:
+                        best_fallback_d = d
+                        best_fallback = (nid_i, pt)
+            elif prefer_elevated:
+                inc = incident_by_node.get(nid_i, [])
+                has_elev = any(is_elev == 1 and ow.strip().lower() != "closed" for is_elev, _, _, _, ow in inc)
+                if has_elev:
+                    if d <= best_primary_d:
+                        best_primary_d = d
+                        best_primary = (nid_i, pt)
+                elif d <= best_fallback_d:
+                    best_fallback_d = d
+                    best_fallback = (nid_i, pt)
+            else:
+                if d <= best_primary_d:
+                    best_primary_d = d
+                    best_primary = (nid_i, pt)
         con.close()
-        return best
+        return best_primary if best_primary is not None else best_fallback
 
-    def _find_nearest_link_for_split(self, lon: float, lat: float, snap_m: float) -> tuple[int, float] | None:
+    def _find_nearest_link_for_split(
+        self,
+        lon: float,
+        lat: float,
+        snap_m: float,
+        want_elevated: int | None = None,
+        road_form: str = "",
+        is_ramp: int = 0,
+        want_tunnel: int = 0,
+    ) -> tuple[int, float] | None:
         if not self.index_ready:
             return None
         deg = snap_m / 90_000.0 + 0.0004
@@ -2134,18 +2237,61 @@ class ShioriMapEditorEngine:
             return None
         con = sqlite3.connect(self.gpkg_path)
         ph = ",".join("?" for _ in lids)
-        best = None
-        best_d = snap_m
-        for lid, geom in con.execute(f"SELECT link_id, geom FROM road_links WHERE link_id IN ({ph})", lids):
+        rf_norm = str(road_form or "").strip().lower()
+        strict_ground = want_elevated == 0 and (rf_norm == "under_viaduct" or not int(is_ramp or 0))
+        prefer_elevated = want_elevated == 1
+
+        best_primary = None
+        best_primary_d = snap_m
+        best_fallback = None
+        best_fallback_d = snap_m
+        for lid, is_elev, is_tun, rf, rc, ow, geom in con.execute(
+            f"SELECT link_id, is_elevated, is_tunnel, road_form, road_class, oneway, geom "
+            f"FROM road_links WHERE link_id IN ({ph})",
+            lids,
+        ):
+            is_elev_i = int(is_elev or 0)
+            is_tun_i = int(is_tun or 0)
+            ow_s = str(ow or "both").strip().lower()
+            if strict_ground:
+                if ow_s == "closed":
+                    continue
+                if is_tun_i == 1 and int(want_tunnel or 0) != 1:
+                    continue
+                if _is_high_elevated_link(is_elev_i, rf, rc):
+                    continue
+            elif prefer_elevated:
+                if ow_s == "closed":
+                    continue
+
             coords = decode_linestring(geom)
             if len(coords) < 2:
                 continue
             _, _, _, d = project_and_split_polyline(coords, lon, lat)
-            if d <= best_d:
-                best_d = d
-                best = (int(lid), d)
+            if d > snap_m:
+                continue
+            if strict_ground:
+                if is_elev_i == 0:
+                    if d <= best_primary_d:
+                        best_primary_d = d
+                        best_primary = (int(lid), d)
+                elif d <= best_fallback_d:
+                    best_fallback_d = d
+                    best_fallback = (int(lid), d)
+            elif prefer_elevated:
+                if is_elev_i == 1:
+                    if d <= best_primary_d:
+                        best_primary_d = d
+                        best_primary = (int(lid), d)
+                elif d <= best_fallback_d:
+                    best_fallback_d = d
+                    best_fallback = (int(lid), d)
+            else:
+                if d <= best_primary_d:
+                    best_primary_d = d
+                    best_primary = (int(lid), d)
         con.close()
-        return best
+        return best_primary if best_primary is not None else best_fallback
 
     def add_link(
         self,
@@ -2158,6 +2304,10 @@ class ShioriMapEditorEngine:
         if len(coords) < 2:
             return {"ok": False, "error": "新道路至少需要 2 個點"}
         pts = [(float(p[0]), float(p[1])) for p in coords]
+        req_elevated = int(props.get("is_elevated", 0))
+        req_tunnel = int(props.get("is_tunnel", 0))
+        req_ramp = int(props.get("is_ramp", 0))
+        req_road_form = str(props.get("road_form", "normal"))
 
         with self._lock:
             ov_before = self._load_overrides()
@@ -2167,13 +2317,29 @@ class ShioriMapEditorEngine:
 
             def _resolve_endpoint(ep_idx: int, label: str) -> int:
                 ep_lon, ep_lat = pts[ep_idx]
-                near_node = self._find_nearest_node(ep_lon, ep_lat, snap_radius_m)
+                near_node = self._find_nearest_node(
+                    ep_lon,
+                    ep_lat,
+                    snap_radius_m,
+                    want_elevated=req_elevated,
+                    road_form=req_road_form,
+                    is_ramp=req_ramp,
+                    want_tunnel=req_tunnel,
+                )
                 if near_node:
                     pts[ep_idx] = near_node[1]
                     snapped_info[label] = f"node:{near_node[0]}"
                     return near_node[0]
                 if auto_split_on_snap:
-                    near_link = self._find_nearest_link_for_split(ep_lon, ep_lat, snap_radius_m)
+                    near_link = self._find_nearest_link_for_split(
+                        ep_lon,
+                        ep_lat,
+                        snap_radius_m,
+                        want_elevated=req_elevated,
+                        road_form=req_road_form,
+                        is_ramp=req_ramp,
+                        want_tunnel=req_tunnel,
+                    )
                     if near_link:
                         sp = self.split_link(near_link[0], ep_lon, ep_lat, _record_override=False)
                         if sp.get("ok"):
