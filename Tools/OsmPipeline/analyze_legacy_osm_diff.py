@@ -258,10 +258,17 @@ class OsmSpatialDiffIndex:
     def add_link(self, rec: dict[str, Any], coords: list[tuple[float, float]]) -> None:
         idx = len(self.links)
         self.links.append(rec)
-        # Dense 20m sampling with NO upper cap so multi-km tunnels/bridges (e.g. Xueshan 12.9km) never leave grid gaps
-        lm = float(rec["length_m"])
-        dense_max = max(40, int(lm // 20) + 3)
-        samples, _, _ = sample_polyline(coords, max(121.0, lm), step_m=20.0, max_pts=dense_max)
+        # Dense 15m sampling using actual planar length with NO upper cap so multi-km tunnels/bridges
+        # and misreported length_m links never leave spatial grid gaps.
+        planar_len = 0.0
+        px0, py0 = _to_planar(coords[0][0], coords[0][1])
+        for lon, lat in coords[1:]:
+            px1, py1 = _to_planar(lon, lat)
+            planar_len += math.hypot(px1 - px0, py1 - py0)
+            px0, py0 = px1, py1
+        eff_len = max(float(rec["length_m"]), planar_len)
+        dense_max = max(40, int(eff_len // 15) + 4)
+        samples, _, _ = sample_polyline(coords, max(121.0, eff_len), step_m=15.0, max_pts=dense_max)
         for mx, my, brg in samples:
             self.grid[_cell_key(mx, my)].append((mx, my, brg, idx))
 
@@ -271,21 +278,27 @@ class OsmSpatialDiffIndex:
         samples: list[tuple[float, float, float]],
     ) -> dict[str, Any]:
         """
-        Evaluate a legacy link against OSM links:
-          - Layer-strict matching (elevated/tunnel), with embankment equivalence for freeway/expressway/ramp
-          - Same-direction preference (+20 penalty on opposite-direction OSM for one-way legacy links)
-          - Multi-point coverage_ratio (solves 1-to-many split false positives)
-          - Corridor bidirectional equivalence (Rule 3: divided dual-oneway vs single centerline)
-          - Parallel fast/slow lane vehicle-access union equivalence (Rule 4)
+        Evaluate a legacy link against OSM links with 2-tier nearby rebinding:
+          - Tier 1 (Strict Core, <=28m, <=30 deg): exact same-layer matching, direction preference,
+            corridor bidirectional equivalence, and parallel fast/slow vehicle-access union.
+          - Tier 2 (Nearby Rebind): recovers genuine nearby counterparts without inflating attribute
+            conflict noise:
+              * Tunnel-to-tunnel equivalence (legacy often sets elev=1, tun=1 vs OSM elev=0, tun=1)
+              * Same-name / same-route_ref offset up to 58m (95m for dual-bore tunnels) & <=55 deg
+              * Curved/kinked same-layer roads (<=28m, <=48 deg) & shifted parallel corridors (<=45m, <=26 deg)
+              * Short intersection/turn-bay stubs (<=28m length, <=18m distance, <=75 deg)
+              * Non-under_viaduct bridge elevation-tag compatibility
         """
         n_samp = len(samples)
         if n_samp == 0:
             return {
                 "coverage_ratio": 0.0,
                 "same_layer_coverage": 0.0,
+                "strict_same_coverage": 0.0,
                 "any_layer_coverage": 0.0,
                 "matched_osm_idx": None,
                 "matched_same_dist_m": 999.0,
+                "matched_via_rebind": False,
                 "cross_layer_only": False,
                 "osm_corridor_pos": False,
                 "osm_corridor_neg": False,
@@ -298,16 +311,27 @@ class OsmSpatialDiffIndex:
         leg_tun = leg["is_tunnel"]
         leg_ow = leg["oneway"]
         leg_rc = leg["road_class"]
+        leg_rf = leg["road_form"]
         leg_rmp = leg["is_ramp"]
+        leg_name = leg["name"]
+        leg_ref = leg["route_ref"]
+        leg_len = leg["length_m"]
         leg_pos = leg_ow in ("both", "forward")
         leg_neg = leg_ow in ("both", "backward")
         leg_is_oneway = (leg_pos != leg_neg)
+        leg_is_short_stub = (
+            leg_len <= 28
+            and leg_rf in ("junction_connector", "lane_connector", "turn_bay", "under_viaduct")
+        )
 
-        same_layer_hits = 0
+        strict_same_hits = 0
+        rebind_same_hits = 0
         any_layer_hits = 0
         best_osm_votes: collections.Counter[int] = collections.Counter()
-        best_same_votes: collections.Counter[int] = collections.Counter()
-        best_same_dist_sum: collections.defaultdict[int, float] = collections.defaultdict(float)
+        best_strict_votes: collections.Counter[int] = collections.Counter()
+        best_strict_dist_sum: collections.defaultdict[int, float] = collections.defaultdict(float)
+        best_rebind_votes: collections.Counter[int] = collections.Counter()
+        best_rebind_dist_sum: collections.defaultdict[int, float] = collections.defaultdict(float)
         corridor_pos_hits = 0
         corridor_neg_hits = 0
         u_car_hits = 0
@@ -317,13 +341,20 @@ class OsmSpatialDiffIndex:
         r2_same = 28.0 * 28.0
         r2_cross = 22.0 * 22.0
         r2_corr = 32.0 * 32.0
+        r2_rebind_aligned = 45.0 * 45.0
+        r2_rebind_name = 58.0 * 58.0
+        r2_rebind_tun = 95.0 * 95.0
+        r2_stub = 18.0 * 18.0
 
-        for mx, my, qbrg in samples:
+        def _scan_point(mx: float, my: float, qbrg: float, cell_rad: int) -> tuple[int, float, int, float, int, bool, bool, bool, bool, bool]:
             gx0 = int(math.floor(mx / _CELL_M)) + 32768
             gy0 = int(math.floor(my / _CELL_M)) + 32768
-            best_same_score = 1e9
-            best_same_idx = -1
-            best_same_d = 999.0
+            best_strict_score = 1e9
+            best_strict_idx = -1
+            best_strict_d = 999.0
+            best_rebind_score = 1e9
+            best_rebind_idx = -1
+            best_rebind_d = 999.0
             best_any_score = 1e9
             best_any_idx = -1
 
@@ -333,8 +364,11 @@ class OsmSpatialDiffIndex:
             pt_bb = False
             pt_sc = False
 
-            for dx in (-1, 0, 1):
-                for dy in (-1, 0, 1):
+            max_d2_scan = r2_rebind_tun if (leg_tun == 1 and cell_rad >= 2) else r2_rebind_name
+            offsets = range(-cell_rad, cell_rad + 1)
+
+            for dx in offsets:
+                for dy in offsets:
                     bucket = self.grid.get(((gx0 + dx) << 16) | ((gy0 + dy) & 0xFFFF))
                     if not bucket:
                         continue
@@ -342,14 +376,15 @@ class OsmSpatialDiffIndex:
                         ddx = ox - mx
                         ddy = oy - my
                         d2 = ddx * ddx + ddy * ddy
-                        if d2 > r2_corr:
+                        if d2 > max_d2_scan:
                             continue
                         ang = _undirected_angle_diff(qbrg, obrg)
-                        if ang > 30.0:
+                        if ang > 75.0:
                             continue
                         ol = self.links[oidx]
                         elev_same = (ol["is_elevated"] == leg_elev)
                         tun_same = (ol["is_tunnel"] == leg_tun)
+                        tun_both = (leg_tun == 1 and ol["is_tunnel"] == 1)
                         # Freeway/expressway/ramp embankment equivalence: treat elev=1 vs 0 as compatible corridor
                         hwy_embank_compat = (
                             tun_same
@@ -358,9 +393,27 @@ class OsmSpatialDiffIndex:
                                 or (leg_rmp == 1 and ol["is_ramp"] == 1)
                             )
                         )
-                        same_layer = (elev_same and tun_same) or hwy_embank_compat
+                        same_layer = (elev_same and tun_same) or tun_both or hwy_embank_compat
 
-                        if same_layer:
+                        same_name_or_ref = (
+                            (leg_name != "" and leg_name == ol["name"])
+                            or (leg_ref != "" and leg_ref == ol["route_ref"])
+                        )
+                        # Non-under_viaduct bridge tag diff (legacy bridge elev=1 vs OSM normal/bridge elev=0)
+                        bridge_tag_compat = (
+                            tun_same
+                            and not same_layer
+                            and leg_rf != "under_viaduct"
+                            and ol["road_form"] != "under_viaduct"
+                            and (
+                                leg_rf == "bridge"
+                                or ol["road_form"] == "bridge"
+                                or same_name_or_ref
+                            )
+                        )
+
+                        # Tier 1: Strict Core (<=28m, <=30 deg, same_layer) + 32m corridor union
+                        if same_layer and ang <= 30.0 and d2 <= r2_corr:
                             o_ow = ol["oneway"]
                             allows_p = _osm_dir_allows(o_ow, obrg, qbrg, 45.0)
                             allows_n = _osm_dir_allows(o_ow, obrg, (qbrg + 180.0) % 360.0, 45.0)
@@ -382,27 +435,90 @@ class OsmSpatialDiffIndex:
                                 sc = d_m + ang * 0.25 + (0.0 if elev_same else 4.0)
                                 if leg_is_oneway and not allows_leg_dir:
                                     sc += 20.0  # Strongly prefer same-direction carriageway!
-                                if sc < best_same_score:
-                                    best_same_score = sc
-                                    best_same_idx = oidx
-                                    best_same_d = d_m
+                                if sc < best_strict_score:
+                                    best_strict_score = sc
+                                    best_strict_idx = oidx
+                                    best_strict_d = d_m
+                                if sc < best_rebind_score:
+                                    best_rebind_score = sc
+                                    best_rebind_idx = oidx
+                                    best_rebind_d = d_m
                                 if sc < best_any_score:
                                     best_any_score = sc
                                     best_any_idx = oidx
-                        else:
-                            if d2 <= r2_cross:
-                                sc = math.sqrt(d2) + ang * 0.25 + 40.0  # heavy cross-layer penalty
-                                if sc < best_any_score:
-                                    best_any_score = sc
-                                    best_any_idx = oidx
+                                continue
 
-            if best_same_idx >= 0:
-                same_layer_hits += 1
-                best_same_votes[best_same_idx] += 1
-                best_same_dist_sum[best_same_idx] += best_same_d
-            if best_any_idx >= 0:
+                        # Tier 2: Nearby Rebind (same_layer or non-under_viaduct bridge tag compat)
+                        rebind_ok = False
+                        rebind_pen = 12.0
+                        if tun_both and same_name_or_ref and d2 <= r2_rebind_tun and ang <= 55.0:
+                            rebind_ok = True
+                            rebind_pen = 6.0
+                        elif (same_layer or bridge_tag_compat) and same_name_or_ref and d2 <= r2_rebind_name and ang <= 55.0:
+                            rebind_ok = True
+                            rebind_pen = 8.0 if same_layer else 14.0
+                        elif (same_layer or bridge_tag_compat) and d2 <= r2_same and ang <= 48.0:
+                            rebind_ok = True
+                            rebind_pen = 12.0 if same_layer else 18.0
+                        elif (same_layer or bridge_tag_compat) and d2 <= r2_rebind_aligned and ang <= 26.0:
+                            rebind_ok = True
+                            rebind_pen = 14.0 if same_layer else 20.0
+                        elif leg_is_short_stub and elev_same and tun_same and d2 <= r2_stub and ang <= 75.0:
+                            rebind_ok = True
+                            rebind_pen = 16.0
+
+                        if rebind_ok:
+                            d_m = math.sqrt(d2)
+                            o_ow = ol["oneway"]
+                            allows_p = _osm_dir_allows(o_ow, obrg, qbrg, 60.0)
+                            allows_n = _osm_dir_allows(o_ow, obrg, (qbrg + 180.0) % 360.0, 60.0)
+                            allows_leg_dir = (leg_pos and allows_p) or (leg_neg and allows_n) or (not leg_pos and not leg_neg)
+                            sc = d_m + ang * 0.30 + rebind_pen + (0.0 if same_name_or_ref else 5.0)
+                            if leg_is_oneway and not allows_leg_dir:
+                                sc += 18.0
+                            if sc < best_rebind_score:
+                                best_rebind_score = sc
+                                best_rebind_idx = oidx
+                                best_rebind_d = d_m
+                            if sc < best_any_score:
+                                best_any_score = sc
+                                best_any_idx = oidx
+                        elif not same_layer and ang <= 35.0 and d2 <= r2_cross:
+                            sc = math.sqrt(d2) + ang * 0.25 + 45.0  # heavy cross-layer penalty
+                            if sc < best_any_score:
+                                best_any_score = sc
+                                best_any_idx = oidx
+
+            return (
+                best_strict_idx, best_strict_d,
+                best_rebind_idx, best_rebind_d,
+                best_any_idx,
+                pt_pos, pt_neg, pt_car, pt_bb, pt_sc,
+            )
+
+        for mx, my, qbrg in samples:
+            (
+                b_s_idx, b_s_d, b_r_idx, b_r_d, b_a_idx,
+                pt_pos, pt_neg, pt_car, pt_bb, pt_sc,
+            ) = _scan_point(mx, my, qbrg, 1)
+            # Wide 2-cell fallback ONLY for unmatched underground tunnel sample points (dual-bore 60-95m drift)
+            if b_r_idx < 0 and leg_tun == 1:
+                (
+                    b_s_idx, b_s_d, b_r_idx, b_r_d, b_a_idx,
+                    pt_pos, pt_neg, pt_car, pt_bb, pt_sc,
+                ) = _scan_point(mx, my, qbrg, 2)
+
+            if b_s_idx >= 0:
+                strict_same_hits += 1
+                best_strict_votes[b_s_idx] += 1
+                best_strict_dist_sum[b_s_idx] += b_s_d
+            if b_r_idx >= 0:
+                rebind_same_hits += 1
+                best_rebind_votes[b_r_idx] += 1
+                best_rebind_dist_sum[b_r_idx] += b_r_d
+            if b_a_idx >= 0:
                 any_layer_hits += 1
-                best_osm_votes[best_any_idx] += 1
+                best_osm_votes[b_a_idx] += 1
             if pt_pos:
                 corridor_pos_hits += 1
             if pt_neg:
@@ -414,14 +530,20 @@ class OsmSpatialDiffIndex:
             if pt_sc:
                 u_sc_hits += 1
 
-        same_cov = same_layer_hits / n_samp
+        strict_cov = strict_same_hits / n_samp
+        same_cov = rebind_same_hits / n_samp
         any_cov = any_layer_hits / n_samp
         matched_idx = None
         matched_same_dist_m = 999.0
+        matched_via_rebind = False
         cross_layer_only = False
-        if best_same_votes:
-            matched_idx, cnt = best_same_votes.most_common(1)[0]
-            matched_same_dist_m = best_same_dist_sum[matched_idx] / max(1, cnt)
+        if best_strict_votes:
+            matched_idx, cnt = best_strict_votes.most_common(1)[0]
+            matched_same_dist_m = best_strict_dist_sum[matched_idx] / max(1, cnt)
+        elif best_rebind_votes:
+            matched_idx, cnt = best_rebind_votes.most_common(1)[0]
+            matched_same_dist_m = best_rebind_dist_sum[matched_idx] / max(1, cnt)
+            matched_via_rebind = True
         elif best_osm_votes:
             matched_idx = best_osm_votes.most_common(1)[0][0]
             cross_layer_only = True
@@ -430,9 +552,11 @@ class OsmSpatialDiffIndex:
         return {
             "coverage_ratio": round(same_cov if same_cov > 0.0 else any_cov, 4),
             "same_layer_coverage": round(same_cov, 4),
+            "strict_same_coverage": round(strict_cov, 4),
             "any_layer_coverage": round(any_cov, 4),
             "matched_osm_idx": matched_idx,
             "matched_same_dist_m": round(matched_same_dist_m, 2),
+            "matched_via_rebind": matched_via_rebind,
             "cross_layer_only": cross_layer_only,
             "osm_corridor_pos": corridor_pos_hits >= thresh,
             "osm_corridor_neg": corridor_neg_hits >= thresh,
@@ -458,6 +582,7 @@ def classify_legacy_diff(
     length_m = leg["length_m"]
     tier = leg["tier"]
     cov = ev["same_layer_coverage"]
+    strict_cov = ev.get("strict_same_coverage", cov)
     any_cov = ev["any_layer_coverage"]
     name = leg["name"]
 
@@ -517,7 +642,7 @@ def classify_legacy_diff(
     if (
         osm_link is not None
         and not ev["cross_layer_only"]
-        and cov >= 0.65
+        and strict_cov >= 0.65
         and length_m >= 22
         and rf not in ("junction_connector", "restricted_lane")
         and rc not in ("track", "alley")
@@ -576,7 +701,7 @@ def classify_legacy_diff(
     if (
         osm_link is not None
         and not ev["cross_layer_only"]
-        and cov >= 0.65
+        and strict_cov >= 0.65
         and is_access_corridor
         and length_m >= 25
     ):
@@ -626,7 +751,7 @@ def classify_legacy_diff(
                 "detail": f"原圖資 (elev={leg['is_elevated']}, tun={leg['is_tunnel']}) 僅能跨層匹配 OSM (elev={osm_link['is_elevated']}, tun={osm_link['is_tunnel']})",
                 "suggested_updates": {"is_elevated": leg["is_elevated"], "is_tunnel": leg["is_tunnel"]},
             }
-        if not ev["cross_layer_only"] and cov >= 0.65:
+        if not ev["cross_layer_only"] and strict_cov >= 0.65:
             ls = leg["speed_fwd_kmh"]
             os_ = osm_link["speed_fwd_kmh"]
             if ls > 0 and os_ > 0 and abs(ls - os_) >= 20:
@@ -826,7 +951,7 @@ def build_diff_sqlite(
     # 3. Stream Legacy road_links (RO): match against OSM, write legacy_links + diff_items, and build compact leg_grid
     t1 = time.time()
     print(f"[Diff] Streaming Legacy links (RO): {legacy_gpkg}", flush=True)
-    leg_grid: dict[int, list[tuple[float, float, float]]] = collections.defaultdict(list)
+    leg_grid: dict[int, list[tuple[float, float, float, int]]] = collections.defaultdict(list)
     leg_batch: list[tuple] = []
     leg_rtree_batch: list[tuple] = []
     diff_batch: list[tuple] = []
@@ -961,14 +1086,14 @@ def build_diff_sqlite(
             samples, (min_lon, max_lon, min_lat, max_lat), (c_lon, c_lat) = sample_polyline(
                 coords, lm_f, step_m=35.0, max_pts=q_max,
             )
-            # Dense 20m legacy grid for reverse new_major_in_osm check (zero gaps on multi-km tunnels/bridges!)
-            if lm_f > 180.0:
-                dense_s, _, _ = sample_polyline(coords, lm_f, step_m=20.0, max_pts=max(40, int(lm_f // 20) + 3))
+            # Dense 15m legacy grid for reverse new_major_in_osm check (zero blind spots on 30m-180m links & tunnels!)
+            if lm_f > 30.0:
+                dense_s, _, _ = sample_polyline(coords, max(121.0, lm_f), step_m=15.0, max_pts=max(40, int(lm_f // 15) + 4))
                 for mx, my, brg in dense_s:
-                    leg_grid[_cell_key(mx, my)].append((mx, my, brg))
+                    leg_grid[_cell_key(mx, my)].append((mx, my, brg, leg["is_tunnel"]))
             else:
                 for mx, my, brg in samples:
-                    leg_grid[_cell_key(mx, my)].append((mx, my, brg))
+                    leg_grid[_cell_key(mx, my)].append((mx, my, brg, leg["is_tunnel"]))
 
             ev = osm_idx.evaluate_legacy_link(leg, samples)
             osm_link = osm_idx.links[ev["matched_osm_idx"]] if ev["matched_osm_idx"] is not None else None
@@ -1059,28 +1184,44 @@ def build_diff_sqlite(
 
     # 4. Reverse check: new_major_in_osm (OSM tier <= 1 or is_ramp == 1, length_m >= 35, leg coverage < 0.45)
     t2 = time.time()
-    r2_rev = 30.0 * 30.0
+    r2_rev_close = 30.0 * 30.0
+    r2_rev_aligned = 48.0 * 48.0
+    r2_rev_tun = 95.0 * 95.0
     for oidx, coords, gblob in osm_coords_for_new:
         ol = osm_idx.links[oidx]
-        samples, (min_lon, max_lon, min_lat, max_lat), (c_lon, c_lat) = sample_polyline(coords, float(ol["length_m"]))
+        lm_o = float(ol["length_m"])
+        q_o_max = max(9, min(80, int(lm_o // 35) + 3))
+        samples, (min_lon, max_lon, min_lat, max_lat), (c_lon, c_lat) = sample_polyline(
+            coords, lm_o, step_m=30.0, max_pts=q_o_max,
+        )
         if not samples:
             continue
+        o_is_tun = ol["is_tunnel"]
+        cell_rad = 2 if o_is_tun == 1 else 1
         hits = 0
         for mx, my, qbrg in samples:
             gx0 = int(math.floor(mx / _CELL_M)) + 32768
             gy0 = int(math.floor(my / _CELL_M)) + 32768
             found = False
-            for dx in (-1, 0, 1):
+            for dx in range(-cell_rad, cell_rad + 1):
                 if found:
                     break
-                for dy in (-1, 0, 1):
+                for dy in range(-cell_rad, cell_rad + 1):
                     bucket = leg_grid.get(((gx0 + dx) << 16) | ((gy0 + dy) & 0xFFFF))
                     if not bucket:
                         continue
-                    for lx, ly, lbrg in bucket:
+                    for lx, ly, lbrg, l_tun in bucket:
                         ddx = lx - mx
                         ddy = ly - my
-                        if ddx * ddx + ddy * ddy <= r2_rev and _undirected_angle_diff(qbrg, lbrg) <= 35.0:
+                        d2 = ddx * ddx + ddy * ddy
+                        if o_is_tun == 1 and l_tun == 1:
+                            if d2 <= r2_rev_tun and _undirected_angle_diff(qbrg, lbrg) <= 45.0:
+                                found = True
+                                break
+                        elif d2 <= r2_rev_close and _undirected_angle_diff(qbrg, lbrg) <= 48.0:
+                            found = True
+                            break
+                        elif d2 <= r2_rev_aligned and _undirected_angle_diff(qbrg, lbrg) <= 30.0:
                             found = True
                             break
                     if found:

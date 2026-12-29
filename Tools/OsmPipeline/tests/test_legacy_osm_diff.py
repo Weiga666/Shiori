@@ -184,6 +184,60 @@ class TestLegacyOsmDiffEngine(unittest.TestCase):
         leg_closed = _mk_link(902, "封閉舊線", rc="expressway", rf="normal", ow="closed", car=1, bb=1, sc=0, length_m=120)
         self.assertIsNone(diff_mod.classify_legacy_diff(leg_closed, ev_ped, None, 0))
 
+    def test_v3_nearby_rebinding_tunnels_curves_offsets_and_precision_guards(self):
+        # 1) Dual-bore tunnel with elev=1/0 mismatch and 42m lateral offset (e.g. Xueshan/Fude Tunnel) -> MUST rebind, NO missing
+        idx = diff_mod.OsmSpatialDiffIndex()
+        idx.add_link(
+            _mk_link(1001, "福德隧道", rc="freeway", rf="tunnel", ow="forward", elev=0, tun=1, length_m=400),
+            [(121.6000, 25.0000), (121.6040, 25.0000)],
+        )
+        leg_tun = _mk_link(2001, "福德隧道", rc="freeway", rf="tunnel", ow="forward", elev=1, tun=1, length_m=400)
+        # 42m north (~0.000377 deg lat)
+        s_tun, _, _ = diff_mod.sample_polyline([(121.6000, 25.00038), (121.6040, 25.00038)], 400.0, step_m=35.0, max_pts=20)
+        ev_tun = idx.evaluate_legacy_link(leg_tun, s_tun)
+        self.assertEqual(idx.links[ev_tun["matched_osm_idx"]]["link_id"], 1001)
+        self.assertGreaterEqual(ev_tun["same_layer_coverage"], 0.95)
+        self.assertIsNone(diff_mod.classify_legacy_diff(leg_tun, ev_tun, idx.links[ev_tun["matched_osm_idx"]], 0))
+
+        # 2) Same-name curved road with 40 deg bearing difference at 8m distance -> MUST rebind cleanly
+        idx.add_link(
+            _mk_link(1002, "過溝巷", rc="minor_road", rf="normal", ow="both", length_m=60),
+            [(120.5000, 24.1000), (120.5006, 24.1000)],
+        )
+        leg_curve = _mk_link(2002, "過溝巷", rc="minor_road", rf="normal", ow="both", length_m=20)
+        # ~39 deg angle right over the road
+        s_curve, _, _ = diff_mod.sample_polyline([(120.5002, 24.09996), (120.50036, 24.10008)], 20.0)
+        ev_curve = idx.evaluate_legacy_link(leg_curve, s_curve)
+        self.assertEqual(idx.links[ev_curve["matched_osm_idx"]]["link_id"], 1002)
+        self.assertGreaterEqual(ev_curve["same_layer_coverage"], 0.95)
+
+        # 3) Shifted parallel corridor (36m offset, aligned <=10 deg, different speed/oneway) -> MUST rebind
+        #    to eliminate false 'missing', AND MUST NOT emit false attribute conflict (strict_same_coverage == 0)
+        idx.add_link(
+            _mk_link(1003, "旗津一路", rc="minor_road", rf="normal", ow="both", sf_spd=50, length_m=200),
+            [(120.2700, 22.6000), (120.2720, 22.6000)],
+        )
+        leg_off = _mk_link(2003, "旗津一路", rc="collector", rf="normal", ow="forward", sf_spd=30, length_m=200)
+        s_off, _, _ = diff_mod.sample_polyline([(120.2700, 22.60032), (120.2720, 22.60032)], 200.0)
+        ev_off = idx.evaluate_legacy_link(leg_off, s_off)
+        self.assertEqual(idx.links[ev_off["matched_osm_idx"]]["link_id"], 1003)
+        self.assertGreaterEqual(ev_off["same_layer_coverage"], 0.95)
+        self.assertEqual(ev_off["strict_same_coverage"], 0.0)
+        self.assertIsNone(diff_mod.classify_legacy_diff(leg_off, ev_off, idx.links[ev_off["matched_osm_idx"]], 0))
+
+        # 4) Precision guard: genuinely missing perpendicular 100m road (ang=90 deg) MUST remain unmatched!
+        idx.add_link(
+            _mk_link(1004, "橫向主路", rc="arterial", rf="normal", ow="both", length_m=200),
+            [(121.3000, 24.8000), (121.3020, 24.8000)],
+        )
+        leg_perp = _mk_link(2004, "缺漏南北向路", rc="arterial", rf="normal", ow="both", length_m=120)
+        s_perp, _, _ = diff_mod.sample_polyline([(121.3010, 24.7995), (121.3010, 24.8006)], 120.0)
+        ev_perp = idx.evaluate_legacy_link(leg_perp, s_perp)
+        self.assertIsNone(ev_perp["matched_osm_idx"])
+        d_perp = diff_mod.classify_legacy_diff(leg_perp, ev_perp, None, 0)
+        self.assertIsNotNone(d_perp)
+        self.assertEqual(d_perp["category"], "missing_major_or_ramp")
+
 
 if __name__ == "__main__":
     unittest.main()
