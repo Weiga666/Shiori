@@ -1,10 +1,15 @@
 ﻿#include "ShioriMapCore/ShioriMapCore.h"
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #define ASSERT_TRUE(cond, msg)                                                           \
@@ -1163,6 +1168,142 @@ int main(int argc, char** argv) {
                             r_rf.total_distance_m);
             }
         }
+    }
+
+    // 15. PMTilesReader::getTile() multithreaded leaf_cache_ eviction stress test (> 260 leaf dirs, 8 threads)
+    {
+        auto appendVarint = [](std::vector<uint8_t>& out, uint64_t v) {
+            while (v >= 0x80ULL) {
+                out.push_back(static_cast<uint8_t>((v & 0x7FULL) | 0x80ULL));
+                v >>= 7;
+            }
+            out.push_back(static_cast<uint8_t>(v));
+        };
+        auto encodeDir = [&](const std::vector<shiori::PMTilesDirEntry>& entries) {
+            std::vector<uint8_t> buf;
+            appendVarint(buf, entries.size());
+            uint64_t last_id = 0;
+            for (const auto& e : entries) {
+                appendVarint(buf, e.tile_id - last_id);
+                last_id = e.tile_id;
+            }
+            for (const auto& e : entries) appendVarint(buf, e.run_length);
+            for (const auto& e : entries) appendVarint(buf, e.length);
+            for (const auto& e : entries) appendVarint(buf, e.offset + 1ULL);
+            return buf;
+        };
+        auto writeLE64 = [](uint8_t* p, uint64_t v) { std::memcpy(p, &v, 8); };
+
+        constexpr int kZoom = 10;
+        constexpr uint32_t kNumLeaves = 280; // > 256 to continuously force leaf_cache_.clear() under concurrency
+        struct TileSpec {
+            uint32_t x;
+            uint32_t y;
+            uint64_t tid;
+            std::vector<uint8_t> payload;
+        };
+        std::vector<TileSpec> specs;
+        specs.reserve(kNumLeaves);
+        for (uint32_t i = 0; i < kNumLeaves; ++i) {
+            TileSpec s{};
+            s.x = i;
+            s.y = (i * 3u) & 0x3FFu;
+            s.tid = shiori::PMTilesReader::zxyToTileId(kZoom, s.x, s.y);
+            s.payload.resize(16);
+            std::memcpy(s.payload.data(), &s.tid, 8);
+            const uint64_t tag = 0x5348494F52490000ULL | static_cast<uint64_t>(i);
+            std::memcpy(s.payload.data() + 8, &tag, 8);
+            specs.push_back(std::move(s));
+        }
+        std::sort(specs.begin(), specs.end(), [](const TileSpec& a, const TileSpec& b) {
+            return a.tid < b.tid;
+        });
+
+        std::vector<uint8_t> tile_data;
+        std::vector<uint8_t> leaf_dirs;
+        std::vector<shiori::PMTilesDirEntry> root_entries;
+        root_entries.reserve(kNumLeaves);
+        for (const auto& s : specs) {
+            shiori::PMTilesDirEntry tile_ent{};
+            tile_ent.tile_id = s.tid;
+            tile_ent.offset = tile_data.size();
+            tile_ent.length = static_cast<uint32_t>(s.payload.size());
+            tile_ent.run_length = 1;
+            tile_data.insert(tile_data.end(), s.payload.begin(), s.payload.end());
+
+            const auto leaf_bytes = encodeDir({tile_ent});
+            shiori::PMTilesDirEntry leaf_ptr{};
+            leaf_ptr.tile_id = s.tid;
+            leaf_ptr.offset = leaf_dirs.size();
+            leaf_ptr.length = static_cast<uint32_t>(leaf_bytes.size());
+            leaf_ptr.run_length = 0;
+            leaf_dirs.insert(leaf_dirs.end(), leaf_bytes.begin(), leaf_bytes.end());
+            root_entries.push_back(leaf_ptr);
+        }
+        const auto root_bytes = encodeDir(root_entries);
+
+        uint8_t hdr[127]{};
+        std::memcpy(hdr, "PMTiles", 7);
+        hdr[7] = 3;
+        const uint64_t root_off = 127ULL;
+        const uint64_t leaf_off = root_off + root_bytes.size();
+        const uint64_t data_off = leaf_off + leaf_dirs.size();
+        writeLE64(hdr + 8, root_off);
+        writeLE64(hdr + 16, root_bytes.size());
+        writeLE64(hdr + 24, 0);
+        writeLE64(hdr + 32, 0);
+        writeLE64(hdr + 40, leaf_off);
+        writeLE64(hdr + 48, leaf_dirs.size());
+        writeLE64(hdr + 56, data_off);
+        writeLE64(hdr + 64, tile_data.size());
+        writeLE64(hdr + 72, kNumLeaves);
+        writeLE64(hdr + 80, kNumLeaves);
+        writeLE64(hdr + 88, kNumLeaves);
+        hdr[96] = 1; // clustered
+        hdr[97] = 1; // internal_compression = none
+        hdr[98] = 1; // tile_compression = none
+        hdr[99] = 1; // MVT
+        hdr[100] = static_cast<uint8_t>(kZoom);
+        hdr[101] = static_cast<uint8_t>(kZoom);
+
+        const auto tmp_pm = std::filesystem::temp_directory_path() / "shiori_pmtiles_mt_stress_test.pmtiles";
+        {
+            std::ofstream ofs(tmp_pm, std::ios::binary | std::ios::trunc);
+            ASSERT_TRUE(ofs.good(), "Test 15 failed to create temp PMTiles file");
+            ofs.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
+            ofs.write(reinterpret_cast<const char*>(root_bytes.data()), static_cast<std::streamsize>(root_bytes.size()));
+            ofs.write(reinterpret_cast<const char*>(leaf_dirs.data()), static_cast<std::streamsize>(leaf_dirs.size()));
+            ofs.write(reinterpret_cast<const char*>(tile_data.data()), static_cast<std::streamsize>(tile_data.size()));
+        }
+
+        shiori::PMTilesReader reader;
+        ASSERT_TRUE(reader.open(tmp_pm), "Test 15 PMTilesReader::open failed on synthetic >260-leaf file");
+
+        constexpr int kThreads = 8;
+        constexpr int kItersPerThread = 4000;
+        std::atomic<int> mismatches{0};
+        std::vector<std::thread> workers;
+        workers.reserve(kThreads);
+        for (int t = 0; t < kThreads; ++t) {
+            workers.emplace_back([&, t]() {
+                for (int iter = 0; iter < kItersPerThread; ++iter) {
+                    const size_t idx = static_cast<size_t>((iter * 37 + t * 41) % kNumLeaves);
+                    const auto& s = specs[idx];
+                    const auto got = reader.getTile(kZoom, static_cast<int>(s.x), static_cast<int>(s.y));
+                    if (got != s.payload) {
+                        mismatches.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+            });
+        }
+        for (auto& w : workers) w.join();
+        reader.close();
+        std::error_code ec;
+        std::filesystem::remove(tmp_pm, ec);
+
+        ASSERT_TRUE(mismatches.load() == 0, "Test 15 PMTilesReader concurrent getTile payload mismatch");
+        std::printf("[PASS] Test 15 PMTilesReader MT Stress: %u leaf dirs, %d threads x %d reads = %d concurrent reads (0 crash, 0 mismatch)\n",
+                    kNumLeaves, kThreads, kItersPerThread, kThreads * kItersPerThread);
     }
 
     ctx.close();

@@ -2141,14 +2141,18 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             // Render Google Maps-style muted alternative routes during Route Preview Mode (with `route_id` for tap-to-switch)!
             let altSig = parent.alternativeRoutePolylines.reduce(parent.isRoutePreviewMode ? 1 : 0) { acc, overlay in
                 let pts = overlay.coordinates
-                return acc &* 31 &+ overlay.routeID.hashValue &+ pts.count &+ Int((pts.first?.latitude ?? 0) * 10000) &+ Int((pts.last?.longitude ?? 0) * 10000)
+                let firstLat = pts.first.flatMap { CLLocationCoordinate2DIsValid($0) ? $0.latitude : nil } ?? 0.0
+                let lastLon = pts.last.flatMap { CLLocationCoordinate2DIsValid($0) ? $0.longitude : nil } ?? 0.0
+                let latKey = (firstLat.isFinite && Swift.abs(firstLat) <= 90.0) ? Int((firstLat * 10000.0).rounded()) : 0
+                let lonKey = (lastLon.isFinite && Swift.abs(lastLon) <= 180.0) ? Int((lastLon * 10000.0).rounded()) : 0
+                return acc &* 31 &+ overlay.routeID.hashValue &+ pts.count &+ latKey &+ lonKey
             }
             if force || altSig != renderedAltRouteSignature {
                 renderedAltRouteSignature = altSig
                 let altShapes: [MLNPolylineFeature] = parent.isRoutePreviewMode
                     ? parent.alternativeRoutePolylines.compactMap { overlay in
-                        guard overlay.coordinates.count >= 2 else { return nil }
-                        var copy = overlay.coordinates
+                        var copy = overlay.coordinates.filter { CLLocationCoordinate2DIsValid($0) }
+                        guard copy.count >= 2 else { return nil }
                         let feature = MLNPolylineFeature(coordinates: &copy, count: UInt(copy.count))
                         feature.attributes = ["route_id": overlay.routeID.uuidString]
                         return feature
@@ -2211,10 +2215,13 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             if fullCoords.count >= 2 {
                 if parent.isRoutePreviewMode {
                     // Route Preview Mode: Render the FULL untrimmed route polyline (simplified slightly if > 1200 pts)
-                    var copy = (fullCoords.count > 1200)
-                        ? Self.decimatePolyline(fullCoords, startIndex: 0, minSpacingMeters: 15.0)
-                        : fullCoords
-                    nearShape = MLNPolylineFeature(coordinates: &copy, count: UInt(copy.count))
+                    let validFullCoords = fullCoords.filter { CLLocationCoordinate2DIsValid($0) }
+                    var copy = (validFullCoords.count > 1200)
+                        ? Self.decimatePolyline(validFullCoords, startIndex: 0, minSpacingMeters: 15.0)
+                        : validFullCoords
+                    nearShape = (copy.count >= 2)
+                        ? MLNPolylineFeature(coordinates: &copy, count: UInt(copy.count))
+                        : nil
                     if force || renderedFarTailStartIndex != -1 {
                         renderedFarTailStartIndex = -1
                         shouldUpdateFarSource = true
@@ -2282,6 +2289,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                             shouldUpdateFarSource = true
                             if activeJoinIdx < fullCoords.count - 1 {
                                 var farCoords = Self.decimatePolyline(fullCoords, startIndex: activeJoinIdx, minSpacingMeters: 18.0)
+                                    .filter { CLLocationCoordinate2DIsValid($0) }
                                 farShapeToUpload = (farCoords.count >= 2)
                                     ? MLNPolylineFeature(coordinates: &farCoords, count: UInt(farCoords.count))
                                     : nil
@@ -2300,6 +2308,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                         } else {
                             nearCoords.append(contentsOf: fullCoords[segIdx...activeJoinIdx])
                         }
+                        nearCoords.removeAll { !CLLocationCoordinate2DIsValid($0) }
                         nearShape = (nearCoords.count >= 2)
                             ? MLNPolylineFeature(coordinates: &nearCoords, count: UInt(nearCoords.count))
                             : nil
@@ -2313,6 +2322,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                         } else {
                             remaining = Array(fullCoords[segIdx...])
                         }
+                        remaining.removeAll { !CLLocationCoordinate2DIsValid($0) }
                         nearShape = (remaining.count >= 2)
                             ? MLNPolylineFeature(coordinates: &remaining, count: UInt(remaining.count))
                             : nil
@@ -2724,6 +2734,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             let focusLegShape: MLNShape? = {
                 guard let fs = focusedStep else { return nil }
                 var segCoords = Self.extractFocusedLegCoordinates(for: fs, from: parent.activeRouteCoordinates)
+                    .filter { CLLocationCoordinate2DIsValid($0) }
                 guard segCoords.count >= 2 else { return nil }
                 return MLNPolylineFeature(coordinates: &segCoords, count: UInt(segCoords.count))
             }()
@@ -2916,7 +2927,12 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
 
             // 1c. Req #50 (v1.0.24): Numbered Waypoint Pin Icons on MapLibre
             let wpSig = parent.waypointCoordinates.reduce(parent.waypointCoordinates.count) { acc, c in
-                acc &* 31 &+ Int(c.latitude * 100_000) &+ Int(c.longitude * 100_000)
+                guard CLLocationCoordinate2DIsValid(c), c.latitude.isFinite, c.longitude.isFinite else {
+                    return acc &* 31
+                }
+                let latKey = Int((c.latitude * 100_000.0).rounded())
+                let lonKey = Int((c.longitude * 100_000.0).rounded())
+                return acc &* 31 &+ latKey &+ lonKey
             }
             if force || wpSig != renderedWaypointSignature {
                 renderedWaypointSignature = wpSig
@@ -3297,7 +3313,11 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             from features: [any MLNFeature],
             request: SHJunctionBuildingQueryRequest
         ) -> [SHJunctionLocalBuilding] {
-            guard !features.isEmpty else { return [] }
+            guard !features.isEmpty,
+                  request.centerLatitude.isFinite,
+                  request.centerLongitude.isFinite,
+                  request.approachHeadingDegrees.isFinite,
+                  request.radiusMeters.isFinite else { return [] }
             struct GridKey: Hashable {
                 let gx: Int
                 let gy: Int
@@ -3327,8 +3347,10 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 }
 
                 for poly in polygons {
-                    let count = Int(poly.pointCount)
-                    guard count >= 3 else { continue }
+                    let rawCount = poly.pointCount
+                    guard rawCount >= 3, rawCount <= 100_000 else { continue }
+                    let count = Int(rawCount)
+                    guard UInt(bitPattern: poly.coordinates) != 0 else { continue }
                     let coordBuf = UnsafeBufferPointer(start: poly.coordinates, count: count)
                     var ring: [CGPoint] = []
                     ring.reserveCapacity(min(count, 24))
@@ -3347,6 +3369,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                             centerLon: request.centerLongitude,
                             approachHeadingDeg: request.approachHeadingDegrees
                         )
+                        guard pt.x.isFinite, pt.y.isFinite else { continue }
                         if pt.x < minX { minX = pt.x }
                         if pt.x > maxX { maxX = pt.x }
                         if pt.y < minY { minY = pt.y }
@@ -3388,8 +3411,12 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                     }
                     let invCount = 1.0 / CGFloat(ring.count)
                     let centroid = CGPoint(x: sumX * invCount, y: sumY * invCount)
+                    guard centroid.x.isFinite,
+                          centroid.y.isFinite,
+                          Swift.abs(centroid.x) < 1e6,
+                          Swift.abs(centroid.y) < 1e6 else { continue }
                     let distSq = Double(centroid.x * centroid.x + centroid.y * centroid.y)
-                    guard distSq <= maxDistSq else { continue }
+                    guard distSq.isFinite, distSq <= maxDistSq else { continue }
 
                     let key = GridKey(gx: Int(centroid.x.rounded()), gy: Int(centroid.y.rounded()))
                     guard seenCentroids.insert(key).inserted else { continue }

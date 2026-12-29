@@ -3093,6 +3093,9 @@ public final class NavSessionController {
                             let queryRadiusMeters: Double = (themeManager.junctionFallbackMode == .firstPerson3D)
                                 ? (picked.step.roadFRC <= 1 ? 140.0 : 95.0)
                                 : (picked.step.roadFRC <= 1 ? 84.0 : 56.0)
+                            let expectedRouteID = route.id
+                            let expectedKey = picked.key
+                            let expectedMode = themeManager.junctionFallbackMode
                             let geom: SHJunctionLocalGeometry? = needsLocalGeometry
                                 ? await routingClient.junctionLocalGeometry(
                                     center: picked.step.coordinate,
@@ -3102,18 +3105,26 @@ public final class NavSessionController {
                                     centerRouteIndex: activeRouteLinkIndex
                                 )
                                 : nil
-                            activeJunctionBuildings = []
-                            activeJunctionFallback = SHJunctionFallbackPayload(
-                                junctionKey: picked.key,
-                                maneuver: picked.step.maneuver,
-                                roadName: picked.step.roadName,
-                                signpostText: picked.overrideSignpost ?? picked.step.signpostText,
-                                signpostBoardStyle: picked.overrideSignpost != nil ? picked.overrideBoardStyle : picked.step.signpostBoardStyle,
-                                laneCount: picked.step.laneCount,
-                                recommendedLaneMask: picked.step.recommendedLaneMask,
-                                laneArrowMasks: picked.step.laneArrowMasks,
-                                geometry: geom
-                            )
+                            guard driveMode == .activeNavigation,
+                                  activeRoute?.id == expectedRouteID else {
+                                return
+                            }
+                            if loadedJunctionImageName == expectedKey,
+                               dismissedJunctionImageName != expectedKey,
+                               themeManager.junctionFallbackMode == expectedMode {
+                                activeJunctionBuildings = []
+                                activeJunctionFallback = SHJunctionFallbackPayload(
+                                    junctionKey: picked.key,
+                                    maneuver: picked.step.maneuver,
+                                    roadName: picked.step.roadName,
+                                    signpostText: picked.overrideSignpost ?? picked.step.signpostText,
+                                    signpostBoardStyle: picked.overrideSignpost != nil ? picked.overrideBoardStyle : picked.step.signpostBoardStyle,
+                                    laneCount: picked.step.laneCount,
+                                    recommendedLaneMask: picked.step.recommendedLaneMask,
+                                    laneArrowMasks: picked.step.laneArrowMasks,
+                                    geometry: geom
+                                )
+                            }
                         } else {
                             activeJunctionFallback = nil
                             activeJunctionBuildings = []

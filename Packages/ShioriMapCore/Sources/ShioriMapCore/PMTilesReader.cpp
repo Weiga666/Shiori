@@ -226,22 +226,33 @@ std::vector<uint8_t> PMTilesReader::getTile(int z, int x, int y) const {
         return {};
     }
     const uint64_t tid = zxyToTileId(z, static_cast<uint32_t>(x), static_cast<uint32_t>(y));
-    const PMTilesDirEntry* entry = findEntry(root_entries_, tid);
-    if (!entry) return {};
+    PMTilesDirEntry cur_entry{};
+    bool has_entry = false;
+    if (const PMTilesDirEntry* found = findEntry(root_entries_, tid)) {
+        cur_entry = *found;
+        has_entry = true;
+    }
+    if (!has_entry) return {};
 
-    // Follow up to 3 leaf directory levels (PMTiles v3 max depth)
+    // Follow up to 3 leaf directory levels (PMTiles v3 max depth).
+    // Always copy PMTilesDirEntry by value while holding leaf_mutex_ so concurrent
+    // leaf_cache_.clear() evictions can never invalidate a pointer held by another thread.
     int depth = 0;
-    std::vector<PMTilesDirEntry> local_leaf;
-    while (entry && entry->run_length == 0 && depth++ < 3) {
-        const uint64_t leaf_abs_off = header_.leaf_dirs_offset + entry->offset;
-        const uint32_t leaf_len = entry->length;
+    while (has_entry && cur_entry.run_length == 0 && depth++ < 3) {
+        const uint64_t leaf_abs_off = header_.leaf_dirs_offset + cur_entry.offset;
+        const uint32_t leaf_len = cur_entry.length;
         if (leaf_abs_off + leaf_len > file_.size()) return {};
 
         {
             std::lock_guard<std::mutex> lk(leaf_mutex_);
             auto it = leaf_cache_.find(leaf_abs_off);
             if (it != leaf_cache_.end()) {
-                entry = findEntry(it->second, tid);
+                if (const PMTilesDirEntry* found = findEntry(it->second, tid)) {
+                    cur_entry = *found;
+                    has_entry = true;
+                } else {
+                    has_entry = false;
+                }
                 continue;
             }
         }
@@ -254,21 +265,26 @@ std::vector<uint8_t> PMTilesReader::getTile(int z, int x, int y) const {
             std::lock_guard<std::mutex> lk(leaf_mutex_);
             if (leaf_cache_.size() > 256) leaf_cache_.clear();
             auto [ins_it, _] = leaf_cache_.emplace(leaf_abs_off, std::move(decoded));
-            entry = findEntry(ins_it->second, tid);
+            if (const PMTilesDirEntry* found = findEntry(ins_it->second, tid)) {
+                cur_entry = *found;
+                has_entry = true;
+            } else {
+                has_entry = false;
+            }
         }
     }
 
-    if (!entry || entry->run_length == 0 || entry->length == 0) return {};
-    const uint64_t tile_abs_off = header_.tile_data_offset + entry->offset;
-    if (tile_abs_off + entry->length > file_.size()) return {};
+    if (!has_entry || cur_entry.run_length == 0 || cur_entry.length == 0) return {};
+    const uint64_t tile_abs_off = header_.tile_data_offset + cur_entry.offset;
+    if (tile_abs_off + cur_entry.length > file_.size()) return {};
 
     const uint8_t* ptr = file_.data() + tile_abs_off;
     if (header_.tile_compression == 2) {
         std::vector<uint8_t> out;
-        if (gunzipBytes(ptr, entry->length, out)) return out;
+        if (gunzipBytes(ptr, cur_entry.length, out)) return out;
         return {};
     }
-    return std::vector<uint8_t>(ptr, ptr + entry->length);
+    return std::vector<uint8_t>(ptr, ptr + cur_entry.length);
 }
 
 } // namespace shiori

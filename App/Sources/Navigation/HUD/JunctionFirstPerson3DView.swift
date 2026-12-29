@@ -4204,13 +4204,19 @@ public final class SHJunction3DViewPool {
         scnView.rendersContinuously = false
         scnView.isPlaying = false
         scnView.delegate = nil
-        if let root = scnView.scene?.rootNode {
-            SHJunction3DSceneBuilder.purgeSubtree(root)
-        }
-        scnView.scene?.isPaused = true
-        scnView.scene?.background.contents = nil
         scnView.pointOfView = nil
+        let oldScene = scnView.scene
         scnView.scene = nil
+        if let oldScene {
+            oldScene.isPaused = true
+            oldScene.background.contents = nil
+            SCNTransaction.begin()
+            SCNTransaction.disableActions = true
+            SCNTransaction.animationDuration = 0.0
+            SHJunction3DSceneBuilder.purgeChildren(of: oldScene.rootNode)
+            SCNTransaction.commit()
+            SCNTransaction.flush()
+        }
     }
 }
 
@@ -4590,17 +4596,26 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
                 staticView.onNeedsStaticRedraw = nil
                 staticView.hasPendingRedrawCheck = nil
                 staticView.isResizing = false
+                staticView.resetLayoutTracking()
             }
             scnView.rendersContinuously = false
             scnView.isPlaying = false
             scnView.delegate = nil
-
-            if let root = scene?.rootNode {
-                SHJunction3DSceneBuilder.purgeSubtree(root)
-            }
-            scene?.isPaused = true
-            scene?.background.contents = nil
+            scnView.pointOfView = nil
+            let oldScene = scnView.scene ?? scene
+            scnView.scene = nil
             scene = nil
+
+            if let oldScene {
+                oldScene.isPaused = true
+                oldScene.background.contents = nil
+                SCNTransaction.begin()
+                SCNTransaction.disableActions = true
+                SCNTransaction.animationDuration = 0.0
+                SHJunction3DSceneBuilder.purgeChildren(of: oldScene.rootNode)
+                SCNTransaction.commit()
+                SCNTransaction.flush()
+            }
             roadRootNode = nil
             buildingsRootNode = nil
             cameraNode = nil
@@ -7398,9 +7413,37 @@ private enum SHJunction3DSceneBuilder {
                 }
 
                 let extrudeH = max(2.0, b.heightMeters - b.minHeightMeters)
+                guard extrudeH.isFinite, b.minHeightMeters.isFinite else { continue }
+
+                var cleanRing: [CGPoint] = []
+                cleanRing.reserveCapacity(b.footprint.count)
+                for pt in b.footprint {
+                    guard pt.x.isFinite, pt.y.isFinite else { continue }
+                    if let prev = cleanRing.last, hypot(pt.x - prev.x, pt.y - prev.y) < 0.05 {
+                        continue
+                    }
+                    cleanRing.append(pt)
+                }
+                if cleanRing.count >= 2,
+                   let first = cleanRing.first,
+                   let last = cleanRing.last,
+                   hypot(last.x - first.x, last.y - first.y) < 0.05 {
+                    cleanRing.removeLast()
+                }
+                guard cleanRing.count >= 3 else { continue }
+
+                var twiceSignedArea: Double = 0.0
+                for idx in 0..<cleanRing.count {
+                    let p0 = cleanRing[idx]
+                    let p1 = cleanRing[(idx + 1) % cleanRing.count]
+                    twiceSignedArea += Double(p0.x) * Double(p1.y) - Double(p1.x) * Double(p0.y)
+                }
+                let absArea = Swift.abs(twiceSignedArea) * 0.5
+                guard absArea.isFinite, absArea >= 1.0 else { continue }
+
                 let path = UIBezierPath()
-                path.move(to: b.footprint[0])
-                for pt in b.footprint.dropFirst() {
+                path.move(to: cleanRing[0])
+                for pt in cleanRing.dropFirst() {
                     path.addLine(to: pt)
                 }
                 path.close()
@@ -8709,15 +8752,27 @@ private enum SHJunction3DSceneBuilder {
 
         // MARK: - Deterministic GPU Resource Cleanup
 
-        static func purgeChildren(of node: SCNNode) {
-            for child in node.childNodes {
-                purgeSubtree(child)
+        static func purgeChildren(of parent: SCNNode) {
+            let children = parent.childNodes
+            for child in children {
+                if child.parent != nil {
+                    child.removeFromParentNode()
+                }
+                stripDetachedSubtreeResources(child)
             }
         }
 
         static func purgeSubtree(_ node: SCNNode) {
-            for child in node.childNodes {
-                purgeSubtree(child)
+            if node.parent != nil {
+                node.removeFromParentNode()
+            }
+            stripDetachedSubtreeResources(node)
+        }
+
+        private static func stripDetachedSubtreeResources(_ node: SCNNode) {
+            let children = node.childNodes
+            for child in children {
+                stripDetachedSubtreeResources(child)
             }
             node.removeAllActions()
             node.removeAllAnimations()
@@ -8731,7 +8786,9 @@ private enum SHJunction3DSceneBuilder {
                 geom.materials = []
                 node.geometry = nil
             }
-            node.removeFromParentNode()
+            node.light = nil
+            node.camera = nil
+            node.constraints = nil
         }
 }
 

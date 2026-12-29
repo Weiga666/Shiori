@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import CoreLocation
 import ShioriMapCoreSwift
 #if canImport(UIKit)
@@ -401,7 +402,10 @@ public struct JunctionFallbackSchematicView: View {
             cancelActiveResize()
         }
         #endif
-        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in
+        .onReceive(
+            NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)
+                .receive(on: DispatchQueue.main)
+        ) { _ in
             isThermallyThrottled = Self.isThermalSeriousOrCritical()
         }
         .transition(AnyTransition.move(edge: .top).combined(with: .opacity))

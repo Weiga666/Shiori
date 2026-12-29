@@ -10,11 +10,6 @@ import MapLibre
 /// 2. `https://shiori.local/live/{z}/{x}/{y}.mvt` -> Dynamic offline traffic, section zones & `alerts.sqlite` cameras.
 /// 3. `https://shiori.local/glyphs/{fontstack}/{range}.pbf` -> Persistent local cache + valid offline PBF fallback.
 public final class ShioriTileURLProtocol: URLProtocol, @unchecked Sendable {
-    private struct LoadState: Sendable {
-        var isStopped: Bool = false
-        var task: Task<Void, Never>?
-    }
-
     private final class WeakProtocolBox: @unchecked Sendable {
         weak var value: ShioriTileURLProtocol?
         init(_ value: ShioriTileURLProtocol) {
@@ -23,13 +18,14 @@ public final class ShioriTileURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     private static let registrationLock = Mutex(false)
-    private let stateMutex = Mutex(LoadState())
+    private let lock = NSRecursiveLock()
+    private var isStopped: Bool = false
+    private var activeTask: Task<Void, Never>?
 
     public static func registerProtocol() {
         registrationLock.withLock { alreadyRegistered in
-            if !alreadyRegistered {
-                purgeStaleMapLibreDiskCacheIfBuildChanged()
-            }
+            guard !alreadyRegistered else { return }
+            purgeStaleMapLibreDiskCacheIfBuildChanged()
             URLProtocol.registerClass(ShioriTileURLProtocol.self)
             #if canImport(MapLibre)
             let sessionConfig = URLSessionConfiguration.default
@@ -135,19 +131,28 @@ public final class ShioriTileURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     private func storeOrCancel(_ newTask: Task<Void, Never>) {
-        stateMutex.withLock { state in
-            if state.isStopped {
-                newTask.cancel()
-            } else {
-                state.task = newTask
-            }
+        var shouldCancel = false
+        lock.lock()
+        if isStopped {
+            shouldCancel = true
+        } else {
+            activeTask = newTask
+        }
+        lock.unlock()
+        if shouldCancel {
+            newTask.cancel()
         }
     }
 
     private func deliverResponse(url: URL, data: Data, contentType: String, statusCode: Int, allowDiskCache: Bool) {
         guard !Task.isCancelled else { return }
-        let canDeliver = stateMutex.withLock { !$0.isStopped }
-        guard canDeliver else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isStopped else { return }
+        // Transition to stopped before invoking client callbacks so any synchronous
+        // reentrant stopLoading() sees isStopped == true and returns immediately.
+        isStopped = true
+        activeTask = nil
 
         let headers: [String: String] = allowDiskCache
             ? [
@@ -172,16 +177,17 @@ public final class ShioriTileURLProtocol: URLProtocol, @unchecked Sendable {
                 client?.urlProtocol(self, didLoad: data)
             }
             client?.urlProtocolDidFinishLoading(self)
+        } else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
         }
     }
 
     public override func stopLoading() {
-        let taskToCancel = stateMutex.withLock { state -> Task<Void, Never>? in
-            state.isStopped = true
-            let existing = state.task
-            state.task = nil
-            return existing
-        }
+        lock.lock()
+        isStopped = true
+        let taskToCancel = activeTask
+        activeTask = nil
+        lock.unlock()
         taskToCancel?.cancel()
     }
 
