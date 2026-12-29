@@ -180,6 +180,9 @@ def sample_polyline(
     if length_m > 120.0:
         n_samp = min(max_pts, max(3, int(round(total / step_m)) + 1))
         fracs = [(i + 0.5) / n_samp for i in range(n_samp)]
+    elif total > 40.0 and len(ppts) >= 4:
+        n_samp = min(max_pts, max(3, min(7, int(round(total / 20.0)) + 1)))
+        fracs = [(i + 0.5) / n_samp for i in range(n_samp)]
     else:
         fracs = [0.2, 0.5, 0.8]
 
@@ -249,28 +252,50 @@ def _osm_dir_allows(oneway: str, osm_brg: float, target_brg: float, max_ang: flo
 
 
 class OsmSpatialDiffIndex:
-    """Compact 60m planar spatial grid over OSM road_links for high-throughput diff analysis."""
+    """Compact 60m planar exact-segment spatial grid over OSM road_links for high-throughput diff analysis."""
 
     def __init__(self) -> None:
         self.links: list[dict[str, Any]] = []
-        self.grid: dict[int, list[tuple[float, float, float, int]]] = collections.defaultdict(list)
+        # cell_key -> list of (x0, y0, dx, dy, inv_len2, brg, oidx)
+        self.grid: dict[int, list[tuple[float, float, float, float, float, float, int]]] = collections.defaultdict(list)
 
     def add_link(self, rec: dict[str, Any], coords: list[tuple[float, float]]) -> None:
         idx = len(self.links)
         self.links.append(rec)
-        # Dense 15m sampling using actual planar length with NO upper cap so multi-km tunnels/bridges
-        # and misreported length_m links never leave spatial grid gaps.
-        planar_len = 0.0
+        # Index exact OSM line segments (subdivided to <=50m chunks) so point-to-segment distance
+        # and local segment bearing have ZERO 15m quantization or corner-aliasing error.
         px0, py0 = _to_planar(coords[0][0], coords[0][1])
+        grid = self.grid
         for lon, lat in coords[1:]:
             px1, py1 = _to_planar(lon, lat)
-            planar_len += math.hypot(px1 - px0, py1 - py0)
+            seg_dx = px1 - px0
+            seg_dy = py1 - py0
+            seg_len2 = seg_dx * seg_dx + seg_dy * seg_dy
+            if seg_len2 < 1e-4:
+                px0, py0 = px1, py1
+                continue
+            seg_len = math.sqrt(seg_len2)
+            brg = _bearing_deg(px0, py0, px1, py1)
+            n_sub = 1 if seg_len <= 50.0 else int(math.ceil(seg_len / 50.0))
+            inv_n = 1.0 / n_sub
+            sub_dx = seg_dx * inv_n
+            sub_dy = seg_dy * inv_n
+            sub_inv_l2 = 1.0 / (sub_dx * sub_dx + sub_dy * sub_dy)
+            cx0, cy0 = px0, py0
+            for _ in range(n_sub):
+                cx1 = cx0 + sub_dx
+                cy1 = cy0 + sub_dy
+                entry = (cx0, cy0, sub_dx, sub_dy, sub_inv_l2, brg, idx)
+                k0 = _cell_key(cx0, cy0)
+                grid[k0].append(entry)
+                k1 = _cell_key(cx1, cy1)
+                if k1 != k0:
+                    grid[k1].append(entry)
+                km = _cell_key(cx0 + 0.5 * sub_dx, cy0 + 0.5 * sub_dy)
+                if km != k0 and km != k1:
+                    grid[km].append(entry)
+                cx0, cy0 = cx1, cy1
             px0, py0 = px1, py1
-        eff_len = max(float(rec["length_m"]), planar_len)
-        dense_max = max(40, int(eff_len // 15) + 4)
-        samples, _, _ = sample_polyline(coords, max(121.0, eff_len), step_m=15.0, max_pts=dense_max)
-        for mx, my, brg in samples:
-            self.grid[_cell_key(mx, my)].append((mx, my, brg, idx))
 
     def evaluate_legacy_link(
         self,
@@ -278,7 +303,7 @@ class OsmSpatialDiffIndex:
         samples: list[tuple[float, float, float]],
     ) -> dict[str, Any]:
         """
-        Evaluate a legacy link against OSM links with 2-tier nearby rebinding:
+        Evaluate a legacy link against OSM exact line segments with 2-tier nearby rebinding (v4.0):
           - Tier 1 (Strict Core, <=28m, <=30 deg): exact same-layer matching, direction preference,
             corridor bidirectional equivalence, and parallel fast/slow vehicle-access union.
           - Tier 2 (Nearby Rebind): recovers genuine nearby counterparts without inflating attribute
@@ -286,8 +311,8 @@ class OsmSpatialDiffIndex:
               * Tunnel-to-tunnel equivalence (legacy often sets elev=1, tun=1 vs OSM elev=0, tun=1)
               * Same-name / same-route_ref offset up to 58m (95m for dual-bore tunnels) & <=55 deg
               * Curved/kinked same-layer roads (<=28m, <=48 deg) & shifted parallel corridors (<=45m, <=26 deg)
-              * Short intersection/turn-bay stubs (<=28m length, <=18m distance, <=75 deg)
-              * Non-under_viaduct bridge elevation-tag compatibility
+              * Short intersection/turn-bay stubs (<=28m length, <=18m at <=75 deg or <=12m perpendicular <=90 deg)
+              * Non-under_viaduct bridge/overpass/connector elevation-tag compatibility
         """
         n_samp = len(samples)
         if n_samp == 0:
@@ -345,6 +370,9 @@ class OsmSpatialDiffIndex:
         r2_rebind_name = 58.0 * 58.0
         r2_rebind_tun = 95.0 * 95.0
         r2_stub = 18.0 * 18.0
+        r2_stub_perp = 12.0 * 12.0
+        grid = self.grid
+        links = self.links
 
         def _scan_point(mx: float, my: float, qbrg: float, cell_rad: int) -> tuple[int, float, int, float, int, bool, bool, bool, bool, bool]:
             gx0 = int(math.floor(mx / _CELL_M)) + 32768
@@ -369,19 +397,29 @@ class OsmSpatialDiffIndex:
 
             for dx in offsets:
                 for dy in offsets:
-                    bucket = self.grid.get(((gx0 + dx) << 16) | ((gy0 + dy) & 0xFFFF))
+                    bucket = grid.get(((gx0 + dx) << 16) | ((gy0 + dy) & 0xFFFF))
                     if not bucket:
                         continue
-                    for ox, oy, obrg, oidx in bucket:
-                        ddx = ox - mx
-                        ddy = oy - my
-                        d2 = ddx * ddx + ddy * ddy
+                    for x0, y0, sdx, sdy, inv_l2, obrg, oidx in bucket:
+                        ang = _undirected_angle_diff(qbrg, obrg)
+                        if ang > 75.0 and not leg_is_short_stub:
+                            continue
+                        px = mx - x0
+                        py = my - y0
+                        t = (px * sdx + py * sdy) * inv_l2
+                        if t <= 0.0:
+                            d2 = px * px + py * py
+                        elif t >= 1.0:
+                            qx = px - sdx
+                            qy = py - sdy
+                            d2 = qx * qx + qy * qy
+                        else:
+                            qx = px - t * sdx
+                            qy = py - t * sdy
+                            d2 = qx * qx + qy * qy
                         if d2 > max_d2_scan:
                             continue
-                        ang = _undirected_angle_diff(qbrg, obrg)
-                        if ang > 75.0:
-                            continue
-                        ol = self.links[oidx]
+                        ol = links[oidx]
                         elev_same = (ol["is_elevated"] == leg_elev)
                         tun_same = (ol["is_tunnel"] == leg_tun)
                         tun_both = (leg_tun == 1 and ol["is_tunnel"] == 1)
@@ -399,15 +437,15 @@ class OsmSpatialDiffIndex:
                             (leg_name != "" and leg_name == ol["name"])
                             or (leg_ref != "" and leg_ref == ol["route_ref"])
                         )
-                        # Non-under_viaduct bridge tag diff (legacy bridge elev=1 vs OSM normal/bridge elev=0)
+                        # Non-under_viaduct bridge/overpass/connector tag diff (legacy elev=1 vs OSM elev=0)
                         bridge_tag_compat = (
                             tun_same
                             and not same_layer
                             and leg_rf != "under_viaduct"
                             and ol["road_form"] != "under_viaduct"
                             and (
-                                leg_rf == "bridge"
-                                or ol["road_form"] == "bridge"
+                                leg_rf in ("bridge", "overpass")
+                                or ol["road_form"] in ("bridge", "overpass")
                                 or same_name_or_ref
                             )
                         )
@@ -463,9 +501,14 @@ class OsmSpatialDiffIndex:
                         elif (same_layer or bridge_tag_compat) and d2 <= r2_rebind_aligned and ang <= 26.0:
                             rebind_ok = True
                             rebind_pen = 14.0 if same_layer else 20.0
-                        elif leg_is_short_stub and elev_same and tun_same and d2 <= r2_stub and ang <= 75.0:
-                            rebind_ok = True
-                            rebind_pen = 16.0
+                        elif leg_is_short_stub and tun_same and (
+                            elev_same
+                            or (leg_rf == "under_viaduct" and ol["road_form"] == "bridge")
+                            or bridge_tag_compat
+                        ):
+                            if (ang <= 75.0 and d2 <= r2_stub) or (ang > 75.0 and d2 <= r2_stub_perp):
+                                rebind_ok = True
+                                rebind_pen = 16.0 if ang <= 75.0 else 22.0
 
                         if rebind_ok:
                             d_m = math.sqrt(d2)
@@ -591,12 +634,13 @@ def classify_legacy_diff(
     if leg["allow_car"] == 0 and leg["allow_bigbike"] == 0 and leg["allow_scooter"] == 0:
         return None
 
-    # 1. missing_major_or_ramp
+    # 1. missing_major_or_ramp (exclude tiny unnamed Tier 3 rural lane culverts from major_or_ramp!)
+    is_unnamed_rural_culvert = (tier == 3 and rc == "lane" and rf == "bridge" and name == "")
     is_major_or_ramp = (
         tier <= 1
         or rc == "collector"
         or leg["is_ramp"] == 1
-        or rf in MAJOR_FORMS
+        or (rf in MAJOR_FORMS and not is_unnamed_rural_culvert)
     )
     if is_major_or_ramp and length_m >= 18 and cov < 0.55:
         # Guard: if OSM covers >= 65% on another layer (not under_viaduct) with same name/ref or adjacent tier,
@@ -627,16 +671,27 @@ def classify_legacy_diff(
     is_turnbay = (rf == "turn_bay" and length_m >= 12)
     is_median_conn = (rf in ("junction_connector", "lane_connector") and 14 <= length_m <= 65 and tier <= 2)
     if (is_turnbay or is_median_conn) and cov < 0.55:
-        sev = "medium" if is_turnbay or length_m >= 22 else "low"
-        score = (65.0 if sev == "medium" else 40.0) + min(20.0, length_m / 3.0)
-        return {
-            "category": "missing_turnbay_or_median",
-            "severity": sev,
-            "priority_score": round(score, 2),
-            "title": f"缺漏轉彎道/分隔島缺口：{name or rf} ({length_m}m)",
-            "detail": f"原圖資 {rf} ({length_m}m) 於 OSM 同層覆蓋率 {cov:.0%}",
-            "suggested_updates": None,
-        }
+        is_elev_tag_only = (
+            any_cov >= 0.65
+            and osm_link is not None
+            and osm_link["road_form"] != "under_viaduct"
+            and (
+                (name != "" and name == osm_link["name"])
+                or (leg["route_ref"] != "" and leg["route_ref"] == osm_link["route_ref"])
+                or abs(tier - osm_link["tier"]) <= 1
+            )
+        )
+        if not is_elev_tag_only:
+            sev = "medium" if is_turnbay or length_m >= 22 else "low"
+            score = (65.0 if sev == "medium" else 40.0) + min(20.0, length_m / 3.0)
+            return {
+                "category": "missing_turnbay_or_median",
+                "severity": sev,
+                "priority_score": round(score, 2),
+                "title": f"缺漏轉彎道/分隔島缺口：{name or rf} ({length_m}m)",
+                "detail": f"原圖資 {rf} ({length_m}m) 於 OSM 同層覆蓋率 {cov:.0%}",
+                "suggested_updates": None,
+            }
 
     # 3. oneway_direction_conflict (divided-carriageway-safe!)
     if (

@@ -238,6 +238,49 @@ class TestLegacyOsmDiffEngine(unittest.TestCase):
         self.assertIsNotNone(d_perp)
         self.assertEqual(d_perp["category"], "missing_major_or_ramp")
 
+    def test_v4_exact_segment_corner_aliasing_and_short_perpendicular_stubs(self):
+        # 1) Sharp L-shaped OSM alley (臨江路150巷 corner-aliasing regression):
+        #    Straight 35m legacy leg along the horizontal arm right next to a 90-deg corner -> MUST match 100%
+        idx = diff_mod.OsmSpatialDiffIndex()
+        idx.add_link(
+            _mk_link(3001, "臨江路150巷", rc="lane", rf="normal", ow="both", length_m=80),
+            [(120.9000, 24.5000), (120.90035, 24.5000), (120.90035, 24.50040)],
+        )
+        leg_arm = _mk_link(4001, "臨江路150巷", rc="alley", rf="normal", ow="both", length_m=35)
+        s_arm, _, _ = diff_mod.sample_polyline([(120.90002, 24.50001), (120.90033, 24.50001)], 35.0)
+        ev_arm = idx.evaluate_legacy_link(leg_arm, s_arm)
+        self.assertEqual(idx.links[ev_arm["matched_osm_idx"]]["link_id"], 3001)
+        self.assertGreaterEqual(ev_arm["same_layer_coverage"], 0.99)
+
+        # 2) 10m perpendicular under_viaduct/lane_connector stub crossing main road at 89 deg -> MUST match
+        idx.add_link(
+            _mk_link(3002, "中山路", rc="arterial", rf="normal", ow="both", length_m=150),
+            [(121.1000, 24.9000), (121.1015, 24.9000)],
+        )
+        leg_stub = _mk_link(4002, "中山路", rc="arterial", rf="under_viaduct", ow="both", length_m=10)
+        s_stub, _, _ = diff_mod.sample_polyline([(121.1007, 24.89996), (121.1007, 24.90005)], 10.0)
+        ev_stub = idx.evaluate_legacy_link(leg_stub, s_stub)
+        self.assertEqual(idx.links[ev_stub["matched_osm_idx"]]["link_id"], 3002)
+        self.assertGreaterEqual(ev_stub["same_layer_coverage"], 0.99)
+
+        # 3) Elevated junction_connector (山崎陸橋) directly over same-name OSM elev=0 road -> NO false missing_turnbay
+        idx.add_link(
+            _mk_link(3003, "山崎陸橋", rc="arterial", rf="normal", ow="forward", elev=0, length_m=80),
+            [(121.0000, 24.8700), (121.0008, 24.8700)],
+        )
+        leg_ovp = _mk_link(4003, "山崎陸橋", rc="arterial", rf="junction_connector", ow="forward", elev=1, length_m=45)
+        s_ovp, _, _ = diff_mod.sample_polyline([(121.0001, 24.8700), (121.00055, 24.8700)], 45.0)
+        ev_ovp = idx.evaluate_legacy_link(leg_ovp, s_ovp)
+        self.assertEqual(idx.links[ev_ovp["matched_osm_idx"]]["link_id"], 3003)
+        self.assertIsNone(diff_mod.classify_legacy_diff(leg_ovp, ev_ovp, idx.links[ev_ovp["matched_osm_idx"]], 0))
+
+        # 4) Unnamed Tier 3 rural lane culvert bridge MUST NOT emit missing_major_or_ramp
+        idx_empty = diff_mod.OsmSpatialDiffIndex()
+        leg_culv = _mk_link(4004, "", rc="lane", rf="bridge", ow="both", elev=1, length_m=24)
+        s_culv, _, _ = diff_mod.sample_polyline([(120.5000, 23.5000), (120.50024, 23.5000)], 24.0)
+        ev_culv = idx_empty.evaluate_legacy_link(leg_culv, s_culv)
+        self.assertIsNone(diff_mod.classify_legacy_diff(leg_culv, ev_culv, None, 0))
+
 
 if __name__ == "__main__":
     unittest.main()
