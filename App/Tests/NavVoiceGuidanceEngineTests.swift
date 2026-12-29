@@ -6091,4 +6091,175 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             XCTAssertGreaterThan(aligned.points[i].y, aligned.points[i - 1].y)
         }
     }
+
+    func testV3513Build67PavementArrowsGradeSeparationAndSolidPlaza() {
+        // 1. Pure 3D vector pavement arrows: forward +Y (SceneKit -Z) and 3km+ route (sFork > 3000m)
+        let longRoutePts: [CGPoint] = [
+            CGPoint(x: 0, y: -3200),
+            CGPoint(x: 0, y: -100),
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: 0, y: 80)
+        ]
+        let longRouteZ: [Float] = [0.0, 0.0, 0.0, 0.0]
+        let builtArrows = SHJunction3DMath.buildPavementLaneArrowVertices(
+            points: longRoutePts,
+            zValues: longRouteZ,
+            lanes: 2,
+            recommendedLaneMask: 0b10,
+            arrowMasks: [0x02, 0x02],
+            sCam: 0.0, // stale/unfilleted sCam should be overridden by projecting camXY
+            stopS: 3196.0,
+            isDark: true,
+            camXY: CGPoint(x: 0, y: -34)
+        )
+        XCTAssertGreaterThan(builtArrows.arrowCount, 0)
+        XCTAssertFalse(builtArrows.vertices.isEmpty)
+        XCTAssertEqual(builtArrows.colors.count, builtArrows.vertices.count * 4)
+        // Arrowhead tip is at local +Y (SceneKit -Z), so min SceneKit z must be further forward than stem base
+        let minSceneZ = builtArrows.vertices.map(\.z).min() ?? 0.0
+        let maxSceneZ = builtArrows.vertices.map(\.z).max() ?? 0.0
+        XCTAssertGreaterThan(maxSceneZ - minSceneZ, 3.0)
+        // Arrow vertices must sit at pavementArrowZOffsetMeters (+0.125m)
+        for v in builtArrows.vertices {
+            XCTAssertEqual(v.y, SHJunction3DMath.pavementArrowZOffsetMeters, accuracy: 1e-3)
+        }
+
+        // 2. Overpass grade separation: crossing elevated bridge lifts >= +5.8m, parallel opposing bridge stays at original Z
+        let primaryPts = [CGPoint(x: 0, y: -50), CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 50)]
+        let primaryZ: [Float] = [6.0, 6.0, 6.0]
+        let primaryCum = SHJunction3DMath.cumulativeArcLengths(primaryPts)
+        let primaryDeck = SHJunction3DMath.PrimaryDeckProfile(
+            id: "active",
+            points: primaryPts,
+            zValues: primaryZ,
+            cum: primaryCum,
+            widths: [10.65, 10.65, 10.65],
+            maxW: 10.65
+        )
+
+        let crossingPts = [CGPoint(x: -40, y: 0), CGPoint(x: 0, y: 0), CGPoint(x: 40, y: 0)]
+        var crossingZ: [Float] = [6.0, 6.0, 6.0]
+        let crossingCum = SHJunction3DMath.cumulativeArcLengths(crossingPts)
+        let didLiftCrossing = SHJunction3DMath.applyOverpassGradeSeparation(
+            points: crossingPts,
+            zValues: &crossingZ,
+            cumulativeLengths: crossingCum,
+            widths: [7.1, 7.1, 7.1],
+            maxWidth: 7.1,
+            primaryDecks: [primaryDeck],
+            isConnectedChain: false
+        )
+        XCTAssertTrue(didLiftCrossing)
+        XCTAssertGreaterThanOrEqual(crossingZ[1] - 6.0, SHJunction3DMath.minBridgeClearanceMeters)
+
+        let parallelPts = [CGPoint(x: 12, y: -50), CGPoint(x: 12, y: 0), CGPoint(x: 12, y: 50)]
+        var parallelZ: [Float] = [6.0, 6.0, 6.0]
+        let parallelCum = SHJunction3DMath.cumulativeArcLengths(parallelPts)
+        let didLiftParallel = SHJunction3DMath.applyOverpassGradeSeparation(
+            points: parallelPts,
+            zValues: &parallelZ,
+            cumulativeLengths: parallelCum,
+            widths: [10.65, 10.65, 10.65],
+            maxWidth: 10.65,
+            primaryDecks: [primaryDeck],
+            isConnectedChain: true
+        )
+        XCTAssertFalse(didLiftParallel)
+        XCTAssertEqual(parallelZ[1], 6.0, accuracy: 1e-4)
+
+        // 3. Compound Solid Intersection Plaza: activates on divided boulevard crossroad, skipped on roundabout / Y-split / shallow ramp
+        let rawPts = [CGPoint(x: 0, y: -60), CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 60)]
+        let rawZ: [Float] = [0.0, 0.0, 0.0]
+        let rawCum = SHJunction3DMath.cumulativeArcLengths(rawPts)
+        let activeW: [Float] = [7.1, 7.1, 7.1]
+
+        let oppBoulevardPts = [CGPoint(x: -10, y: 60), CGPoint(x: -10, y: 0), CGPoint(x: -10, y: -60)]
+        let crossStreetPts = [CGPoint(x: -40, y: 0), CGPoint(x: 0, y: 0), CGPoint(x: 40, y: 0)]
+        let ribbons: [SHJunction3DMath.CompoundSolidPlazaRibbon] = [
+            SHJunction3DMath.CompoundSolidPlazaRibbon(
+                id: "act", points: rawPts, zValues: rawZ, cum: rawCum, widths: activeW, maxW: 7.1, isAct: true
+            ),
+            SHJunction3DMath.CompoundSolidPlazaRibbon(
+                id: "opp", points: oppBoulevardPts, zValues: [0, 0, 0],
+                cum: SHJunction3DMath.cumulativeArcLengths(oppBoulevardPts), widths: nil, maxW: 7.1, isAct: false
+            ),
+            SHJunction3DMath.CompoundSolidPlazaRibbon(
+                id: "cross", points: crossStreetPts, zValues: [0, 0, 0],
+                cum: SHJunction3DMath.cumulativeArcLengths(crossStreetPts), widths: nil, maxW: 10.65, isAct: false
+            )
+        ]
+
+        let plaza = SHJunction3DMath.buildCompoundSolidPlaza(
+            forkPoints: [CGPoint(x: 0, y: 0)],
+            forkAnchor: CGPoint(x: 0, y: 0),
+            forkZ: 0.0,
+            isForkLocallyElevated: false,
+            canSplit: false,
+            isSplit: false,
+            isRoundaboutManeuver: false,
+            rawTurnDeg: 0.0,
+            maneuver: .straight,
+            rawRoutePts: rawPts,
+            rawRouteZ: rawZ,
+            rawRouteCum: rawCum,
+            rawSFork: 60.0,
+            renderRoutePts: rawPts,
+            renderRouteZ: rawZ,
+            renderRouteCum: rawCum,
+            renderSFork: 60.0,
+            renderActiveWidths: activeW,
+            approachWidth: 7.1,
+            ribbons: ribbons
+        )
+        XCTAssertNotNil(plaza)
+        XCTAssertEqual(plaza?.quad.count, 4)
+
+        let plazaRoundabout = SHJunction3DMath.buildCompoundSolidPlaza(
+            forkPoints: [CGPoint(x: 0, y: 0)],
+            forkAnchor: CGPoint(x: 0, y: 0),
+            forkZ: 0.0,
+            isForkLocallyElevated: false,
+            canSplit: false,
+            isSplit: false,
+            isRoundaboutManeuver: true,
+            rawTurnDeg: 45.0,
+            maneuver: .enterRoundabout,
+            rawRoutePts: rawPts,
+            rawRouteZ: rawZ,
+            rawRouteCum: rawCum,
+            rawSFork: 60.0,
+            renderRoutePts: rawPts,
+            renderRouteZ: rawZ,
+            renderRouteCum: rawCum,
+            renderSFork: 60.0,
+            renderActiveWidths: activeW,
+            approachWidth: 7.1,
+            ribbons: ribbons
+        )
+        XCTAssertNil(plazaRoundabout)
+
+        let plazaSplit = SHJunction3DMath.buildCompoundSolidPlaza(
+            forkPoints: [CGPoint(x: 0, y: 0)],
+            forkAnchor: CGPoint(x: 0, y: 0),
+            forkZ: 0.0,
+            isForkLocallyElevated: false,
+            canSplit: true,
+            isSplit: true,
+            isRoundaboutManeuver: false,
+            rawTurnDeg: 15.0,
+            maneuver: .enterRamp,
+            rawRoutePts: rawPts,
+            rawRouteZ: rawZ,
+            rawRouteCum: rawCum,
+            rawSFork: 60.0,
+            renderRoutePts: rawPts,
+            renderRouteZ: rawZ,
+            renderRouteCum: rawCum,
+            renderSFork: 60.0,
+            renderActiveWidths: activeW,
+            approachWidth: 7.1,
+            ribbons: ribbons
+        )
+        XCTAssertNil(plazaSplit)
+    }
 }
