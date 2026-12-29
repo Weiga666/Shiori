@@ -205,6 +205,7 @@ public struct SHRouteStep: Identifiable, Sendable {
     public let realImageDay: String?
     public let realImageNight: String?
     public let laneArrowMasks: [UInt16]
+    public let physicalLaneCount: UInt8
 
     public init(
         maneuver: SHManeuverKind,
@@ -231,7 +232,8 @@ public struct SHRouteStep: Identifiable, Sendable {
         signpostBoardStyle: UInt8 = 0,
         realImageDay: String? = nil,
         realImageNight: String? = nil,
-        laneArrowMasks: [UInt16] = []
+        laneArrowMasks: [UInt16] = [],
+        physicalLaneCount: UInt8 = 0
     ) {
         self.maneuver = maneuver
         self.roadName = roadName
@@ -258,6 +260,7 @@ public struct SHRouteStep: Identifiable, Sendable {
         self.realImageDay = realImageDay
         self.realImageNight = realImageNight
         self.laneArrowMasks = laneArrowMasks
+        self.physicalLaneCount = physicalLaneCount
     }
 }
 
@@ -441,6 +444,8 @@ public struct SHJunctionLocalSegment: Identifiable, Sendable, Equatable {
     public let roadForm: UInt8
     /// Coarse vertical layer (`-1` underground, `0` surface, `+1` elevated).
     public let baseTier: Int8
+    /// Directional physical lane count from `lane_conns_` (`0` = unknown).
+    public let laneCount: UInt8
 
     public init(
         id: UInt32,
@@ -457,7 +462,8 @@ public struct SHJunctionLocalSegment: Identifiable, Sendable, Equatable {
         points: [CGPoint],
         localZ: [Float] = [],
         roadForm: UInt8 = 0,
-        baseTier: Int8 = 0
+        baseTier: Int8 = 0,
+        laneCount: UInt8 = 0
     ) {
         self.id = id
         self.frc = frc
@@ -474,6 +480,7 @@ public struct SHJunctionLocalSegment: Identifiable, Sendable, Equatable {
         self.localZ = localZ
         self.roadForm = roadForm
         self.baseTier = baseTier
+        self.laneCount = laneCount
     }
 }
 
@@ -1586,7 +1593,8 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
                 signpostBoardStyle: st.signpost_board_style,
                 realImageDay: riDay.isEmpty ? nil : riDay,
                 realImageNight: riNight.isEmpty ? nil : riNight,
-                laneArrowMasks: arrowMasks
+                laneArrowMasks: arrowMasks,
+                physicalLaneCount: st.physical_lane_count
             ))
         }
 
@@ -2122,7 +2130,8 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
                     points: pts,
                     localZ: zs,
                     roadForm: s.road_form,
-                    baseTier: s.base_tier
+                    baseTier: s.base_tier,
+                    laneCount: s.lane_count
                 ))
             }
 

@@ -2791,6 +2791,30 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             auto lane_arrows = !step_lg.arrow_masks.empty()
                                    ? std::move(step_lg.arrow_masks)
                                    : net_.resolveLaneArrowMasks(step_lanes, step_lane_mask, static_cast<uint8_t>(mtype));
+            uint8_t phys_lanes = step_lanes;
+            if (i >= 1u) {
+                const bool p1_fwd = ((state_seq[i - 1] & 1u) == 0u);
+                uint8_t q_lanes = net_.queryDirectionalLaneCount(prev_gl, p1_fwd);
+                if (q_lanes < 2u && i >= 2u && (prev_cl.length_m <= 28u || prev_cl.isJunctionInternal())) {
+                    const uint32_t p2_gl = state_seq[i - 2] >> 1;
+                    const bool p2_fwd = ((state_seq[i - 2] & 1u) == 0u);
+                    q_lanes = net_.queryDirectionalLaneCount(p2_gl, p2_fwd);
+                    if (q_lanes < 2u && i >= 3u) {
+                        const auto& p2_cl = net_.link(p2_gl);
+                        if ((p2_cl.length_m <= 24u || p2_cl.isJunctionInternal()) &&
+                            static_cast<uint32_t>(prev_cl.length_m) + static_cast<uint32_t>(p2_cl.length_m) <= 32u) {
+                            const uint32_t p3_gl = state_seq[i - 3] >> 1;
+                            const bool p3_fwd = ((state_seq[i - 3] & 1u) == 0u);
+                            q_lanes = net_.queryDirectionalLaneCount(p3_gl, p3_fwd);
+                        }
+                    }
+                }
+                if (step_lanes > 0u) {
+                    phys_lanes = std::max(step_lanes, q_lanes);
+                } else if (q_lanes >= 2u) {
+                    phys_lanes = q_lanes;
+                }
+            }
             res.steps.push_back({mtype, display_rname.empty() ? cur_rname : display_rname, junc_img, seg_dist, seg_dur,
                                  GeoProjection::twd97ToWgs84(poly.front().x, poly.front().y),
                                  step_vtx_idx, std::string(vcode), cl.isElevated(), cl.isTunnel(),
@@ -2798,7 +2822,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                                  step_lanes, step_lane_mask, enters_fast, enters_slow,
                                  step_is_first_after_signal, rb_exit_num, is_rb_exit,
                                  std::move(sp_text), sp_style, std::move(ri_day), std::move(ri_night),
-                                 std::move(lane_arrows)});
+                                 std::move(lane_arrows), phys_lanes});
             advanceSignalTracking();
         } else {
             if (!rname.empty()) cur_rname = rname;

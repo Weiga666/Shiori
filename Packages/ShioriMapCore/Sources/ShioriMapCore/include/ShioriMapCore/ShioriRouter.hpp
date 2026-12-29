@@ -70,6 +70,7 @@ struct RouteStep {
     std::string real_image_day;
     std::string real_image_night;
     std::vector<uint16_t> lane_arrow_masks;
+    uint8_t physical_lane_count = 0;
 };
 
 struct RouteResult {

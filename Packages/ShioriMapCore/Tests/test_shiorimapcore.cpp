@@ -1306,6 +1306,49 @@ int main(int argc, char** argv) {
                     kNumLeaves, kThreads, kItersPerThread, kThreads * kItersPerThread);
     }
 
+    // 16. 3D Junction Physical Lane Count end-to-end verification (queryDirectionalLaneCount + RouteStep.physical_lane_count + JunctionLocalSegment.lane_count)
+    {
+        shiori::RouteOptions opts{};
+        opts.vehicle = shiori::VehicleType::Car;
+        opts.use_offline_traffic = false;
+        const auto route = ctx.calculateRoute({121.564468, 25.033964}, {120.302558, 22.639762}, opts);
+        ASSERT_TRUE(route.success && !route.steps.empty(), "Test 16 Taipei->Kaohsiung route failed");
+
+        int steps_with_phys_only = 0;
+        int steps_with_both = 0;
+        for (const auto& st : route.steps) {
+            if (st.lane_count > 0) {
+                ASSERT_TRUE(st.physical_lane_count >= st.lane_count,
+                            "Test 16 physical_lane_count must always be >= lane_count");
+                ++steps_with_both;
+            } else if (st.physical_lane_count >= 2) {
+                ++steps_with_phys_only;
+            }
+        }
+        ASSERT_TRUE(steps_with_phys_only > 0 || steps_with_both > 0,
+                    "Test 16 expected multi-lane steps to populate physical_lane_count");
+
+        const uint64_t tok = ctx.registerActiveRouteLinks(route.link_ids);
+        size_t segs_with_lanes = 0;
+        uint8_t max_seg_lanes = 0;
+        for (size_t si = 1; si < std::min<size_t>(route.steps.size(), 15); ++si) {
+            const auto& st = route.steps[si];
+            const size_t vi = std::min<size_t>(st.polyline_vertex_index, route.geometry.size() - 1);
+            const auto jg = ctx.getJunctionLocalGeometry(route.geometry[vi], 0.0, 165.0, tok, 0);
+            for (const auto& seg : jg.segments) {
+                ASSERT_TRUE(seg.lane_count <= 8u, "Test 16 JunctionLocalSegment.lane_count must stay in directional <=8 scale (never doubled)");
+                if (seg.lane_count >= 2u) {
+                    ++segs_with_lanes;
+                    if (seg.lane_count > max_seg_lanes) max_seg_lanes = seg.lane_count;
+                }
+            }
+        }
+        ctx.clearActiveRouteHandle(tok);
+        ASSERT_TRUE(segs_with_lanes > 0, "Test 16 expected JunctionLocalSegment.lane_count >= 2 on major arterial/highway junctions");
+        std::printf("[PASS] Test 16 3D Physical Lane Count: phys_only_steps=%d, guided_steps=%d, jg_segs_with_lanes=%zu (max=%u)\n",
+                    steps_with_phys_only, steps_with_both, segs_with_lanes, max_seg_lanes);
+    }
+
     ctx.close();
     std::printf("=== ALL SHIORIMAPCORE V2 TESTS PASSED ===\n");
     return 0;

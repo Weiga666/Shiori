@@ -56,6 +56,8 @@ public struct SHJunctionFallbackPayload: Sendable, Equatable {
     public let recommendedLaneMask: UInt8
     public let laneArrowMasks: [UInt16]
     public let geometry: SHJunctionLocalGeometry?
+    public let physicalLaneCount: UInt8
+    public let preMergeCutInCoordinate: CLLocationCoordinate2D?
 
     public init(
         junctionKey: String,
@@ -66,7 +68,9 @@ public struct SHJunctionFallbackPayload: Sendable, Equatable {
         laneCount: UInt8,
         recommendedLaneMask: UInt8,
         laneArrowMasks: [UInt16],
-        geometry: SHJunctionLocalGeometry?
+        geometry: SHJunctionLocalGeometry?,
+        physicalLaneCount: UInt8 = 0,
+        preMergeCutInCoordinate: CLLocationCoordinate2D? = nil
     ) {
         self.junctionKey = junctionKey
         self.maneuver = maneuver
@@ -77,6 +81,31 @@ public struct SHJunctionFallbackPayload: Sendable, Equatable {
         self.recommendedLaneMask = recommendedLaneMask
         self.laneArrowMasks = laneArrowMasks
         self.geometry = geometry
+        self.physicalLaneCount = physicalLaneCount
+        self.preMergeCutInCoordinate = preMergeCutInCoordinate
+    }
+
+    public static func == (lhs: SHJunctionFallbackPayload, rhs: SHJunctionFallbackPayload) -> Bool {
+        let sameCutIn: Bool
+        switch (lhs.preMergeCutInCoordinate, rhs.preMergeCutInCoordinate) {
+        case (nil, nil):
+            sameCutIn = true
+        case let (a?, b?):
+            sameCutIn = a.latitude == b.latitude && a.longitude == b.longitude
+        default:
+            sameCutIn = false
+        }
+        return lhs.junctionKey == rhs.junctionKey
+            && lhs.maneuver == rhs.maneuver
+            && lhs.roadName == rhs.roadName
+            && lhs.signpostText == rhs.signpostText
+            && lhs.signpostBoardStyle == rhs.signpostBoardStyle
+            && lhs.laneCount == rhs.laneCount
+            && lhs.recommendedLaneMask == rhs.recommendedLaneMask
+            && lhs.laneArrowMasks == rhs.laneArrowMasks
+            && lhs.geometry == rhs.geometry
+            && lhs.physicalLaneCount == rhs.physicalLaneCount
+            && sameCutIn
     }
 }
 

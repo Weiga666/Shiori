@@ -141,6 +141,7 @@ struct JunctionLocalSegment {
     std::vector<float> local_z;  // Elevation in meters, 1:1 with local_xy vertex count (local_z.size() == local_xy.size() / 2)
     uint8_t road_form = 0;       // SnetRoadForm raw value
     int8_t base_tier = 0;        // -1 underground, 0 surface, +1 elevated
+    uint8_t lane_count = 0;      // Directional physical lane count from lane_conns_ (0 = unknown)
 };
 
 struct JunctionLocalGeometry {
@@ -212,6 +213,7 @@ public:
                                   VehicleType vt, uint16_t mmdd, uint16_t hhmm, uint8_t weekday_bit) const noexcept;
 
     // Lane guidance, signposts & junction views
+    uint8_t queryDirectionalLaneCount(uint32_t link_id, bool forward_se) const noexcept;
     LaneGuidanceResult queryLaneGuidance(uint32_t in_link_id,
                                          const uint32_t* next_links,
                                          size_t next_count,

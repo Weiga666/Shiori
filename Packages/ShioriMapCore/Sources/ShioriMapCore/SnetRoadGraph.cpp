@@ -985,9 +985,100 @@ JunctionLocalGeometry SnetRoadGraph::extractJunctionLocalGeometry(
         seg.local_z = std::move(p3d.z);
         seg.road_form = cl.road_form;
         seg.base_tier = stier;
+        if (on_route || is_fork_branch || !(cl.allowSE() && cl.allowES())) {
+            bool q_fwd = fwd_se;
+            if (!on_route && !is_fork_branch && cl.allowES() && !cl.allowSE()) {
+                q_fwd = false;
+            }
+            seg.lane_count = queryDirectionalLaneCount(gl, q_fwd);
+        } else {
+            seg.lane_count = std::max(queryDirectionalLaneCount(gl, true),
+                                      queryDirectionalLaneCount(gl, false));
+        }
         out.segments.push_back(std::move(seg));
     }
     return out;
+}
+
+uint8_t SnetRoadGraph::queryDirectionalLaneCount(uint32_t link_id, bool forward_se) const noexcept {
+    if (link_id >= links_.size() || lane_conns_.empty()) return 0u;
+
+    auto directLaneCount = [this](uint32_t lid, bool fwd) noexcept -> uint8_t {
+        const auto& l = links_[lid];
+        const uint32_t exit_node = fwd ? l.v_node : l.u_node;
+        auto it = std::lower_bound(lane_conns_.begin(), lane_conns_.end(), lid,
+                                   [](const SnetLaneConn& a, uint32_t k) { return a.in_link_id < k; });
+        uint8_t max_lanes = 0u;
+        for (; it != lane_conns_.end() && it->in_link_id == lid; ++it) {
+            if (it->lane_count == 0u || static_cast<uint32_t>(it->start_lane) + static_cast<uint32_t>(it->lane_count) > 8u) {
+                continue;
+            }
+            if (it->target_count > 0u && it->target_begin < lane_targets_.size()) {
+                const uint32_t tgt_lid = lane_targets_[it->target_begin];
+                if (tgt_lid < links_.size()) {
+                    const auto& tl = links_[tgt_lid];
+                    if (tl.u_node != exit_node && tl.v_node != exit_node) {
+                        continue;
+                    }
+                }
+            }
+            const uint8_t end_lane = static_cast<uint8_t>(it->start_lane + it->lane_count);
+            if (end_lane > max_lanes) max_lanes = end_lane;
+        }
+        return max_lanes;
+    };
+
+    const uint8_t direct = directLaneCount(link_id, forward_se);
+    if (direct >= 2u) return direct;
+
+    // For short internal intersection stubs, walk back 1 hop (<= 28m, same elevation, same travel direction, < 28 deg)
+    const auto& cl = links_[link_id];
+    if (!(cl.isJunctionInternal() || cl.length_m <= 24u)) return direct;
+
+    const uint32_t entry_node = forward_se ? cl.u_node : cl.v_node;
+    if (entry_node >= nodes_.size()) return direct;
+
+    const auto cur_raw = linkPointsRaw(link_id);
+    if (cur_raw.size() < 2) return direct;
+    const auto& cp0 = forward_se ? cur_raw.front() : cur_raw.back();
+    const auto& cp1 = forward_se ? cur_raw[1] : cur_raw[cur_raw.size() - 2];
+    double cdx = static_cast<double>(cp1.x) - static_cast<double>(cp0.x);
+    double cdy = static_cast<double>(cp1.y) - static_cast<double>(cp0.y);
+    const double clen = std::hypot(cdx, cdy);
+    if (clen < 1e-3) return direct;
+    cdx /= clen;
+    cdy /= clen;
+
+    const double min_cos = 0.882947592858927; // cos(28 deg)
+    const auto& nd = nodes_[entry_node];
+    uint8_t best_up = direct;
+    double best_cos = min_cos;
+    for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+        const auto& e = adj_edges_[ei];
+        if (e.link_id == link_id || e.link_id >= links_.size()) continue;
+        const auto& ul = links_[e.link_id];
+        if (ul.isElevated() != cl.isElevated() || ul.isTunnel() != cl.isTunnel()) continue;
+        // Upstream link arrives at entry_node in direction up_fwd
+        const bool up_fwd = (ul.v_node == entry_node);
+        if (up_fwd ? !ul.allowSE() : !ul.allowES()) continue;
+        const auto uraw = linkPointsRaw(e.link_id);
+        if (uraw.size() < 2) continue;
+        const auto& up_prev = up_fwd ? uraw[uraw.size() - 2] : uraw[1];
+        const auto& up_end = up_fwd ? uraw.back() : uraw.front();
+        double udx = static_cast<double>(up_end.x) - static_cast<double>(up_prev.x);
+        double udy = static_cast<double>(up_end.y) - static_cast<double>(up_prev.y);
+        const double ulen = std::hypot(udx, udy);
+        if (ulen < 1e-3) continue;
+        const double cos_ang = (udx * cdx + udy * cdy) / ulen;
+        if (cos_ang >= best_cos) {
+            const uint8_t up_lanes = directLaneCount(e.link_id, up_fwd);
+            if (up_lanes >= 2u) {
+                best_cos = cos_ang;
+                best_up = up_lanes;
+            }
+        }
+    }
+    return best_up;
 }
 
 bool SnetRoadGraph::hasHookTurn(uint32_t link_id, bool forward_se) const noexcept {

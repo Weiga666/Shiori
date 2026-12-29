@@ -2976,7 +2976,7 @@ public final class NavSessionController {
                 activeJunctionBuildings = []
             }
         } else {
-            var candidateJunction: (key: String, step: SHRouteStep, distToFork: Double, overrideSignpost: String?, overrideBoardStyle: UInt8)?
+            var candidateJunction: (key: String, step: SHRouteStep, distToFork: Double, overrideSignpost: String?, overrideBoardStyle: UInt8, physicalLaneCount: UInt8, preMergeCutInCoordinate: CLLocationCoordinate2D?)?
             let prefersNightImg = themeManager.selectedPreset.prefersDarkMap || themeManager.isTunnelDarkActive
             let peekStart = max(0, currentStepIndex - 1)
             let peekEnd = min(route.steps.count - 1, currentStepIndex + 2)
@@ -3003,6 +3003,8 @@ public final class NavSessionController {
                     var targetStep = s
                     var carriedSignpost: String? = s.signpostText
                     var carriedBoardStyle: UInt8 = s.signpostBoardStyle
+                    var carriedPhysicalLanes: UInt8 = max(s.laneCount, s.physicalLaneCount)
+                    var cutInCoord: CLLocationCoordinate2D? = nil
                     if (s.maneuver == .straight || s.maneuver == .slightLeft || s.maneuver == .slightRight),
                        sIdx + 1 < route.steps.count {
                         let nxt = route.steps[sIdx + 1]
@@ -3021,6 +3023,10 @@ public final class NavSessionController {
                             let mergeCapM: Double = (s.maneuver == .straight) ? 55.0 : 22.0
                             if gapM <= mergeCapM {
                                 targetStep = nxt
+                                carriedPhysicalLanes = max(carriedPhysicalLanes, max(nxt.laneCount, nxt.physicalLaneCount))
+                                if gapM >= 6.0 {
+                                    cutInCoord = s.coordinate
+                                }
                                 if let ns = nxt.signpostText, !ns.isEmpty {
                                     carriedSignpost = ns
                                     carriedBoardStyle = nxt.signpostBoardStyle
@@ -3040,7 +3046,7 @@ public final class NavSessionController {
                     let maxPopupDist: Double = (targetStep.roadFRC <= 1) ? 260.0 : 170.0
                     if distToFirstFork <= maxPopupDist && distToFinalFork >= -18.0 {
                         let key = explicitAssetKey ?? "tactical_\(targetStep.polylineVertexIndex)_\(targetStep.maneuver.rawValue)"
-                        candidateJunction = (key, targetStep, max(0.0, distToFirstFork), carriedSignpost, carriedBoardStyle)
+                        candidateJunction = (key, targetStep, max(0.0, distToFirstFork), carriedSignpost, carriedBoardStyle, carriedPhysicalLanes, cutInCoord)
                         break
                     }
                 }
@@ -3122,7 +3128,9 @@ public final class NavSessionController {
                                     laneCount: picked.step.laneCount,
                                     recommendedLaneMask: picked.step.recommendedLaneMask,
                                     laneArrowMasks: picked.step.laneArrowMasks,
-                                    geometry: geom
+                                    geometry: geom,
+                                    physicalLaneCount: picked.physicalLaneCount,
+                                    preMergeCutInCoordinate: picked.preMergeCutInCoordinate
                                 )
                             }
                         } else {
