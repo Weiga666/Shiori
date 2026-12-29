@@ -6044,5 +6044,51 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             exitLocalXY: CGPoint(x: 36, y: 0)
         )
         XCTAssertEqual(visWithExit, .culled)
+
+        // 6. Build 66: resolveForkLaneLayout(explicitExitLanes:) splits 6 -> 3 + 3 when recMask is empty (#099 Bailing Bridge)
+        let split6To3 = SHJunction3DMath.resolveForkLaneLayout(
+            approachLaneCount: 6,
+            recommendedLaneMask: 0,
+            hasForwardCompetingFork: true,
+            competingSide: 1.0,
+            competingInferredLanes: 2,
+            activePostForkIsRamp: false,
+            explicitExitLanes: 3
+        )
+        XCTAssertTrue(split6To3.isSplit)
+        XCTAssertEqual(split6To3.exitLanes, 3)
+        XCTAssertEqual(split6To3.competingLanes, 3)
+        XCTAssertEqual(split6To3.exitWidth + split6To3.competingWidth, split6To3.approachWidth, accuracy: 1e-4)
+
+        // 7. Build 66: buildHermiteAlignedBranch glides monotonically from lane-aligned start onto downstream OSM without double-shift
+        let baseBranchPts: [CGPoint] = [
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: -1.5, y: 12),
+            CGPoint(x: -4.0, y: 24),
+            CGPoint(x: -6.0, y: 40)
+        ]
+        let baseBranchZ: [Float] = [0.0, 0.0, 0.0, 0.0]
+        let startLat: Float = -3.55
+        let aligned = SHJunction3DMath.buildHermiteAlignedBranch(
+            basePoints: baseBranchPts,
+            baseZ: baseBranchZ,
+            forkPos: CGPoint(x: 0, y: 0),
+            forkZ: 0.0,
+            rFork: (rx: 1.0, ry: 0.0),
+            startLat: startLat,
+            sideSign: -1.0,
+            blendCap: 28.0,
+            skipResidual: false
+        )
+        XCTAssertEqual(aligned.points.count, baseBranchPts.count)
+        // Start point must anchor exactly at forkPos + rFork * startLat = (-3.55, 0)
+        XCTAssertEqual(Double(aligned.points[0].x), Double(startLat), accuracy: 1e-3)
+        XCTAssertEqual(Double(aligned.points[0].y), 0.0, accuracy: 1e-3)
+        // Downstream tail (osmLatAtJoin already >= |startLat|*0.85) must have zero residual double-shift
+        XCTAssertEqual(Double(aligned.points.last!.x), -6.0, accuracy: 0.15)
+        // Monotonic forward Y progression
+        for i in 1..<aligned.points.count {
+            XCTAssertGreaterThan(aligned.points[i].y, aligned.points[i - 1].y)
+        }
     }
 }
