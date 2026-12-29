@@ -1787,7 +1787,7 @@ public enum SHJunction3DMath {
         userLocalPoint: CGPoint?,
         cutInLocalPoint: CGPoint? = nil,
         isExplicitTurnManeuver: Bool = false,
-        maneuver: SHManeuverKind = .unknown
+        maneuver: SHManeuverKind = .straight
     ) -> SHJunction3DCameraPose {
         let rawRouteZ = resolvedActiveRouteZ(for: geometry)
         let forkAnchor = primaryForkPoint(in: geometry.forkPoints)
@@ -5346,7 +5346,7 @@ extension SHJunction3DMath {
         lanes: Int,
         twoWaySpec: UndividedTwoWayLayout? = nil,
         recommendedLaneMask: UInt8,
-        arrowMasks: [UInt8],
+        arrowMasks: [UInt16],
         sCam: Float,
         stopS: Float,
         isDark: Bool,
@@ -5552,7 +5552,7 @@ extension SHJunction3DMath {
             let roadW = roadWidthAtS?(sRow) ?? (twoWaySpec.map { Float($0.deckWidth) } ?? (Float(nLanes) * standardLaneWidthMeters))
             let maxArrowLanes = twoWaySpec.map { min(nLanes, $0.fwdLanes) } ?? nLanes
             for li in 0..<maxArrowLanes {
-                let mask: UInt8 = li < arrowMasks.count ? arrowMasks[li] : 0
+                let mask: UInt8 = li < arrowMasks.count ? UInt8(truncatingIfNeeded: arrowMasks[li]) : 0
                 if mask == 0 { continue }
                 let laneLat = Float(forwardPhysicalLaneCenterOnDeck(
                     fwdLaneIdx: li,
@@ -6729,12 +6729,12 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
 
         // MARK: - Atmosphere & Fog
 
-        private func configureAtmosphere(on scene: SCNScene, scnView: SCNView, isDark: Bool) {
+        private func configureAtmosphere(on scene: SCNScene, scnView: SCNView, isDark: Bool, isRoundabout: Bool = false) {
             let fogColor = isDark ? UIColor(shioriHex: "#182C4D") : UIColor(shioriHex: "#DCE9F7")
             scnView.backgroundColor = fogColor
             scene.fogColor = fogColor
-            scene.fogStartDistance = plan.isRoundabout ? 125.0 : 65.0
-            scene.fogEndDistance = plan.isRoundabout ? 265.0 : 155.0
+            scene.fogStartDistance = isRoundabout ? 125.0 : 65.0
+            scene.fogEndDistance = isRoundabout ? 265.0 : 155.0
             scene.fogDensityExponent = 1.25
 
             if let cachedSky = SHJunction3DTextureCache.shared.skyImageIfCached(isDark: isDark) {
@@ -7161,7 +7161,7 @@ private enum SHJunction3DSceneBuilder {
 
     /// Builds solid double-yellow centerline ribbons (`centerLat ± 0.125m`, `lineHalfW = 0.055m`)
     /// with distance-faded linear vertex colors for undivided two-way roads.
-    internal static func addDoubleYellowDividerItems(
+    private static func addDoubleYellowDividerItems(
         to items: inout [PreparedRoadRenderItem],
         materials: inout [String: PreparedMaterialSpec],
         points: [CGPoint],
@@ -7260,7 +7260,7 @@ private enum SHJunction3DSceneBuilder {
     /// Builds subtle 3D directional flow arrows across all physical lanes (`0..<totalLanes`),
     /// pointing `-T` for opposing lanes (`li < oppLanes`) and `+T` for forward lanes (`li >= oppLanes`),
     /// with longitudinal slope fitting (`dzDs`) and automatic suppression near `exclusionQuad`, `guidanceBandPts`, `arrowTip`, and cross corridors.
-    internal static func addDirectionalFlowArrowItems(
+    private static func addDirectionalFlowArrowItems(
         to items: inout [PreparedRoadRenderItem],
         materials: inout [String: PreparedMaterialSpec],
         points: [CGPoint],
@@ -7424,7 +7424,7 @@ private enum SHJunction3DSceneBuilder {
         lanes: Int,
         twoWaySpec: SHJunction3DMath.UndividedTwoWayLayout? = nil,
         recommendedLaneMask: UInt8,
-        arrowMasks: [UInt8],
+        arrowMasks: [UInt16],
         sCam: Float,
         stopS: Float,
         isDark: Bool,
@@ -9220,6 +9220,25 @@ private enum SHJunction3DSceneBuilder {
                 ?? (Float(trueExitLanes) * ((!isTrueSplitDeck && trueExitLanes >= 4) ? Float(3.32) : SHJunction3DMath.standardLaneWidthMeters))
             let routeElevated = activeHasElevated || (fullZ.max() ?? 0.0) >= 1.5
 
+            // Determine whether the junction ITSELF (within ±26m of forkAnchor) is grade-separated/elevated/tunnel
+            var isForkLocallyElevated = Swift.abs(forkZ) >= 1.25
+            if !isForkLocallyElevated {
+                for i in 0..<min(fullPts.count, fullCum.count) {
+                    if fullCum[i] >= sFork - 26.0 && fullCum[i] <= sFork + 26.0 && Swift.abs(fullZ[i]) >= 1.35 {
+                        isForkLocallyElevated = true
+                        break
+                    }
+                }
+            }
+            if !isForkLocallyElevated {
+                for seg in geometry.segments where seg.isOnActiveRoute && (seg.isElevated || seg.baseTier != 0 || seg.isTunnel) && seg.points.count >= 2 {
+                    if SHJunction3DMath.minDistanceToPolyline2D(forkAnchor, polyline: seg.points) <= 22.0 {
+                        isForkLocallyElevated = true
+                        break
+                    }
+                }
+            }
+
             // 2A. Topological Connected BFS across shared endpoints (up to 8 rounds)
             // Elevated / freeway mainlines require strict topological graph-vertex seeding (endpoint <= 1.35m, |Δz| < 1.8m)
             // so adjacent opposite-direction viaducts are never grabbed by midpoint projection (#033).
@@ -9718,25 +9737,6 @@ private enum SHJunction3DSceneBuilder {
                                 stitchedChains[k].widths = Array(repeating: sharedW, count: stitchedChains[k].widths.count)
                             }
                         }
-                    }
-                }
-            }
-
-            // Determine whether the junction ITSELF (within ±26m of forkAnchor) is grade-separated/elevated/tunnel
-            var isForkLocallyElevated = Swift.abs(forkZ) >= 1.25
-            if !isForkLocallyElevated {
-                for i in 0..<min(fullPts.count, fullCum.count) {
-                    if fullCum[i] >= sFork - 26.0 && fullCum[i] <= sFork + 26.0 && Swift.abs(fullZ[i]) >= 1.35 {
-                        isForkLocallyElevated = true
-                        break
-                    }
-                }
-            }
-            if !isForkLocallyElevated {
-                for seg in geometry.segments where seg.isOnActiveRoute && (seg.isElevated || seg.baseTier != 0 || seg.isTunnel) && seg.points.count >= 2 {
-                    if SHJunction3DMath.minDistanceToPolyline2D(forkAnchor, polyline: seg.points) <= 22.0 {
-                        isForkLocallyElevated = true
-                        break
                     }
                 }
             }
@@ -10505,7 +10505,7 @@ private enum SHJunction3DSceneBuilder {
                     let pr = SHJunction3DMath.projectPointOntoPolyline(refPt, polyline: seg.points, cumulativeLengths: sc)
                     let prF = SHJunction3DMath.projectPointOntoPolyline(forkAnchor, polyline: seg.points, cumulativeLengths: sc)
                     if min(pr.distanceMeters, prF.distanceMeters) > searchR { continue }
-                    let segZ = seg.zValues.count == seg.points.count ? seg.zValues : Array(repeating: Float(0.0), count: seg.points.count)
+                    let segZ = SHJunction3DMath.resolvedZ(for: seg)
                     let nz = SHJunction3DMath.samplePolyline3D(points: seg.points, zValues: segZ, cumulativeLengths: sc, atArcMeters: pr.arcMeters).z
                     if Swift.abs(nz - forkZ) > 1.35 { continue }
                     let sMid = SHJunction3DMath.projectPointOntoPolyline(seg.points[seg.points.count / 2], polyline: geometry.activeRoutePoints, cumulativeLengths: rawRouteCum).arcMeters
@@ -10576,7 +10576,7 @@ private enum SHJunction3DSceneBuilder {
                 let filTight = SHJunction3DMath.filletPolyline3D(points: simTight.points, zValues: simTight.zValues, minRadius: 3.6, maxAngleStepDeg: 9.0)
                 let tc = SHJunction3DMath.cumulativeArcLengths(filTight.points)
                 let tsf = SHJunction3DMath.projectPointOntoPolyline(forkAnchor, polyline: filTight.points, cumulativeLengths: tc).arcMeters
-                let spTight = SHJunction3DMath.buildForkSplitPolyline3D(points: filTight.points, zValues: filTight.zValues, forkArcMeters: tsf, maxStepMeters: 2.0)
+                let spTight = Self.buildForkSplitPolyline3D(points: filTight.points, zValues: filTight.zValues, splitArcMeters: tsf, maxStepMeters: 2.0)
                 plazaDeckPts = spTight.points
                 plazaDeckZ = SHJunction3DMath.smoothVerticalProfile(spTight.zValues)
                 plazaDeckCum = spTight.cumulativeLengths
@@ -11890,7 +11890,7 @@ private enum SHJunction3DSceneBuilder {
                         recommendedLaneMask: payload.recommendedLaneMask,
                         isDark: isDark,
                         routeGlowHex: routeGlowHex,
-                        roadWidths: fullWidths,
+                        roadWidths: fullCum.map { contWidthAtArc($0) },
                         precomputedBandPts: contGuideTraj.bandPts,
                         precomputedBandZ: contGuideTraj.bandZ,
                         precomputedBaseBandW: contGuideTraj.baseBandW,
@@ -12203,7 +12203,7 @@ private enum SHJunction3DSceneBuilder {
             exitTwoWaySpec: SHJunction3DMath.UndividedTwoWayLayout? = nil,
             uTurnAppLeg: (pts: [CGPoint], zs: [Float], cum: [Float])? = nil,
             uTurnOppLeg: (pts: [CGPoint], zs: [Float], cum: [Float])? = nil,
-            solidPlaza: CompoundSolidPlaza? = nil
+            solidPlaza: SHJunction3DMath.CompoundSolidPlazaSpec? = nil
         ) -> ComputedGuidanceTrajectory {
             let baseBandW = SHJunction3DMath.narrowGuidanceRibbonWidth(
                 laneWidth: SHJunction3DMath.standardLaneWidthMeters,
@@ -12930,7 +12930,7 @@ private enum SHJunction3DSceneBuilder {
             }
 
             let cutInPt = payload.flatMap { SHJunction3DMath.cutInLocalPoint(payload: $0, geometry: geometry) }
-            let maneuver = payload?.maneuver ?? .unknown
+            let maneuver = payload?.maneuver ?? .straight
             let pose = SHJunction3DMath.computeFirstPersonCameraPose(
                 geometry: geometry,
                 userLocalPoint: nil,
