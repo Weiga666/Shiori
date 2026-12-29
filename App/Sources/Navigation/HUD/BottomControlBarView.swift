@@ -11,6 +11,7 @@ struct BottomNavigationControlBarView: View {
     let theme: ThemeManager
     @Binding var isExpanded: Bool
     var compact: Bool = false
+    var ultraCompact: Bool = false
     let onOpenWaypoints: () -> Void
     let onUserInteraction: () -> Void
     var onLongPressRoadFooter: (() -> Void)? = nil
@@ -82,8 +83,8 @@ struct BottomNavigationControlBarView: View {
                 Capsule()
                     .fill(Color.primary.opacity(0.28))
                     .frame(width: compact ? 34 : 38, height: 4)
-                    .padding(.top, compact ? 5 : 8)
-                    .padding(.bottom, compact ? 5 : 10)
+                    .padding(.top, ultraCompact ? 4 : (compact ? 5 : 8))
+                    .padding(.bottom, ultraCompact ? 3 : (compact ? 5 : 10))
 
                 // Iconic 3-Column Metrics Row: Arrival | Minutes | Distance
                 HStack(spacing: 0) {
@@ -103,7 +104,7 @@ struct BottomNavigationControlBarView: View {
                     )
                 }
                 .padding(.horizontal, compact ? 8 : 12)
-                .padding(.bottom, compact ? 6 : 11)
+                .padding(.bottom, ultraCompact ? 5 : (compact ? 6 : 11))
             }
             .contentShape(Rectangle())
             .onTapGesture {
@@ -268,6 +269,7 @@ struct BottomNavigationControlBarView: View {
                 theme: theme,
                 embeddedInBottomCard: true,
                 compact: compact,
+                ultraCompact: ultraCompact,
                 onLongPressEmergencyCard: onLongPressRoadFooter,
                 onTripleTapParkedFinder: onTripleTapRoadFooter,
                 onWheelPickerVisibilityChanged: onWheelPickerVisibilityChanged
@@ -281,15 +283,17 @@ struct BottomNavigationControlBarView: View {
 
     private func metricColumn(value: String, label: String) -> some View {
         let fontScale = theme.hudFontScale(compact: compact)
-        let effectiveNumSize = min(compact ? 25 : 34, 24 * (compact ? 0.78 : 1.0) * fontScale)
-        return VStack(spacing: compact ? 1 : 2) {
+        let effectiveNumSize = ultraCompact
+            ? 19
+            : min(compact ? 25 : 34, 24 * (compact ? 0.78 : 1.0) * fontScale)
+        return VStack(spacing: ultraCompact ? 0 : (compact ? 1 : 2)) {
             Text(value)
                 .font(.system(size: effectiveNumSize, weight: .bold, design: .rounded).monospacedDigit())
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
             Text(label)
-                .font(compact ? .caption2.weight(.medium) : .caption.weight(.medium))
+                .font((compact || ultraCompact) ? .caption2.weight(.medium) : .caption.weight(.medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }

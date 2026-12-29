@@ -124,9 +124,14 @@ public struct NavigationHUDView: View {
     public var body: some View {
         GeometryReader { geo in
             let landscape = isLandscapeViewport(geo.size)
+            let isUltraShort = !landscape && SHLayout.isUltraShortPortrait(viewport: geo.size)
             let hMargin = SHLayout.hudHorizontalMargin(isLandscape: landscape, viewportWidth: geo.size.width)
-            let topMargin = SHLayout.hudTopMargin(isLandscape: landscape)
-            let bottomMargin = SHLayout.hudBottomMargin(isLandscape: landscape, bottomSafeInset: geo.safeAreaInsets.bottom)
+            let topMargin = SHLayout.hudTopMargin(isLandscape: landscape, isUltraShortPortrait: isUltraShort)
+            let bottomMargin = SHLayout.hudBottomMargin(
+                isLandscape: landscape,
+                bottomSafeInset: geo.safeAreaInsets.bottom,
+                isUltraShortPortrait: isUltraShort
+            )
             Group {
                 if landscape {
                     landscapeHUDLayout(viewportSize: geo.size, horizontalMargin: hMargin)
@@ -182,7 +187,9 @@ public struct NavigationHUDView: View {
     private func portraitHUDLayout(viewportSize: CGSize) -> some View {
         let showControls = isHudControlsVisible || !theme.autoHideHudControls
         let isNarrow = SHLayout.isNarrowViewport(viewportSize.width)
-        let isShortPortrait = viewportSize.height < 720
+        let isShortPortrait = SHLayout.isShortPortrait(viewport: viewportSize)
+        let isUltraShort = SHLayout.isUltraShortPortrait(viewport: viewportSize)
+        let compactCard = isNarrow || isShortPortrait
         let cardMaxW: CGFloat = SHLayout.isRegularCanvas(viewport: viewportSize, horizontalSizeClass: horizontalSizeClass)
             ? SHLayout.portraitMaxFloatingWidth
             : .infinity
@@ -203,14 +210,14 @@ public struct NavigationHUDView: View {
         // Both layers leave the central map area 100% transparent without opaque backgrounds or full-frame contentShape.
         return ZStack(alignment: .top) {
             // Top-Anchored Layer: Row 1 (Top Banner) + Row 2 (Left Status Stack & Right Circular Orb Rail)
-            VStack(spacing: isNarrow ? 8 : 10) {
+            VStack(spacing: isUltraShort ? 5 : (isNarrow ? 8 : 10)) {
                 // Row 1 (Req #4 Fix): TopUnifiedNavAndSpeedBannerCard ALWAYS owns Row 1 exclusively in both
                 // Cruise and Active Navigation so expanding camera/lane/section alerts NEVER collides with Dev pill!
                 if nav.driveMode == .activeNavigation {
                     TopUnifiedNavAndSpeedBannerCard(
                         nav: nav,
                         theme: theme,
-                        compact: isNarrow,
+                        compact: compactCard,
                         isStepsExpanded: $isTopStepsExpanded,
                         onInspectEnforcement: onInspectEnforcement,
                         onLongPressSpeedometer: onLongPressSpeedometer,
@@ -218,7 +225,9 @@ public struct NavigationHUDView: View {
                         onSelectStep: { step in
                             isFollowingMapCamera = false
                             nav.focusRouteStep(step)
-                        }
+                        },
+                        ultraCompact: isUltraShort,
+                        suppressNextStepForCompactBudget: isUltraShort && hasJunctionCard
                     )
                     .frame(maxWidth: cardMaxW)
                 } else {
@@ -227,11 +236,12 @@ public struct NavigationHUDView: View {
                         TopUnifiedNavAndSpeedBannerCard(
                             nav: nav,
                             theme: theme,
-                            compact: isNarrow,
+                            compact: compactCard,
                             isStepsExpanded: .constant(false),
                             onInspectEnforcement: onInspectEnforcement,
                             onLongPressSpeedometer: onLongPressSpeedometer,
-                            onUserInteraction: onHudInteraction
+                            onUserInteraction: onHudInteraction,
+                            ultraCompact: isUltraShort
                         )
                     }
                     .frame(maxWidth: cardMaxW)
@@ -239,8 +249,8 @@ public struct NavigationHUDView: View {
 
                 // Row 2: Dedicated non-overlapping Left Status Stack (Dev Pill -> Context Pills -> Junction View)
                 // alongside Auto-Hideable Right Circular Orb Rail
-                HStack(alignment: .top, spacing: isNarrow ? 8 : 10) {
-                    VStack(alignment: .leading, spacing: isNarrow ? 6 : 8) {
+                HStack(alignment: .top, spacing: isUltraShort ? 5 : (isNarrow ? 8 : 10)) {
+                    VStack(alignment: .leading, spacing: isUltraShort ? 5 : (isNarrow ? 6 : 8)) {
                         if showDevPill {
                             DeveloperDebugStatusPillView(
                                 nav: nav,
@@ -261,8 +271,14 @@ public struct NavigationHUDView: View {
                                 suppressSecondaryFacilityPill: hasJunctionCard
                             )
                             if hasJunctionCard {
-                                JunctionRealViewCard(nav: nav, theme: theme, isLandscape: false, isShortViewport: isShortPortrait)
-                                    .frame(maxWidth: cardMaxW, alignment: .topLeading)
+                                JunctionRealViewCard(
+                                    nav: nav,
+                                    theme: theme,
+                                    isLandscape: false,
+                                    isShortViewport: isShortPortrait,
+                                    isUltraShortViewport: isUltraShort
+                                )
+                                .frame(maxWidth: cardMaxW, alignment: .topLeading)
                             }
                         }
                     }
@@ -276,6 +292,7 @@ public struct NavigationHUDView: View {
                             isNorthUpCamera: $isNorthUpCamera,
                             compactForLandscape: false,
                             compactVerticalSpacing: compactRailVertical,
+                            overflowCompactMode: isUltraShort,
                             onHudInteraction: onHudInteraction,
                             onOpenSearch: onOpenSearch,
                             onOpenCctvNearMe: onOpenCctvNearMe,
@@ -295,7 +312,7 @@ public struct NavigationHUDView: View {
             .zIndex(isTopStepsExpanded ? 2 : 0)
 
             // Bottom-Anchored Layer: Row 3 (Recenter + Music/Parking Dock) + Row 4 (Bottom Control Bar / Road Footer)
-            VStack(spacing: isNarrow ? 8 : 10) {
+            VStack(spacing: isUltraShort ? 5 : (isNarrow ? 8 : 10)) {
                 Spacer(minLength: 0)
 
                 // Row 3 (v3.4.2): Dead-Center Recenter Camera Button + Slim Music / Last 500m Parking Dock.
@@ -404,7 +421,8 @@ public struct NavigationHUDView: View {
                             nav: nav,
                             theme: theme,
                             isExpanded: $isBottomControlsExpanded,
-                            compact: isNarrow,
+                            compact: compactCard,
+                            ultraCompact: isUltraShort,
                             onOpenWaypoints: {
                                 onHudInteraction()
                                 onOpenWaypoints()
@@ -419,7 +437,8 @@ public struct NavigationHUDView: View {
                         CurrentRoadFooterStripView(
                             nav: nav,
                             theme: theme,
-                            compact: isNarrow,
+                            compact: compactCard,
+                            ultraCompact: isUltraShort,
                             onLongPressEmergencyCard: onLongPressRoadFooter,
                             onTripleTapParkedFinder: onTripleTapRoadFooter,
                             onWheelPickerVisibilityChanged: onFooterWheelPickerVisibilityChanged
@@ -795,10 +814,15 @@ private struct JunctionRealViewCard: View {
     let theme: ThemeManager
     let isLandscape: Bool
     var isShortViewport: Bool = false
+    var isUltraShortViewport: Bool = false
 
     var body: some View {
         let radius = SHLayout.junctionCardRadius(compact: isLandscape)
-        let photoHeight: CGFloat = SHLayout.junctionPhotoHeight(isLandscape: isLandscape, isShortViewport: isShortViewport)
+        let photoHeight: CGFloat = SHLayout.junctionPhotoHeight(
+            isLandscape: isLandscape,
+            isShortViewport: isShortViewport,
+            isUltraShortViewport: isUltraShortViewport
+        )
         if let uiImage = nav.activeJunctionImage {
             ZStack(alignment: .topTrailing) {
                 Image(uiImage: uiImage)
@@ -834,6 +858,7 @@ private struct JunctionRealViewCard: View {
                 theme: theme,
                 isLandscape: isLandscape,
                 isShortViewport: isShortViewport,
+                isUltraShortViewport: isUltraShortViewport,
                 userCoordinate: nav.currentCoordinate,
                 userHeadingDegrees: nav.currentHeading,
                 buildings: nav.activeJunctionBuildings,
@@ -894,6 +919,7 @@ private struct EdgeActionIconRailView: View {
     @Binding var isNorthUpCamera: Bool
     let compactForLandscape: Bool
     var compactVerticalSpacing: Bool = false
+    var overflowCompactMode: Bool = false
     let onHudInteraction: () -> Void
     let onOpenSearch: () -> Void
     let onOpenCctvNearMe: () -> Void
@@ -904,17 +930,24 @@ private struct EdgeActionIconRailView: View {
     let onToggleVoiceMute: ((Bool) -> Void)?
 
     @State private var isVehicleDrawerExpanded: Bool = false
+    @State private var isOverflowDrawerExpanded: Bool = false
     @State private var suppressNextSettingsTap: Bool = false
     @State private var suppressNextVehicleTap: Bool = false
     @State private var suppressNextCompassTap: Bool = false
 
     private var btnScale: CGFloat {
+        if overflowCompactMode && !compactForLandscape {
+            return 1.0
+        }
         let base: CGFloat = compactForLandscape ? 0.94 : 1.0
         let scaled = base * theme.effectiveUiScale
         return compactForLandscape ? min(1.08, max(0.88, scaled)) : min(1.26, max(0.88, scaled))
     }
     /// Apple HIG strictly requires >= 44x44 pt touch targets even in landscape or compact portrait expansion.
     private var orbSize: CGFloat {
+        if overflowCompactMode && !compactForLandscape {
+            return SHLayout.minTouchTarget
+        }
         if compactForLandscape {
             return min(48, max(SHLayout.minTouchTarget, 44 * btnScale))
         }
@@ -950,6 +983,20 @@ private struct EdgeActionIconRailView: View {
                     }
                 }
                 .zIndex(isVehicleDrawerExpanded ? 20 : 0)
+            } else if overflowCompactMode {
+                VStack(alignment: .trailing, spacing: 4) {
+                    voiceMuteOrb
+                    searchOrb
+                    compassOrb
+                    overflowMoreOrb
+                        .overlay(alignment: .trailing) {
+                            if isOverflowDrawerExpanded {
+                                overflowDrawerPill
+                                    .offset(x: -(orbSize + 8))
+                            }
+                        }
+                        .zIndex(isOverflowDrawerExpanded ? 25 : 0)
+                }
             } else {
                 VStack(alignment: .trailing, spacing: compactVerticalSpacing ? 6 : 10) {
                     settingsOrb
@@ -971,7 +1018,7 @@ private struct EdgeActionIconRailView: View {
         // v3.4.5 Fix: Absorb slight gap taps inside `.background` so they never fall through to the map,
         // while touch-down auto-hide renewal & long-press flag reset run natively via `SHOrbPressButtonStyle`
         // (zero competing outer `DragGesture`!).
-        .padding(4)
+        .padding(overflowCompactMode && !compactForLandscape ? 2 : 4)
         .background {
             Color.clear
                 .contentShape(Rectangle())
@@ -980,6 +1027,60 @@ private struct EdgeActionIconRailView: View {
                 }
                 .accessibilityHidden(true)
         }
+        .onDisappear {
+            isVehicleDrawerExpanded = false
+            isOverflowDrawerExpanded = false
+        }
+    }
+
+    private var overflowMoreOrb: some View {
+        Button {
+            onHudInteraction()
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                isOverflowDrawerExpanded.toggle()
+                if !isOverflowDrawerExpanded {
+                    isVehicleDrawerExpanded = false
+                }
+            }
+        } label: {
+            Image(systemName: isOverflowDrawerExpanded ? "xmark" : "ellipsis")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.primary)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: orbSize, height: orbSize)
+                .shAppleMapsOrbGlass(theme, highlightedTint: isOverflowDrawerExpanded ? .blue : nil)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(SHOrbPressButtonStyle(onPressDown: { handleOrbPressDown() }))
+        .accessibilityLabel(isOverflowDrawerExpanded
+            ? theme.tr("收合更多工具", "Close more tools", "その他のツールを閉じる")
+            : theme.tr("更多工具：設定、路況與車種", "More tools: settings, CCTV & vehicle", "その他のツール：設定・カメラ・車種"))
+    }
+
+    private var overflowDrawerPill: some View {
+        HStack(spacing: 6) {
+            settingsOrb
+            cctvOrb
+            vehicleOrbButton
+        }
+        .padding(4)
+        .fixedSize()
+        .shAppleMapsCapsuleGlass(theme, interactive: false)
+        .overlay(alignment: .topTrailing) {
+            if isVehicleDrawerExpanded {
+                vehicleDrawerOptions
+                    .offset(y: orbSize + 14)
+            }
+        }
+        .zIndex(isVehicleDrawerExpanded ? 26 : 0)
+        .transition(AnyTransition.asymmetric(
+            insertion: AnyTransition.move(edge: .trailing)
+                .combined(with: AnyTransition.scale(scale: 0.88, anchor: .trailing))
+                .combined(with: AnyTransition.opacity),
+            removal: AnyTransition.move(edge: .trailing)
+                .combined(with: AnyTransition.scale(scale: 0.90, anchor: .trailing))
+                .combined(with: AnyTransition.opacity)
+        ))
     }
 
     private func handleOrbPressDown() {
@@ -1211,9 +1312,10 @@ private struct EdgeActionIconRailView: View {
     }
 
     private func collapseVehicleDrawerIfNeeded() {
-        if isVehicleDrawerExpanded {
+        if isVehicleDrawerExpanded || isOverflowDrawerExpanded {
             withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
                 isVehicleDrawerExpanded = false
+                isOverflowDrawerExpanded = false
             }
         }
     }

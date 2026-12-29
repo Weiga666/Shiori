@@ -110,6 +110,8 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
     var onUserInteraction: (() -> Void)? = nil
     var onSelectStep: ((SHRouteStep) -> Void)? = nil
     var maxExpandedStepsHeight: CGFloat? = nil
+    var ultraCompact: Bool = false
+    var suppressNextStepForCompactBudget: Bool = false
 
     @State private var liveDragDelta: CGFloat = 0
 
@@ -173,28 +175,30 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
             let overspeedAlertCam = visibleCams.first(where: { $0.speedLimitKmh > 0 && $0.cameraType != .sectionStart }) ?? activeCam
             let tunnelAdvisory = theme.enableFreewayLaneSpeedAdvisory ? nav.freewayLaneSpeedAdvisory : nil
             let showTunnelLaneRow = (!isStepsExpanded && tunnelAdvisory != nil)
-            let showNextStepRow = (!isStepsExpanded && !showTunnelLaneRow && nextEntry != nil && activeCam == nil && activeSectionZone == nil && !hasSignpost)
+            let showNextStepRow = (!isStepsExpanded && !suppressNextStepForCompactBudget && !showTunnelLaneRow && nextEntry != nil && activeCam == nil && activeSectionZone == nil && !hasSignpost)
             let cornerRadius: CGFloat = SHLayout.primaryCardRadius(compact: compact)
-            let innerHorizontalPad: CGFloat = compact ? 12 : 16
+            let innerHorizontalPad: CGFloat = ultraCompact ? 10 : (compact ? 12 : 16)
             let nestedRowRadius: CGFloat = SHLayout.concentricRadius(outer: cornerRadius, padding: innerHorizontalPad, minRadius: 10)
-            let resolvedExpandedStepsHeight: CGFloat = maxExpandedStepsHeight ?? (compact ? 112 : 240)
+            let baseExpandedStepsHeight: CGFloat = maxExpandedStepsHeight ?? (compact ? 112 : 240)
+            let resolvedExpandedStepsHeight: CGFloat = ultraCompact ? min(baseExpandedStepsHeight, 136) : baseExpandedStepsHeight
 
             VStack(spacing: 0) {
                 // UPPER PRIMARY TIER — Adaptive High-Contrast Turn + Speedometer on Frosted Glass
-                HStack(alignment: .center, spacing: compact ? 10 : 12) {
+                HStack(alignment: .center, spacing: ultraCompact ? 8 : (compact ? 10 : 12)) {
                     TopPrimaryManeuverHeaderView(
                         nav: nav,
                         theme: theme,
                         palette: palette,
                         step: step,
                         compact: compact,
-                        btnScale: btnScale
+                        btnScale: btnScale,
+                        ultraCompact: ultraCompact
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                     Rectangle()
                         .fill(palette.verticalDivider)
-                        .frame(width: 0.6, height: compact ? 44 : 54)
+                        .frame(width: 0.6, height: ultraCompact ? 36 : (compact ? 44 : 54))
 
                     TopSpeedAndLimitClusterView(
                         nav: nav,
@@ -204,15 +208,16 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                         btnScale: btnScale,
                         overspeedAlertCam: overspeedAlertCam,
                         onInspectEnforcement: onInspectEnforcement,
-                        onLongPressSpeedometer: onLongPressSpeedometer
+                        onLongPressSpeedometer: onLongPressSpeedometer,
+                        ultraCompact: ultraCompact
                     )
                 }
                 .padding(.horizontal, innerHorizontalPad)
-                .padding(.top, compact ? 8 : 13)
-                .padding(.bottom, compact ? 7 : 11)
+                .padding(.top, ultraCompact ? 6 : (compact ? 8 : 13))
+                .padding(.bottom, ultraCompact ? 5 : (compact ? 7 : 11))
 
                 // LOWER SECONDARY TIER — Always present during active navigation with live drag-down/tap drawer!
-                VStack(alignment: .leading, spacing: compact ? 6 : 8) {
+                VStack(alignment: .leading, spacing: ultraCompact ? 4 : (compact ? 6 : 8)) {
                     if let spText = step.signpostText, !spText.isEmpty {
                         TopOverheadSignpostPill(
                             text: spText,
@@ -228,7 +233,8 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                         TopMonochromeLaneBarView(
                             step: step,
                             theme: theme,
-                            palette: palette
+                            palette: palette,
+                            ultraCompact: ultraCompact
                         )
                     }
 
@@ -335,15 +341,18 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                         }
                     }
 
-                    // Interactive Apple Maps centered bottom grabber handle (full 44pt Apple HIG hit area)
+                    // Interactive Apple Maps centered bottom grabber handle (full 44pt hit area on standard screens;
+                    // slim 14pt visual pill on ultra-short outer displays while the whole lower tier stays tappable/draggable!)
                     HStack {
                         Spacer(minLength: 0)
                         Capsule()
                             .fill(palette.grabberHandle)
-                            .frame(width: 38, height: 4)
+                            .frame(width: ultraCompact ? 34 : 38, height: 4)
                         Spacer(minLength: 0)
                     }
-                    .frame(minHeight: SHLayout.minTouchTarget)
+                    .padding(.top, ultraCompact ? 2 : 0)
+                    .padding(.bottom, ultraCompact ? 5 : 0)
+                    .frame(minHeight: ultraCompact ? 14 : SHLayout.minTouchTarget)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
@@ -359,10 +368,22 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                         : theme.tr("展開後續轉向步驟", "Expand upcoming steps", "今後の案内を展開"))
                 }
                 .padding(.horizontal, innerHorizontalPad)
-                .padding(.top, compact ? 5 : 8)
+                .padding(.top, ultraCompact ? 4 : (compact ? 5 : 8))
                 .padding(.bottom, 0)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(palette.lowerTierFill)
+                .frame(maxWidth: .infinity, minHeight: ultraCompact ? 22 : 0, alignment: .leading)
+                .background {
+                    palette.lowerTierFill
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if ultraCompact {
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                                    isStepsExpanded.toggle()
+                                }
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                onUserInteraction?()
+                            }
+                        }
+                }
                 .overlay(alignment: .top) {
                     Rectangle()
                         .fill(palette.lowerTierTopBorder)
@@ -458,12 +479,13 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                     btnScale: btnScale,
                     overspeedAlertCam: cruiseOverspeedCam,
                     onInspectEnforcement: onInspectEnforcement,
-                    onLongPressSpeedometer: onLongPressSpeedometer
+                    onLongPressSpeedometer: onLongPressSpeedometer,
+                    ultraCompact: ultraCompact
                 )
             }
             .frame(maxWidth: hasCruiseLeftContent ? .infinity : nil, alignment: .trailing)
             .padding(.horizontal, compact ? 12 : 15)
-            .padding(.vertical, compact ? 9 : 11)
+            .padding(.vertical, ultraCompact ? 6 : (compact ? 9 : 11))
             .background {
                 TopBannerOverspeedTintBackground(
                     nav: nav,
@@ -537,16 +559,22 @@ private struct TopPrimaryManeuverHeaderView: View {
     let step: SHRouteStep
     let compact: Bool
     let btnScale: CGFloat
+    var ultraCompact: Bool = false
 
     var body: some View {
         let fontScale = theme.hudFontScale(compact: compact)
-        let effectiveDistSize = min(compact ? 29 : 36, 26 * (compact ? 0.85 : 1.0) * fontScale)
-        let effectiveRoadSize = min(compact ? 19 : 24, 17 * (compact ? 0.86 : 1.0) * fontScale)
-        HStack(alignment: .center, spacing: compact ? 10 : 12) {
+        let effectiveDistSize = ultraCompact
+            ? min(24, max(22, 22 * fontScale))
+            : min(compact ? 29 : 36, 26 * (compact ? 0.85 : 1.0) * fontScale)
+        let effectiveRoadSize = ultraCompact
+            ? min(16, max(14.5, 15 * fontScale))
+            : min(compact ? 19 : 24, 17 * (compact ? 0.86 : 1.0) * fontScale)
+        let iconBoxSize = ultraCompact ? 34 : (compact ? 40 : 46) * btnScale
+        HStack(alignment: .center, spacing: ultraCompact ? 8 : (compact ? 10 : 12)) {
             Image(systemName: step.maneuver.sfSymbolName)
-                .font(.system(size: (compact ? 28 : 34) * btnScale, weight: .bold))
+                .font(.system(size: ultraCompact ? 23 : (compact ? 28 : 34) * btnScale, weight: .bold))
                 .foregroundStyle(palette.primaryIcon)
-                .frame(width: (compact ? 40 : 46) * btnScale, height: (compact ? 40 : 46) * btnScale)
+                .frame(width: iconBoxSize, height: iconBoxSize)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -942,6 +970,7 @@ private struct TopMonochromeLaneBarView: View {
     let step: SHRouteStep
     let theme: ThemeManager
     let palette: TopBannerPalette
+    var ultraCompact: Bool = false
 
     var body: some View {
         let hint = SHAppLocalizer.laneGuidanceHint(
@@ -952,7 +981,7 @@ private struct TopMonochromeLaneBarView: View {
         if !step.laneArrowMasks.isEmpty {
             let masks = step.laneArrowMasks
             // Req #120 (v1.0.65): Slightly larger, clearer lane boxes & arrows for instant driving readability!
-            let laneScale: CGFloat = min(1.22, max(0.88, theme.effectiveUiScale))
+            let laneScale: CGFloat = ultraCompact ? 0.82 : min(1.22, max(0.88, theme.effectiveUiScale))
             let boxMinSize: CGFloat = (masks.count >= 7 ? 24 : (masks.count >= 5 ? 26 : 29)) * laneScale
             let singleArrowPt: CGFloat = (masks.count >= 7 ? 13.5 : 15.5) * laneScale
             let dualArrowPt: CGFloat = (masks.count >= 7 ? 11.0 : 12.5) * laneScale
@@ -1103,6 +1132,7 @@ private struct TopSpeedAndLimitClusterView: View {
     var overspeedAlertCam: SHSpeedCameraAlert? = nil
     let onInspectEnforcement: ((SHEnforcementDetailItem) -> Void)?
     let onLongPressSpeedometer: (() -> Void)?
+    var ultraCompact: Bool = false
 
     private func isRedOverspeedBannerActive(roundedSpeed: Int, activeSectionZone: SHSectionSpeedZoneState?) -> Bool {
         guard theme.enableOverspeedWarning else { return false }
@@ -1151,11 +1181,16 @@ private struct TopSpeedAndLimitClusterView: View {
             return activePalette.speedNormalColor
         }()
         let fontScale = theme.hudFontScale(compact: compact)
-        let scaledSpeedPt = min(compact ? 33 : 42, 30 * (compact ? 0.84 : 1.0) * max(fontScale, btnScale))
-        let scaledLimitPt = min(compact ? 20 : 25, 18 * (compact ? 0.84 : 1.0) * max(fontScale, btnScale))
+        let scaledSpeedPt = ultraCompact
+            ? min(27, max(22, 24 * fontScale))
+            : min(compact ? 33 : 42, 30 * (compact ? 0.84 : 1.0) * max(fontScale, btnScale))
+        let scaledLimitPt = ultraCompact
+            ? min(17, max(14, 15.5 * fontScale))
+            : min(compact ? 20 : 25, 18 * (compact ? 0.84 : 1.0) * max(fontScale, btnScale))
+        let limitDiameter: CGFloat = ultraCompact ? 32 : (compact ? 36 : 42) * btnScale
 
-        VStack(alignment: .trailing, spacing: compact ? 5 : 7) {
-            HStack(spacing: compact ? 7 : 9) {
+        VStack(alignment: .trailing, spacing: ultraCompact ? 3 : (compact ? 5 : 7)) {
+            HStack(spacing: ultraCompact ? 5 : (compact ? 7 : 9)) {
                 if effectiveLimit > 0 {
                     Text("\(effectiveLimit)")
                         .font(.system(size: scaledLimitPt, weight: .bold, design: .rounded).monospacedDigit())
@@ -1163,9 +1198,9 @@ private struct TopSpeedAndLimitClusterView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.76)
                         .padding(.horizontal, 2)
-                        .frame(width: (compact ? 36 : 42) * btnScale, height: (compact ? 36 : 42) * btnScale)
+                        .frame(width: limitDiameter, height: limitDiameter)
                         .background(Circle().fill(.white))
-                        .overlay(Circle().strokeBorder(Color.red.opacity(0.92), lineWidth: 3.6))
+                        .overlay(Circle().strokeBorder(Color.red.opacity(0.92), lineWidth: ultraCompact ? 3.0 : 3.6))
                 }
 
                 VStack(alignment: .center, spacing: -1) {
@@ -1177,7 +1212,7 @@ private struct TopSpeedAndLimitClusterView: View {
                         .font(.system(size: SHLayout.minReadableFontPt, weight: .medium))
                         .foregroundStyle(activePalette.speedUnitColor)
                 }
-                .frame(minWidth: max(SHLayout.minTouchTarget, (compact ? 44 : 52) * btnScale), minHeight: SHLayout.minTouchTarget)
+                .frame(minWidth: max(SHLayout.minTouchTarget, (compact ? 44 : 52) * btnScale), minHeight: ultraCompact ? 34 : SHLayout.minTouchTarget)
                 .contentShape(Rectangle())
                 .onLongPressGesture(minimumDuration: 0.65) {
                     onLongPressSpeedometer?()

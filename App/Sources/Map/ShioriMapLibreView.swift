@@ -337,6 +337,7 @@ public struct ShioriMapLibreView: View {
             return UIEdgeInsets(top: 0, left: leftPad, bottom: bottomPad, right: 0)
         }
 
+        let isUltraShort = SHLayout.isUltraShortPortrait(viewport: viewportSize)
         // Portrait: dynamically lift the camera viewport clear of bottom HUD cards & keep clear of Top Banner!
         let fallbackBottom = portraitBottomHudClearance(
             isActiveNavigation: isActiveNavigation,
@@ -345,14 +346,26 @@ public struct ShioriMapLibreView: View {
             isPlaceActionCardVisible: false,
             uiScale: uiScale
         )
-        let effectiveBottomHud = bottomHudOcclusionHeight > 1.0 ? bottomHudOcclusionHeight : fallbackBottom
+        let collapsedLiftThreshold: CGFloat = 110.0 * min(1.22, max(0.92, uiScale))
+        let effectiveBottomHud: CGFloat
+        if isUltraShort && isActiveNavigation && bottomHudOcclusionHeight <= collapsedLiftThreshold {
+            effectiveBottomHud = 112.0
+        } else {
+            effectiveBottomHud = bottomHudOcclusionHeight > 1.0 ? bottomHudOcclusionHeight : fallbackBottom
+        }
         let rawBottom = safeAreaInsets.bottom + effectiveBottomHud
-        let clampedBottom = min(viewportSize.height * 0.52, max(0.0, rawBottom))
+        let maxTotalInset = viewportSize.height * 0.72
+        var clampedBottom = min(viewportSize.height * 0.52, max(0.0, rawBottom))
 
-        let rawTop: CGFloat = safeAreaInsets.top + (isActiveNavigation ? 96.0 : 40.0)
+        let rawTop: CGFloat = safeAreaInsets.top + (isUltraShort
+            ? (isActiveNavigation ? 56.0 : 24.0)
+            : (isActiveNavigation ? 96.0 : 40.0))
         // Guarantee at least 28% of screen height remains open between top banner and bottom cards
-        let maxTopAllowed = max(safeAreaInsets.top, viewportSize.height * 0.72 - clampedBottom)
+        let maxTopAllowed = max(0.0, maxTotalInset - clampedBottom)
         let clampedTop = min(rawTop, maxTopAllowed)
+        if clampedTop + clampedBottom > maxTotalInset {
+            clampedBottom = max(0.0, maxTotalInset - clampedTop)
+        }
         return UIEdgeInsets(top: clampedTop, left: 0, bottom: clampedBottom, right: 0)
     }
     #endif

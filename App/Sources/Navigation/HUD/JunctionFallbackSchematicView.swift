@@ -86,23 +86,44 @@ public enum SHJunctionCardSizing: Sendable {
     public static let appStorageKeyPortrait = "shiori.junctionCardHeightPortrait"
     public static let appStorageKeyLandscape = "shiori.junctionCardHeightLandscape"
 
-    public static func heightBounds(isLandscape: Bool, isShortViewport: Bool) -> ClosedRange<CGFloat> {
+    public static func heightBounds(
+        isLandscape: Bool,
+        isShortViewport: Bool,
+        isUltraShortViewport: Bool = false
+    ) -> ClosedRange<CGFloat> {
         if isLandscape {
             return 88.0...(isShortViewport ? 160.0 : 220.0)
+        }
+        if isUltraShortViewport {
+            return 84.0...168.0
         }
         return 120.0...(isShortViewport ? 280.0 : 380.0)
     }
 
-    public static func defaultHeight(isLandscape: Bool, isShortViewport: Bool) -> CGFloat {
+    public static func defaultHeight(
+        isLandscape: Bool,
+        isShortViewport: Bool,
+        isUltraShortViewport: Bool = false
+    ) -> CGFloat {
         if isLandscape {
             return isShortViewport ? 98.0 : 126.0
+        }
+        if isUltraShortViewport {
+            return 102.0
         }
         return isShortViewport ? 148.0 : 184.0
     }
 
-    public static func expandedHeight(isLandscape: Bool, isShortViewport: Bool) -> CGFloat {
+    public static func expandedHeight(
+        isLandscape: Bool,
+        isShortViewport: Bool,
+        isUltraShortViewport: Bool = false
+    ) -> CGFloat {
         if isLandscape {
             return isShortViewport ? 148.0 : 196.0
+        }
+        if isUltraShortViewport {
+            return 148.0
         }
         return isShortViewport ? 240.0 : 300.0
     }
@@ -110,11 +131,20 @@ public enum SHJunctionCardSizing: Sendable {
     public static func clampedHeight(
         _ proposed: CGFloat,
         isLandscape: Bool,
-        isShortViewport: Bool
+        isShortViewport: Bool,
+        isUltraShortViewport: Bool = false
     ) -> CGFloat {
-        let bounds = heightBounds(isLandscape: isLandscape, isShortViewport: isShortViewport)
+        let bounds = heightBounds(
+            isLandscape: isLandscape,
+            isShortViewport: isShortViewport,
+            isUltraShortViewport: isUltraShortViewport
+        )
         guard proposed.isFinite else {
-            return defaultHeight(isLandscape: isLandscape, isShortViewport: isShortViewport)
+            return defaultHeight(
+                isLandscape: isLandscape,
+                isShortViewport: isShortViewport,
+                isUltraShortViewport: isUltraShortViewport
+            )
         }
         return min(max(proposed, bounds.lowerBound), bounds.upperBound)
     }
@@ -124,33 +154,66 @@ public enum SHJunctionCardSizing: Sendable {
     public static func resolvedStoredHeight(
         storedValue: Double,
         isLandscape: Bool,
-        isShortViewport: Bool
+        isShortViewport: Bool,
+        isUltraShortViewport: Bool = false
     ) -> CGFloat {
         guard storedValue.isFinite, storedValue > 0 else {
-            return defaultHeight(isLandscape: isLandscape, isShortViewport: isShortViewport)
+            return defaultHeight(
+                isLandscape: isLandscape,
+                isShortViewport: isShortViewport,
+                isUltraShortViewport: isUltraShortViewport
+            )
         }
-        return clampedHeight(CGFloat(storedValue), isLandscape: isLandscape, isShortViewport: isShortViewport)
+        return clampedHeight(
+            CGFloat(storedValue),
+            isLandscape: isLandscape,
+            isShortViewport: isShortViewport,
+            isUltraShortViewport: isUltraShortViewport
+        )
     }
 
     public static func isCurrentlyExpanded(
         height: CGFloat,
         isLandscape: Bool,
-        isShortViewport: Bool
+        isShortViewport: Bool,
+        isUltraShortViewport: Bool = false
     ) -> Bool {
-        let defH = defaultHeight(isLandscape: isLandscape, isShortViewport: isShortViewport)
-        let expH = expandedHeight(isLandscape: isLandscape, isShortViewport: isShortViewport)
+        let defH = defaultHeight(
+            isLandscape: isLandscape,
+            isShortViewport: isShortViewport,
+            isUltraShortViewport: isUltraShortViewport
+        )
+        let expH = expandedHeight(
+            isLandscape: isLandscape,
+            isShortViewport: isShortViewport,
+            isUltraShortViewport: isUltraShortViewport
+        )
         return height >= (defH + expH) * 0.5
     }
 
     public static func toggledPresetHeight(
         currentHeight: CGFloat,
         isLandscape: Bool,
-        isShortViewport: Bool
+        isShortViewport: Bool,
+        isUltraShortViewport: Bool = false
     ) -> CGFloat {
-        if isCurrentlyExpanded(height: currentHeight, isLandscape: isLandscape, isShortViewport: isShortViewport) {
-            return defaultHeight(isLandscape: isLandscape, isShortViewport: isShortViewport)
+        if isCurrentlyExpanded(
+            height: currentHeight,
+            isLandscape: isLandscape,
+            isShortViewport: isShortViewport,
+            isUltraShortViewport: isUltraShortViewport
+        ) {
+            return defaultHeight(
+                isLandscape: isLandscape,
+                isShortViewport: isShortViewport,
+                isUltraShortViewport: isUltraShortViewport
+            )
         }
-        return expandedHeight(isLandscape: isLandscape, isShortViewport: isShortViewport)
+        return expandedHeight(
+            isLandscape: isLandscape,
+            isShortViewport: isShortViewport,
+            isUltraShortViewport: isUltraShortViewport
+        )
     }
 }
 
@@ -169,6 +232,7 @@ public struct JunctionFallbackSchematicView: View {
     public let theme: ThemeManager
     public let isLandscape: Bool
     public let isShortViewport: Bool
+    public let isUltraShortViewport: Bool
     public let userCoordinate: CLLocationCoordinate2D?
     public let userHeadingDegrees: Double
     public let buildings: [SHJunctionLocalBuilding]
@@ -190,6 +254,7 @@ public struct JunctionFallbackSchematicView: View {
         theme: ThemeManager,
         isLandscape: Bool,
         isShortViewport: Bool = false,
+        isUltraShortViewport: Bool = false,
         userCoordinate: CLLocationCoordinate2D? = nil,
         userHeadingDegrees: Double = 0.0,
         buildings: [SHJunctionLocalBuilding] = [],
@@ -201,6 +266,7 @@ public struct JunctionFallbackSchematicView: View {
         self.theme = theme
         self.isLandscape = isLandscape
         self.isShortViewport = isShortViewport
+        self.isUltraShortViewport = isUltraShortViewport
         self.userCoordinate = userCoordinate
         self.userHeadingDegrees = userHeadingDegrees
         self.buildings = buildings
@@ -233,7 +299,8 @@ public struct JunctionFallbackSchematicView: View {
         return SHJunctionCardSizing.resolvedStoredHeight(
             storedValue: raw,
             isLandscape: isLandscape,
-            isShortViewport: isShortViewport
+            isShortViewport: isShortViewport,
+            isUltraShortViewport: isUltraShortViewport
         )
     }
 
@@ -241,14 +308,16 @@ public struct JunctionFallbackSchematicView: View {
         guard isResizableCard else {
             return SHJunctionCardSizing.defaultHeight(
                 isLandscape: isLandscape,
-                isShortViewport: isShortViewport
+                isShortViewport: isShortViewport,
+                isUltraShortViewport: isUltraShortViewport
             )
         }
         if let live = liveResizeHeight {
             return SHJunctionCardSizing.clampedHeight(
                 live,
                 isLandscape: isLandscape,
-                isShortViewport: isShortViewport
+                isShortViewport: isShortViewport,
+                isUltraShortViewport: isUltraShortViewport
             )
         }
         return persistedCardHeight
@@ -258,7 +327,8 @@ public struct JunctionFallbackSchematicView: View {
         SHJunctionCardSizing.isCurrentlyExpanded(
             height: cardHeight,
             isLandscape: isLandscape,
-            isShortViewport: isShortViewport
+            isShortViewport: isShortViewport,
+            isUltraShortViewport: isUltraShortViewport
         )
     }
 
@@ -266,7 +336,8 @@ public struct JunctionFallbackSchematicView: View {
         let clamped = SHJunctionCardSizing.clampedHeight(
             height,
             isLandscape: isLandscape,
-            isShortViewport: isShortViewport
+            isShortViewport: isShortViewport,
+            isUltraShortViewport: isUltraShortViewport
         )
         if isLandscape {
             storedLandscapeHeight = Double(clamped)
@@ -290,7 +361,8 @@ public struct JunctionFallbackSchematicView: View {
         let nextHeight = SHJunctionCardSizing.toggledPresetHeight(
             currentHeight: cardHeight,
             isLandscape: isLandscape,
-            isShortViewport: isShortViewport
+            isShortViewport: isShortViewport,
+            isUltraShortViewport: isUltraShortViewport
         )
         withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
             persistCardHeight(nextHeight)
@@ -503,7 +575,8 @@ public struct JunctionFallbackSchematicView: View {
                     liveResizeHeight = SHJunctionCardSizing.clampedHeight(
                         baseHeight + value.translation.height,
                         isLandscape: isLandscape,
-                        isShortViewport: isShortViewport
+                        isShortViewport: isShortViewport,
+                        isUltraShortViewport: isUltraShortViewport
                     )
                 }
                 .onEnded { value in
@@ -511,7 +584,8 @@ public struct JunctionFallbackSchematicView: View {
                         let finalHeight = SHJunctionCardSizing.clampedHeight(
                             startHeight + value.translation.height,
                             isLandscape: isLandscape,
-                            isShortViewport: isShortViewport
+                            isShortViewport: isShortViewport,
+                            isUltraShortViewport: isUltraShortViewport
                         )
                         persistCardHeight(finalHeight)
                     }
@@ -600,7 +674,7 @@ public struct JunctionFallbackSchematicView: View {
                     HStack(alignment: .center, spacing: 8) {
                         if payload.laneCount > 0 {
                             compactLaneStrip(lightGlass: !isDark)
-                        } else if hasOtherLayer {
+                        } else if hasOtherLayer && !isUltraShortViewport {
                             HStack(spacing: 4) {
                                 Image(systemName: "cube.transparent.fill")
                                     .font(.system(size: SHLayout.minReadableFontPt, weight: .bold))

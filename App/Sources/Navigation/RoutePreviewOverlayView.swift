@@ -94,7 +94,21 @@ public struct RoutePreviewOverlayView: View {
         return actionableSteps.firstIndex(where: { $0.id == focusedID })
     }
 
-    private func stepsViewportHeight(for detent: PreviewSheetDetent, viewportHeight: CGFloat) -> CGFloat {
+    private func stepsViewportHeight(
+        for detent: PreviewSheetDetent,
+        viewportHeight: CGFloat,
+        isUltraShort: Bool = false
+    ) -> CGFloat {
+        if isUltraShort {
+            switch detent {
+            case .compact:
+                return min(92, max(68, viewportHeight * 0.14))
+            case .medium:
+                return min(156, max(112, viewportHeight * 0.27))
+            case .expanded:
+                return min(236, max(160, viewportHeight * 0.41))
+            }
+        }
         switch detent {
         case .compact:
             return min(150, max(132, viewportHeight * 0.165))
@@ -105,15 +119,20 @@ public struct RoutePreviewOverlayView: View {
         }
     }
 
-    private func estimatedBottomOcclusionHeight(for detent: PreviewSheetDetent, viewportHeight: CGFloat, bottomMargin: CGFloat) -> CGFloat {
+    private func estimatedBottomOcclusionHeight(
+        for detent: PreviewSheetDetent,
+        viewportHeight: CGFloat,
+        bottomMargin: CGFloat,
+        isUltraShort: Bool = false
+    ) -> CGFloat {
         let hasSteps = !actionableSteps.isEmpty && !nav.isRecalculatingPreview
         let weatherH: CGFloat = nav.destinationEtaWeather != nil ? 34 : 0
         let fixedChrome: CGFloat = 44 + weatherH + 86 + 62 + 32 + bottomMargin
         if !hasSteps {
             return min(viewportHeight * 0.45, fixedChrome)
         }
-        let stepsBlockH = stepsViewportHeight(for: detent, viewportHeight: viewportHeight) + 34
-        return min(viewportHeight * 0.68, fixedChrome + stepsBlockH)
+        let stepsBlockH = stepsViewportHeight(for: detent, viewportHeight: viewportHeight, isUltraShort: isUltraShort) + 34
+        return min(viewportHeight * (isUltraShort ? 0.64 : 0.68), fixedChrome + stepsBlockH)
     }
 
     private func reportSettledOcclusionHeight(_ height: CGFloat) {
@@ -124,10 +143,21 @@ public struct RoutePreviewOverlayView: View {
         }
     }
 
-    private func handleSelectStep(_ step: SHRouteStep, isLandscape: Bool, viewportHeight: CGFloat, bottomMargin: CGFloat) {
+    private func handleSelectStep(
+        _ step: SHRouteStep,
+        isLandscape: Bool,
+        viewportHeight: CGFloat,
+        bottomMargin: CGFloat,
+        isUltraShort: Bool = false
+    ) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         if !isLandscape && sheetDetent == .expanded {
-            let compactEst = estimatedBottomOcclusionHeight(for: .compact, viewportHeight: viewportHeight, bottomMargin: bottomMargin)
+            let compactEst = estimatedBottomOcclusionHeight(
+                for: .compact,
+                viewportHeight: viewportHeight,
+                bottomMargin: bottomMargin,
+                isUltraShort: isUltraShort
+            )
             dragTranslationY = 0
             lastReportedOcclusionHeight = compactEst
             onBottomOcclusionHeightChanged?(compactEst)
@@ -161,9 +191,14 @@ public struct RoutePreviewOverlayView: View {
                 verticalSizeClass: verticalSizeClass,
                 horizontalSizeClass: horizontalSizeClass
             )
+            let isUltraShort = !isLandscape && SHLayout.isUltraShortPortrait(viewport: geo.size)
             let hMargin = SHLayout.hudHorizontalMargin(isLandscape: isLandscape, viewportWidth: geo.size.width)
-            let topMargin = SHLayout.hudTopMargin(isLandscape: isLandscape)
-            let bottomMargin = SHLayout.hudBottomMargin(isLandscape: isLandscape, bottomSafeInset: geo.safeAreaInsets.bottom)
+            let topMargin = SHLayout.hudTopMargin(isLandscape: isLandscape, isUltraShortPortrait: isUltraShort)
+            let bottomMargin = SHLayout.hudBottomMargin(
+                isLandscape: isLandscape,
+                bottomSafeInset: geo.safeAreaInsets.bottom,
+                isUltraShortPortrait: isUltraShort
+            )
             let portraitMaxW: CGFloat = SHLayout.isRegularCanvas(viewport: geo.size, horizontalSizeClass: horizontalSizeClass)
                 ? SHLayout.portraitMaxFloatingWidth
                 : .infinity
@@ -193,23 +228,38 @@ public struct RoutePreviewOverlayView: View {
 
                     Spacer(minLength: 10)
 
-                    bottomPreviewSheet(viewportHeight: geo.size.height, bottomMargin: bottomMargin)
+                    bottomPreviewSheet(viewportHeight: geo.size.height, bottomMargin: bottomMargin, isUltraShort: isUltraShort)
                         .frame(maxWidth: portraitMaxW)
                         .padding(.horizontal, hMargin)
                         .padding(.bottom, bottomMargin)
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
                 .onAppear {
-                    let est = estimatedBottomOcclusionHeight(for: sheetDetent, viewportHeight: geo.size.height, bottomMargin: bottomMargin)
+                    let est = estimatedBottomOcclusionHeight(
+                        for: sheetDetent,
+                        viewportHeight: geo.size.height,
+                        bottomMargin: bottomMargin,
+                        isUltraShort: isUltraShort
+                    )
                     reportSettledOcclusionHeight(est)
                 }
                 .onChange(of: sheetDetent) { _, newDetent in
-                    let est = estimatedBottomOcclusionHeight(for: newDetent, viewportHeight: geo.size.height, bottomMargin: bottomMargin)
+                    let est = estimatedBottomOcclusionHeight(
+                        for: newDetent,
+                        viewportHeight: geo.size.height,
+                        bottomMargin: bottomMargin,
+                        isUltraShort: isUltraShort
+                    )
                     reportSettledOcclusionHeight(est)
                 }
                 .onChange(of: nav.focusedStepID) { _, newID in
                     if let newID, sheetDetent == .expanded {
-                        let compactEst = estimatedBottomOcclusionHeight(for: .compact, viewportHeight: geo.size.height, bottomMargin: bottomMargin)
+                        let compactEst = estimatedBottomOcclusionHeight(
+                            for: .compact,
+                            viewportHeight: geo.size.height,
+                            bottomMargin: bottomMargin,
+                            isUltraShort: isUltraShort
+                        )
                         dragTranslationY = 0
                         lastReportedOcclusionHeight = compactEst
                         onBottomOcclusionHeightChanged?(compactEst)
@@ -730,7 +780,7 @@ public struct RoutePreviewOverlayView: View {
 
     // MARK: - Bottom Apple Maps 3-Detent Draggable Route Selector + Embedded Steps Preview + Action Row
 
-    private func bottomSheetDragGesture(viewportHeight: CGFloat, bottomMargin: CGFloat) -> some Gesture {
+    private func bottomSheetDragGesture(viewportHeight: CGFloat, bottomMargin: CGFloat, isUltraShort: Bool = false) -> some Gesture {
         DragGesture(minimumDistance: 6, coordinateSpace: .local)
             .onChanged { value in
                 guard Swift.abs(value.translation.height) >= Swift.abs(value.translation.width) * 0.6 else { return }
@@ -738,18 +788,18 @@ public struct RoutePreviewOverlayView: View {
                 if !isDraggingSheet {
                     isDraggingSheet = true
                 }
-                let compactH = stepsViewportHeight(for: .compact, viewportHeight: viewportHeight)
-                let expandedH = stepsViewportHeight(for: .expanded, viewportHeight: viewportHeight)
-                let baseH = stepsViewportHeight(for: sheetDetent, viewportHeight: viewportHeight)
+                let compactH = stepsViewportHeight(for: .compact, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
+                let expandedH = stepsViewportHeight(for: .expanded, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
+                let baseH = stepsViewportHeight(for: sheetDetent, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
                 let proposedH = baseH - value.translation.height
                 let clampedH = min(expandedH + 28, max(compactH - 28, proposedH))
                 dragTranslationY = baseH - clampedH
             }
             .onEnded { value in
-                let compactH = stepsViewportHeight(for: .compact, viewportHeight: viewportHeight)
-                let mediumH = stepsViewportHeight(for: .medium, viewportHeight: viewportHeight)
-                let expandedH = stepsViewportHeight(for: .expanded, viewportHeight: viewportHeight)
-                let baseH = stepsViewportHeight(for: sheetDetent, viewportHeight: viewportHeight)
+                let compactH = stepsViewportHeight(for: .compact, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
+                let mediumH = stepsViewportHeight(for: .medium, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
+                let expandedH = stepsViewportHeight(for: .expanded, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
+                let baseH = stepsViewportHeight(for: sheetDetent, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
                 let predictedH = baseH - value.predictedEndTranslation.height
 
                 let candidates: [(PreviewSheetDetent, CGFloat)] = [
@@ -765,15 +815,20 @@ public struct RoutePreviewOverlayView: View {
                     dragTranslationY = 0
                     sheetDetent = targetDetent
                 }
-                let settledEst = estimatedBottomOcclusionHeight(for: targetDetent, viewportHeight: viewportHeight, bottomMargin: bottomMargin)
+                let settledEst = estimatedBottomOcclusionHeight(
+                    for: targetDetent,
+                    viewportHeight: viewportHeight,
+                    bottomMargin: bottomMargin,
+                    isUltraShort: isUltraShort
+                )
                 reportSettledOcclusionHeight(settledEst)
             }
     }
 
-    private func bottomPreviewSheet(viewportHeight: CGFloat, bottomMargin: CGFloat) -> some View {
-        let expandedStepsH = stepsViewportHeight(for: .expanded, viewportHeight: viewportHeight)
-        let baseStepsH = stepsViewportHeight(for: sheetDetent, viewportHeight: viewportHeight)
-        let liveStepsH = min(expandedStepsH + 24, max(96, baseStepsH - dragTranslationY))
+    private func bottomPreviewSheet(viewportHeight: CGFloat, bottomMargin: CGFloat, isUltraShort: Bool = false) -> some View {
+        let expandedStepsH = stepsViewportHeight(for: .expanded, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
+        let baseStepsH = stepsViewportHeight(for: sheetDetent, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
+        let liveStepsH = min(expandedStepsH + 24, max(isUltraShort ? 64 : 96, baseStepsH - dragTranslationY))
         let isExpanded = (sheetDetent == .expanded)
 
         return VStack(alignment: .leading, spacing: 8) {
@@ -814,7 +869,7 @@ public struct RoutePreviewOverlayView: View {
                     sheetDetent = nextDetent
                 }
             }
-            .highPriorityGesture(bottomSheetDragGesture(viewportHeight: viewportHeight, bottomMargin: bottomMargin))
+            .highPriorityGesture(bottomSheetDragGesture(viewportHeight: viewportHeight, bottomMargin: bottomMargin, isUltraShort: isUltraShort))
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel(isExpanded
                 ? theme.tr("收合路線轉向步驟", "Collapse route turn steps", "ルート案内手順を折りたたむ")
@@ -890,7 +945,7 @@ public struct RoutePreviewOverlayView: View {
                                     compact: false,
                                     cornerRadius: 12
                                 ) {
-                                    handleSelectStep(step, isLandscape: false, viewportHeight: viewportHeight, bottomMargin: bottomMargin)
+                                    handleSelectStep(step, isLandscape: false, viewportHeight: viewportHeight, bottomMargin: bottomMargin, isUltraShort: isUltraShort)
                                 }
                                 .id(step.id)
                             }

@@ -31,10 +31,23 @@ public enum SHLayout {
             return true
         }
         if horizontalSizeClass == .regular && verticalSizeClass == .regular {
-            // iPad full-screen or wide Split View: use split-sidebar when meaningfully wider than tall
-            return viewport.width > viewport.height * 1.12 && viewport.width >= 680
+            // iPad full-screen / Split View stays vertical below 0.92; unfolded near-square dual displays
+            // (>= 680pt wide and >= 0.92 aspect ratio) switch to split-sidebar HUD clear of the center fold.
+            return viewport.width >= 680 && viewport.width >= viewport.height * 0.92
         }
         return viewport.width > viewport.height * 1.12 && viewport.width >= 480
+    }
+
+    /// True on short portrait viewports (< 720pt height, e.g. iPhone SE 375×667 or compact outer displays).
+    public static func isShortPortrait(viewport: CGSize) -> Bool {
+        viewport.height >= viewport.width && viewport.height < 720
+    }
+
+    /// Pure geometric detector for ultra-short portrait viewports (e.g. ~1.455:1 outer foldable displays),
+    /// strictly excluding iPhone SE (375×667 = 1.78:1), standard/Pro/Pro Max iPhones, and iPads.
+    public static func isUltraShortPortrait(viewport: CGSize) -> Bool {
+        viewport.height >= viewport.width &&
+            (viewport.height < 640 || (viewport.height < 720 && viewport.height / max(1, viewport.width) < 1.68))
     }
 
     /// True on narrow viewports like iPhone SE (375pt), 12/13 mini (375pt), or iPad Slide Over (~320pt).
@@ -62,11 +75,17 @@ public enum SHLayout {
         return isNarrowViewport(viewportWidth) ? 10 : 12
     }
 
-    public static func hudTopMargin(isLandscape: Bool) -> CGFloat {
-        isLandscape ? 12 : 8
+    public static func hudTopMargin(isLandscape: Bool, isUltraShortPortrait: Bool = false) -> CGFloat {
+        if isUltraShortPortrait { return 4 }
+        return isLandscape ? 12 : 8
     }
 
-    public static func hudBottomMargin(isLandscape: Bool, bottomSafeInset: CGFloat) -> CGFloat {
+    public static func hudBottomMargin(
+        isLandscape: Bool,
+        bottomSafeInset: CGFloat,
+        isUltraShortPortrait: Bool = false
+    ) -> CGFloat {
+        if isUltraShortPortrait { return 6 }
         if isLandscape { return 12 }
         // Give extra breathing room above the Home Indicator / curved bottom corners
         return bottomSafeInset > 0 ? 10 : 14
@@ -111,22 +130,31 @@ public enum SHLayout {
         isLandscape: Bool,
         isActiveNavigation: Bool,
         isBottomExpanded: Bool,
-        bottomSafeInset: CGFloat
+        bottomSafeInset: CGFloat,
+        isUltraShortPortrait: Bool = false
     ) -> CGFloat {
         if isLandscape {
             return 16
         }
         let safePad: CGFloat = bottomSafeInset > 0 ? 12 : 18
         if isActiveNavigation {
-            return (isBottomExpanded ? 196 : 138) + safePad
+            let collapsedH: CGFloat = isUltraShortPortrait ? 96 : 138
+            return (isBottomExpanded ? 196 : collapsedH) + safePad
         }
         return 74 + safePad
     }
 
-    /// Adaptive Junction Real-View height keeping 375–430pt landscape sidebars strictly inside viewport height.
-    public static func junctionPhotoHeight(isLandscape: Bool, isShortViewport: Bool) -> CGFloat {
+    /// Adaptive Junction Real-View height keeping 375–430pt landscape sidebars and ultra-short outer displays inside viewport height.
+    public static func junctionPhotoHeight(
+        isLandscape: Bool,
+        isShortViewport: Bool,
+        isUltraShortViewport: Bool = false
+    ) -> CGFloat {
         if isLandscape {
             return isShortViewport ? 84 : 106
+        }
+        if isUltraShortViewport {
+            return 98
         }
         return isShortViewport ? 136 : 158
     }

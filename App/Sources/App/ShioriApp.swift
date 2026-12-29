@@ -483,8 +483,13 @@ public struct RootNavigationShellView: View {
                         verticalSizeClass: verticalSizeClass,
                         horizontalSizeClass: horizontalSizeClass
                     )
+                    let isUltraShort = !isLandscape && SHLayout.isUltraShortPortrait(viewport: geo.size)
                     let hMargin = SHLayout.hudHorizontalMargin(isLandscape: isLandscape, viewportWidth: geo.size.width)
-                    let bMargin = SHLayout.hudBottomMargin(isLandscape: isLandscape, bottomSafeInset: geo.safeAreaInsets.bottom)
+                    let bMargin = SHLayout.hudBottomMargin(
+                        isLandscape: isLandscape,
+                        bottomSafeInset: geo.safeAreaInsets.bottom,
+                        isUltraShortPortrait: isUltraShort
+                    )
                     let usableW = max(320, geo.size.width - hMargin * 2)
                     let cardWidth: CGFloat = isLandscape
                         ? SHLayout.landscapeHudSidebarWidth(usableWidth: usableW, uiScale: theme.effectiveUiScale)
@@ -1596,6 +1601,7 @@ public struct RootNavigationShellView: View {
                 verticalSizeClass: verticalSizeClass,
                 horizontalSizeClass: horizontalSizeClass
             )
+            let isUltraShort = !isLandscape && SHLayout.isUltraShortPortrait(viewport: geo.size)
             let hMargin = SHLayout.hudHorizontalMargin(isLandscape: isLandscape, viewportWidth: geo.size.width)
             let usableW = max(320, geo.size.width - hMargin * 2)
             let leftSidebarW = SHLayout.landscapeHudSidebarWidth(usableWidth: usableW, uiScale: theme.effectiveUiScale)
@@ -1603,7 +1609,8 @@ public struct RootNavigationShellView: View {
                 isLandscape: isLandscape,
                 isActiveNavigation: nav.driveMode == .activeNavigation,
                 isBottomExpanded: isBottomControlsExpanded,
-                bottomSafeInset: geo.safeAreaInsets.bottom
+                bottomSafeInset: geo.safeAreaInsets.bottom,
+                isUltraShortPortrait: isUltraShort
             )
             let wheelExtra: CGFloat = (!isLandscape && isFooterWheelPickerExpanded) ? 165.0 : 0.0
             let portraitMusicExtra: CGFloat = (!isLandscape && music.isExpanded)

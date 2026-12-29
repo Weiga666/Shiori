@@ -12,6 +12,7 @@ struct CurrentRoadFooterStripView: View {
     /// (without an extra outer glass pill), preserving parallel-lane switching, Emergency SOS long-press & Parked Finder triple-tap!
     var embeddedInBottomCard: Bool = false
     var compact: Bool = false
+    var ultraCompact: Bool = false
     var onLongPressEmergencyCard: (() -> Void)? = nil
     var onTripleTapParkedFinder: (() -> Void)? = nil
     var onWheelPickerVisibilityChanged: ((Bool) -> Void)? = nil
@@ -61,7 +62,7 @@ struct CurrentRoadFooterStripView: View {
 
     private var displayAdminDistrict: String {
         let raw = nav.currentAdminDistrict
-        guard compact, raw.count >= 5 else { return raw }
+        guard (compact || ultraCompact), raw.count >= 5 else { return raw }
         // In compact landscape sidebar, abbreviate "台南市安南區" -> "安南區" so the primary road name never truncates!
         for suffix in ["市", "縣"] {
             if let range = raw.range(of: suffix), range.upperBound < raw.endIndex {
@@ -74,9 +75,9 @@ struct CurrentRoadFooterStripView: View {
 
     private var shouldShowDoorplateInStrip: Bool {
         guard !nav.currentNearbyDoorplate.isEmpty else { return false }
-        // In compact landscape navigation sidebar, omit low-priority doorplate when a lane/route badge is also shown
-        // so the road name and lane pill stay 100% legible without awkward "安吉路..." / "1之17..." truncation.
-        if compact && embeddedInBottomCard && (!nav.currentLaneLabel.isEmpty || !nav.currentRouteNumber.isEmpty) {
+        // In compact landscape navigation sidebar or ultra-short outer displays, omit low-priority doorplate
+        // when a lane/route badge is also shown so the road name and lane pill stay 100% legible.
+        if (compact || ultraCompact) && embeddedInBottomCard && (!nav.currentLaneLabel.isEmpty || !nav.currentRouteNumber.isEmpty) {
             return false
         }
         return true
@@ -239,8 +240,8 @@ struct CurrentRoadFooterStripView: View {
                     }
                 }
                 .padding(.horizontal, compact ? 12 : (embeddedInBottomCard ? 16 : 14))
-                .padding(.vertical, compact ? 7 : (embeddedInBottomCard ? 10 : 9))
-                .frame(maxWidth: embeddedInBottomCard ? .infinity : nil, minHeight: SHLayout.minTouchTarget)
+                .padding(.vertical, (embeddedInBottomCard && ultraCompact) ? 4 : (compact ? 7 : (embeddedInBottomCard ? 10 : 9)))
+                .frame(maxWidth: embeddedInBottomCard ? .infinity : nil, minHeight: (embeddedInBottomCard && ultraCompact) ? 30 : SHLayout.minTouchTarget)
                 .background(embeddedInBottomCard ? Color.primary.opacity(0.05) : Color.clear)
                 .overlay(alignment: .top) {
                     if embeddedInBottomCard {
