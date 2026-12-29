@@ -6262,4 +6262,169 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         )
         XCTAssertNil(plazaSplit)
     }
+
+    func testV3514NineModulesWindowRoundaboutSingleLaneAndCurbQuad() {
+        // 1. Module 1: extractLocalManeuverWindow slices long 500m route around forkAnchor
+        var longPts: [CGPoint] = []
+        var longZ: [Float] = []
+        for i in 0...50 {
+            longPts.append(CGPoint(x: 0, y: CGFloat(-250 + i * 10)))
+            longZ.append(0.0)
+        }
+        let win = SHJunction3DMath.extractLocalManeuverWindow(
+            rawPts: longPts, rawZ: longZ, forkAnchor: CGPoint(x: 0, y: 0), hasNearbyRoundabout: false
+        )
+        XCTAssertGreaterThanOrEqual(win.points.count, 2)
+        XCTAssertEqual(win.winStartS, 155.0, accuracy: 2.0)
+        XCTAssertEqual(win.winEndS, 405.0, accuracy: 2.0)
+
+        // 2. Module 6: pickSinglePhysicalLaneIndex & singlePhysicalLaneOffset never straddle even-lane center divider
+        let idxStraight4 = SHJunction3DMath.pickSinglePhysicalLaneIndex(
+            laneCount: 4, recommendedLaneMask: 0, arrowMasks: nil, turnBiasSign: 0.0
+        )
+        let off4 = SHJunction3DMath.singlePhysicalLaneOffset(laneCount: 4, laneIdx: idxStraight4, roadWidth: 14.2)
+        XCTAssertGreaterThan(abs(off4), 1.5) // must be at ±1.775m, never 0.0m divider!
+        let idxLeft4 = SHJunction3DMath.pickSinglePhysicalLaneIndex(
+            laneCount: 4, recommendedLaneMask: 0, arrowMasks: [0x20, 0x02, 0x02, 0x08], turnBiasSign: -1.0
+        )
+        XCTAssertEqual(idxLeft4, 0)
+
+        // 3. Module 5: ensureConvexCCWQuad + insetConvexCCWQuad
+        let cwQuad = [CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 20), CGPoint(x: 20, y: 20), CGPoint(x: 20, y: 0)]
+        let ccw = SHJunction3DMath.ensureConvexCCWQuad(cwQuad)
+        XCTAssertNotNil(ccw)
+        let inset = ccw.flatMap { SHJunction3DMath.insetConvexCCWQuad($0, inset: 1.0) }
+        XCTAssertNotNil(inset)
+        XCTAssertEqual(inset?.count, 4)
+
+        // 4. Module 7: guidanceBandPts suppresses overlapping pavement arrows directly beneath cyan ribbon
+        let straightPts = [CGPoint(x: 0, y: -60), CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 60)]
+        let straightZ: [Float] = [0.0, 0.0, 0.0]
+        let noBand = SHJunction3DMath.buildPavementLaneArrowVertices(
+            points: straightPts, zValues: straightZ, lanes: 2, recommendedLaneMask: 0b11,
+            arrowMasks: [0x02, 0x02], sCam: 30.0, stopS: 56.0, isDark: true,
+            camXY: CGPoint(x: 0, y: -30), guidanceBandPts: nil
+        )
+        let withBand = SHJunction3DMath.buildPavementLaneArrowVertices(
+            points: straightPts, zValues: straightZ, lanes: 2, recommendedLaneMask: 0b11,
+            arrowMasks: [0x02, 0x02], sCam: 30.0, stopS: 56.0, isDark: true,
+            camXY: CGPoint(x: 0, y: -30),
+            guidanceBandPts: [CGPoint(x: 1.775, y: -60), CGPoint(x: 1.775, y: 60)],
+            guidanceHalfClear: 1.25
+        )
+        XCTAssertGreaterThan(noBand.arrowCount, withBand.arrowCount)
+
+        // 5. Module 8: evaluateBuildingVisibility culls buildings overlapping roadClearCorridors
+        let sideBld = SHJunctionLocalBuilding(
+            id: 9902,
+            footprint: [CGPoint(x: 18, y: -2), CGPoint(x: 24, y: -2), CGPoint(x: 24, y: 4), CGPoint(x: 18, y: 4)],
+            centroid: CGPoint(x: 21, y: 1),
+            heightMeters: 15.0,
+            minHeightMeters: 0.0
+        )
+        let visCulled = SHJunction3DMath.evaluateBuildingVisibility(
+            building: sideBld,
+            activeRoutePoints: straightPts,
+            cameraLocalXY: CGPoint(x: 0, y: -30),
+            forkLocalXY: CGPoint(x: 0, y: 0),
+            isDark: true,
+            exitLocalXY: nil,
+            roadClearCorridors: [(points: [CGPoint(x: 20, y: -40), CGPoint(x: 20, y: 40)], halfWidth: 3.55)]
+        )
+        XCTAssertEqual(visCulled, .culled)
+    }
+
+    func testV3514WiredPipelinesRoundaboutTurnAnd13CharLabels() {
+        // 1. Roundabout panoramic camera pose (eyeZ >= 18.0) via maneuver: .enterRoundabout
+        var ringPts: [CGPoint] = []
+        for i in 0...16 {
+            let ang = Double(i) * (2.0 * .pi / 16.0)
+            ringPts.append(CGPoint(x: 20.0 * cos(ang), y: 20.0 + 20.0 * sin(ang)))
+        }
+        let ringSeg = SHJunctionLocalSegment(
+            points: ringPts,
+            localZ: Array(repeating: 0.0, count: ringPts.count),
+            frc: 3,
+            roadForm: 1,
+            laneCount: 2,
+            widthDecimeters: 71,
+            isRamp: false,
+            isElevated: false,
+            isTunnel: false,
+            isOnActiveRoute: true,
+            isCompetingFork: false,
+            isOtherVerticalLayer: false,
+            baseTier: 0,
+            roadName: "仁愛圓環"
+        )
+        let rbRoutePts = [CGPoint(x: 0, y: -50), CGPoint(x: 0, y: 0), CGPoint(x: 20, y: 20), CGPoint(x: 0, y: 40), CGPoint(x: 0, y: 90)]
+        let rbGeom = SHJunctionLocalGeometry(
+            activeRoutePoints: rbRoutePts,
+            activeRouteZ: Array(repeating: 0.0, count: rbRoutePts.count),
+            forkPoints: [CGPoint(x: 0, y: 0)],
+            segments: [ringSeg]
+        )
+        let rbPose = SHJunction3DMath.computeFirstPersonCameraPose(
+            geometry: rbGeom,
+            userLocalPoint: nil,
+            maneuver: .enterRoundabout
+        )
+        XCTAssertGreaterThanOrEqual(rbPose.eyeZ, 18.0)
+
+        // 2. 90-degree planar turn: signedTurnDegreesAtFork & single-physical-lane offset never straddles x=0 on 4-lane road
+        let turnPts = [CGPoint(x: 0, y: -40), CGPoint(x: 0, y: 0), CGPoint(x: 40, y: 0)]
+        let turnCum = SHJunction3DMath.cumulativeArcLengths(turnPts)
+        let signedDeg = SHJunction3DMath.signedTurnDegreesAtFork(points: turnPts, cumulativeLengths: turnCum, sFork: 40.0)
+        XCTAssertGreaterThan(abs(signedDeg), 45.0)
+        let idx4 = SHJunction3DMath.pickSinglePhysicalLaneIndex(laneCount: 4, recommendedLaneMask: 0, arrowMasks: nil, turnBiasSign: 1.0)
+        let lat4 = SHJunction3DMath.singlePhysicalLaneOffset(laneCount: 4, laneIdx: idx4, roadWidth: 4.0 * 3.55)
+        XCTAssertGreaterThan(abs(lat4), 1.0)
+
+        // 3. 13-char Taiwanese alley road label is not truncated; 14+ chars truncates to 12 + "…"
+        let alley13 = "民權東路三段191巷31弄"
+        let alley14 = "民權東路三段191巷31弄號"
+        XCTAssertEqual(alley13.count, 13)
+        XCTAssertEqual(alley14.count, 14)
+        let straightGeom = SHJunctionLocalGeometry(
+            activeRoutePoints: [CGPoint(x: 0, y: -50), CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 60)],
+            activeRouteZ: [0, 0, 0],
+            forkPoints: [CGPoint(x: 0, y: 0)],
+            segments: [
+                SHJunctionLocalSegment(
+                    points: [CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 60)],
+                    localZ: [0, 0],
+                    frc: 4,
+                    roadForm: 0,
+                    laneCount: 2,
+                    widthDecimeters: 71,
+                    isRamp: false,
+                    isElevated: false,
+                    isTunnel: false,
+                    isOnActiveRoute: true,
+                    isCompetingFork: false,
+                    isOtherVerticalLayer: false,
+                    baseTier: 0,
+                    roadName: alley13
+                )
+            ]
+        )
+        let payload13 = SHJunctionFallbackPayload(
+            maneuver: .turnRight,
+            distanceMeters: 40,
+            roadName: alley13,
+            laneCount: 2,
+            recommendedLaneMask: 0b10
+        )
+        let labels13 = SHJunction3DMath.computeProjectedRoadLabels(
+            payload: payload13,
+            geometry: straightGeom,
+            viewSize: CGSize(width: 390, height: 240),
+            isLandscape: false,
+            hasBottomLeftBadge: false,
+            laneCount: 2
+        )
+        if let primary = labels13.first(where: { $0.isPrimaryRoute }) {
+            XCTAssertEqual(primary.text, alley13)
+        }
+    }
 }

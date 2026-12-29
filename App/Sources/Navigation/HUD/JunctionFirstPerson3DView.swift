@@ -486,7 +486,7 @@ public enum SHJunction3DMath {
     public static let targetHorizontalFovDegrees: Double = 68.0
     public static let minAdaptiveVerticalFovDegrees: CGFloat = 30.0
     public static let defaultCameraZNear: Double = 0.8
-    public static let defaultCameraZFar: Double = 260.0
+    public static let defaultCameraZFar: Double = 340.0
 
     /// Adaptive vertical FOV keeping wide landscape/card viewports (`aspect > 1.30`) locked to a natural
     /// ~68° horizontal FOV (clamped to `30°...54°`), preventing fisheye distortion on flat banners while
@@ -753,8 +753,8 @@ public enum SHJunction3DMath {
         var residualLat: Float = 0.0
         if !skipResidual && Swift.abs(startLat) > 0.05 {
             let osmLatAtJoin = ((joinSmp.x - Float(forkPos.x)) * rFork.rx + (joinSmp.y - Float(forkPos.y)) * rFork.ry) * sideSign
-            if osmLatAtJoin < Swift.abs(startLat) * 0.85 {
-                residualLat = sideSign * (Swift.abs(startLat) - max(Float(0.0), osmLatAtJoin))
+            if osmLatAtJoin < Swift.abs(startLat) {
+                residualLat = sideSign * (Swift.abs(startLat) - osmLatAtJoin)
             }
         }
 
@@ -792,8 +792,10 @@ public enum SHJunction3DMath {
                     cumulativeLengths: baseCum,
                     atArcMeters: d
                 )
-                px = smp.x + smp.ty * residualLat
-                py = smp.y + (-smp.tx) * residualLat
+                let fadeU = min(Float(1.0), max(Float(0.0), (d - joinLen) / 45.0))
+                let effRes = residualLat * (1.0 - 0.5 * fadeU * fadeU * (3.0 - 2.0 * fadeU))
+                px = smp.x + smp.ty * effRes
+                py = smp.y + (-smp.tx) * effRes
             }
             let uz = min(Float(1.0), max(Float(0.0), d / 16.0))
             let sz = uz * uz * (3.0 - 2.0 * uz)
@@ -811,7 +813,8 @@ public enum SHJunction3DMath {
         points: [CGPoint],
         zValues: [Float],
         minRadius: Float,
-        maxAngleStepDeg: Float = 9.0
+        maxAngleStepDeg: Float = 9.0,
+        adaptiveGentle: Bool = true
     ) -> (points: [CGPoint], zValues: [Float]) {
         guard !points.isEmpty else { return ([], []) }
         let rawZ = (zValues.count == points.count)
@@ -833,6 +836,48 @@ public enum SHJunction3DMath {
         guard !finitePts.isEmpty else { return ([], []) }
         guard finitePts.count >= 3, minRadius.isFinite, minRadius > 0.1 else {
             return (finitePts, finiteZ)
+        }
+
+        // Closed-loop circular/oval fillet (e.g. roundabout rings #001)
+        let isClosed = finitePts.count >= 4 && Float(hypot(finitePts[0].x - finitePts[finitePts.count - 1].x, finitePts[0].y - finitePts[finitePts.count - 1].y)) <= 0.45
+        if isClosed {
+            var ringPts: [CGPoint] = []
+            var ringZ: [Float] = []
+            for i in 0..<(finitePts.count - 1) {
+                if ringPts.isEmpty || Float(hypot(finitePts[i].x - ringPts[ringPts.count - 1].x, finitePts[i].y - ringPts[ringPts.count - 1].y)) >= 0.20 {
+                    ringPts.append(finitePts[i])
+                    ringZ.append(finiteZ[i])
+                }
+            }
+            if ringPts.count >= 4 {
+                let m = ringPts.count
+                let padPts = [ringPts[m - 1]] + ringPts + [ringPts[0], ringPts[1]]
+                let padZ = [ringZ[m - 1]] + ringZ + [ringZ[0], ringZ[1]]
+                let openFil = filletPolyline3D(points: padPts, zValues: padZ, minRadius: minRadius, maxAngleStepDeg: maxAngleStepDeg, adaptiveGentle: adaptiveGentle)
+                let oc = cumulativeArcLengths(openFil.points)
+                let headCount = min(openFil.points.count, 16)
+                let s0 = projectPointOntoPolyline(ringPts[0], polyline: Array(openFil.points.prefix(headCount))).arcMeters
+                let tailStart = max(0, openFil.points.count - 20)
+                let tailPts = Array(openFil.points[tailStart...])
+                let tailPr = projectPointOntoPolyline(ringPts[0], polyline: tailPts)
+                let s1 = oc[tailStart] + tailPr.arcMeters
+                if s1 > s0 + 5.0 {
+                    var slPts: [CGPoint] = []
+                    var slZ: [Float] = []
+                    let pStart = samplePolyline3D(points: openFil.points, zValues: openFil.zValues, cumulativeLengths: oc, atArcMeters: s0)
+                    slPts.append(CGPoint(x: CGFloat(pStart.x), y: CGFloat(pStart.y)))
+                    slZ.append(pStart.z)
+                    for idx in 0..<openFil.points.count where oc[idx] > s0 + 0.05 && oc[idx] < s1 - 0.05 {
+                        slPts.append(openFil.points[idx])
+                        slZ.append(openFil.zValues[idx])
+                    }
+                    slPts.append(slPts[0])
+                    slZ.append(slZ[0])
+                    if slPts.count >= 4 {
+                        return (slPts, slZ)
+                    }
+                }
+            }
         }
 
         // 1. Remove near-coincident duplicate vertices (< 0.05m)
@@ -930,7 +975,11 @@ public enum SHJunction3DMath {
             }
 
             let clampedHalfTurn = min(turnRad * 0.5, maxHalfTurnRad)
-            let idealD = minRadius * tan(clampedHalfTurn)
+            let turnDeg = turnRad * 180.0 / .pi
+            let rTarget: Float = (adaptiveGentle && turnDeg < 28.0)
+                ? minRadius * min(Float(6.0), max(Float(1.0), 28.0 / max(Float(3.2), turnDeg)))
+                : minRadius
+            let idealD = rTarget * tan(clampedHalfTurn)
             let d = min(idealD, 0.45 * min(len0, len1))
             guard d.isFinite, d > 0.05 else {
                 outPts.append(pCurr)
@@ -1480,7 +1529,8 @@ public enum SHJunction3DMath {
         userLocalPoint: CGPoint?,
         overheadCandidates: [SHJunction3DSegmentElevationProfile],
         cutInLocalPoint: CGPoint? = nil,
-        isExplicitTurnManeuver: Bool = false
+        isExplicitTurnManeuver: Bool = false,
+        roundaboutSpec: RoundaboutSystemSpec? = nil
     ) -> SHJunction3DCameraPose {
         _ = userLocalPoint // Static fork framing: ignore live GPS position for camera placement
         guard activeRoutePoints.count >= 2 else {
@@ -1532,7 +1582,13 @@ public enum SHJunction3DMath {
         let turnAngleDeg = turnAngleDegreesAtFork(points: activeRoutePoints, cumulativeLengths: cumLen, sFork: sFork)
         let isTurnOrDual = (turnAngleDeg >= 38.0) || hasDualFocus || isExplicitTurnManeuver
 
-        let sCam: Float = activeCutInS.map { max(0.0, $0 - 22.0) } ?? max(0.0, sFork - 30.0)
+        let sCam: Float
+        if let rb = roundaboutSpec {
+            let stepBack = min(Float(35.0), max(Float(24.0), 22.0 + rb.innerRadius * 0.22))
+            sCam = max(Float(0.0), rb.sFirstRingEntry - stepBack)
+        } else {
+            sCam = activeCutInS.map { max(0.0, $0 - 22.0) } ?? max(0.0, sFork - 30.0)
+        }
         let camSample = samplePolyline3D(points: activeRoutePoints, zValues: safeRouteZ, cumulativeLengths: cumLen, atArcMeters: sCam)
 
         var finalLookX: Float
@@ -1540,12 +1596,20 @@ public enum SHJunction3DMath {
         var lookZ: Float
         let baseEyeOffset: Float
 
-        if isTurnOrDual {
+        if let rb = roundaboutSpec {
+            baseEyeOffset = min(Float(34.5), max(Float(18.0), 14.5 + rb.innerRadius * 0.40))
+            let entrySmp = samplePolyline3D(points: activeRoutePoints, zValues: safeRouteZ, cumulativeLengths: cumLen, atArcMeters: rb.sFirstRingEntry)
+            let exitSmp = samplePolyline3D(points: activeRoutePoints, zValues: safeRouteZ, cumulativeLengths: cumLen, atArcMeters: min(totalLen, rb.sLastRingExit + 14.0))
+            finalLookX = 0.26 * entrySmp.x + 0.40 * Float(rb.center.x) + 0.34 * exitSmp.x
+            finalLookY = 0.26 * entrySmp.y + 0.40 * Float(rb.center.y) + 0.34 * exitSmp.y
+            lookZ = forkSample.z + 0.5
+        } else if isTurnOrDual {
             let effectiveTurnDeg = isExplicitTurnManeuver ? max(turnAngleDeg, 68.0) : turnAngleDeg
             let rawTurnBlend = min(1.0, max(0.0, (effectiveTurnDeg - 35.0) / 55.0))
             let turnBlend = hasDualFocus ? max(rawTurnBlend, 0.55) : rawTurnBlend
             let spanBonus: Float = activeCutInS.map { min(3.5, (sFork - $0) * 0.08) } ?? 0.0
-            baseEyeOffset = 9.0 + 7.5 * turnBlend + spanBonus
+            let uTurnBonus: Float = (turnAngleDeg >= 135.0) ? 3.5 : 0.0
+            baseEyeOffset = 9.0 + 7.5 * turnBlend + spanBonus + uTurnBonus
 
             let sExitLook = min(totalLen, sFork + (hasDualFocus ? 22.0 : 18.0))
             let exitLook = samplePolyline3D(points: activeRoutePoints, zValues: safeRouteZ, cumulativeLengths: cumLen, atArcMeters: sExitLook)
@@ -1670,7 +1734,7 @@ public enum SHJunction3DMath {
         }
 
         var wasClamped = false
-        if lowestOverheadZ < .greatestFiniteMagnitude {
+        if roundaboutSpec == nil && lowestOverheadZ < .greatestFiniteMagnitude {
             let clearance = lowestOverheadZ - deckZ
             let safeFloor: Float
             let overheadCeiling: Float
@@ -1722,9 +1786,33 @@ public enum SHJunction3DMath {
         geometry: SHJunctionLocalGeometry,
         userLocalPoint: CGPoint?,
         cutInLocalPoint: CGPoint? = nil,
-        isExplicitTurnManeuver: Bool = false
+        isExplicitTurnManeuver: Bool = false,
+        maneuver: SHManeuverKind = .unknown
     ) -> SHJunction3DCameraPose {
-        let routeZ = resolvedActiveRouteZ(for: geometry)
+        let rawRouteZ = resolvedActiveRouteZ(for: geometry)
+        let forkAnchor = primaryForkPoint(in: geometry.forkPoints)
+        let hasNearbyRb = (maneuver == .enterRoundabout) || geometry.segments.contains {
+            !$0.isOtherVerticalLayer && $0.roadForm == 1 && minDistanceToPolyline2D(forkAnchor, polyline: $0.points) <= 28.0
+        }
+        let win = extractLocalManeuverWindow(
+            rawPts: geometry.activeRoutePoints,
+            rawZ: rawRouteZ,
+            forkAnchor: forkAnchor,
+            hasNearbyRoundabout: hasNearbyRb
+        )
+        let winCum = cumulativeArcLengths(win.points)
+        let winSFork = win.points.count >= 2
+            ? projectPointOntoPolyline(forkAnchor, polyline: win.points, cumulativeLengths: winCum).arcMeters
+            : 0.0
+        let rbSys = analyzeRoundaboutSystem(
+            routePts: win.points,
+            routeZ: win.zValues,
+            routeCum: winCum,
+            sFork: winSFork,
+            forkAnchor: forkAnchor,
+            segments: geometry.segments,
+            maneuver: maneuver
+        )
         let candidates: [SHJunction3DSegmentElevationProfile] = geometry.segments.map { seg in
             SHJunction3DSegmentElevationProfile(
                 points: seg.points,
@@ -1735,13 +1823,14 @@ public enum SHJunction3DMath {
             )
         }
         return computeFirstPersonCameraPose(
-            activeRoutePoints: geometry.activeRoutePoints,
-            activeRouteZ: routeZ,
+            activeRoutePoints: win.points,
+            activeRouteZ: win.zValues,
             forkPoints: geometry.forkPoints,
             userLocalPoint: userLocalPoint,
             overheadCandidates: candidates,
             cutInLocalPoint: cutInLocalPoint,
-            isExplicitTurnManeuver: isExplicitTurnManeuver
+            isExplicitTurnManeuver: isExplicitTurnManeuver,
+            roundaboutSpec: rbSys
         )
     }
 
@@ -1757,15 +1846,27 @@ public enum SHJunction3DMath {
         cameraLocalXY: CGPoint,
         forkLocalXY: CGPoint,
         isDark: Bool,
-        exitLocalXY: CGPoint? = nil
+        exitLocalXY: CGPoint? = nil,
+        roadClearCorridors: [(points: [CGPoint], halfWidth: Float)] = []
     ) -> SHJunctionBuildingVisibility {
         if activeRoutePoints.count >= 2 {
             let centroidDist = minDistanceToPolyline2D(building.centroid, polyline: activeRoutePoints)
-            if centroidDist < 6.0 {
+            if centroidDist < 6.5 {
                 return .culled
             }
             for vertex in building.footprint {
-                if minDistanceToPolyline2D(vertex, polyline: activeRoutePoints) < 6.0 {
+                if minDistanceToPolyline2D(vertex, polyline: activeRoutePoints) < 6.5 {
+                    return .culled
+                }
+            }
+        }
+        for cor in roadClearCorridors where cor.points.count >= 2 {
+            let clearD = cor.halfWidth + 1.35
+            if minDistanceToPolyline2D(building.centroid, polyline: cor.points) < clearD {
+                return .culled
+            }
+            for vertex in building.footprint {
+                if minDistanceToPolyline2D(vertex, polyline: cor.points) < clearD {
                     return .culled
                 }
             }
@@ -2134,7 +2235,8 @@ public enum SHJunction3DMath {
             geometry: geometry,
             userLocalPoint: nil,
             cutInLocalPoint: cutInPt,
-            isExplicitTurnManeuver: isExplicitTurnManeuver(payload.maneuver)
+            isExplicitTurnManeuver: isExplicitTurnManeuver(payload.maneuver),
+            maneuver: payload.maneuver
         )
         let routePts = geometry.activeRoutePoints
         let routeZ = resolvedActiveRouteZ(for: geometry)
@@ -2942,7 +3044,7 @@ public enum SHJunction3DMath {
 
     private static func truncateRoadLabelText(_ cleaned: String) -> String {
         if containsCJKCharacters(cleaned) {
-            return cleaned.count > 8 ? String(cleaned.prefix(7)) + "…" : cleaned
+            return cleaned.count > 13 ? String(cleaned.prefix(12)) + "…" : cleaned
         }
         return cleaned.count > 14 ? String(cleaned.prefix(13)) + "…" : cleaned
     }
@@ -3807,13 +3909,17 @@ public enum SHJunction3DMath {
     /// Smoothly fades Pass 1 outer border color into asphalt color over `40m -> 75m` from the camera
     /// using Hermite smoothstep (`t*t*(3 - 2*t)`), eliminating sub-pixel dotted lines at far distances
     /// while keeping Pass 1 100% opaque (`writesToDepthBuffer = true`).
-    public static func borderDistanceFadeFactor(distanceFromCamera: Double) -> Double {
+    public static func borderDistanceFadeFactor(
+        distanceFromCamera: Double,
+        fadeStart: Double = borderFadeStartDistanceMeters,
+        fadeEnd: Double = borderFadeEndDistanceMeters
+    ) -> Double {
         guard !distanceFromCamera.isNaN else { return 0.0 }
-        if distanceFromCamera <= borderFadeStartDistanceMeters { return 0.0 }
-        if distanceFromCamera >= borderFadeEndDistanceMeters { return 1.0 }
-        let span = borderFadeEndDistanceMeters - borderFadeStartDistanceMeters
+        if distanceFromCamera <= fadeStart { return 0.0 }
+        if distanceFromCamera >= fadeEnd { return 1.0 }
+        let span = fadeEnd - fadeStart
         guard span > 1e-6 else { return 1.0 }
-        let t = (distanceFromCamera - borderFadeStartDistanceMeters) / span
+        let t = (distanceFromCamera - fadeStart) / span
         return t * t * (3.0 - 2.0 * t)
     }
 
@@ -4581,6 +4687,52 @@ private struct GuidanceBuildSpec: Sendable {
     let isDark: Bool
     let routeGlowHex: String
     let roadWidths: [Float]?
+    let precomputedBandPts: [CGPoint]?
+    let precomputedBandZ: [Float]?
+    let precomputedBaseBandW: Float?
+    let precomputedExitRoadWidth: Float?
+    let precomputedChevPeriod: Float?
+    let precomputedSCamOnBand: Float?
+
+    init(
+        fullPts: [CGPoint],
+        fullZ: [Float],
+        fullCum: [Float],
+        sFork: Float,
+        totalRouteLen: Float,
+        mainTurnAngleDeg: Float,
+        layout: SHJunctionForkLaneLayout,
+        laneCount: UInt8,
+        recommendedLaneMask: UInt8,
+        isDark: Bool,
+        routeGlowHex: String,
+        roadWidths: [Float]?,
+        precomputedBandPts: [CGPoint]? = nil,
+        precomputedBandZ: [Float]? = nil,
+        precomputedBaseBandW: Float? = nil,
+        precomputedExitRoadWidth: Float? = nil,
+        precomputedChevPeriod: Float? = nil,
+        precomputedSCamOnBand: Float? = nil
+    ) {
+        self.fullPts = fullPts
+        self.fullZ = fullZ
+        self.fullCum = fullCum
+        self.sFork = sFork
+        self.totalRouteLen = totalRouteLen
+        self.mainTurnAngleDeg = mainTurnAngleDeg
+        self.layout = layout
+        self.laneCount = laneCount
+        self.recommendedLaneMask = recommendedLaneMask
+        self.isDark = isDark
+        self.routeGlowHex = routeGlowHex
+        self.roadWidths = roadWidths
+        self.precomputedBandPts = precomputedBandPts
+        self.precomputedBandZ = precomputedBandZ
+        self.precomputedBaseBandW = precomputedBaseBandW
+        self.precomputedExitRoadWidth = precomputedExitRoadWidth
+        self.precomputedChevPeriod = precomputedChevPeriod
+        self.precomputedSCamOnBand = precomputedSCamOnBand
+    }
 }
 
 private struct PreparedRGBAColor: Sendable, Equatable {
@@ -4601,6 +4753,348 @@ private struct PreparedRGBAColor: Sendable, Equatable {
 
 extension SHJunction3DMath {
     public static let minBridgeClearanceMeters: Float = 5.8
+
+    // MARK: - Module 1: Local Maneuver Window Extraction
+
+    internal struct LocalManeuverWindow: Sendable {
+        let points: [CGPoint]
+        let zValues: [Float]
+        let winStartS: Float
+        let winEndS: Float
+        let allCum: [Float]
+    }
+
+    internal static func extractLocalManeuverWindow(
+        rawPts: [CGPoint],
+        rawZ: [Float],
+        forkAnchor: CGPoint,
+        hasNearbyRoundabout: Bool
+    ) -> LocalManeuverWindow {
+        guard rawPts.count >= 2 else {
+            return LocalManeuverWindow(points: rawPts, zValues: rawZ, winStartS: 0, winEndS: 0, allCum: cumulativeArcLengths(rawPts))
+        }
+        let cum = cumulativeArcLengths(rawPts)
+        let tot = cum.last ?? 0.0
+        let postSpan: Float = hasNearbyRoundabout ? 240.0 : 155.0
+        let preSpan: Float = 95.0
+        if tot <= preSpan + postSpan + 20.0 {
+            return LocalManeuverWindow(points: rawPts, zValues: rawZ, winStartS: 0, winEndS: tot, allCum: cum)
+        }
+        var rawHits: [(s: Float, d: Float)] = []
+        for i in 0..<(rawPts.count - 1) {
+            let ax = Float(rawPts[i].x), ay = Float(rawPts[i].y)
+            let bx = Float(rawPts[i + 1].x), by = Float(rawPts[i + 1].y)
+            let vx = bx - ax, vy = by - ay
+            let len2 = vx * vx + vy * vy
+            let t: Float = len2 > 1e-6 ? min(1.0, max(0.0, ((Float(forkAnchor.x) - ax) * vx + (Float(forkAnchor.y) - ay) * vy) / len2)) : 0.0
+            let px = ax + vx * t, py = ay + vy * t
+            let d = hypot(Float(forkAnchor.x) - px, Float(forkAnchor.y) - py)
+            if d <= 24.0 {
+                rawHits.append((cum[i] + sqrt(len2) * t, d))
+            }
+        }
+        if rawHits.isEmpty {
+            let pr = projectPointOntoPolyline(forkAnchor, polyline: rawPts, cumulativeLengths: cum)
+            rawHits.append((pr.arcMeters, pr.distanceMeters))
+        }
+        rawHits.sort { $0.s < $1.s }
+        var clusters: [(bestS: Float, bestD: Float, maxS: Float)] = []
+        for h in rawHits {
+            if clusters.isEmpty || h.s - clusters[clusters.count - 1].maxS > 36.0 {
+                clusters.append((h.s, h.d, h.s))
+            } else {
+                let lastIdx = clusters.count - 1
+                clusters[lastIdx].maxS = h.s
+                if h.d < clusters[lastIdx].bestD {
+                    clusters[lastIdx].bestD = h.d
+                    clusters[lastIdx].bestS = h.s
+                }
+            }
+        }
+        var chosenS = clusters[0].bestS
+        var bestScore: Float = -1e9
+        for cl in clusters {
+            let p0 = samplePolyline3D(points: rawPts, zValues: rawZ, cumulativeLengths: cum, atArcMeters: max(0.0, cl.bestS - 22.0))
+            let p1 = samplePolyline3D(points: rawPts, zValues: rawZ, cumulativeLengths: cum, atArcMeters: max(0.0, cl.bestS - 2.0))
+            let dl = hypot(p1.x - p0.x, p1.y - p0.y)
+            let alignY: Float = dl > 0.4 ? ((p1.y - p0.y) / dl) : p1.ty
+            let score = alignY * 2.5 - cl.bestD * 0.06
+            if score > bestScore { bestScore = score; chosenS = cl.bestS }
+        }
+        let winStartS = max(Float(0.0), chosenS - preSpan)
+        let winEndS = min(tot, chosenS + postSpan)
+        var slPts: [CGPoint] = []
+        var slZ: [Float] = []
+        let pS = samplePolyline3D(points: rawPts, zValues: rawZ, cumulativeLengths: cum, atArcMeters: winStartS)
+        slPts.append(CGPoint(x: CGFloat(pS.x), y: CGFloat(pS.y)))
+        slZ.append(pS.z)
+        for i in 0..<rawPts.count where cum[i] > winStartS + 0.05 && cum[i] < winEndS - 0.05 {
+            slPts.append(rawPts[i])
+            slZ.append(rawZ[i])
+        }
+        let pE = samplePolyline3D(points: rawPts, zValues: rawZ, cumulativeLengths: cum, atArcMeters: winEndS)
+        slPts.append(CGPoint(x: CGFloat(pE.x), y: CGFloat(pE.y)))
+        slZ.append(pE.z)
+        if slPts.count >= 2 {
+            return LocalManeuverWindow(points: slPts, zValues: slZ, winStartS: winStartS, winEndS: winEndS, allCum: cum)
+        }
+        return LocalManeuverWindow(points: rawPts, zValues: rawZ, winStartS: 0, winEndS: tot, allCum: cum)
+    }
+
+    // MARK: - Module 2: Roundabout System Analysis
+
+    public struct RoundaboutSystemSpec: Sendable {
+        public let center: CGPoint
+        public let innerRadius: Float
+        public let outerRadius: Float
+        public var sInnerEntry: Float
+        public var sInnerExit: Float
+        public let sFirstRingEntry: Float
+        public var sLastRingExit: Float
+        public var innerRingWidth: Float
+
+        public init(
+            center: CGPoint,
+            innerRadius: Float,
+            outerRadius: Float,
+            sInnerEntry: Float,
+            sInnerExit: Float,
+            sFirstRingEntry: Float,
+            sLastRingExit: Float,
+            innerRingWidth: Float
+        ) {
+            self.center = center
+            self.innerRadius = innerRadius
+            self.outerRadius = outerRadius
+            self.sInnerEntry = sInnerEntry
+            self.sInnerExit = sInnerExit
+            self.sFirstRingEntry = sFirstRingEntry
+            self.sLastRingExit = sLastRingExit
+            self.innerRingWidth = innerRingWidth
+        }
+    }
+
+    internal static func analyzeRoundaboutSystem(
+        routePts: [CGPoint],
+        routeZ: [Float],
+        routeCum: [Float],
+        sFork: Float,
+        forkAnchor: CGPoint,
+        segments: [SHJunctionLocalSegment],
+        maneuver: SHManeuverKind
+    ) -> RoundaboutSystemSpec? {
+        let rbSegs = segments.enumerated().filter {
+            !$0.element.isOtherVerticalLayer && !$0.element.isElevated && $0.element.baseTier == 0 && $0.element.roadForm == 1 && $0.element.points.count >= 2
+        }
+        let isRb = (maneuver == .enterRoundabout) || rbSegs.contains { minDistanceToPolyline2D(forkAnchor, polyline: $0.element.points) <= 22.0 }
+        guard isRb, !rbSegs.isEmpty, routePts.count >= 2 else { return nil }
+
+        let tot = routeCum.last ?? 0.0
+        var sFirstRing: Float? = nil
+        var sLastRing: Float? = nil
+        var s = max(Float(0.0), sFork - 70.0)
+        while s <= min(tot, sFork + 150.0) {
+            let sm = samplePolyline3D(points: routePts, zValues: routeZ, cumulativeLengths: routeCum, atArcMeters: s)
+            let pt = CGPoint(x: CGFloat(sm.x), y: CGFloat(sm.y))
+            if rbSegs.contains(where: { minDistanceToPolyline2D(pt, polyline: $0.element.points) <= 4.5 }) {
+                if sFirstRing == nil { sFirstRing = s }
+                sLastRing = s
+            }
+            s += 2.0
+        }
+        let effFirst = sFirstRing ?? sFork
+        let effLast = sLastRing ?? min(tot, sFork + 36.0)
+
+        let seedRb = rbSegs.filter { minDistanceToPolyline2D(forkAnchor, polyline: $0.element.points) <= 28.0 }
+        var innerGroup = Set((seedRb.isEmpty ? rbSegs : seedRb).map(\.offset))
+        var grown = true
+        var iter = 0
+        while grown && iter < 12 {
+            iter += 1
+            grown = false
+            for cand in rbSegs where !innerGroup.contains(cand.offset) {
+                let a0 = cand.element.points[0], a1 = cand.element.points[cand.element.points.count - 1]
+                for cur in rbSegs where innerGroup.contains(cur.offset) {
+                    let b0 = cur.element.points[0], b1 = cur.element.points[cur.element.points.count - 1]
+                    if Float(hypot(a0.x - b0.x, a0.y - b0.y)) <= 1.2 || Float(hypot(a0.x - b1.x, a0.y - b1.y)) <= 1.2 ||
+                       Float(hypot(a1.x - b0.x, a1.y - b0.y)) <= 1.2 || Float(hypot(a1.x - b1.x, a1.y - b1.y)) <= 1.2 {
+                        innerGroup.insert(cand.offset)
+                        grown = true
+                        break
+                    }
+                }
+            }
+        }
+        var ringVerts: [CGPoint] = []
+        for item in rbSegs where innerGroup.contains(item.offset) {
+            ringVerts.append(contentsOf: item.element.points)
+        }
+        guard ringVerts.count >= 3 else { return nil }
+        var minX = CGFloat.greatestFiniteMagnitude, maxX = -CGFloat.greatestFiniteMagnitude
+        var minY = CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
+        for p in ringVerts {
+            minX = min(minX, p.x); maxX = max(maxX, p.x)
+            minY = min(minY, p.y); maxY = max(maxY, p.y)
+        }
+        let cx = 0.5 * (minX + maxX)
+        let cy = 0.5 * (minY + maxY)
+        var rSum: Float = 0.0
+        for p in ringVerts { rSum += Float(hypot(p.x - cx, p.y - cy)) }
+        let rMean = min(Float(95.0), max(Float(8.0), rSum / Float(ringVerts.count)))
+
+        var maxRingR = rMean
+        for item in rbSegs {
+            for p in item.element.points {
+                let d = Float(hypot(p.x - cx, p.y - cy))
+                if d <= rMean * 2.15 { maxRingR = max(maxRingR, d) }
+            }
+        }
+        var sApproachOuter = effFirst
+        var sp = effFirst
+        while sp >= max(Float(0.0), effFirst - 55.0) {
+            let sm = samplePolyline3D(points: routePts, zValues: routeZ, cumulativeLengths: routeCum, atArcMeters: sp)
+            if Float(hypot(CGFloat(sm.x) - cx, CGFloat(sm.y) - cy)) <= maxRingR + 5.0 {
+                sApproachOuter = sp
+            } else { break }
+            sp -= 2.0
+        }
+        var sDepartOuter = effLast
+        var sd = effLast
+        while sd <= min(tot, effLast + 55.0) {
+            let sm = samplePolyline3D(points: routePts, zValues: routeZ, cumulativeLengths: routeCum, atArcMeters: sd)
+            if Float(hypot(CGFloat(sm.x) - cx, CGFloat(sm.y) - cy)) <= maxRingR + 5.0 {
+                sDepartOuter = sd
+            } else { break }
+            sd += 2.0
+        }
+        return RoundaboutSystemSpec(
+            center: CGPoint(x: cx, y: cy),
+            innerRadius: rMean,
+            outerRadius: maxRingR,
+            sInnerEntry: effFirst,
+            sInnerExit: effLast,
+            sFirstRingEntry: sApproachOuter,
+            sLastRingExit: sDepartOuter,
+            innerRingWidth: 3.0 * standardLaneWidthMeters
+        )
+    }
+
+    // MARK: - Module 6: Signed Turn Angle & Single-Physical-Lane Selector
+
+    internal static func signedTurnDegreesAtFork(
+        points: [CGPoint],
+        cumulativeLengths: [Float],
+        sFork: Float
+    ) -> Float {
+        let total = cumulativeLengths.last ?? 0.0
+        guard points.count >= 2, total > 1.0 else { return 0.0 }
+        let dz = Array(repeating: Float(0.0), count: points.count)
+        let a = samplePolyline3D(points: points, zValues: dz, cumulativeLengths: cumulativeLengths, atArcMeters: max(0.0, sFork - 12.0))
+        var bestAbs: Float = 0.0
+        var bestSigned: Float = 0.0
+        for ahead: Float in [7.0, 14.0, 24.0, 34.0] {
+            let sOut = min(total, sFork + ahead)
+            if sOut <= sFork + 1.0 { continue }
+            let b = samplePolyline3D(points: points, zValues: dz, cumulativeLengths: cumulativeLengths, atArcMeters: sOut)
+            let dot = min(Float(1.0), max(Float(-1.0), a.tx * b.tx + a.ty * b.ty))
+            let cross = a.tx * b.ty - a.ty * b.tx
+            let deg = acos(dot) * 180.0 / .pi
+            if deg > bestAbs {
+                bestAbs = deg
+                bestSigned = cross >= 0.0 ? -deg : deg
+            }
+        }
+        return bestSigned
+    }
+
+    internal static func pickSinglePhysicalLaneIndex(
+        laneCount: Int,
+        recommendedLaneMask: UInt8,
+        arrowMasks: [UInt16]? = nil,
+        turnBiasSign: Float
+    ) -> Int {
+        let n = max(1, min(6, laneCount))
+        if n <= 1 { return 0 }
+        var cands: [Int] = []
+        if recommendedLaneMask != 0 {
+            for i in 0..<n where (Int(recommendedLaneMask) & (1 << i)) != 0 {
+                cands.append(i)
+            }
+        }
+        if cands.isEmpty, let masks = arrowMasks, !masks.isEmpty, turnBiasSign != 0.0 {
+            for i in 0..<min(n, masks.count) {
+                let m = masks[i]
+                if turnBiasSign < 0.0 && ((m & 0x30) != 0 || (m & 0x80) != 0) { cands.append(i) }
+                if turnBiasSign > 0.0 && (m & 0x0C) != 0 { cands.append(i) }
+            }
+        }
+        if cands.isEmpty {
+            cands = Array(0..<n)
+        }
+        if turnBiasSign < 0.0 { return cands[0] }
+        if turnBiasSign > 0.0 { return cands[cands.count - 1] }
+        let targetCenter = Float(n - 1) * 0.5 + 0.08
+        var best = cands[0]
+        var bestDist = Float.greatestFiniteMagnitude
+        for idx in cands {
+            let d = Swift.abs(Float(idx) - targetCenter)
+            if d < bestDist { bestDist = d; best = idx }
+        }
+        return best
+    }
+
+    internal static func singlePhysicalLaneOffset(laneCount: Int, laneIdx: Int, roadWidth: Float) -> Float {
+        let n = max(1, min(6, laneCount))
+        guard n > 1, roadWidth > 0.0 else { return 0.0 }
+        let idx = max(0, min(n - 1, laneIdx))
+        let laneW = roadWidth / Float(n)
+        return (Float(idx) + 0.5 - Float(n) * 0.5) * laneW
+    }
+
+    // MARK: - Module 5: Convex CCW Quad Helpers
+
+    internal static func ensureConvexCCWQuad(_ qIn: [CGPoint]) -> [CGPoint]? {
+        guard qIn.count == 4 else { return nil }
+        var area2: CGFloat = 0.0
+        for i in 0..<4 {
+            let a = qIn[i], b = qIn[(i + 1) % 4]
+            area2 += a.x * b.y - b.x * a.y
+        }
+        let q = area2 >= 0 ? qIn : Array(qIn.reversed())
+        for i in 0..<4 {
+            let a = q[i], b = q[(i + 1) % 4], c = q[(i + 2) % 4]
+            if (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x) <= 0.05 { return nil }
+        }
+        return q
+    }
+
+    internal static func insetConvexCCWQuad(_ quad: [CGPoint], inset: Float) -> [CGPoint]? {
+        guard quad.count == 4 else { return nil }
+        if !(inset > 1e-4) { return quad }
+        var lines: [(px: Float, py: Float, ux: Float, uy: Float)] = []
+        for i in 0..<4 {
+            let a = quad[i], b = quad[(i + 1) % 4]
+            let dx = Float(b.x - a.x), dy = Float(b.y - a.y)
+            let l = hypot(dx, dy)
+            if l < 0.1 { return nil }
+            let nx = -dy / l, ny = dx / l
+            lines.append((Float(a.x) + nx * inset, Float(a.y) + ny * inset, dx / l, dy / l))
+        }
+        var out: [CGPoint] = []
+        for i in 0..<4 {
+            let l0 = lines[(i + 3) % 4], l1 = lines[i]
+            let det = l0.ux * l1.uy - l0.uy * l1.ux
+            if Swift.abs(det) < 1e-3 {
+                out.append(CGPoint(x: CGFloat(l1.px), y: CGFloat(l1.py)))
+            } else {
+                let wx = l1.px - l0.px, wy = l1.py - l0.py
+                let t = (wx * l1.uy - wy * l1.ux) / det
+                out.append(CGPoint(x: CGFloat(l0.px + l0.ux * t), y: CGFloat(l0.py + l0.uy * t)))
+            }
+        }
+        return ensureConvexCCWQuad(out)
+    }
+
     public static let pavementArrowZOffsetMeters: Float = 0.125
 
     internal static func pointInOrNearConvexQuad(_ pt: CGPoint, quad: [CGPoint], margin: Float) -> Bool {
@@ -4758,8 +5252,10 @@ extension SHJunction3DMath {
         normalsOverride: [(rx: Float, ry: Float)]? = nil,
         roadWidthAtS: ((Float) -> Float)? = nil,
         exclusionQuad: [CGPoint]? = nil,
-        exclusionQuadMargin: Float = 1.4,
-        exclusionCorridors: [PavementArrowExclusionCorridor] = []
+        exclusionQuadMargin: Float = 1.6,
+        exclusionCorridors: [PavementArrowExclusionCorridor] = [],
+        guidanceBandPts: [CGPoint]? = nil,
+        guidanceHalfClear: Float = 1.25
     ) -> (vertices: [(x: Float, y: Float, z: Float)], colors: [Float], arrowCount: Int) {
         let nLanes = max(1, min(6, lanes))
         guard !arrowMasks.isEmpty, points.count >= 2, zValues.count == points.count else {
@@ -4769,12 +5265,12 @@ extension SHJunction3DMath {
         let totalLen = cum.last ?? 0.0
         let sCamLocal = projectPointOntoPolyline(camXY, polyline: points, cumulativeLengths: cum).arcMeters
         let effStop = min(totalLen - 1.2, stopS)
-        let minS = max(Float(2.5), sCamLocal + 5.2)
+        let minS = max(Float(3.0), sCamLocal + 7.8)
         guard effStop - 2.2 >= minS else { return ([], [], 0) }
 
         var rowStations: [Float] = []
-        for candS in [effStop - 5.2, effStop - 23.0] {
-            if candS >= minS && candS <= effStop - 2.0 {
+        for candS in [effStop - 5.2, effStop - 21.5] {
+            if candS >= minS && candS <= effStop - 2.2 {
                 rowStations.append(candS)
             }
         }
@@ -4820,9 +5316,16 @@ extension SHJunction3DMath {
             return LocalFrame(cx: cen.x, cy: cen.y, s: cs, tx: tx, ty: ty, rx: rx, ry: ry)
         }
 
+        let guideCum: [Float]? = (guidanceBandPts != nil && guidanceBandPts!.count >= 2)
+            ? cumulativeArcLengths(guidanceBandPts!)
+            : nil
         let cos28: Float = cos(28.0 * .pi / 180.0)
         func isExcluded(_ pt: CGPoint, tx: Float, ty: Float) -> Bool {
             if let quad = exclusionQuad, pointInOrNearConvexQuad(pt, quad: quad, margin: exclusionQuadMargin) {
+                return true
+            }
+            if let gPts = guidanceBandPts, let gCum = guideCum,
+               projectPointOntoPolyline(pt, polyline: gPts, cumulativeLengths: gCum).distanceMeters <= guidanceHalfClear {
                 return true
             }
             for cor in exclusionCorridors where cor.points.count >= 2 && cor.halfWidth > 0.0 {
@@ -4845,14 +5348,15 @@ extension SHJunction3DMath {
         var arrowCount = 0
 
         func evalWorld(_ f: LocalFrame, laneLat: Float, fwd: Float, lat: Float) -> (x: Float, y: Float, z: Float) {
-            let pz = samplePolyline3D(
-                points: points, zValues: zValues, cumulativeLengths: cum,
-                atArcMeters: min(totalLen, max(0.0, f.s + fwd))
-            ).z + pavementArrowZOffsetMeters
+            let zBack = samplePolyline3D(points: points, zValues: zValues, cumulativeLengths: cum, atArcMeters: max(0.0, f.s - 2.0)).z
+            let zFwd = samplePolyline3D(points: points, zValues: zValues, cumulativeLengths: cum, atArcMeters: min(totalLen, f.s + 2.4)).z
+            let spanZ = max(Float(0.5), min(totalLen, f.s + 2.4) - max(Float(0.0), f.s - 2.0))
+            let dzDs = min(Float(0.14), max(Float(-0.14), (zFwd - zBack) / spanZ))
+            let centerZ = samplePolyline3D(points: points, zValues: zValues, cumulativeLengths: cum, atArcMeters: f.s).z + pavementArrowZOffsetMeters + 0.002
             return (
                 x: f.cx + f.tx * fwd + f.rx * (laneLat + lat),
                 y: f.cy + f.ty * fwd + f.ry * (laneLat + lat),
-                z: pz
+                z: centerZ + dzDs * fwd
             )
         }
 
@@ -5026,12 +5530,24 @@ extension SHJunction3DMath {
 
     internal struct CompoundSolidPlazaRibbon: Sendable {
         let id: String
+        let name: String
         let points: [CGPoint]
         let zValues: [Float]
         let cum: [Float]
         let widths: [Float]?
         let maxW: Float
         let isAct: Bool
+
+        init(id: String, name: String = "", points: [CGPoint], zValues: [Float], cum: [Float], widths: [Float]?, maxW: Float, isAct: Bool) {
+            self.id = id
+            self.name = name
+            self.points = points
+            self.zValues = zValues
+            self.cum = cum
+            self.widths = widths
+            self.maxW = maxW
+            self.isAct = isAct
+        }
     }
 
     internal struct CompoundSolidPlazaSpec: Sendable {
@@ -5076,7 +5592,8 @@ extension SHJunction3DMath {
         renderSFork: Float,
         renderActiveWidths: [Float],
         approachWidth: Float,
-        ribbons: [CompoundSolidPlazaRibbon]
+        ribbons: [CompoundSolidPlazaRibbon],
+        camXY: CGPoint? = nil
     ) -> CompoundSolidPlazaSpec? {
         if isForkLocallyElevated || Swift.abs(forkZ) >= 1.25 || (canSplit && isSplit) || isRoundaboutManeuver {
             return nil
@@ -5330,6 +5847,15 @@ extension SHJunction3DMath {
             return nil
         }
 
+        let nBxF = uBy, nByF = -uBx
+        if let cam = camXY {
+            let camLatB = Float(cam.x - forkAnchor.x) * nBxF + Float(cam.y - forkAnchor.y) * nByF
+            let minSafeLoB = camLatB + 13.0 * sinTheta
+            if loB < minSafeLoB {
+                if hiB - minSafeLoB < 4.5 { return nil }
+                loB = minSafeLoB
+            }
+        }
         func evalCorner(_ latA: Float, _ latB: Float) -> CGPoint {
             let a = -latA / sinTheta
             let b = latB / sinTheta
@@ -5338,12 +5864,13 @@ extension SHJunction3DMath {
                 y: forkAnchor.y + CGFloat(a * uBy + b * uAy)
             )
         }
-        let quad = [
+        let rawQuad = [
             evalCorner(loA, loB),
             evalCorner(hiA, loB),
             evalCorner(hiA, hiB),
             evalCorner(loA, hiB)
         ]
+        let quad = ensureConvexCCWQuad(rawQuad) ?? rawQuad
 
         let camSmp = samplePolyline3D(points: renderRoutePts, zValues: renderRouteZ, cumulativeLengths: renderRouteCum, atArcMeters: max(0.0, renderSFork - 30.0))
         if pointInOrNearConvexQuad(CGPoint(x: CGFloat(camSmp.x), y: CGFloat(camSmp.y)), quad: quad, margin: 3.0) {
@@ -5456,6 +5983,7 @@ private struct PreparedRoadScenePlan: Sendable {
     let items: [PreparedRoadRenderItem]
     let skyImage: SendableImageBox
     let guidanceSpec: GuidanceBuildSpec?
+    let isRoundabout: Bool
 }
 
 private struct PreparedBuildingExtrusion: Sendable {
@@ -6095,8 +6623,8 @@ private struct JunctionFirstPerson3DRepresentable: UIViewRepresentable {
             let fogColor = isDark ? UIColor(shioriHex: "#182C4D") : UIColor(shioriHex: "#DCE9F7")
             scnView.backgroundColor = fogColor
             scene.fogColor = fogColor
-            scene.fogStartDistance = 65.0
-            scene.fogEndDistance = 155.0
+            scene.fogStartDistance = plan.isRoundabout ? 125.0 : 65.0
+            scene.fogEndDistance = plan.isRoundabout ? 265.0 : 155.0
             scene.fogDensityExponent = 1.25
 
             if let cachedSky = SHJunction3DTextureCache.shared.skyImageIfCached(isDark: isDark) {
@@ -6570,8 +7098,10 @@ private enum SHJunction3DSceneBuilder {
         normalsOverride: [(rx: Float, ry: Float)]? = nil,
         roadWidthAtS: ((Float) -> Float)? = nil,
         exclusionQuad: [CGPoint]? = nil,
-        exclusionQuadMargin: Float = 1.4,
-        exclusionCorridors: [DashExclusionCorridor] = []
+        exclusionQuadMargin: Float = 1.6,
+        exclusionCorridors: [DashExclusionCorridor] = [],
+        guidanceBandPts: [CGPoint]? = nil,
+        guidanceHalfClear: Float = 1.25
     ) {
         let mappedCorridors = exclusionCorridors.map {
             SHJunction3DMath.PavementArrowExclusionCorridor(
@@ -6596,7 +7126,9 @@ private enum SHJunction3DSceneBuilder {
             roadWidthAtS: roadWidthAtS,
             exclusionQuad: exclusionQuad,
             exclusionQuadMargin: exclusionQuadMargin,
-            exclusionCorridors: mappedCorridors
+            exclusionCorridors: mappedCorridors,
+            guidanceBandPts: guidanceBandPts,
+            guidanceHalfClear: guidanceHalfClear
         )
         guard !built.vertices.isEmpty else { return }
         let verts = built.vertices.map { PreparedVec3(x: $0.x, y: $0.y, z: $0.z) }
@@ -6622,34 +7154,27 @@ private enum SHJunction3DSceneBuilder {
         pass1MaterialKey: String,
         pureAsphaltMaterialKey: String
     ) {
-        let loA = plaza.loA, hiA = plaza.hiA, loB = plaza.loB, hiB = plaza.hiB
-        let uAx = plaza.uAx, uAy = plaza.uAy, uBx = plaza.uBx, uBy = plaza.uBy
-        let sinTheta = plaza.sinTheta
-        let originX = Float(plaza.quad[0].x) - ((-loA / sinTheta) * uBx + (loB / sinTheta) * uAx)
-        let originY = Float(plaza.quad[0].y) - ((-loA / sinTheta) * uBy + (loB / sinTheta) * uAy)
-
-        func evalAB(_ latA: Float, _ latB: Float, zOff: Float) -> (x: Float, y: Float, z: Float) {
-            let a = -latA / sinTheta
-            let b = latB / sinTheta
-            let x = originX + a * uBx + b * uAx
-            let y = originY + a * uBy + b * uAy
-            return (x, y, plaza.evalZ(x: x, y: y) + zOff)
-        }
-
         func buildSubdividedQuadMesh(insetPerp: Float, zOff: Float, nearHex: String, farHex: String, useFade: Bool) -> PreparedMeshData? {
-            let a0 = loA + insetPerp, a1 = hiA - insetPerp
-            let b0 = loB + insetPerp, b1 = hiB - insetPerp
-            guard a1 > a0 + 0.2, b1 > b0 + 0.2 else { return nil }
-            let nA = max(2, min(18, Int(ceil((a1 - a0) / 3.0))))
-            let nB = max(2, min(18, Int(ceil((b1 - b0) / 3.0))))
+            guard let q = SHJunction3DMath.insetConvexCCWQuad(plaza.quad, inset: insetPerp) else { return nil }
+            let span0 = max(Float(hypot(q[1].x - q[0].x, q[1].y - q[0].y)), Float(hypot(q[2].x - q[3].x, q[2].y - q[3].y)))
+            let span1 = max(Float(hypot(q[3].x - q[0].x, q[3].y - q[0].y)), Float(hypot(q[2].x - q[1].x, q[2].y - q[1].y)))
+            let nU = max(2, min(18, Int(ceil(span0 / 3.0))))
+            let nV = max(2, min(18, Int(ceil(span1 / 3.0))))
             let nearLin = useFade ? hexToLinearRGB(nearHex) : (r: Float(1), g: Float(1), b: Float(1))
             let farLin = useFade ? hexToLinearRGB(farHex) : (r: Float(1), g: Float(1), b: Float(1))
             var verts: [PreparedVec3] = []
             var norms: [PreparedVec3] = []
             var colorFloats: [Float] = []
-            verts.reserveCapacity(nA * nB * 6)
-            norms.reserveCapacity(nA * nB * 6)
-            if useFade { colorFloats.reserveCapacity(nA * nB * 24) }
+            verts.reserveCapacity(nU * nV * 6)
+            norms.reserveCapacity(nU * nV * 6)
+            if useFade { colorFloats.reserveCapacity(nU * nV * 24) }
+
+            func evalBilinear(_ u: Float, _ v: Float) -> (x: Float, y: Float, z: Float) {
+                let omtU = 1.0 - u, omtV = 1.0 - v
+                let x = omtU * omtV * Float(q[0].x) + u * omtV * Float(q[1].x) + u * v * Float(q[2].x) + omtU * v * Float(q[3].x)
+                let y = omtU * omtV * Float(q[0].y) + u * omtV * Float(q[1].y) + u * v * Float(q[2].y) + omtU * v * Float(q[3].y)
+                return (x, y, plaza.evalZ(x: x, y: y) + zOff)
+            }
 
             func pushTri(_ p0: (x: Float, y: Float, z: Float), _ p1: (x: Float, y: Float, z: Float), _ p2: (x: Float, y: Float, z: Float)) {
                 let cross = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x)
@@ -6671,16 +7196,12 @@ private enum SHJunction3DSceneBuilder {
                 }
             }
 
-            for ia in 0..<nA {
-                let la0 = a0 + (a1 - a0) * (Float(ia) / Float(nA))
-                let la1 = a0 + (a1 - a0) * (Float(ia + 1) / Float(nA))
-                for ib in 0..<nB {
-                    let lb0 = b0 + (b1 - b0) * (Float(ib) / Float(nB))
-                    let lb1 = b0 + (b1 - b0) * (Float(ib + 1) / Float(nB))
-                    let p00 = evalAB(la0, lb0, zOff: zOff)
-                    let p10 = evalAB(la1, lb0, zOff: zOff)
-                    let p11 = evalAB(la1, lb1, zOff: zOff)
-                    let p01 = evalAB(la0, lb1, zOff: zOff)
+            for iu in 0..<nU {
+                let u0 = Float(iu) / Float(nU), u1 = Float(iu + 1) / Float(nU)
+                for iv in 0..<nV {
+                    let v0 = Float(iv) / Float(nV), v1 = Float(iv + 1) / Float(nV)
+                    let p00 = evalBilinear(u0, v0), p10 = evalBilinear(u1, v0)
+                    let p11 = evalBilinear(u1, v1), p01 = evalBilinear(u0, v1)
                     pushTri(p00, p10, p11)
                     pushTri(p00, p11, p01)
                 }
@@ -6706,6 +7227,155 @@ private enum SHJunction3DSceneBuilder {
         if let m2 = buildSubdividedQuadMesh(insetPerp: SHJunction3DMath.borderWidthMeters, zOff: 0.121, nearHex: "", farHex: "", useFade: false) {
             items.append(PreparedRoadRenderItem(geometry: .mesh(m2), materialKey: pureAsphaltMaterialKey, renderingOrder: 2))
         }
+    }
+    private struct InnerTurnCurbFilletResult: Sendable {
+        let sideSign: Float
+        let radius: Float
+        let center: CGPoint
+    }
+
+    private static func computeAndAddInnerTurnCurbFillet(
+        to items: inout [PreparedRoadRenderItem],
+        appPts: [CGPoint],
+        appZ: [Float],
+        appCum: [Float],
+        exPts: [CGPoint],
+        exZ: [Float],
+        exCum: [Float],
+        appW: Float,
+        exW: Float,
+        signedTurnDeg: Float,
+        solidPlaza: SHJunction3DMath.CompoundSolidPlazaSpec?,
+        chainCorridors: [(points: [CGPoint], cum: [Float], maxWidth: Float, isElevated: Bool)],
+        isDark: Bool,
+        camXY: CGPoint,
+        pass1MaterialKey: String,
+        pureAsphaltMaterialKey: String,
+        evalZFn: (Float, Float) -> Float
+    ) -> InnerTurnCurbFilletResult? {
+        let turnDeg = Swift.abs(signedTurnDeg)
+        guard appPts.count >= 2, exPts.count >= 2, turnDeg >= 28.0, turnDeg <= 142.0 else { return nil }
+        let sideSign: Float = signedTurnDeg >= 0.0 ? 1.0 : -1.0
+        let aTot = appCum.last ?? 0.0
+        let eTot = exCum.last ?? 0.0
+        guard aTot >= 3.0, eTot >= 3.0 else { return nil }
+
+        let sA = SHJunction3DMath.samplePolyline3D(points: appPts, zValues: appZ, cumulativeLengths: appCum, atArcMeters: max(0.0, aTot - 2.5))
+        let sE = SHJunction3DMath.samplePolyline3D(points: exPts, zValues: exZ, cumulativeLengths: exCum, atArcMeters: min(eTot, 2.5))
+        let u0x = sA.tx, u0y = sA.ty
+        let u1x = sE.tx, u1y = sE.ty
+        let n0x = sideSign * u0y, n0y = sideSign * (-u0x)
+        let n1x = sideSign * u1y, n1y = sideSign * (-u1x)
+
+        let pAx = sA.x + n0x * (appW * 0.5), pAy = sA.y + n0y * (appW * 0.5)
+        let pEx = sE.x + n1x * (exW * 0.5), pEy = sE.y + n1y * (exW * 0.5)
+        let det = u0x * u1y - u0y * u1x
+        guard Swift.abs(det) >= 0.18 else { return nil }
+        let dx = pEx - pAx, dy = pEy - pAy
+        let t0 = (dx * u1y - dy * u1x) / det
+        let t1 = (dx * u0y - dy * u0x) / det
+        guard Swift.abs(t0) <= 28.0, Swift.abs(t1) <= 28.0 else { return nil }
+        let vx = pAx + u0x * t0, vy = pAy + u0y * t0
+
+        let bxRaw = n0x + n1x, byRaw = n0y + n1y
+        let bLen = hypot(bxRaw, byRaw)
+        guard bLen >= 0.15 else { return nil }
+        let bx = bxRaw / bLen, by = byRaw / bLen
+        let probe = CGPoint(x: CGFloat(vx + bx * 2.2), y: CGFloat(vy + by * 2.2))
+        if let plaza = solidPlaza, SHJunction3DMath.pointInOrNearConvexQuad(probe, quad: plaza.quad, margin: -0.25) {
+            return nil
+        }
+        for ch in chainCorridors where !ch.isElevated && ch.points.count >= 2 {
+            let pr = SHJunction3DMath.projectPointOntoPolyline(probe, polyline: ch.points, cumulativeLengths: ch.cum)
+            if pr.distanceMeters <= ch.maxWidth * 0.5 - 0.15 { return nil }
+        }
+
+        let borderW = SHJunction3DMath.borderWidthMeters
+        let theta = acos(min(Float(1.0), max(Float(-1.0), u0x * u1x + u0y * u1y)))
+        let halfTh = theta * 0.5
+        let tanH = tan(halfTh)
+        let cosH = max(Float(0.25), cos(halfTh))
+        let minW = min(appW, exW)
+        let maxByLegs = min(aTot * 0.55, eTot * 0.55) / max(Float(0.25), tanH)
+        let maxBySpikeCover = (minW - borderW - 0.52) / max(Float(0.12), (1.0 / cosH) - 1.0)
+        let rc = min(Float(4.6), max(Float(1.8), min(4.6, min(minW * 0.90, min(maxByLegs, maxBySpikeCover)))))
+        let dc = rc * tanH
+        let t1x = vx - u0x * dc, t1y = vy - u0y * dc
+        let t2x = vx + u1x * dc, t2y = vy + u1y * dc
+        let ocX = t1x + n0x * rc, ocY = t1y + n0y * rc
+
+        let rSpike = rc / cosH
+        let rAnchor = min(rSpike + 1.0, rc + minW - borderW - 0.22)
+        guard rAnchor > rc + borderW + 0.18 else { return nil }
+
+        let ang0 = atan2(t1y - ocY, t1x - ocX)
+        var dAng = atan2(t2y - ocY, t2x - ocX) - ang0
+        while dAng > .pi { dAng -= 2.0 * .pi }
+        while dAng < -.pi { dAng += 2.0 * .pi }
+        let steps = 16
+
+        func buildRingBand(rInner: Float, rOuter: Float, zOff: Float, nearHex: String, farHex: String, useFade: Bool) -> PreparedMeshData? {
+            let nearLin = useFade ? hexToLinearRGB(nearHex) : (r: Float(1), g: Float(1), b: Float(1))
+            let farLin = useFade ? hexToLinearRGB(farHex) : (r: Float(1), g: Float(1), b: Float(1))
+            var verts: [PreparedVec3] = []
+            var norms: [PreparedVec3] = []
+            var colorFloats: [Float] = []
+            func pushTri(_ p0: (x: Float, y: Float, z: Float), _ p1: (x: Float, y: Float, z: Float), _ p2: (x: Float, y: Float, z: Float)) {
+                let cr = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x)
+                guard Swift.abs(cr) > 1e-6 else { return }
+                let v0 = p0, v1 = cr > 0 ? p1 : p2, v2 = cr > 0 ? p2 : p1
+                for v in [v0, v1, v2] {
+                    let s = SHJunction3DMath.localToSceneKit(x: v.x, y: v.y, z: v.z)
+                    verts.append(PreparedVec3(x: s.x, y: s.y, z: s.z))
+                    norms.append(PreparedVec3(x: 0, y: 1, z: 0))
+                    if useFade {
+                        let f = Float(SHJunction3DMath.borderDistanceFadeFactor(distanceFromCamera: Double(hypot(v.x - Float(camXY.x), v.y - Float(camXY.y)))))
+                        colorFloats.append(contentsOf: [
+                            nearLin.r + (farLin.r - nearLin.r) * f,
+                            nearLin.g + (farLin.g - nearLin.g) * f,
+                            nearLin.b + (farLin.b - nearLin.b) * f,
+                            1.0
+                        ])
+                    }
+                }
+            }
+            for k in 0..<steps {
+                let a0 = ang0 + dAng * (Float(k) / Float(steps))
+                let a1 = ang0 + dAng * (Float(k + 1) / Float(steps))
+                let c0 = cos(a0), s0 = sin(a0), c1 = cos(a1), s1 = sin(a1)
+                let q00x = ocX + c0 * rInner, q00y = ocY + s0 * rInner
+                let q10x = ocX + c1 * rInner, q10y = ocY + s1 * rInner
+                let q11x = ocX + c1 * rOuter, q11y = ocY + s1 * rOuter
+                let q01x = ocX + c0 * rOuter, q01y = ocY + s0 * rOuter
+                let p00 = (q00x, q00y, evalZFn(q00x, q00y) + zOff)
+                let p10 = (q10x, q10y, evalZFn(q10x, q10y) + zOff)
+                let p11 = (q11x, q11y, evalZFn(q11x, q11y) + zOff)
+                let p01 = (q01x, q01y, evalZFn(q01x, q01y) + zOff)
+                pushTri(p00, p10, p11)
+                pushTri(p00, p11, p01)
+            }
+            guard !verts.isEmpty else { return nil }
+            let indices = (0..<verts.count).map { UInt32($0) }
+            let colorData: Data? = useFade ? colorFloats.withUnsafeBufferPointer { Data(buffer: $0) } : nil
+            return PreparedMeshData(vertices: verts, normals: norms, texCoords: nil, colorData: colorData, indices: indices)
+        }
+
+        if isDark {
+            if let m1 = buildRingBand(rInner: rc, rOuter: rAnchor, zOff: 0.091, nearHex: "#DCE6F4", farHex: "#2C3F5A", useFade: true) {
+                items.append(PreparedRoadRenderItem(geometry: .mesh(m1), materialKey: pass1MaterialKey, renderingOrder: 1))
+            }
+        } else {
+            if let m1a = buildRingBand(rInner: rc, rOuter: rAnchor, zOff: 0.083, nearHex: "#748CA8", farHex: "#B4C9E2", useFade: true) {
+                items.append(PreparedRoadRenderItem(geometry: .mesh(m1a), materialKey: pass1MaterialKey, renderingOrder: 1))
+            }
+            if let m1b = buildRingBand(rInner: rc + SHJunction3DMath.lightOuterCasingInsetMeters, rOuter: rAnchor, zOff: 0.093, nearHex: "#F8FBFF", farHex: "#B4C9E2", useFade: true) {
+                items.append(PreparedRoadRenderItem(geometry: .mesh(m1b), materialKey: pass1MaterialKey, renderingOrder: 1))
+            }
+        }
+        if let m2 = buildRingBand(rInner: rc + borderW, rOuter: rAnchor + 0.12, zOff: 0.1215, nearHex: "", farHex: "", useFade: false) {
+            items.append(PreparedRoadRenderItem(geometry: .mesh(m2), materialKey: pureAsphaltMaterialKey, renderingOrder: 2))
+        }
+        return InnerTurnCurbFilletResult(sideSign: sideSign, radius: rc, center: CGPoint(x: CGFloat(ocX), y: CGFloat(ocY)))
     }
 
     private static func pointInOrNearConvexQuad(_ pt: CGPoint, quad: [CGPoint], margin: Float) -> Bool {
@@ -7425,25 +8095,60 @@ private enum SHJunction3DSceneBuilder {
         guard !Task.isCancelled else { return nil }
 
         let cutInPt = SHJunction3DMath.cutInLocalPoint(payload: payload, geometry: geometry)
+        let forkAnchor = SHJunction3DMath.primaryForkPoint(in: geometry.forkPoints)
+        let rawHasActiveRoute = geometry.activeRoutePoints.count >= 2
+        let rawAllRouteZ = rawHasActiveRoute ? SHJunction3DMath.resolvedActiveRouteZ(for: geometry) : []
+        let hasNearbyRb = (payload.maneuver == .enterRoundabout) || geometry.segments.contains {
+            !$0.isOtherVerticalLayer && $0.roadForm == 1 && SHJunction3DMath.minDistanceToPolyline2D(forkAnchor, polyline: $0.points) <= 28.0
+        }
+        let winRoute = rawHasActiveRoute
+            ? SHJunction3DMath.extractLocalManeuverWindow(
+                rawPts: geometry.activeRoutePoints,
+                rawZ: rawAllRouteZ,
+                forkAnchor: forkAnchor,
+                hasNearbyRoundabout: hasNearbyRb
+            )
+            : SHJunction3DMath.LocalManeuverWindow(points: [], zValues: [], winStartS: 0, winEndS: 0, allCum: [])
+        let activeRoutePts = winRoute.points
+        let hasActiveRoute = activeRoutePts.count >= 2
+        let rawRouteZ = winRoute.zValues
+        let rawRouteCum = hasActiveRoute ? SHJunction3DMath.cumulativeArcLengths(activeRoutePts) : []
+        let rawSFork: Float = hasActiveRoute
+            ? SHJunction3DMath.projectPointOntoPolyline(forkAnchor, polyline: activeRoutePts, cumulativeLengths: rawRouteCum).arcMeters
+            : 0.0
+        var rbSys = hasActiveRoute
+            ? SHJunction3DMath.analyzeRoundaboutSystem(
+                routePts: activeRoutePts,
+                routeZ: rawRouteZ,
+                routeCum: rawRouteCum,
+                sFork: rawSFork,
+                forkAnchor: forkAnchor,
+                segments: geometry.segments,
+                maneuver: payload.maneuver
+            )
+            : nil
+        let allProfiles: [SHJunction3DSegmentElevationProfile] = geometry.segments.map { seg in
+            SHJunction3DSegmentElevationProfile(
+                points: seg.points,
+                zValues: SHJunction3DMath.resolvedZ(for: seg),
+                isElevated: seg.isElevated || seg.baseTier > 0,
+                isOnActiveRoute: seg.isOnActiveRoute,
+                isCompetingFork: seg.isCompetingFork
+            )
+        }
         let pose = SHJunction3DMath.computeFirstPersonCameraPose(
-            geometry: geometry,
+            activeRoutePoints: activeRoutePts,
+            activeRouteZ: rawRouteZ,
+            forkPoints: geometry.forkPoints,
             userLocalPoint: nil,
+            overheadCandidates: allProfiles,
             cutInLocalPoint: cutInPt,
-            isExplicitTurnManeuver: SHJunction3DMath.isExplicitTurnManeuver(payload.maneuver)
+            isExplicitTurnManeuver: SHJunction3DMath.isExplicitTurnManeuver(payload.maneuver),
+            roundaboutSpec: rbSys
         )
         let skyImage = SHJunction3DTextureCache.shared.skyImage(isDark: isDark) {
             makeSkyGradientImage(isDark: isDark)
         }
-
-            let allProfiles: [SHJunction3DSegmentElevationProfile] = geometry.segments.map { seg in
-                SHJunction3DSegmentElevationProfile(
-                    points: seg.points,
-                    zValues: SHJunction3DMath.resolvedZ(for: seg),
-                    isElevated: seg.isElevated || seg.baseTier > 0,
-                    isOnActiveRoute: seg.isOnActiveRoute,
-                    isCompetingFork: seg.isCompetingFork
-                )
-            }
 
             var materials: [String: PreparedMaterialSpec] = [
                 "context": PreparedMaterialSpec(
@@ -7489,17 +8194,11 @@ private enum SHJunction3DSceneBuilder {
             ]
             var renderItems: [PreparedRoadRenderItem] = []
 
-            let forkAnchor = SHJunction3DMath.primaryForkPoint(in: geometry.forkPoints)
-            let hasActiveRoute = geometry.activeRoutePoints.count >= 2
-            let rawRouteZ = hasActiveRoute ? SHJunction3DMath.resolvedActiveRouteZ(for: geometry) : []
-            let rawRouteCum = hasActiveRoute ? SHJunction3DMath.cumulativeArcLengths(geometry.activeRoutePoints) : []
-            let rawSFork: Float = hasActiveRoute
-                ? SHJunction3DMath.projectPointOntoPolyline(forkAnchor, polyline: geometry.activeRoutePoints, cumulativeLengths: rawRouteCum).arcMeters
-                : 0.0
-
-            // 0. Scan active route segments to resolve true approach/exit lane counts strictly near fork ([rawSFork - 55 .. rawSFork + 25]),
+            // 0. Scan active route segments to resolve true approach/exit lane counts strictly near fork ([preRef - 55 .. sExitProbeStart + 25]),
             //    excluding short (< 6.5m) pre-fork stubs & roundabout ring links from inflating approach width (#001),
-            //    and collecting downstream mainline merges (`[rawSFork + 16 .. rawSFork + 95]`) for smooth post-fork widening (#073).
+            //    and collecting downstream mainline merges (`[sExitProbeStart + 16 .. sExitProbeStart + 95]`) for smooth post-fork widening (#073).
+            let preRef: Float = rbSys?.sFirstRingEntry ?? rawSFork
+            let sExitProbeStart: Float = rbSys?.sLastRingExit ?? rawSFork
             var explicitApproachSegLanes: Int = 0
             var explicitExitSegLanes: Int = 0
             var inferredApproachLanes: Int = 0
@@ -7509,6 +8208,7 @@ private enum SHJunction3DSceneBuilder {
             var fallbackMaxActiveLanes: Int = 0
             var activeHasElevated: Bool = false
             var activePostForkIsRamp: Bool = false
+            var isActiveFreewayMainline: Bool = false
             var downstreamMerges: [(dAfterFork: Float, lanes: Int)] = []
 
             for seg in geometry.segments where seg.isOnActiveRoute && seg.points.count >= 2 {
@@ -7518,13 +8218,16 @@ private enum SHJunction3DSceneBuilder {
                 if seg.isElevated || seg.baseTier > 0 || (zVals.max() ?? 0.0) >= 1.5 {
                     activeHasElevated = true
                 }
-                if hasActiveRoute {
-                    let s0 = SHJunction3DMath.projectPointOntoPolyline(seg.points.first!, polyline: geometry.activeRoutePoints, cumulativeLengths: rawRouteCum).arcMeters
-                    let s1 = SHJunction3DMath.projectPointOntoPolyline(seg.points.last!, polyline: geometry.activeRoutePoints, cumulativeLengths: rawRouteCum).arcMeters
+                if seg.frc <= 1 && !seg.isRamp {
+                    isActiveFreewayMainline = true
+                }
+                if hasActiveRoute, let pFirst = seg.points.first, let pLast = seg.points.last {
+                    let s0 = SHJunction3DMath.projectPointOntoPolyline(pFirst, polyline: activeRoutePts, cumulativeLengths: rawRouteCum).arcMeters
+                    let s1 = SHJunction3DMath.projectPointOntoPolyline(pLast, polyline: activeRoutePts, cumulativeLengths: rawRouteCum).arcMeters
                     let minS = min(s0, s1)
                     let maxS = max(s0, s1)
-                    let preOverlap = max(Float(0.0), min(maxS, rawSFork) - max(minS, rawSFork - 55.0))
-                    if minS < rawSFork - 0.5 && maxS > rawSFork - 55.0 && seg.roadForm != 1 {
+                    let preOverlap = max(Float(0.0), min(maxS, preRef) - max(minS, preRef - 55.0))
+                    if minS < preRef - 0.5 && maxS > preRef - 55.0 && seg.roadForm != 1 {
                         inferredApproachLanes = max(inferredApproachLanes, segLanes)
                         if seg.laneCount > 0 {
                             explicitApproachSegLanes = max(explicitApproachSegLanes, max(1, min(6, Int(seg.laneCount))))
@@ -7536,7 +8239,7 @@ private enum SHJunction3DSceneBuilder {
                             }
                         }
                     }
-                    if maxS > rawSFork + 1.5 && minS < rawSFork + 25.0 {
+                    if maxS > sExitProbeStart + 1.5 && minS < sExitProbeStart + 25.0 {
                         inferredExitLanes = max(inferredExitLanes, segLanes)
                         if seg.laneCount > 0 {
                             explicitExitSegLanes = max(explicitExitSegLanes, max(1, min(6, Int(seg.laneCount))))
@@ -7545,8 +8248,8 @@ private enum SHJunction3DSceneBuilder {
                             activePostForkIsRamp = true
                         }
                     }
-                    if minS >= rawSFork + 16.0 && minS <= rawSFork + 95.0 {
-                        downstreamMerges.append((dAfterFork: minS - rawSFork, lanes: segLanes))
+                    if minS >= sExitProbeStart + 16.0 && minS <= sExitProbeStart + 95.0 {
+                        downstreamMerges.append((dAfterFork: minS - sExitProbeStart, lanes: segLanes))
                     }
                 } else if seg.isRamp {
                     activePostForkIsRamp = true
@@ -7835,7 +8538,8 @@ private enum SHJunction3DSceneBuilder {
             var rawContextSegments: [RawContextSeg] = []
             let rawTotalRouteLen: Float = rawRouteCum.last ?? 0.0
 
-            for (segIdx, seg) in geometry.segments.enumerated() where !seg.isOnActiveRoute && seg.points.count >= 2 {
+            for (segIdx, seg) in geometry.segments.enumerated() where seg.points.count >= 2 {
+                if seg.isOnActiveRoute && !(rbSys != nil && seg.roadForm == 1) { continue }
                 var segPts = seg.points
                 var segZ = SHJunction3DMath.resolvedZ(for: seg)
                 let segLanes = resolvedSegmentLaneCount(seg)
@@ -8103,9 +8807,42 @@ private enum SHJunction3DSceneBuilder {
             let routeElevated = activeHasElevated || (fullZ.max() ?? 0.0) >= 1.5
 
             // 2A. Topological Connected BFS across shared endpoints (up to 8 rounds)
+            // Elevated / freeway mainlines require strict topological graph-vertex seeding (endpoint <= 1.35m, |Δz| < 1.8m)
+            // so adjacent opposite-direction viaducts are never grabbed by midpoint projection (#033).
+            let requireStrictTopologicalSeed = isForkLocallyElevated || isActiveFreewayMainline
+            var activeGraphNodes: [(pt: CGPoint, z: Float)] = []
+            if requireStrictTopologicalSeed {
+                for seg in geometry.segments where seg.isOnActiveRoute && !seg.isOtherVerticalLayer && seg.points.count >= 2 {
+                    let zs = SHJunction3DMath.resolvedZ(for: seg)
+                    if let p0 = seg.points.first, let z0 = zs.first {
+                        activeGraphNodes.append((pt: p0, z: z0))
+                    }
+                    if let p1 = seg.points.last, let z1 = zs.last {
+                        activeGraphNodes.append((pt: p1, z: z1))
+                    }
+                }
+            }
             var connectedSet: Set<Int> = []
             for cs in unconsumedCtx {
                 if cs.isOtherVerticalLayer { continue }
+                if rbSys != nil && cs.roadForm == 1 {
+                    connectedSet.insert(cs.segIdx)
+                    continue
+                }
+                if requireStrictTopologicalSeed {
+                    let p0 = cs.points[0]
+                    let p1 = cs.points[cs.points.count - 1]
+                    let z0 = cs.zValues[0]
+                    let z1 = cs.zValues[cs.zValues.count - 1]
+                    let touchesNode = activeGraphNodes.contains { node in
+                        (Float(hypot(p0.x - node.pt.x, p0.y - node.pt.y)) <= 1.35 && Swift.abs(z0 - node.z) < 1.8) ||
+                        (Float(hypot(p1.x - node.pt.x, p1.y - node.pt.y)) <= 1.35 && Swift.abs(z1 - node.z) < 1.8)
+                    }
+                    if touchesNode {
+                        connectedSet.insert(cs.segIdx)
+                    }
+                    continue
+                }
                 if SHJunction3DMath.isSegmentConnectedToJunction(
                     segmentPoints: cs.points,
                     segmentZ: cs.zValues,
@@ -8122,14 +8859,14 @@ private enum SHJunction3DSceneBuilder {
                     let p1 = cs.points[cs.points.count - 1]
                     let z0 = cs.zValues[0]
                     let z1 = cs.zValues[cs.zValues.count - 1]
-                    let pr0 = SHJunction3DMath.projectPointOntoPolyline(p0, polyline: geometry.activeRoutePoints, cumulativeLengths: rawRouteCum)
+                    let pr0 = SHJunction3DMath.projectPointOntoPolyline(p0, polyline: activeRoutePts, cumulativeLengths: rawRouteCum)
                     if pr0.distanceMeters <= 2.2 {
-                        let rz = SHJunction3DMath.samplePolyline3D(points: geometry.activeRoutePoints, zValues: rawRouteZ, cumulativeLengths: rawRouteCum, atArcMeters: pr0.arcMeters).z
+                        let rz = SHJunction3DMath.samplePolyline3D(points: activeRoutePts, zValues: rawRouteZ, cumulativeLengths: rawRouteCum, atArcMeters: pr0.arcMeters).z
                         if Swift.abs(rz - z0) < 1.8 { connectedSet.insert(cs.segIdx); continue }
                     }
-                    let pr1 = SHJunction3DMath.projectPointOntoPolyline(p1, polyline: geometry.activeRoutePoints, cumulativeLengths: rawRouteCum)
+                    let pr1 = SHJunction3DMath.projectPointOntoPolyline(p1, polyline: activeRoutePts, cumulativeLengths: rawRouteCum)
                     if pr1.distanceMeters <= 2.2 {
-                        let rz = SHJunction3DMath.samplePolyline3D(points: geometry.activeRoutePoints, zValues: rawRouteZ, cumulativeLengths: rawRouteCum, atArcMeters: pr1.arcMeters).z
+                        let rz = SHJunction3DMath.samplePolyline3D(points: activeRoutePts, zValues: rawRouteZ, cumulativeLengths: rawRouteCum, atArcMeters: pr1.arcMeters).z
                         if Swift.abs(rz - z1) < 1.8 { connectedSet.insert(cs.segIdx); continue }
                     }
                 }
@@ -8182,6 +8919,8 @@ private enum SHJunction3DSceneBuilder {
                 let isAllRamp: Bool
                 let minFrc: UInt8
                 let isRoundabout: Bool
+                let isClosedLoop: Bool
+                let dominantLanes: Int
             }
 
             let connRawList = unconsumedCtx.filter { connectedSet.contains($0.segIdx) }
@@ -8191,18 +8930,22 @@ private enum SHJunction3DSceneBuilder {
                 var used: Set<Int> = []
                 var chains: [StitchedChain] = []
                 let seeds = sourceList.sorted { lhs, rhs in
+                    let lhsRb = lhs.roadForm == 1 ? 0 : 1
+                    let rhsRb = rhs.roadForm == 1 ? 0 : 1
+                    if lhsRb != rhsRb { return lhsRb < rhsRb }
                     if lhs.frc != rhs.frc { return lhs.frc < rhs.frc }
                     return lhs.lanes > rhs.lanes
                 }
                 let cosMaxBendDiff: Float = cos(48.0 * .pi / 180.0)
                 let cosMaxBendSame: Float = cos(68.0 * .pi / 180.0)
+                let cosMaxBendRb: Float = cos(82.0 * .pi / 180.0)
 
-                func findBestNeighbor(endPt: CGPoint, endZ: Float, dirX: Float, dirY: Float, isElev: Bool, prefName: String?, prefLanes: Int) -> (seg: RawContextSeg, rev: Bool)? {
+                func findBestNeighbor(endPt: CGPoint, endZ: Float, dirX: Float, dirY: Float, isElev: Bool, isRbMode: Bool, prefName: String?, prefLanes: Int) -> (seg: RawContextSeg, rev: Bool)? {
                     var best: RawContextSeg? = nil
                     var bestRev = false
                     var bestScore: Float = -1e9
                     for cand in seeds {
-                        if used.contains(cand.segIdx) || cand.isElevated != isElev || cand.points.count < 2 { continue }
+                        if used.contains(cand.segIdx) || cand.isElevated != isElev || (cand.roadForm == 1) != isRbMode || cand.points.count < 2 { continue }
                         let p0 = cand.points[0], p1 = cand.points[cand.points.count - 1]
                         let d0 = Float(hypot(p0.x - endPt.x, p0.y - endPt.y))
                         let d1 = Float(hypot(p1.x - endPt.x, p1.y - endPt.y))
@@ -8216,7 +8959,8 @@ private enum SHJunction3DSceneBuilder {
                         guard cl > 1e-3 else { continue }
                         let dot = (Float(cB.x - cA.x) / cl) * dirX + (Float(cB.y - cA.y) / cl) * dirY
                         let hasSameName = (prefName != nil && !prefName!.isEmpty && prefName == cand.roadName)
-                        if dot < (hasSameName ? cosMaxBendSame : cosMaxBendDiff) { continue }
+                        let minCos = isRbMode ? cosMaxBendRb : (hasSameName ? cosMaxBendSame : cosMaxBendDiff)
+                        if dot < minCos { continue }
                         let sc = dot + (hasSameName ? Float(0.35) : 0.0) - Float(abs(cand.lanes - prefLanes)) * 0.08
                         if sc > bestScore { bestScore = sc; best = cand; bestRev = rev }
                     }
@@ -8226,21 +8970,25 @@ private enum SHJunction3DSceneBuilder {
                 for seed in seeds {
                     if used.contains(seed.segIdx) { continue }
                     used.insert(seed.segIdx)
+                    let isRbMode = seed.roadForm == 1
                     var links: [(seg: RawContextSeg, pts: [CGPoint], zs: [Float], lanes: Int)] = [
                         (seed, seed.points, seed.zValues, seed.lanes)
                     ]
 
                     var guardFwd = 0
-                    while guardFwd < 12 {
+                    while guardFwd < 24 {
                         guardFwd += 1
                         let cur = links[links.count - 1]
                         let pLast = cur.pts[cur.pts.count - 1], pPrev = cur.pts[cur.pts.count - 2]
+                        if isRbMode && links.count >= 3 && Float(hypot(pLast.x - links[0].pts[0].x, pLast.y - links[0].pts[0].y)) <= 0.6 {
+                            break
+                        }
                         let dl = Float(hypot(pLast.x - pPrev.x, pLast.y - pPrev.y))
                         guard dl > 1e-3 else { break }
                         guard let hit = findBestNeighbor(
                             endPt: pLast, endZ: cur.zs[cur.zs.count - 1],
                             dirX: Float(pLast.x - pPrev.x) / dl, dirY: Float(pLast.y - pPrev.y) / dl,
-                            isElev: seed.isElevated, prefName: cur.seg.roadName, prefLanes: cur.lanes
+                            isElev: seed.isElevated, isRbMode: isRbMode, prefName: cur.seg.roadName, prefLanes: cur.lanes
                         ) else { break }
                         used.insert(hit.seg.segIdx)
                         let np = hit.rev ? Array(hit.seg.points.reversed()) : hit.seg.points
@@ -8248,8 +8996,13 @@ private enum SHJunction3DSceneBuilder {
                         links.append((hit.seg, np, nz, hit.seg.lanes))
                     }
 
+                    let fwdClosed = isRbMode && links.count >= 3 && Float(hypot(
+                        links[links.count - 1].pts[links[links.count - 1].pts.count - 1].x - links[0].pts[0].x,
+                        links[links.count - 1].pts[links[links.count - 1].pts.count - 1].y - links[0].pts[0].y
+                    )) <= 0.85
+
                     var guardBwd = 0
-                    while guardBwd < 12 {
+                    while !fwdClosed && guardBwd < 24 {
                         guardBwd += 1
                         let cur = links[0]
                         let pFirst = cur.pts[0], pNext = cur.pts[1]
@@ -8258,7 +9011,7 @@ private enum SHJunction3DSceneBuilder {
                         guard let hit = findBestNeighbor(
                             endPt: pFirst, endZ: cur.zs[0],
                             dirX: Float(pFirst.x - pNext.x) / dl, dirY: Float(pFirst.y - pNext.y) / dl,
-                            isElev: seed.isElevated, prefName: cur.seg.roadName, prefLanes: cur.lanes
+                            isElev: seed.isElevated, isRbMode: isRbMode, prefName: cur.seg.roadName, prefLanes: cur.lanes
                         ) else { break }
                         used.insert(hit.seg.segIdx)
                         let np = hit.rev ? hit.seg.points : Array(hit.seg.points.reversed())
@@ -8312,11 +9065,63 @@ private enum SHJunction3DSceneBuilder {
                     }
                     guard cPts.count >= 2 else { continue }
 
-                    let fil = SHJunction3DMath.filletPolyline3D(points: cPts, zValues: cZ, minRadius: 6.5, maxAngleStepDeg: 9.0)
-                    let rs = Self.resamplePolyline3D(points: fil.points, zValues: fil.zValues, maxStepMeters: 2.5)
+                    let isClosedLoop = isRbMode && cPts.count >= 4 && Float(hypot(cPts[cPts.count - 1].x - cPts[0].x, cPts[cPts.count - 1].y - cPts[0].y)) <= 0.85
+                    if isClosedLoop {
+                        cPts[cPts.count - 1] = cPts[0]
+                        cZ[cZ.count - 1] = cZ[0]
+                    }
+                    let fil = SHJunction3DMath.filletPolyline3D(
+                        points: cPts,
+                        zValues: cZ,
+                        minRadius: isClosedLoop ? 18.0 : 6.5,
+                        maxAngleStepDeg: isClosedLoop ? 4.0 : 9.0
+                    )
+                    let rsRaw = Self.resamplePolyline3D(points: fil.points, zValues: fil.zValues, maxStepMeters: 2.5)
+                    var rsPts = rsRaw.points
+                    let rsZ = rsRaw.zValues
+                    // 10-pass radial-preserving periodic Laplacian smoothing for closed roundabout loops
+                    if isClosedLoop && rsPts.count >= 6 {
+                        let nLoop = rsPts.count - 1
+                        var cx: Double = 0.0, cy: Double = 0.0
+                        for i in 0..<nLoop { cx += Double(rsPts[i].x); cy += Double(rsPts[i].y) }
+                        cx /= Double(nLoop); cy /= Double(nLoop)
+                        var rOrig: Double = 0.0
+                        for i in 0..<nLoop { rOrig += hypot(Double(rsPts[i].x) - cx, Double(rsPts[i].y) - cy) }
+                        rOrig /= Double(nLoop)
+                        for _ in 0..<10 {
+                            var nextPts = rsPts
+                            for i in 0..<nLoop {
+                                let pPrev = rsPts[(i + nLoop - 1) % nLoop]
+                                let pCur = rsPts[i]
+                                let pNext = rsPts[(i + 1) % nLoop]
+                                nextPts[i] = CGPoint(
+                                    x: 0.28 * pPrev.x + 0.44 * pCur.x + 0.28 * pNext.x,
+                                    y: 0.28 * pPrev.y + 0.44 * pCur.y + 0.28 * pNext.y
+                                )
+                            }
+                            var rNew: Double = 0.0
+                            for i in 0..<nLoop { rNew += hypot(Double(nextPts[i].x) - cx, Double(nextPts[i].y) - cy) }
+                            rNew /= Double(nLoop)
+                            if rNew > 1e-3 && rOrig > 1e-3 {
+                                let ratio = rOrig / rNew
+                                for i in 0..<nLoop {
+                                    nextPts[i] = CGPoint(
+                                        x: CGFloat(cx + (Double(nextPts[i].x) - cx) * ratio),
+                                        y: CGFloat(cy + (Double(nextPts[i].y) - cy) * ratio)
+                                    )
+                                }
+                            }
+                            nextPts[nLoop] = nextPts[0]
+                            rsPts = nextPts
+                        }
+                    }
+                    let rs = (points: rsPts, zValues: rsZ)
                     let fCum = SHJunction3DMath.cumulativeArcLengths(rs.points)
                     let fTot = max(Float(1e-3), fCum.last ?? 1.0)
                     let scaleS: Float = accLen > 1e-3 ? (accLen / fTot) : 1.0
+                    var laneWeightMap: [Int: Float] = [:]
+                    for iv in intervals { laneWeightMap[iv.lanes, default: 0.0] += max(Float(1.0), iv.s1 - iv.s0) }
+                    let dominantLanes = laneWeightMap.max(by: { $0.value < $1.value })?.key ?? (intervals.first?.lanes ?? 2)
 
                     let taperHalf: Float = 8.0
                     func smoothWidthAtRawS(_ rsVal: Float) -> Float {
@@ -8355,7 +9160,9 @@ private enum SHJunction3DSceneBuilder {
                             isElevated: seed.isElevated,
                             isAllRamp: links.allSatisfy { $0.seg.isRamp },
                             minFrc: links.map { $0.seg.frc }.min() ?? seed.frc,
-                            isRoundabout: links.allSatisfy { $0.seg.roadForm == 1 }
+                            isRoundabout: links.allSatisfy { $0.seg.roadForm == 1 },
+                            isClosedLoop: isClosedLoop,
+                            dominantLanes: dominantLanes
                         )
                     )
                 }
@@ -8937,7 +9744,8 @@ private enum SHJunction3DSceneBuilder {
                     renderSFork: renderSFork,
                     renderActiveWidths: renderActiveWidths,
                     approachWidth: layout.approachWidth,
-                    ribbons: plazaRibbons
+                    ribbons: plazaRibbons,
+                    camXY: camXY
                 )
             }()
 
@@ -9024,8 +9832,12 @@ private enum SHJunction3DSceneBuilder {
                 ? SHJunction3DMath.projectPointOntoPolyline(camXY, polyline: renderRoutePts, cumulativeLengths: renderRouteCum).arcMeters
                 : 0.0
             for dcIdx in 0..<disconnChains.count {
+                let dcLen = disconnChains[dcIdx].cum.last ?? 0.0
+                if dcLen < 18.0 { continue }
+                if isForkLocallyElevated && !disconnChains[dcIdx].isElevated && dcLen < 55.0 { continue }
                 var wasDcLifted = false
                 if disconnChains[dcIdx].isElevated || (disconnChains[dcIdx].zValues.max() ?? 0.0) >= 1.8 {
+                    if dcLen < 38.0 { continue }
                     wasDcLifted = SHJunction3DMath.applyOverpassGradeSeparation(
                         points: disconnChains[dcIdx].points,
                         zValues: &disconnChains[dcIdx].zValues,
@@ -9042,10 +9854,10 @@ private enum SHJunction3DSceneBuilder {
                     for k in 0..<min(dc.points.count, dc.zValues.count) where !blocks {
                         let pt = dc.points[k], zk = dc.zValues[k]
                         let prA = SHJunction3DMath.projectPointOntoPolyline(pt, polyline: renderRoutePts, cumulativeLengths: renderRouteCum)
-                        if prA.arcMeters >= max(0.0, sCamOnRender - 4.0) && prA.arcMeters <= min(actTotForOv, renderSFork + 62.0) {
+                        if prA.arcMeters >= max(0.0, sCamOnRender - 4.0) && prA.arcMeters <= min(actTotForOv, renderSFork + 95.0) {
                             let az = SHJunction3DMath.samplePolyline3D(points: renderRoutePts, zValues: renderRouteZ, cumulativeLengths: renderRouteCum, atArcMeters: prA.arcMeters).z
                             let aw = interpArray(renderActiveWidths, cum: renderRouteCum, atArc: prA.arcMeters, fallback: layout.approachWidth)
-                            if zk > az + 2.2 && prA.distanceMeters <= aw * 0.5 + 14.5 { blocks = true; break }
+                            if zk > az + 2.0 && prA.distanceMeters <= aw * 0.5 + 32.0 { blocks = true; break }
                         }
                         for bc in builtCompList {
                             let bcCum = SHJunction3DMath.cumulativeArcLengths(bc.points)
@@ -9371,7 +10183,39 @@ private enum SHJunction3DSceneBuilder {
                             exclusionCorridors: connectedCrossCorridors
                         )
                     }
-                    if shouldDrawPavementArrows {
+                    // Compute single-physical-lane C¹ guidance trajectory BEFORE pavement arrows so arrows under the cyan ribbon are suppressed
+                    let splitGuideTraj = Self.computeGuidanceTrajectory(
+                        isSplit: true,
+                        splitAppPts: splitAppPts,
+                        splitAppZ: splitAppZ,
+                        splitAppNorms: splitAppNorms,
+                        splitExPts: splitExPts,
+                        splitExZ: splitExZ,
+                        splitExWArr: splitExWArr,
+                        fullPts: fullPts,
+                        fullZ: fullZ,
+                        fullCum: fullCum,
+                        sFork: sFork,
+                        totalRouteLen: totalRouteLen,
+                        mainTurnAngleDeg: mainTurnAngleDeg,
+                        layout: layout,
+                        trueExitLanes: layout.exitLanes,
+                        trueExitWidth: layout.exitWidth,
+                        laneCount: payload.laneCount,
+                        recommendedLaneMask: payload.recommendedLaneMask,
+                        arrowMasks: payload.laneArrowMasks,
+                        maneuver: payload.maneuver,
+                        rbSys: rbSys,
+                        innerCurbFillet: nil,
+                        turnAppLeg: nil,
+                        turnExLeg: nil,
+                        rawPts: activeRoutePts,
+                        rawZ: rawRouteZ,
+                        rawCum: rawRouteCum,
+                        rawSFork: rawSFork,
+                        camXY: camXY
+                    )
+                    if shouldDrawPavementArrows && rbSys == nil {
                         Self.addPavementLaneArrowItems(
                             to: &renderItems,
                             materials: &materials,
@@ -9386,7 +10230,9 @@ private enum SHJunction3DSceneBuilder {
                             camXY: camXY,
                             normalsOverride: splitAppNorms,
                             exclusionQuad: plazaExclQuad,
-                            exclusionCorridors: connectedCrossCorridors
+                            exclusionCorridors: connectedCrossCorridors,
+                            guidanceBandPts: splitGuideTraj.bandPts,
+                            guidanceHalfClear: splitGuideTraj.baseBandW * 0.5 + 0.58
                         )
                     }
 
@@ -9602,7 +10448,13 @@ private enum SHJunction3DSceneBuilder {
                         recommendedLaneMask: 0,
                         isDark: isDark,
                         routeGlowHex: routeGlowHex,
-                        roadWidths: gWidths
+                        roadWidths: gWidths,
+                        precomputedBandPts: splitGuideTraj.bandPts,
+                        precomputedBandZ: splitGuideTraj.bandZ,
+                        precomputedBaseBandW: splitGuideTraj.baseBandW,
+                        precomputedExitRoadWidth: splitGuideTraj.exitRoadWidth,
+                        precomputedChevPeriod: splitGuideTraj.chevPeriod,
+                        precomputedSCamOnBand: splitGuideTraj.sCamOnBand
                     )
                 } else {
                     let deckTot = plazaDeckCum.last ?? 0.0
@@ -9616,28 +10468,197 @@ private enum SHJunction3DSceneBuilder {
                         return layout.approachWidth + (trueExitWidth - layout.approachWidth) * (u * u * (3.0 - 2.0 * u))
                     }
                     let deckWidths = plazaDeckCum.map { deckWidthAtArc($0) }
-                    Self.addPass1BorderItems(
-                        to: &renderItems,
-                        points: plazaDeckPts,
-                        zValues: plazaDeckZ,
-                        width: layout.approachWidth,
-                        isDark: isDark,
-                        camXY: camXY,
-                        pass1MaterialKey: pass1BorderMatKey,
-                        widths: deckWidths,
-                        normalsOverride: plazaDeckNormals,
-                        roundStartCap: false,
-                        roundEndCap: false
-                    )
-                    if let activeDeck = Self.makeRibbonData(
-                        points: plazaDeckPts, zValues: plazaDeckZ, zOffset: 0.120,
-                        width: layout.approachWidth, uvRepeatMeters: 18.0, uvVOffsetMeters: 0.0,
-                        widths: deckWidths, normalsOverride: plazaDeckNormals,
-                        insetLeft: borderW, insetRight: borderW, minEffectiveWidth: 0.20,
-                        roundStartCap: false, roundEndCap: false
-                    ) {
-                        renderItems.append(PreparedRoadRenderItem(geometry: .mesh(activeDeck), materialKey: pureAsphaltMatKey, renderingOrder: 2))
+
+                    // Helper to slice a 3D polyline over [startS, endS] (used for hollow roundabout center island)
+                    func slicePolyline3D(points: [CGPoint], zValues: [Float], cum: [Float], startS: Float, endS: Float) -> (pts: [CGPoint], zs: [Float]) {
+                        guard points.count >= 2, endS > startS + 0.5 else { return ([], []) }
+                        var outPts: [CGPoint] = []
+                        var outZ: [Float] = []
+                        let pS = SHJunction3DMath.samplePolyline3D(points: points, zValues: zValues, cumulativeLengths: cum, atArcMeters: startS)
+                        outPts.append(CGPoint(x: CGFloat(pS.x), y: CGFloat(pS.y)))
+                        outZ.append(pS.z)
+                        for i in 0..<points.count where i < cum.count && cum[i] > startS + 0.05 && cum[i] < endS - 0.05 {
+                            outPts.append(points[i])
+                            outZ.append(zValues[i])
+                        }
+                        let pE = SHJunction3DMath.samplePolyline3D(points: points, zValues: zValues, cumulativeLengths: cum, atArcMeters: endS)
+                        outPts.append(CGPoint(x: CGFloat(pE.x), y: CGFloat(pE.y)))
+                        outZ.append(pE.z)
+                        return (outPts, outZ)
                     }
+
+                    let useTurnLegs = (rbSys == nil) && (solidPlaza != nil || (rawTurnAngleDeg >= 28.0 && rawTurnAngleDeg <= 142.0 && payload.maneuver != .uTurn))
+                    var turnAppLeg: (pts: [CGPoint], zs: [Float], cum: [Float])? = nil
+                    var turnExLeg: (pts: [CGPoint], zs: [Float], cum: [Float])? = nil
+                    var innerCurbFillet: InnerTurnCurbFilletResult? = nil
+
+                    if useTurnLegs && activeRoutePts.count >= 2 {
+                        let rawCut = Self.buildForkSplitPolyline3D(
+                            points: activeRoutePts,
+                            zValues: rawRouteZ,
+                            splitArcMeters: rawSFork,
+                            maxStepMeters: 2.0
+                        )
+                        let sp = rawCut.splitIndex
+                        if sp > 0 && sp < rawCut.points.count - 1 {
+                            let appSim = SHJunction3DMath.simplifyMicroZigzag(points: Array(rawCut.points[0...sp]), zValues: Array(rawCut.zValues[0...sp]))
+                            let appFil = SHJunction3DMath.filletPolyline3D(points: appSim.points, zValues: appSim.zValues, minRadius: filletMinRadius, maxAngleStepDeg: 9.0)
+                            let appRs = Self.resamplePolyline3D(points: appFil.points, zValues: appFil.zValues, maxStepMeters: 2.0)
+                            var appZ = SHJunction3DMath.smoothVerticalProfile(appRs.zValues)
+                            if let plaza = solidPlaza {
+                                SHJunction3DMath.weldSurfacePolylineToSolidPlaza(points: appRs.points, zValues: &appZ, plaza: plaza)
+                            }
+                            let appCum = SHJunction3DMath.cumulativeArcLengths(appRs.points)
+                            turnAppLeg = (pts: appRs.points, zs: appZ, cum: appCum)
+
+                            let exSim = SHJunction3DMath.simplifyMicroZigzag(points: Array(rawCut.points[sp..<rawCut.points.count]), zValues: Array(rawCut.zValues[sp..<rawCut.zValues.count]))
+                            let exFil = SHJunction3DMath.filletPolyline3D(points: exSim.points, zValues: exSim.zValues, minRadius: filletMinRadius, maxAngleStepDeg: 9.0)
+                            let exRs = Self.resamplePolyline3D(points: exFil.points, zValues: exFil.zValues, maxStepMeters: 2.0)
+                            var exZ = SHJunction3DMath.smoothVerticalProfile(exRs.zValues)
+                            if let plaza = solidPlaza {
+                                SHJunction3DMath.weldSurfacePolylineToSolidPlaza(points: exRs.points, zValues: &exZ, plaza: plaza)
+                            }
+                            let exCum = SHJunction3DMath.cumulativeArcLengths(exRs.points)
+                            turnExLeg = (pts: exRs.points, zs: exZ, cum: exCum)
+                        }
+                    }
+
+                    let rbHasClosedLoop = connectedChains.contains { $0.isRoundabout && $0.isClosedLoop }
+                    if let appLeg = turnAppLeg, let exLeg = turnExLeg {
+                        // Draw straight-cut approach & exit legs cleanly at uniform widths
+                        Self.addPass1BorderItems(
+                            to: &renderItems, points: appLeg.pts, zValues: appLeg.zs, width: layout.approachWidth,
+                            isDark: isDark, camXY: camXY, pass1MaterialKey: pass1BorderMatKey, roundStartCap: false, roundEndCap: false
+                        )
+                        if let appDeck = Self.makeRibbonData(
+                            points: appLeg.pts, zValues: appLeg.zs, zOffset: 0.120, width: layout.approachWidth,
+                            uvRepeatMeters: 18.0, uvVOffsetMeters: 0.0, insetLeft: borderW, insetRight: borderW,
+                            minEffectiveWidth: 0.20, roundStartCap: false, roundEndCap: false
+                        ) {
+                            renderItems.append(PreparedRoadRenderItem(geometry: .mesh(appDeck), materialKey: pureAsphaltMatKey, renderingOrder: 2))
+                        }
+                        Self.addPass1BorderItems(
+                            to: &renderItems, points: exLeg.pts, zValues: exLeg.zs, width: trueExitWidth,
+                            isDark: isDark, camXY: camXY, pass1MaterialKey: pass1BorderMatKey, roundStartCap: false, roundEndCap: false
+                        )
+                        if let exDeck = Self.makeRibbonData(
+                            points: exLeg.pts, zValues: exLeg.zs, zOffset: 0.120, width: trueExitWidth,
+                            uvRepeatMeters: 18.0, uvVOffsetMeters: 0.0, insetLeft: borderW, insetRight: borderW,
+                            minEffectiveWidth: 0.20, roundStartCap: false, roundEndCap: false
+                        ) {
+                            renderItems.append(PreparedRoadRenderItem(geometry: .mesh(exDeck), materialKey: pureAsphaltMatKey, renderingOrder: 2))
+                        }
+
+                        if !isForkLocallyElevated && Swift.abs(forkZ) < 1.25 && payload.maneuver != .uTurn && rawTurnAngleDeg >= 28.0 && rawTurnAngleDeg <= 142.0 {
+                            let signedTurnDeg = SHJunction3DMath.signedTurnDegreesAtFork(points: activeRoutePts, cumulativeLengths: rawRouteCum, sFork: rawSFork)
+                            let chainCorridors = connectedChains.map { (points: $0.points, cum: $0.cum, maxWidth: $0.maxWidth, isElevated: $0.isElevated) }
+                            innerCurbFillet = Self.computeAndAddInnerTurnCurbFillet(
+                                to: &renderItems,
+                                appPts: appLeg.pts,
+                                appZ: appLeg.zs,
+                                appCum: appLeg.cum,
+                                exPts: exLeg.pts,
+                                exZ: exLeg.zs,
+                                exCum: exLeg.cum,
+                                appW: layout.approachWidth,
+                                exW: trueExitWidth,
+                                signedTurnDeg: signedTurnDeg,
+                                solidPlaza: solidPlaza,
+                                chainCorridors: chainCorridors,
+                                isDark: isDark,
+                                camXY: camXY,
+                                pass1MaterialKey: pass1BorderMatKey,
+                                pureAsphaltMaterialKey: pureAsphaltMatKey,
+                                evalZFn: { _, _ in forkZ }
+                            )
+                        }
+                    } else if let rb = rbSys, rbHasClosedLoop {
+                        // Hollow roundabout center island: draw pre-ring approach & post-ring exit separately so NO deck cuts across the island
+                        let preSlice = slicePolyline3D(points: plazaDeckPts, zValues: plazaDeckZ, cum: plazaDeckCum, startS: 0.0, endS: min(deckTot, rb.sInnerEntry + 3.0))
+                        if preSlice.pts.count >= 2 {
+                            Self.addPass1BorderItems(
+                                to: &renderItems, points: preSlice.pts, zValues: preSlice.zs, width: layout.approachWidth,
+                                isDark: isDark, camXY: camXY, pass1MaterialKey: pass1BorderMatKey, roundStartCap: false, roundEndCap: false
+                            )
+                            if let preDeck = Self.makeRibbonData(
+                                points: preSlice.pts, zValues: preSlice.zs, zOffset: 0.120, width: layout.approachWidth,
+                                uvRepeatMeters: 18.0, uvVOffsetMeters: 0.0, insetLeft: borderW, insetRight: borderW,
+                                minEffectiveWidth: 0.20, roundStartCap: false, roundEndCap: false
+                            ) {
+                                renderItems.append(PreparedRoadRenderItem(geometry: .mesh(preDeck), materialKey: pureAsphaltMatKey, renderingOrder: 2))
+                            }
+                        }
+                        let postSlice = slicePolyline3D(points: plazaDeckPts, zValues: plazaDeckZ, cum: plazaDeckCum, startS: max(0.0, rb.sInnerExit - 3.0), endS: deckTot)
+                        if postSlice.pts.count >= 2 {
+                            Self.addPass1BorderItems(
+                                to: &renderItems, points: postSlice.pts, zValues: postSlice.zs, width: trueExitWidth,
+                                isDark: isDark, camXY: camXY, pass1MaterialKey: pass1BorderMatKey, roundStartCap: false, roundEndCap: false
+                            )
+                            if let postDeck = Self.makeRibbonData(
+                                points: postSlice.pts, zValues: postSlice.zs, zOffset: 0.120, width: trueExitWidth,
+                                uvRepeatMeters: 18.0, uvVOffsetMeters: 0.0, insetLeft: borderW, insetRight: borderW,
+                                minEffectiveWidth: 0.20, roundStartCap: false, roundEndCap: false
+                            ) {
+                                renderItems.append(PreparedRoadRenderItem(geometry: .mesh(postDeck), materialKey: pureAsphaltMatKey, renderingOrder: 2))
+                            }
+                        }
+                    } else {
+                        Self.addPass1BorderItems(
+                            to: &renderItems,
+                            points: plazaDeckPts,
+                            zValues: plazaDeckZ,
+                            width: layout.approachWidth,
+                            isDark: isDark,
+                            camXY: camXY,
+                            pass1MaterialKey: pass1BorderMatKey,
+                            widths: deckWidths,
+                            normalsOverride: plazaDeckNormals,
+                            roundStartCap: false,
+                            roundEndCap: false
+                        )
+                        if let activeDeck = Self.makeRibbonData(
+                            points: plazaDeckPts, zValues: plazaDeckZ, zOffset: 0.120,
+                            width: layout.approachWidth, uvRepeatMeters: 18.0, uvVOffsetMeters: 0.0,
+                            widths: deckWidths, normalsOverride: plazaDeckNormals,
+                            insetLeft: borderW, insetRight: borderW, minEffectiveWidth: 0.20,
+                            roundStartCap: false, roundEndCap: false
+                        ) {
+                            renderItems.append(PreparedRoadRenderItem(geometry: .mesh(activeDeck), materialKey: pureAsphaltMatKey, renderingOrder: 2))
+                        }
+                    }
+
+                    // Compute single-physical-lane guidance trajectory BEFORE pavement arrows so arrows under the cyan ribbon are suppressed
+                    let contGuideTraj = Self.computeGuidanceTrajectory(
+                        isSplit: false,
+                        splitAppPts: [],
+                        splitAppZ: [],
+                        splitAppNorms: [],
+                        splitExPts: [],
+                        splitExZ: [],
+                        splitExWArr: [],
+                        fullPts: fullPts,
+                        fullZ: fullZ,
+                        fullCum: fullCum,
+                        sFork: sFork,
+                        totalRouteLen: totalRouteLen,
+                        mainTurnAngleDeg: mainTurnAngleDeg,
+                        layout: layout,
+                        trueExitLanes: trueExitLanes,
+                        trueExitWidth: trueExitWidth,
+                        laneCount: payload.laneCount,
+                        recommendedLaneMask: payload.recommendedLaneMask,
+                        arrowMasks: payload.laneArrowMasks,
+                        maneuver: payload.maneuver,
+                        rbSys: rbSys,
+                        innerCurbFillet: innerCurbFillet,
+                        turnAppLeg: turnAppLeg,
+                        turnExLeg: turnExLeg,
+                        rawPts: activeRoutePts,
+                        rawZ: rawRouteZ,
+                        rawCum: rawRouteCum,
+                        rawSFork: rawSFork,
+                        camXY: camXY
+                    )
 
                     var arrowStopS = max(Float(0.0), min(plazaDeckSFork - 3.5, deckTransLo - 1.0))
                     if let quad = plazaExclQuad {
@@ -9651,7 +10672,7 @@ private enum SHJunction3DSceneBuilder {
                             sc += 1.0
                         }
                     }
-                    if shouldDrawPavementArrows {
+                    if shouldDrawPavementArrows && rbSys == nil {
                         Self.addPavementLaneArrowItems(
                             to: &renderItems,
                             materials: &materials,
@@ -9667,7 +10688,9 @@ private enum SHJunction3DSceneBuilder {
                             normalsOverride: plazaDeckNormals,
                             roadWidthAtS: deckWidthAtArc,
                             exclusionQuad: plazaExclQuad,
-                            exclusionCorridors: connectedCrossCorridors
+                            exclusionCorridors: connectedCrossCorridors,
+                            guidanceBandPts: contGuideTraj.bandPts,
+                            guidanceHalfClear: contGuideTraj.baseBandW * 0.5 + 0.58
                         )
                     }
 
@@ -9730,7 +10753,13 @@ private enum SHJunction3DSceneBuilder {
                         recommendedLaneMask: payload.recommendedLaneMask,
                         isDark: isDark,
                         routeGlowHex: routeGlowHex,
-                        roadWidths: fullWidths
+                        roadWidths: fullWidths,
+                        precomputedBandPts: contGuideTraj.bandPts,
+                        precomputedBandZ: contGuideTraj.bandZ,
+                        precomputedBaseBandW: contGuideTraj.baseBandW,
+                        precomputedExitRoadWidth: contGuideTraj.exitRoadWidth,
+                        precomputedChevPeriod: contGuideTraj.chevPeriod,
+                        precomputedSCamOnBand: contGuideTraj.sCamOnBand
                     )
                 }
             }
@@ -9745,7 +10774,8 @@ private enum SHJunction3DSceneBuilder {
                 materials: materials,
                 items: renderItems,
                 skyImage: SendableImageBox(image: skyImage),
-                guidanceSpec: guidanceSpec
+                guidanceSpec: guidanceSpec,
+                isRoundabout: (rbSys != nil) || isRoundaboutManeuver
             )
         }
 
@@ -9811,11 +10841,33 @@ private enum SHJunction3DSceneBuilder {
             guard trimmedPts.count >= 2 else { return nil }
 
             let compW = Float(max(1, min(6, compLanes))) * SHJunction3DMath.standardLaneWidthMeters
+            // Collapse short (< 18m) diverging stub kinks (#040 忠孝橋)
+            var cleanTrimPts: [CGPoint] = [trimmedPts[0]]
+            var cleanTrimZ: [Float] = [trimmedZ[0]]
+            if trimmedPts.count >= 3 {
+                for i in 1..<(trimmedPts.count - 1) {
+                    let prev = cleanTrimPts[cleanTrimPts.count - 1]
+                    let curr = trimmedPts[i]
+                    let next = trimmedPts[i + 1]
+                    let l0 = Float(hypot(curr.x - prev.x, curr.y - prev.y))
+                    let l1 = Float(hypot(next.x - curr.x, next.y - curr.y))
+                    let chx = Float(next.x - prev.x), chy = Float(next.y - prev.y)
+                    let chL = hypot(chx, chy)
+                    let perpDev: Float = chL > 0.5 ? Swift.abs(Float(curr.x - prev.x) * (-chy / chL) + Float(curr.y - prev.y) * (chx / chL)) : 0.0
+                    if l0 < 18.0 && l1 > 12.0 && perpDev < 2.2 { continue }
+                    cleanTrimPts.append(curr)
+                    cleanTrimZ.append(trimmedZ[i])
+                }
+            }
+            cleanTrimPts.append(trimmedPts[trimmedPts.count - 1])
+            cleanTrimZ.append(trimmedZ[trimmedZ.count - 1])
+            let simTrim = SHJunction3DMath.simplifyMicroZigzag(points: cleanTrimPts, zValues: cleanTrimZ)
             let filleted = SHJunction3DMath.filletPolyline3D(
-                points: trimmedPts,
-                zValues: trimmedZ,
-                minRadius: max(8.0, compW * 0.5 + 2.0),
-                maxAngleStepDeg: 9.0
+                points: simTrim.points,
+                zValues: simTrim.zValues,
+                minRadius: max(12.0, compW * 0.5 + 4.5),
+                maxAngleStepDeg: 6.5,
+                adaptiveGentle: true
             )
             let resampled = resamplePolyline3D(points: filleted.points, zValues: filleted.zValues, maxStepMeters: 2.0)
             let basePts = resampled.points
@@ -9971,6 +11023,384 @@ private enum SHJunction3DSceneBuilder {
             return (blendedPts, blendedZ, widths, compW)
         }
 
+        private struct ComputedGuidanceTrajectory: Sendable {
+            let bandPts: [CGPoint]
+            let bandZ: [Float]
+            let baseBandW: Float
+            let exitRoadWidth: Float
+            let chevPeriod: Float
+            let sCamOnBand: Float
+        }
+
+        private static func computeGuidanceTrajectory(
+            isSplit: Bool,
+            splitAppPts: [CGPoint],
+            splitAppZ: [Float],
+            splitAppNorms: [(rx: Float, ry: Float)],
+            splitExPts: [CGPoint],
+            splitExZ: [Float],
+            splitExWArr: [Float],
+            fullPts: [CGPoint],
+            fullZ: [Float],
+            fullCum: [Float],
+            sFork: Float,
+            totalRouteLen: Float,
+            mainTurnAngleDeg: Float,
+            layout: SHJunctionForkLaneLayout,
+            trueExitLanes: Int,
+            trueExitWidth: Float,
+            laneCount: UInt8,
+            recommendedLaneMask: UInt8,
+            arrowMasks: [UInt16]?,
+            maneuver: SHManeuverKind,
+            rbSys: SHJunction3DMath.RoundaboutSystemSpec?,
+            innerCurbFillet: InnerTurnCurbFilletResult?,
+            turnAppLeg: (pts: [CGPoint], zs: [Float], cum: [Float])?,
+            turnExLeg: (pts: [CGPoint], zs: [Float], cum: [Float])?,
+            rawPts: [CGPoint],
+            rawZ: [Float],
+            rawCum: [Float],
+            rawSFork: Float,
+            camXY: CGPoint
+        ) -> ComputedGuidanceTrajectory {
+            let baseBandW = SHJunction3DMath.narrowGuidanceRibbonWidth(
+                laneWidth: SHJunction3DMath.standardLaneWidthMeters,
+                recommendedLaneCount: 1,
+                exitWidth: trueExitWidth
+            )
+            let chevPeriod: Float = (rbSys != nil) ? 12.0 : 9.0
+            let signedTurn = fullPts.count >= 2
+                ? SHJunction3DMath.signedTurnDegreesAtFork(points: fullPts, cumulativeLengths: fullCum, sFork: sFork)
+                : 0.0
+            let turnSideSign: Float = signedTurn >= 0.0 ? 1.0 : -1.0
+
+            // 1. Split Y-Fork: single physical lane on approach -> single physical lane on exit
+            if isSplit && splitAppPts.count >= 2 && splitExPts.count >= 2 {
+                let appSideSign: Float = layout.exitCenterOffset >= 0.0 ? 1.0 : -1.0
+                let appLaneIdx = SHJunction3DMath.pickSinglePhysicalLaneIndex(
+                    laneCount: layout.approachLanes,
+                    recommendedLaneMask: recommendedLaneMask,
+                    arrowMasks: arrowMasks,
+                    turnBiasSign: appSideSign
+                )
+                let appLat = SHJunction3DMath.singlePhysicalLaneOffset(
+                    laneCount: layout.approachLanes,
+                    laneIdx: appLaneIdx,
+                    roadWidth: layout.approachWidth
+                )
+                let exLaneIdx = SHJunction3DMath.pickSinglePhysicalLaneIndex(
+                    laneCount: max(1, layout.exitLanes),
+                    recommendedLaneMask: 0,
+                    arrowMasks: nil,
+                    turnBiasSign: -appSideSign
+                )
+                let exLat = SHJunction3DMath.singlePhysicalLaneOffset(
+                    laneCount: max(1, layout.exitLanes),
+                    laneIdx: exLaneIdx,
+                    roadWidth: layout.exitWidth
+                )
+                let appCum = SHJunction3DMath.cumulativeArcLengths(splitAppPts)
+                let appLen = appCum.last ?? 0.0
+                var pts: [CGPoint] = []
+                var zs: [Float] = []
+                let targetAppEndLat = layout.exitCenterOffset + exLat
+                for i in 0..<splitAppPts.count {
+                    let s = appCum[i]
+                    let ts = max(Float(0.0), appLen - 16.0)
+                    let u: Float = s <= ts ? 0.0 : min(1.0, max(0.0, (s - ts) / max(1.0, appLen - ts)))
+                    let lat = appLat + (targetAppEndLat - appLat) * (u * u * (3.0 - 2.0 * u))
+                    let n = i < splitAppNorms.count ? splitAppNorms[i] : (rx: Float(1.0), ry: Float(0.0))
+                    pts.append(CGPoint(x: splitAppPts[i].x + CGFloat(n.rx * lat), y: splitAppPts[i].y + CGFloat(n.ry * lat)))
+                    zs.append(splitAppZ[i])
+                }
+                let exNorms = Self.computeMiteredNormals(splitExPts)
+                let exCum = SHJunction3DMath.cumulativeArcLengths(splitExPts)
+                let maxExS = min(exCum.last ?? 0.0, 28.0)
+                for i in 1..<splitExPts.count {
+                    if i < exCum.count && exCum[i] > maxExS { break }
+                    let n = i < exNorms.count ? exNorms[i] : (rx: Float(1.0), ry: Float(0.0))
+                    pts.append(CGPoint(x: splitExPts[i].x + CGFloat(n.rx * exLat), y: splitExPts[i].y + CGFloat(n.ry * exLat)))
+                    zs.append(splitExZ[i])
+                }
+                let bCum = SHJunction3DMath.cumulativeArcLengths(pts)
+                let sCamBand = pts.count >= 2
+                    ? SHJunction3DMath.projectPointOntoPolyline(camXY, polyline: pts, cumulativeLengths: bCum).arcMeters
+                    : 0.0
+                return ComputedGuidanceTrajectory(
+                    bandPts: pts,
+                    bandZ: zs,
+                    baseBandW: baseBandW,
+                    exitRoadWidth: layout.exitWidth,
+                    chevPeriod: chevPeriod,
+                    sCamOnBand: sCamBand
+                )
+            }
+
+            guard fullPts.count >= 2, totalRouteLen >= 6.0 else {
+                return ComputedGuidanceTrajectory(
+                    bandPts: [],
+                    bandZ: [],
+                    baseBandW: baseBandW,
+                    exitRoadWidth: trueExitWidth,
+                    chevPeriod: chevPeriod,
+                    sCamOnBand: 0.0
+                )
+            }
+
+            let appLaneIdx = SHJunction3DMath.pickSinglePhysicalLaneIndex(
+                laneCount: max(1, layout.approachLanes),
+                recommendedLaneMask: recommendedLaneMask,
+                arrowMasks: arrowMasks,
+                turnBiasSign: turnSideSign
+            )
+            let appLat = SHJunction3DMath.singlePhysicalLaneOffset(
+                laneCount: max(1, layout.approachLanes),
+                laneIdx: appLaneIdx,
+                roadWidth: layout.approachWidth
+            )
+            let exLaneIdx = SHJunction3DMath.pickSinglePhysicalLaneIndex(
+                laneCount: max(1, trueExitLanes),
+                recommendedLaneMask: 0,
+                arrowMasks: nil,
+                turnBiasSign: -turnSideSign
+            )
+            let exLat = SHJunction3DMath.singlePhysicalLaneOffset(
+                laneCount: max(1, trueExitLanes),
+                laneIdx: exLaneIdx,
+                roadWidth: trueExitWidth
+            )
+
+            // 2. Strict-window median U-turn horseshoe semicircle (`rSemi = max(1.6, halfSpan)`, zero bulb)
+            if rbSys == nil && Swift.abs(signedTurn) >= 28.0 && rawPts.count >= 2, let rTot = rawCum.last, rTot > rawSFork + 4.0 {
+                let appRef = SHJunction3DMath.samplePolyline3D(points: rawPts, zValues: rawZ, cumulativeLengths: rawCum, atArcMeters: max(0.0, rawSFork - 4.0))
+                let appR = (rx: appRef.ty, ry: -appRef.tx)
+                var sOppFound: Float? = nil
+                var sc = rawSFork + 3.0
+                let scMax = min(rTot, rawSFork + 30.0)
+                while sc <= scMax {
+                    let sm = SHJunction3DMath.samplePolyline3D(points: rawPts, zValues: rawZ, cumulativeLengths: rawCum, atArcMeters: sc)
+                    let dot = sm.tx * appRef.tx + sm.ty * appRef.ty
+                    let dx = sm.x - appRef.x
+                    let dy = sm.y - appRef.y
+                    let along = dx * appRef.tx + dy * appRef.ty
+                    let latD = Swift.abs(dx * appR.rx + dy * appR.ry)
+                    if dot <= -0.88 && latD <= 26.0 && along <= 12.0 {
+                        sOppFound = sc
+                        break
+                    }
+                    sc += 1.5
+                }
+                if maneuver == .uTurn || Swift.abs(signedTurn) >= 138.0 || sOppFound != nil {
+                    let oppS = sOppFound ?? min(rTot, rawSFork + 12.0)
+                    let p0 = SHJunction3DMath.samplePolyline3D(points: rawPts, zValues: rawZ, cumulativeLengths: rawCum, atArcMeters: max(0.0, rawSFork - 2.0))
+                    let p1 = SHJunction3DMath.samplePolyline3D(points: rawPts, zValues: rawZ, cumulativeLengths: rawCum, atArcMeters: oppS)
+                    let r0 = (rx: p0.ty, ry: -p0.tx)
+                    let r1 = (rx: p1.ty, ry: -p1.tx)
+                    var pArc0 = CGPoint(x: CGFloat(p0.x + r0.rx * appLat), y: CGFloat(p0.y + r0.ry * appLat))
+                    var pArc1 = CGPoint(x: CGFloat(p1.x + r1.rx * exLat), y: CGFloat(p1.y + r1.ry * exLat))
+                    if Float(hypot(pArc1.x - pArc0.x, pArc1.y - pArc0.y)) < 4.2 {
+                        let backS = max(0.0, rawSFork - 6.0)
+                        let fwdS = min(rTot, oppS + 6.0)
+                        let pb = SHJunction3DMath.samplePolyline3D(points: rawPts, zValues: rawZ, cumulativeLengths: rawCum, atArcMeters: backS)
+                        let pf = SHJunction3DMath.samplePolyline3D(points: rawPts, zValues: rawZ, cumulativeLengths: rawCum, atArcMeters: fwdS)
+                        pArc0 = CGPoint(x: CGFloat(pb.x + pb.ty * appLat), y: CGFloat(pb.y - pb.tx * appLat))
+                        pArc1 = CGPoint(x: CGFloat(pf.x + pf.ty * exLat), y: CGFloat(pf.y - pf.tx * exLat))
+                    }
+                    let cx = Float(0.5 * (pArc0.x + pArc1.x))
+                    let cy = Float(0.5 * (pArc0.y + pArc1.y))
+                    let vx = Float(pArc0.x) - cx
+                    let vy = Float(pArc0.y) - cy
+                    let halfSpan = hypot(vx, vy)
+                    let rSemi = max(Float(1.6), halfSpan)
+                    let ux = halfSpan > 1e-3 ? vx / halfSpan : 1.0
+                    let uy = halfSpan > 1e-3 ? vy / halfSpan : 0.0
+                    let fx = appRef.tx, fy = appRef.ty
+                    var uPts: [CGPoint] = []
+                    var uZ: [Float] = []
+                    var sPre = max(0.0, rawSFork - 32.0)
+                    while sPre < max(0.0, rawSFork - 2.5) {
+                        let sm = SHJunction3DMath.samplePolyline3D(points: rawPts, zValues: rawZ, cumulativeLengths: rawCum, atArcMeters: sPre)
+                        uPts.append(CGPoint(x: CGFloat(sm.x + sm.ty * appLat), y: CGFloat(sm.y - sm.tx * appLat)))
+                        uZ.append(sm.z)
+                        sPre += 2.0
+                    }
+                    let steps = 24
+                    for k in 0...steps {
+                        let ang = Float(k) / Float(steps) * Float.pi
+                        let px = cx + ux * cos(ang) * rSemi + fx * sin(ang) * rSemi
+                        let py = cy + uy * cos(ang) * rSemi + fy * sin(ang) * rSemi
+                        uPts.append(CGPoint(x: CGFloat(px), y: CGFloat(py)))
+                        uZ.append(p0.z + (p1.z - p0.z) * (Float(k) / Float(steps)))
+                    }
+                    var sPost = min(rTot, oppS + 2.0)
+                    let sPostEnd = min(rTot, oppS + 18.0)
+                    while sPost <= sPostEnd {
+                        let sm = SHJunction3DMath.samplePolyline3D(points: rawPts, zValues: rawZ, cumulativeLengths: rawCum, atArcMeters: sPost)
+                        uPts.append(CGPoint(x: CGFloat(sm.x + sm.ty * exLat), y: CGFloat(sm.y - sm.tx * exLat)))
+                        uZ.append(sm.z)
+                        sPost += 2.0
+                    }
+                    let rsU = Self.resamplePolyline3D(points: uPts, zValues: uZ, maxStepMeters: 1.2)
+                    let bCum = SHJunction3DMath.cumulativeArcLengths(rsU.points)
+                    let sCamBand = rsU.points.count >= 2
+                        ? SHJunction3DMath.projectPointOntoPolyline(camXY, polyline: rsU.points, cumulativeLengths: bCum).arcMeters
+                        : 0.0
+                    return ComputedGuidanceTrajectory(
+                        bandPts: rsU.points,
+                        bandZ: rsU.zValues,
+                        baseBandW: baseBandW,
+                        exitRoadWidth: trueExitWidth,
+                        chevPeriod: chevPeriod,
+                        sCamOnBand: sCamBand
+                    )
+                }
+            }
+
+            // 3. Concentric corner turn along turnAppLeg + appLat -> corner -> turnExLeg + exLat locked to innerCurbFillet
+            if let appLeg = turnAppLeg, let exLeg = turnExLeg, rbSys == nil,
+               let aTot = appLeg.cum.last, let eTot = exLeg.cum.last, aTot >= 4.0, eTot >= 4.0 {
+                let sA = SHJunction3DMath.samplePolyline3D(points: appLeg.pts, zValues: appLeg.zs, cumulativeLengths: appLeg.cum, atArcMeters: max(0.0, aTot - 2.0))
+                let sE = SHJunction3DMath.samplePolyline3D(points: exLeg.pts, zValues: exLeg.zs, cumulativeLengths: exLeg.cum, atArcMeters: min(eTot, 2.0))
+                let pAx = sA.x + sA.ty * appLat, pAy = sA.y - sA.tx * appLat
+                let pEx = sE.x + sE.ty * exLat, pEy = sE.y - sE.tx * exLat
+                let det = sA.tx * sE.ty - sA.ty * sE.tx
+                var cornerPt = CGPoint(x: CGFloat(0.5 * (pAx + pEx)), y: CGFloat(0.5 * (pAy + pEy)))
+                if Swift.abs(det) >= 0.15 {
+                    let t0 = ((pEx - pAx) * sE.ty - (pEy - pAy) * sE.tx) / det
+                    if Swift.abs(t0) <= 32.0 {
+                        cornerPt = CGPoint(x: CGFloat(pAx + sA.tx * t0), y: CGFloat(pAy + sA.ty * t0))
+                    }
+                }
+                let cMin = max(Float(1.2), min(layout.approachWidth, trueExitWidth) * 0.25)
+                let safeMaxR = innerCurbFillet.map { $0.radius + cMin - 0.05 } ?? max(Float(3.5), cMin + 2.0)
+                let turnR = min(Float(12.5), max(Float(2.4), safeMaxR))
+                var rawTurnPts: [CGPoint] = []
+                var rawTurnZ: [Float] = []
+                var sc: Float = max(0.0, aTot - 34.0)
+                while sc < max(0.0, aTot - 3.0) {
+                    let sm = SHJunction3DMath.samplePolyline3D(points: appLeg.pts, zValues: appLeg.zs, cumulativeLengths: appLeg.cum, atArcMeters: sc)
+                    rawTurnPts.append(CGPoint(x: CGFloat(sm.x + sm.ty * appLat), y: CGFloat(sm.y - sm.tx * appLat)))
+                    rawTurnZ.append(sm.z)
+                    sc += 2.0
+                }
+                rawTurnPts.append(cornerPt)
+                rawTurnZ.append(sA.z)
+                sc = min(eTot, 3.0)
+                let exEnd = min(eTot, 20.0)
+                while sc <= exEnd {
+                    let sm = SHJunction3DMath.samplePolyline3D(points: exLeg.pts, zValues: exLeg.zs, cumulativeLengths: exLeg.cum, atArcMeters: sc)
+                    rawTurnPts.append(CGPoint(x: CGFloat(sm.x + sm.ty * exLat), y: CGFloat(sm.y - sm.tx * exLat)))
+                    rawTurnZ.append(sm.z)
+                    sc += 2.0
+                }
+                let fil = SHJunction3DMath.filletPolyline3D(
+                    points: rawTurnPts,
+                    zValues: rawTurnZ,
+                    minRadius: turnR,
+                    maxAngleStepDeg: 3.5,
+                    adaptiveGentle: false
+                )
+                let rsT = Self.resamplePolyline3D(points: fil.points, zValues: fil.zValues, maxStepMeters: 1.2)
+                let bCum = SHJunction3DMath.cumulativeArcLengths(rsT.points)
+                let sCamBand = rsT.points.count >= 2
+                    ? SHJunction3DMath.projectPointOntoPolyline(camXY, polyline: rsT.points, cumulativeLengths: bCum).arcMeters
+                    : 0.0
+                return ComputedGuidanceTrajectory(
+                    bandPts: rsT.points,
+                    bandZ: rsT.zValues,
+                    baseBandW: baseBandW,
+                    exitRoadWidth: trueExitWidth,
+                    chevPeriod: chevPeriod,
+                    sCamOnBand: sCamBand
+                )
+            }
+
+            // 4. Default continuous / roundabout tangent single-lane offset trajectory
+            let isSharp = mainTurnAngleDeg >= 50.0
+            let sArrowMax = max(Float(4.0), totalRouteLen - 4.2)
+            let desiredAfterFork: Float = rbSys.map { max(22.0, ($0.sLastRingExit - sFork) + 16.0) } ?? (isSharp ? 16.0 : 28.0)
+            let bandEndS = max(Float(4.0), min(totalRouteLen, min(sArrowMax, max(min(sArrowMax, sFork + 8.0), sFork + desiredAfterFork))))
+            let fullNorms = Self.computeMiteredNormals(fullPts)
+            let rbRingLat: Float = rbSys.map { rb in
+                let rbLanes = max(1, min(6, Int(round(rb.innerRingWidth / SHJunction3DMath.standardLaneWidthMeters))))
+                return SHJunction3DMath.singlePhysicalLaneOffset(laneCount: rbLanes, laneIdx: max(0, rbLanes - 2), roadWidth: Float(rbLanes) * SHJunction3DMath.standardLaneWidthMeters)
+            } ?? 0.0
+            var pts: [CGPoint] = []
+            var zs: [Float] = []
+            var sCursor: Float = 0.0
+            while sCursor <= bandEndS + 0.05 {
+                let cs = min(bandEndS, sCursor)
+                let sm = SHJunction3DMath.samplePolyline3D(points: fullPts, zValues: fullZ, cumulativeLengths: fullCum, atArcMeters: cs)
+                var rx = sm.ty
+                var ry = -sm.tx
+                if fullNorms.count == fullCum.count, fullCum.count >= 2 {
+                    for i in 0..<(fullCum.count - 1) {
+                        if cs <= fullCum[i + 1] || i == fullCum.count - 2 {
+                            let sp = fullCum[i + 1] - fullCum[i]
+                            let t: Float = sp > 1e-4 ? min(1.0, max(0.0, (cs - fullCum[i]) / sp)) : 0.0
+                            let nrx = fullNorms[i].rx + (fullNorms[i + 1].rx - fullNorms[i].rx) * t
+                            let nry = fullNorms[i].ry + (fullNorms[i + 1].ry - fullNorms[i].ry) * t
+                            let nl = hypot(nrx, nry)
+                            if nl > 1e-4 { rx = nrx / nl; ry = nry / nl }
+                            break
+                        }
+                    }
+                }
+                let rawLat: Float
+                if let rb = rbSys {
+                    if cs <= rb.sInnerEntry - 10.0 {
+                        rawLat = appLat
+                    } else if cs <= rb.sInnerEntry + 10.0 {
+                        let u = min(Float(1.0), max(Float(0.0), (cs - (rb.sInnerEntry - 10.0)) / 20.0))
+                        rawLat = appLat + (rbRingLat - appLat) * (u * u * (3.0 - 2.0 * u))
+                    } else if cs <= rb.sInnerExit - 10.0 {
+                        rawLat = rbRingLat
+                    } else if cs <= rb.sInnerExit + 10.0 {
+                        let u = min(Float(1.0), max(Float(0.0), (cs - (rb.sInnerExit - 10.0)) / 20.0))
+                        rawLat = rbRingLat + (exLat - rbRingLat) * (u * u * (3.0 - 2.0 * u))
+                    } else {
+                        rawLat = exLat
+                    }
+                } else {
+                    let tStart = max(Float(0.0), sFork - 12.0)
+                    let tEnd = min(totalRouteLen, sFork + 12.0)
+                    let u = min(Float(1.0), max(Float(0.0), (cs - tStart) / max(Float(1.0), tEnd - tStart)))
+                    rawLat = appLat + (exLat - appLat) * (u * u * (3.0 - 2.0 * u))
+                }
+                let deckW = cs < sFork ? layout.approachWidth : trueExitWidth
+                let maxHalf = max(Float(0.0), deckW * 0.5 - baseBandW * 0.5 - 0.30)
+                let lat = min(maxHalf, max(-maxHalf, rawLat))
+                pts.append(CGPoint(x: CGFloat(sm.x + rx * lat), y: CGFloat(sm.y + ry * lat)))
+                zs.append(sm.z)
+                if sCursor >= bandEndS { break }
+                sCursor += 1.5
+            }
+            if rbSys != nil && pts.count >= 5 {
+                for _ in 0..<6 {
+                    var smPts = pts
+                    for i in 1..<(pts.count - 1) {
+                        smPts[i] = CGPoint(
+                            x: 0.25 * pts[i - 1].x + 0.50 * pts[i].x + 0.25 * pts[i + 1].x,
+                            y: 0.25 * pts[i - 1].y + 0.50 * pts[i].y + 0.25 * pts[i + 1].y
+                        )
+                    }
+                    pts = smPts
+                }
+            }
+            let bCum = SHJunction3DMath.cumulativeArcLengths(pts)
+            let sCamBand = pts.count >= 2
+                ? SHJunction3DMath.projectPointOntoPolyline(camXY, polyline: pts, cumulativeLengths: bCum).arcMeters
+                : 0.0
+            return ComputedGuidanceTrajectory(
+                bandPts: pts,
+                bandZ: zs,
+                baseBandW: baseBandW,
+                exitRoadWidth: trueExitWidth,
+                chevPeriod: chevPeriod,
+                sCamOnBand: sCamBand
+            )
+        }
+
         @MainActor
         static func addPure3DVectorGuidance(
             to root: SCNNode,
@@ -9989,7 +11419,13 @@ private enum SHJunction3DSceneBuilder {
                 recommendedLaneMask: spec.recommendedLaneMask,
                 isDark: spec.isDark,
                 routeGlowHex: spec.routeGlowHex,
-                roadWidths: spec.roadWidths
+                roadWidths: spec.roadWidths,
+                precomputedBandPts: spec.precomputedBandPts,
+                precomputedBandZ: spec.precomputedBandZ,
+                precomputedBaseBandW: spec.precomputedBaseBandW,
+                precomputedExitRoadWidth: spec.precomputedExitRoadWidth,
+                precomputedChevPeriod: spec.precomputedChevPeriod,
+                precomputedSCamOnBand: spec.precomputedSCamOnBand
             )
         }
 
@@ -10007,7 +11443,13 @@ private enum SHJunction3DSceneBuilder {
             recommendedLaneMask: UInt8,
             isDark: Bool,
             routeGlowHex: String,
-            roadWidths: [Float]? = nil
+            roadWidths: [Float]? = nil,
+            precomputedBandPts: [CGPoint]? = nil,
+            precomputedBandZ: [Float]? = nil,
+            precomputedBaseBandW: Float? = nil,
+            precomputedExitRoadWidth: Float? = nil,
+            precomputedChevPeriod: Float? = nil,
+            precomputedSCamOnBand: Float? = nil
         ) {
             guard fullPts.count >= 2, totalRouteLen >= 6.0 else { return }
 
@@ -10119,17 +11561,25 @@ private enum SHJunction3DSceneBuilder {
 
             var bandCenterPts: [CGPoint] = []
             var bandCenterZ: [Float] = []
-            var sCursor: Float = 0.0
-            let stepS: Float = 1.5
-            while sCursor < bandEndS - 0.1 {
-                let pt = sampleOffsetCenter(sCursor)
-                bandCenterPts.append(CGPoint(x: CGFloat(pt.x), y: CGFloat(pt.y)))
-                bandCenterZ.append(pt.z)
-                sCursor += stepS
+            if let prePts = precomputedBandPts, let preZ = precomputedBandZ, prePts.count >= 2, prePts.count == preZ.count {
+                bandCenterPts = prePts
+                bandCenterZ = preZ
+            } else {
+                var sCursor: Float = 0.0
+                let stepS: Float = 1.5
+                while sCursor < bandEndS - 0.1 {
+                    let pt = sampleOffsetCenter(sCursor)
+                    bandCenterPts.append(CGPoint(x: CGFloat(pt.x), y: CGFloat(pt.y)))
+                    bandCenterZ.append(pt.z)
+                    sCursor += stepS
+                }
+                let endPt = sampleOffsetCenter(bandEndS)
+                bandCenterPts.append(CGPoint(x: CGFloat(endPt.x), y: CGFloat(endPt.y)))
+                bandCenterZ.append(endPt.z)
             }
-            let endPt = sampleOffsetCenter(bandEndS)
-            bandCenterPts.append(CGPoint(x: CGFloat(endPt.x), y: CGFloat(endPt.y)))
-            bandCenterZ.append(endPt.z)
+            let effectiveBandW = precomputedBaseBandW ?? baseBandW
+            let effectiveChevPeriod = precomputedChevPeriod ?? 9.0
+            let effectiveExitRoadW = precomputedExitRoadWidth ?? layout.exitWidth
 
             let accent = UIColor(shioriHex: routeGlowHex)
 
@@ -10147,7 +11597,7 @@ private enum SHJunction3DSceneBuilder {
                 points: bandCenterPts,
                 zValues: bandCenterZ,
                 zOffset: 0.22,
-                width: baseBandW,
+                width: effectiveBandW,
                 uvRepeatMeters: 10.0,
                 lateralOffsets: nil
             ), let bandGeom = makeSCNGeometry(from: bandData) {
@@ -10161,18 +11611,19 @@ private enum SHJunction3DSceneBuilder {
             guard let bandTotal = bandCenterCum.last, bandTotal >= 4.0 else { return }
 
             // 2. Band-width-adaptive Pure 3D Rigid-Frame Vector Chevrons + Terminal Solid 3D Arrow on exact `bandCenterPts`
-            let sCamApprox = max(Float(0.0), sFork - 30.0)
+            let sCamApprox = precomputedSCamOnBand ?? max(Float(0.0), sFork - 30.0)
             var chevronCenters: [Float] = []
             var sChev = max(Float(3.5), sCamApprox + 5.5)
             while sChev <= bandTotal - 6.0 {
                 chevronCenters.append(sChev)
-                sChev += 9.0
+                sChev += effectiveChevPeriod
             }
 
-            let chevW = baseBandW * 0.72
+            let chevW = effectiveBandW * 0.72
             let chevL = chevW * 0.78
             let chevArm = max(0.28, chevW * 0.26)
-            let headW = min(max(baseBandW * 1.42, 2.20), 2.75)
+            let maxSafeHeadW = max(Float(1.75), min(Float(2.65), effectiveExitRoadW - 2.0 * SHJunction3DMath.borderWidthMeters - 0.55))
+            let headW = min(max(effectiveBandW * 1.42, 2.20), maxSafeHeadW)
             let headL = headW * 0.90
             let stemW = baseBandW * 0.54
             let stemL = headL * 0.58
@@ -10327,18 +11778,35 @@ private enum SHJunction3DSceneBuilder {
             }
 
             let cutInPt = payload.flatMap { SHJunction3DMath.cutInLocalPoint(payload: $0, geometry: geometry) }
+            let maneuver = payload?.maneuver ?? .unknown
             let pose = SHJunction3DMath.computeFirstPersonCameraPose(
                 geometry: geometry,
                 userLocalPoint: nil,
                 cutInLocalPoint: cutInPt,
-                isExplicitTurnManeuver: payload.map { SHJunction3DMath.isExplicitTurnManeuver($0.maneuver) } ?? false
+                isExplicitTurnManeuver: payload.map { SHJunction3DMath.isExplicitTurnManeuver($0.maneuver) } ?? false,
+                maneuver: maneuver
             )
             let cameraLocalXY = CGPoint(x: CGFloat(pose.eyeX), y: CGFloat(pose.eyeY))
             let forkXY = SHJunction3DMath.primaryForkPoint(in: geometry.forkPoints)
-            let routePts = geometry.activeRoutePoints
+            let rawRouteZ = SHJunction3DMath.resolvedActiveRouteZ(for: geometry)
+            let hasNearbyRb = (maneuver == .enterRoundabout) || geometry.segments.contains {
+                !$0.isOtherVerticalLayer && $0.roadForm == 1 && SHJunction3DMath.minDistanceToPolyline2D(forkXY, polyline: $0.points) <= 28.0
+            }
+            let winRoute = SHJunction3DMath.extractLocalManeuverWindow(
+                rawPts: geometry.activeRoutePoints,
+                rawZ: rawRouteZ,
+                forkAnchor: forkXY,
+                hasNearbyRoundabout: hasNearbyRb
+            )
+            let routePts = winRoute.points
+            let roadClearCorridors: [(points: [CGPoint], halfWidth: Float)] = geometry.segments.compactMap { seg in
+                guard !seg.isOtherVerticalLayer, seg.frc <= 6, seg.points.count >= 2 else { return nil }
+                let lanes = resolvedSegmentLaneCount(seg)
+                return (points: seg.points, halfWidth: Float(lanes) * SHJunction3DMath.standardLaneWidthMeters * 0.5)
+            }
             let exitLocalXY: CGPoint? = {
                 guard routePts.count >= 2 else { return nil }
-                let routeZ = SHJunction3DMath.resolvedActiveRouteZ(for: geometry)
+                let routeZ = winRoute.zValues
                 let routeCum = SHJunction3DMath.cumulativeArcLengths(routePts)
                 guard let totalLen = routeCum.last, totalLen.isFinite, totalLen > 1.0 else { return nil }
                 let sFork = SHJunction3DMath.projectPointOntoPolyline(forkXY, polyline: routePts, cumulativeLengths: routeCum).arcMeters
@@ -10361,7 +11829,8 @@ private enum SHJunction3DSceneBuilder {
                     cameraLocalXY: cameraLocalXY,
                     forkLocalXY: forkXY,
                     isDark: isDark,
-                    exitLocalXY: exitLocalXY
+                    exitLocalXY: exitLocalXY,
+                    roadClearCorridors: roadClearCorridors
                 )
                 let alpha: Float
                 switch vis {
