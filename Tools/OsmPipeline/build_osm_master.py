@@ -23136,6 +23136,8 @@ def main() -> None:
     parser.add_argument("--legacy", default="", help="Optional existing ShioriMaster.gpkg for rule/search/polygon migration")
     parser.add_argument("--open-data-dir", default=r"C:\Users\server\.gemini\antigravity\scratch\Shiori_OpenData", help="Directory containing official NLSC, Freeway TISV, and TaiRON open datasets")
     parser.add_argument("--overrides", default="", help="Optional custom_overrides.json")
+    parser.add_argument("--backfill", default="", help="Optional verified_legacy_backfill.sqlite (defaults to sibling verified_legacy_backfill.sqlite if present)")
+    parser.add_argument("--no-backfill", action="store_true", help="Disable automatic verified legacy road backfill")
     parser.add_argument("--out", default="", help="Output ShioriOsmMaster.gpkg path")
     parser.add_argument("--populate-junction-groups", default="", metavar="GPKG_PATH", help="Standalone re-entrant mode: rebuild junction_groups table in target GPKG using island-wide auto-clustering + optional --overrides")
     parser.add_argument("--dedup-deg2-signals", default="", metavar="GPKG_PATH", help="Standalone re-entrant mode: deduplicate A1 deg==2 ghost stopline/bridge-split signals in target GPKG (supports --dry-run and --manifest-out)")
@@ -23922,6 +23924,12 @@ def main() -> None:
     os.replace(tmp_out, args.out)
     rogue_bld_stats = clean_rogue_buildings_in_gpkg(args.out, args.osm)
     floating_bld_stats = apply_floating_building_heights_in_gpkg(args.out, args.osm, args.overture)
+    backfill_gmap_stats = None
+    if not args.no_backfill:
+        bf_path = args.backfill or os.path.join(os.path.dirname(os.path.abspath(__file__)), "verified_legacy_backfill.sqlite")
+        if os.path.exists(bf_path):
+            from apply_verified_backfill import apply_verified_backfill as _apply_verified_backfill
+            backfill_gmap_stats = _apply_verified_backfill(args.out, bf_path)
 
     # Compute road_class & road_form breakdown
     rc_counts = collections.Counter(l["road_class"] for l in links)
@@ -23958,6 +23966,7 @@ def main() -> None:
         "smoothing": smooth_stats,
         "doorplates_rebound": bound_addrs,
         "doorplate_name_backfill": backfill_stats,
+        "verified_legacy_backfill": backfill_gmap_stats,
         "custom_overrides_applied": ov_count,
         "migration": mig["stats"],
         "elapsed_sec": round(time.time() - t_start, 1),

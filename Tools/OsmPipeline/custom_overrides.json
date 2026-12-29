@@ -6202,6 +6202,63 @@
         "allow_bigbike": 1,
         "allow_scooter": 1
       }
+    },
+    {
+      "id": "link_1299551_20261230_005858_a9fd08",
+      "enabled": true,
+      "note": "編輯路段 #1299551 建國北路一段",
+      "link_id_hint": 1299551,
+      "lat": 25.048904,
+      "lon": 121.536478,
+      "heading_deg": 180.2,
+      "radius_m": 25,
+      "set": {
+        "name": "建國北路一段",
+        "route_ref": "",
+        "road_class": "minor_road",
+        "road_form": "under_viaduct",
+        "oneway": "forward",
+        "width_level": 4,
+        "speed_fwd_kmh": 40,
+        "speed_bwd_kmh": 40,
+        "height_limit_m": 0.0,
+        "weight_limit_t": 0.0,
+        "allow_car": 1,
+        "allow_bigbike": 1,
+        "allow_scooter": 1,
+        "is_elevated": 0,
+        "is_tunnel": 0,
+        "is_ramp": 0,
+        "signal_fwd": 0,
+        "signal_bwd": 0,
+        "freeway_connected": 0
+      }
+    },
+    {
+      "id": "link_851564_20261230_025040_76126f",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 台72線永福農路號誌化T字路口為雙向通行（NLSC 2024見雙黃線與雙向虛線左轉導引）",
+      "link_id_hint": 851564,
+      "lat": 24.463999,
+      "lon": 120.837513,
+      "heading_deg": 270.1,
+      "radius_m": 25,
+      "set": {
+        "oneway": "both"
+      }
+    },
+    {
+      "id": "link_165522_20261230_025042_a0e651",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 台72線永福農路號誌化T字路口為雙向通行（NLSC 2024見雙黃線與雙向虛線左轉導引）",
+      "link_id_hint": 165522,
+      "lat": 24.464343,
+      "lon": 120.837808,
+      "heading_deg": 180.1,
+      "radius_m": 25,
+      "set": {
+        "oneway": "both"
+      }
     }
   ],
   "two_stage_left_turns": [
@@ -24241,6 +24298,6449 @@
       "width_level": 1,
       "height_limit_m": 0.0,
       "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301606_20261230_023651_584e11",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T1 道路 名水路三段 (legacy#314156, 29m)",
+      "link_id_hint": 1301606,
+      "coords": [
+        [
+          120.7589018,
+          23.824106
+        ],
+        [
+          120.7590703,
+          23.8243161
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "名水路三段",
+      "route_ref": "市道16線",
+      "road_class": "arterial",
+      "road_form": "under_viaduct",
+      "oneway": "both",
+      "speed_fwd_kmh": 60,
+      "speed_bwd_kmh": 60,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301607_20261230_023652_2ea6e3",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 normal (legacy#1324207, 151m)",
+      "link_id_hint": 1301607,
+      "coords": [
+        [
+          120.837452,
+          24.564257
+        ],
+        [
+          120.8378958,
+          24.5646548
+        ],
+        [
+          120.8382803,
+          24.5650254
+        ],
+        [
+          120.8384873,
+          24.5652513
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "forward",
+      "speed_fwd_kmh": 50,
+      "speed_bwd_kmh": 0,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301610_20261230_023657_11f6dc",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 normal (legacy#374670, 104m)",
+      "link_id_hint": 1301610,
+      "coords": [
+        [
+          120.3784217,
+          23.240697
+        ],
+        [
+          120.3781346,
+          23.2409418
+        ],
+        [
+          120.3779681,
+          23.2410315
+        ],
+        [
+          120.3777722,
+          23.241121
+        ],
+        [
+          120.3776742,
+          23.2411838
+        ],
+        [
+          120.3774268,
+          23.241353
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301613_20261230_023702_d5c8f5",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 under_viaduct (legacy#595335, 61m)",
+      "link_id_hint": 1301613,
+      "coords": [
+        [
+          120.2762767,
+          22.9323446
+        ],
+        [
+          120.2762853,
+          22.9317862
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "under_viaduct",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301616_20261230_023707_53e0c6",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 under_viaduct (legacy#601724, 47m)",
+      "link_id_hint": 1301616,
+      "coords": [
+        [
+          120.253524,
+          22.9409648
+        ],
+        [
+          120.2537679,
+          22.9412929
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "under_viaduct",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301619_20261230_023712_8306e6",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 under_viaduct (legacy#517819, 38m)",
+      "link_id_hint": 1301619,
+      "coords": [
+        [
+          120.2118553,
+          23.0896659
+        ],
+        [
+          120.2118224,
+          23.0900324
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "under_viaduct",
+      "oneway": "forward",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 0,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301622_20261230_023716_1bddbe",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 under_viaduct (legacy#1114028, 37m)",
+      "link_id_hint": 1301622,
+      "coords": [
+        [
+          121.441936,
+          25.0365256
+        ],
+        [
+          121.442306,
+          25.0365335
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "under_viaduct",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 0,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301625_20261230_023721_eb5549",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 under_viaduct (legacy#601707, 36m)",
+      "link_id_hint": 1301625,
+      "coords": [
+        [
+          120.255517,
+          22.9396139
+        ],
+        [
+          120.2557727,
+          22.9398259
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "under_viaduct",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301628_20261230_023726_a25e8f",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 under_viaduct (legacy#622203, 36m)",
+      "link_id_hint": 1301628,
+      "coords": [
+        [
+          120.3092356,
+          22.9627343
+        ],
+        [
+          120.3094896,
+          22.9626583
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "under_viaduct",
+      "oneway": "forward",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 0,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301631_20261230_023731_e4006f",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 under_viaduct (legacy#517778, 34m)",
+      "link_id_hint": 1301631,
+      "coords": [
+        [
+          120.2089454,
+          23.0896844
+        ],
+        [
+          120.2089858,
+          23.0893802
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "under_viaduct",
+      "oneway": "forward",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 0,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301634_20261230_023735_0e9b17",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 under_viaduct (legacy#1113459, 30m)",
+      "link_id_hint": 1301634,
+      "coords": [
+        [
+          121.4423921,
+          25.04789
+        ],
+        [
+          121.4423028,
+          25.047909
+        ],
+        [
+          121.4422533,
+          25.0479182
+        ],
+        [
+          121.4421839,
+          25.0479184
+        ],
+        [
+          121.4421145,
+          25.0479096
+        ],
+        [
+          121.442082,
+          25.0478825
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "under_viaduct",
+      "oneway": "forward",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 0,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 0,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301635_20261230_023736_80fe7a",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 嘉115-1 (legacy#338564, 169m)",
+      "link_id_hint": 1301635,
+      "coords": [
+        [
+          120.5753451,
+          23.5507354
+        ],
+        [
+          120.5753156,
+          23.5507985
+        ],
+        [
+          120.5747851,
+          23.5512847
+        ],
+        [
+          120.5747553,
+          23.551411
+        ],
+        [
+          120.5747943,
+          23.5514653
+        ],
+        [
+          120.5749508,
+          23.551529
+        ],
+        [
+          120.574794,
+          23.5515647
+        ],
+        [
+          120.574686,
+          23.5516366
+        ],
+        [
+          120.5745779,
+          23.5517447
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉115-1",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301636_20261230_023737_ffad06",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 嘉136 (legacy#392053, 582m)",
+      "link_id_hint": 1301636,
+      "coords": [
+        [
+          120.4743809,
+          23.4170009
+        ],
+        [
+          120.4741757,
+          23.416928
+        ],
+        [
+          120.474117,
+          23.4169187
+        ],
+        [
+          120.4740581,
+          23.4169547
+        ],
+        [
+          120.4739695,
+          23.4170988
+        ],
+        [
+          120.4738911,
+          23.4171257
+        ],
+        [
+          120.4738031,
+          23.4171163
+        ],
+        [
+          120.4735784,
+          23.4170162
+        ],
+        [
+          120.4732856,
+          23.4168256
+        ],
+        [
+          120.4730218,
+          23.4167435
+        ],
+        [
+          120.4727388,
+          23.4165348
+        ],
+        [
+          120.4723384,
+          23.4163438
+        ],
+        [
+          120.4722702,
+          23.4162714
+        ],
+        [
+          120.4721925,
+          23.4161357
+        ],
+        [
+          120.4721146,
+          23.4160361
+        ],
+        [
+          120.471666,
+          23.4156463
+        ],
+        [
+          120.4711488,
+          23.4153104
+        ],
+        [
+          120.471012,
+          23.4152558
+        ],
+        [
+          120.4709632,
+          23.4152195
+        ],
+        [
+          120.4708854,
+          23.4151018
+        ],
+        [
+          120.4708176,
+          23.41493
+        ],
+        [
+          120.4707592,
+          23.4148486
+        ],
+        [
+          120.4706909,
+          23.4148032
+        ],
+        [
+          120.4705541,
+          23.4147576
+        ],
+        [
+          120.4703882,
+          23.4146396
+        ],
+        [
+          120.4701733,
+          23.4145395
+        ],
+        [
+          120.4699785,
+          23.4143312
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉136",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301639_20261230_023742_54267d",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 嘉45-1 (legacy#474205, 30m)",
+      "link_id_hint": 1301639,
+      "coords": [
+        [
+          120.2529307,
+          23.451988
+        ],
+        [
+          120.2529634,
+          23.4516938
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉45-1",
+      "road_class": "minor_road",
+      "road_form": "under_viaduct",
+      "oneway": "both",
+      "speed_fwd_kmh": 50,
+      "speed_bwd_kmh": 50,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301642_20261230_023747_2e0aa1",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 三仙產業道路 (legacy#873534, 341m)",
+      "link_id_hint": 1301642,
+      "coords": [
+        [
+          121.374223,
+          23.1197644
+        ],
+        [
+          121.3739322,
+          23.1195372
+        ],
+        [
+          121.3735706,
+          23.1193935
+        ],
+        [
+          121.373512,
+          23.1193847
+        ],
+        [
+          121.3733461,
+          23.1194212
+        ],
+        [
+          121.3732095,
+          23.1194305
+        ],
+        [
+          121.373053,
+          23.1193496
+        ],
+        [
+          121.3730042,
+          23.1193497
+        ],
+        [
+          121.3729457,
+          23.1193679
+        ],
+        [
+          121.3728775,
+          23.1194403
+        ],
+        [
+          121.3728679,
+          23.1195036
+        ],
+        [
+          121.3728974,
+          23.1195757
+        ],
+        [
+          121.3729953,
+          23.1196749
+        ],
+        [
+          121.3729956,
+          23.1197561
+        ],
+        [
+          121.372957,
+          23.1199188
+        ],
+        [
+          121.3730061,
+          23.1200451
+        ],
+        [
+          121.3729671,
+          23.1200723
+        ],
+        [
+          121.3728303,
+          23.1200184
+        ],
+        [
+          121.3727423,
+          23.1199554
+        ],
+        [
+          121.3726835,
+          23.1198743
+        ],
+        [
+          121.3725269,
+          23.1197392
+        ],
+        [
+          121.372419,
+          23.1195859
+        ],
+        [
+          121.3723995,
+          23.119595
+        ],
+        [
+          121.3723321,
+          23.1199022
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "三仙產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301645_20261230_023752_29ced0",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 中科路 (legacy#1428552, 44m)",
+      "link_id_hint": 1301645,
+      "coords": [
+        [
+          120.6459923,
+          24.2013306
+        ],
+        [
+          120.6458623,
+          24.2009419
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "中科路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "under_viaduct",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301647_20261230_023754_2ea4d4",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 六曲窩道路 (legacy#1260381, 25m)",
+      "link_id_hint": 1301647,
+      "coords": [
+        [
+          121.248757,
+          24.7573834
+        ],
+        [
+          121.2488988,
+          24.7573902
+        ],
+        [
+          121.2489778,
+          24.7573811
+        ],
+        [
+          121.2490273,
+          24.7574081
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "六曲窩道路",
+      "route_ref": "竹29",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301650_20261230_023759_f64a04",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 國豐路一段 (legacy#1385832, 31m)",
+      "link_id_hint": 1301650,
+      "coords": [
+        [
+          120.7024771,
+          24.2739514
+        ],
+        [
+          120.7026244,
+          24.2737014
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "國豐路一段",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 1,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301654_20261230_023806_c28117",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 環市東路三段 (legacy#1043262, 34m)",
+      "link_id_hint": 1301654,
+      "coords": [
+        [
+          121.7612701,
+          24.7762
+        ],
+        [
+          121.761512,
+          24.7763999
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "環市東路三段",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 50,
+      "speed_bwd_kmh": 50,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301655_20261230_023807_01690b",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 花54 (legacy#905458, 114m)",
+      "link_id_hint": 1301655,
+      "coords": [
+        [
+          121.3800966,
+          23.6402306
+        ],
+        [
+          121.3800421,
+          23.6402741
+        ],
+        [
+          121.3800029,
+          23.6402922
+        ],
+        [
+          121.3797981,
+          23.6406359
+        ],
+        [
+          121.3797101,
+          23.6407264
+        ],
+        [
+          121.3795928,
+          23.640835
+        ],
+        [
+          121.3794853,
+          23.6409527
+        ],
+        [
+          121.379417,
+          23.6410522
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "花54",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301656_20261230_023809_6ef35f",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 花68 (legacy#888599, 172m)",
+      "link_id_hint": 1301656,
+      "coords": [
+        [
+          121.3222294,
+          23.3937493
+        ],
+        [
+          121.3227967,
+          23.393721
+        ],
+        [
+          121.3229728,
+          23.3937026
+        ],
+        [
+          121.3230706,
+          23.3936843
+        ],
+        [
+          121.3231488,
+          23.3936481
+        ],
+        [
+          121.3232074,
+          23.3936118
+        ],
+        [
+          121.3232562,
+          23.3935575
+        ],
+        [
+          121.3233341,
+          23.3934309
+        ],
+        [
+          121.3234414,
+          23.3932682
+        ],
+        [
+          121.3235583,
+          23.3930783
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "花68",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301657_20261230_023810_2dae26",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 雲100 (legacy#82235, 117m)",
+      "link_id_hint": 1301657,
+      "coords": [
+        [
+          120.3740723,
+          23.6723789
+        ],
+        [
+          120.3729141,
+          23.6725294
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "雲100",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301658_20261230_023811_541da4",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 環潭北路 (legacy#909971, 71m)",
+      "link_id_hint": 1301658,
+      "coords": [
+        [
+          121.5092642,
+          23.9370943
+        ],
+        [
+          121.5099319,
+          23.9369386
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "環潭北路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301659_20261230_023813_013abf",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 環潭北路 (legacy#909972, 188m)",
+      "link_id_hint": 1301659,
+      "coords": [
+        [
+          121.5099319,
+          23.9369386
+        ],
+        [
+          121.5099719,
+          23.9371281
+        ],
+        [
+          121.5100706,
+          23.937227
+        ],
+        [
+          121.5101888,
+          23.9373079
+        ],
+        [
+          121.5103165,
+          23.9373256
+        ],
+        [
+          121.5115349,
+          23.9373666
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "環潭北路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "divided_road",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301660_20261230_023814_eff1ed",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 南104 (legacy#381472, 195m)",
+      "link_id_hint": 1301660,
+      "coords": [
+        [
+          120.4993095,
+          23.2954113
+        ],
+        [
+          120.4991043,
+          23.2953926
+        ],
+        [
+          120.4989087,
+          23.2954101
+        ],
+        [
+          120.4987914,
+          23.2954007
+        ],
+        [
+          120.4986742,
+          23.2953732
+        ],
+        [
+          120.4985572,
+          23.2953006
+        ],
+        [
+          120.4984793,
+          23.2952281
+        ],
+        [
+          120.4984112,
+          23.2951285
+        ],
+        [
+          120.4983725,
+          23.2950291
+        ],
+        [
+          120.4983925,
+          23.2949027
+        ],
+        [
+          120.4983831,
+          23.2948124
+        ],
+        [
+          120.4982467,
+          23.2946675
+        ],
+        [
+          120.4982373,
+          23.2945771
+        ],
+        [
+          120.4982772,
+          23.2943605
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "南104",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301661_20261230_023815_f478b4",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 南34 (legacy#554474, 481m)",
+      "link_id_hint": 1301661,
+      "coords": [
+        [
+          120.1309661,
+          23.1443694
+        ],
+        [
+          120.1309266,
+          23.1444324
+        ],
+        [
+          120.1309152,
+          23.1446851
+        ],
+        [
+          120.1308855,
+          23.1447572
+        ],
+        [
+          120.1308462,
+          23.1447841
+        ],
+        [
+          120.1307876,
+          23.1447928
+        ],
+        [
+          120.1304847,
+          23.1448182
+        ],
+        [
+          120.1303282,
+          23.1448715
+        ],
+        [
+          120.1298384,
+          23.1451126
+        ],
+        [
+          120.129662,
+          23.145211
+        ],
+        [
+          120.1295735,
+          23.1453008
+        ],
+        [
+          120.1292676,
+          23.1458048
+        ],
+        [
+          120.1291497,
+          23.1459034
+        ],
+        [
+          120.1285914,
+          23.1461712
+        ],
+        [
+          120.1281897,
+          23.1463767
+        ],
+        [
+          120.1273093,
+          23.1466337
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "南34",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301662_20261230_023816_f3413d",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 南34 (legacy#554469, 300m)",
+      "link_id_hint": 1301662,
+      "coords": [
+        [
+          120.1273093,
+          23.1466337
+        ],
+        [
+          120.1270062,
+          23.1466862
+        ],
+        [
+          120.1264201,
+          23.1467191
+        ],
+        [
+          120.1253736,
+          23.1469842
+        ],
+        [
+          120.1244446,
+          23.1471867
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "南34",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301663_20261230_023817_f8a080",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 南34 (legacy#554637, 156m)",
+      "link_id_hint": 1301663,
+      "coords": [
+        [
+          120.1244446,
+          23.1471867
+        ],
+        [
+          120.122968,
+          23.1475126
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "南34",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301664_20261230_023818_f54f9f",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 嘉139 (legacy#388948, 656m)",
+      "link_id_hint": 1301664,
+      "coords": [
+        [
+          120.5114759,
+          23.3609362
+        ],
+        [
+          120.5114858,
+          23.3608911
+        ],
+        [
+          120.511525,
+          23.3608822
+        ],
+        [
+          120.511652,
+          23.3609097
+        ],
+        [
+          120.5119451,
+          23.3610099
+        ],
+        [
+          120.5121598,
+          23.361137
+        ],
+        [
+          120.5122963,
+          23.3612458
+        ],
+        [
+          120.5123937,
+          23.3613725
+        ],
+        [
+          120.5125589,
+          23.361662
+        ],
+        [
+          120.5128219,
+          23.3619699
+        ],
+        [
+          120.5128902,
+          23.3620152
+        ],
+        [
+          120.5129684,
+          23.3620245
+        ],
+        [
+          120.5130467,
+          23.3619886
+        ],
+        [
+          120.5130763,
+          23.3619436
+        ],
+        [
+          120.5131158,
+          23.3618353
+        ],
+        [
+          120.5131164,
+          23.3616638
+        ],
+        [
+          120.5130099,
+          23.3613745
+        ],
+        [
+          120.5129224,
+          23.3612207
+        ],
+        [
+          120.5128348,
+          23.361112
+        ],
+        [
+          120.5125521,
+          23.3608312
+        ],
+        [
+          120.5125425,
+          23.3607861
+        ],
+        [
+          120.512572,
+          23.3607591
+        ],
+        [
+          120.51266,
+          23.3607684
+        ],
+        [
+          120.5129821,
+          23.3609409
+        ],
+        [
+          120.513099,
+          23.3610767
+        ],
+        [
+          120.5131868,
+          23.3611402
+        ],
+        [
+          120.5134019,
+          23.361168
+        ],
+        [
+          120.5134604,
+          23.3612043
+        ],
+        [
+          120.5134896,
+          23.3612586
+        ],
+        [
+          120.5135183,
+          23.3614302
+        ],
+        [
+          120.5135669,
+          23.3615116
+        ],
+        [
+          120.5138494,
+          23.3618195
+        ],
+        [
+          120.5139854,
+          23.3620638
+        ],
+        [
+          120.5140147,
+          23.362091
+        ],
+        [
+          120.514044,
+          23.3620911
+        ],
+        [
+          120.5140735,
+          23.3620641
+        ],
+        [
+          120.514103,
+          23.36201
+        ],
+        [
+          120.5141132,
+          23.3619107
+        ],
+        [
+          120.5141719,
+          23.3618928
+        ],
+        [
+          120.5142109,
+          23.36192
+        ],
+        [
+          120.5142597,
+          23.3619653
+        ],
+        [
+          120.5142984,
+          23.3620648
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉139",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301665_20261230_023820_706b6b",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 嘉139 (legacy#388950, 117m)",
+      "link_id_hint": 1301665,
+      "coords": [
+        [
+          120.5118439,
+          23.3619217
+        ],
+        [
+          120.5118249,
+          23.3617862
+        ],
+        [
+          120.5116987,
+          23.3615239
+        ],
+        [
+          120.5116896,
+          23.3613433
+        ],
+        [
+          120.5116703,
+          23.361271
+        ],
+        [
+          120.5114759,
+          23.3609362
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉139",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301666_20261230_023821_2adf60",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 嘉139 (legacy#388946, 338m)",
+      "link_id_hint": 1301666,
+      "coords": [
+        [
+          120.5112866,
+          23.3645296
+        ],
+        [
+          120.5113655,
+          23.3643764
+        ],
+        [
+          120.5114252,
+          23.3640966
+        ],
+        [
+          120.5114357,
+          23.363898
+        ],
+        [
+          120.5114164,
+          23.3638167
+        ],
+        [
+          120.5112229,
+          23.3632472
+        ],
+        [
+          120.511184,
+          23.3631658
+        ],
+        [
+          120.5111353,
+          23.3631114
+        ],
+        [
+          120.5110086,
+          23.3630027
+        ],
+        [
+          120.5109892,
+          23.3629575
+        ],
+        [
+          120.5109991,
+          23.3629214
+        ],
+        [
+          120.5110386,
+          23.3628222
+        ],
+        [
+          120.5111172,
+          23.3627321
+        ],
+        [
+          120.5114897,
+          23.3624895
+        ],
+        [
+          120.5117057,
+          23.3622644
+        ],
+        [
+          120.5118139,
+          23.3621022
+        ],
+        [
+          120.5118439,
+          23.3619217
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉139",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301667_20261230_023823_0a28f6",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 嘉139 (legacy#388943, 21m)",
+      "link_id_hint": 1301667,
+      "coords": [
+        [
+          120.5111785,
+          23.3646828
+        ],
+        [
+          120.5112866,
+          23.3645296
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉139",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301668_20261230_023824_235a5c",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 嘉139 (legacy#388944, 41m)",
+      "link_id_hint": 1301668,
+      "coords": [
+        [
+          120.5109427,
+          23.3649801
+        ],
+        [
+          120.5110509,
+          23.3648088
+        ],
+        [
+          120.5111785,
+          23.3646828
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉139",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301669_20261230_023826_9eb3d1",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 嘉139 (legacy#388955, 574m)",
+      "link_id_hint": 1301669,
+      "coords": [
+        [
+          120.507042,
+          23.3670628
+        ],
+        [
+          120.50714,
+          23.367018
+        ],
+        [
+          120.5072379,
+          23.3669912
+        ],
+        [
+          120.5073357,
+          23.3669915
+        ],
+        [
+          120.5074335,
+          23.3670008
+        ],
+        [
+          120.5075021,
+          23.3669739
+        ],
+        [
+          120.5075907,
+          23.3668207
+        ],
+        [
+          120.5076501,
+          23.3666313
+        ],
+        [
+          120.5077386,
+          23.3664961
+        ],
+        [
+          120.5077292,
+          23.3664058
+        ],
+        [
+          120.5076709,
+          23.3662792
+        ],
+        [
+          120.5076711,
+          23.366234
+        ],
+        [
+          120.5081024,
+          23.3659735
+        ],
+        [
+          120.5082397,
+          23.3658836
+        ],
+        [
+          120.5084163,
+          23.3657487
+        ],
+        [
+          120.5084951,
+          23.3655955
+        ],
+        [
+          120.5084954,
+          23.3655232
+        ],
+        [
+          120.508447,
+          23.3653605
+        ],
+        [
+          120.5084767,
+          23.3652703
+        ],
+        [
+          120.5085062,
+          23.3652343
+        ],
+        [
+          120.5085747,
+          23.3652255
+        ],
+        [
+          120.5089167,
+          23.3653169
+        ],
+        [
+          120.5091514,
+          23.3653447
+        ],
+        [
+          120.5092491,
+          23.365354
+        ],
+        [
+          120.5094449,
+          23.3653095
+        ],
+        [
+          120.5095525,
+          23.3653008
+        ],
+        [
+          120.5096991,
+          23.3653554
+        ],
+        [
+          120.5098649,
+          23.3654643
+        ],
+        [
+          120.5099528,
+          23.3655097
+        ],
+        [
+          120.5100799,
+          23.3655282
+        ],
+        [
+          120.5103148,
+          23.3654928
+        ],
+        [
+          120.5104911,
+          23.3654301
+        ],
+        [
+          120.5105989,
+          23.3653673
+        ],
+        [
+          120.5107166,
+          23.3652683
+        ],
+        [
+          120.5108935,
+          23.3650521
+        ],
+        [
+          120.5109427,
+          23.3649801
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉139",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301670_20261230_023827_1b9c18",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 嘉139 (legacy#388956, 30m)",
+      "link_id_hint": 1301670,
+      "coords": [
+        [
+          120.5067487,
+          23.3670348
+        ],
+        [
+          120.507042,
+          23.3670628
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉139",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301671_20261230_023829_571ad6",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 嘉139 (legacy#388959, 148m)",
+      "link_id_hint": 1301671,
+      "coords": [
+        [
+          120.5053883,
+          23.3672472
+        ],
+        [
+          120.5054374,
+          23.3672022
+        ],
+        [
+          120.5056531,
+          23.3670674
+        ],
+        [
+          120.5059077,
+          23.366987
+        ],
+        [
+          120.5061621,
+          23.3669697
+        ],
+        [
+          120.5067487,
+          23.3670348
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉139",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301672_20261230_023830_c8a0d4",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 嘉139 (legacy#388961, 286m)",
+      "link_id_hint": 1301672,
+      "coords": [
+        [
+          120.5050094,
+          23.3692055
+        ],
+        [
+          120.5050191,
+          23.3692056
+        ],
+        [
+          120.5050585,
+          23.3691515
+        ],
+        [
+          120.5050789,
+          23.3689258
+        ],
+        [
+          120.5052264,
+          23.3687186
+        ],
+        [
+          120.5052953,
+          23.3685834
+        ],
+        [
+          120.5053351,
+          23.368421
+        ],
+        [
+          120.5053258,
+          23.3682764
+        ],
+        [
+          120.5052773,
+          23.368177
+        ],
+        [
+          120.5051894,
+          23.3681225
+        ],
+        [
+          120.5051112,
+          23.3681223
+        ],
+        [
+          120.5048664,
+          23.3681937
+        ],
+        [
+          120.5047882,
+          23.3681664
+        ],
+        [
+          120.5047689,
+          23.3681031
+        ],
+        [
+          120.5047985,
+          23.368049
+        ],
+        [
+          120.5049947,
+          23.3678871
+        ],
+        [
+          120.5051224,
+          23.367734
+        ],
+        [
+          120.5052602,
+          23.3675087
+        ],
+        [
+          120.5053883,
+          23.3672472
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉139",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301673_20261230_023832_e5fa18",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 嘉139 (legacy#394330, 69m)",
+      "link_id_hint": 1301673,
+      "coords": [
+        [
+          120.5043537,
+          23.3692757
+        ],
+        [
+          120.5044909,
+          23.369222
+        ],
+        [
+          120.5045887,
+          23.3692223
+        ],
+        [
+          120.5047256,
+          23.3692408
+        ],
+        [
+          120.504931,
+          23.3692234
+        ],
+        [
+          120.5050094,
+          23.3692055
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉139",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301674_20261230_023833_6a2b62",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 嘉140 (legacy#395082, 786m)",
+      "link_id_hint": 1301674,
+      "coords": [
+        [
+          120.5453019,
+          23.3856813
+        ],
+        [
+          120.5453595,
+          23.3859795
+        ],
+        [
+          120.5453494,
+          23.3860698
+        ],
+        [
+          120.5453098,
+          23.3862232
+        ],
+        [
+          120.5452995,
+          23.3863586
+        ],
+        [
+          120.54526,
+          23.3864759
+        ],
+        [
+          120.5451718,
+          23.3865388
+        ],
+        [
+          120.5447524,
+          23.3861493
+        ],
+        [
+          120.5445085,
+          23.3859499
+        ],
+        [
+          120.5442938,
+          23.3858048
+        ],
+        [
+          120.5442058,
+          23.3857865
+        ],
+        [
+          120.5438533,
+          23.3858938
+        ],
+        [
+          120.5438141,
+          23.3859208
+        ],
+        [
+          120.5436372,
+          23.386137
+        ],
+        [
+          120.5435489,
+          23.386209
+        ],
+        [
+          120.5427665,
+          23.3861435
+        ],
+        [
+          120.5426392,
+          23.3861883
+        ],
+        [
+          120.5424824,
+          23.3862691
+        ],
+        [
+          120.541885,
+          23.386466
+        ],
+        [
+          120.54164,
+          23.3865917
+        ],
+        [
+          120.5415617,
+          23.3866096
+        ],
+        [
+          120.5414639,
+          23.3866002
+        ],
+        [
+          120.5412978,
+          23.3865365
+        ],
+        [
+          120.5409663,
+          23.3862195
+        ],
+        [
+          120.540869,
+          23.3860657
+        ],
+        [
+          120.5408404,
+          23.3858489
+        ],
+        [
+          120.5407332,
+          23.3857041
+        ],
+        [
+          120.5405966,
+          23.3856224
+        ],
+        [
+          120.54045,
+          23.3855769
+        ],
+        [
+          120.5402549,
+          23.3854137
+        ],
+        [
+          120.5400992,
+          23.3851604
+        ],
+        [
+          120.540041,
+          23.3850158
+        ],
+        [
+          120.5400216,
+          23.3849706
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉140",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301675_20261230_023834_0bb10a",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 嘉140 (legacy#394933, 293m)",
+      "link_id_hint": 1301675,
+      "coords": [
+        [
+          120.5466935,
+          23.3878165
+        ],
+        [
+          120.5464328,
+          23.3868224
+        ],
+        [
+          120.5463453,
+          23.3866596
+        ],
+        [
+          120.5462188,
+          23.3864425
+        ],
+        [
+          120.5459268,
+          23.3860263
+        ],
+        [
+          120.5457025,
+          23.3858089
+        ],
+        [
+          120.5455462,
+          23.3857362
+        ],
+        [
+          120.5453019,
+          23.3856813
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉140",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301676_20261230_023836_28b2b8",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 嘉140 (legacy#395191, 181m)",
+      "link_id_hint": 1301676,
+      "coords": [
+        [
+          120.5479618,
+          23.3888496
+        ],
+        [
+          120.5478544,
+          23.3887861
+        ],
+        [
+          120.5477767,
+          23.3886052
+        ],
+        [
+          120.5475032,
+          23.3884871
+        ],
+        [
+          120.547406,
+          23.3883062
+        ],
+        [
+          120.5472303,
+          23.3881973
+        ],
+        [
+          120.5471036,
+          23.3880525
+        ],
+        [
+          120.546928,
+          23.3878984
+        ],
+        [
+          120.5468402,
+          23.387844
+        ],
+        [
+          120.5466935,
+          23.3878165
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉140",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301677_20261230_023837_436662",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 嘉140 (legacy#395193, 196m)",
+      "link_id_hint": 1301677,
+      "coords": [
+        [
+          120.5487393,
+          23.3903689
+        ],
+        [
+          120.5487395,
+          23.3903147
+        ],
+        [
+          120.5487112,
+          23.3899805
+        ],
+        [
+          120.5486531,
+          23.3898178
+        ],
+        [
+          120.5485071,
+          23.3895916
+        ],
+        [
+          120.5484587,
+          23.389447
+        ],
+        [
+          120.5484396,
+          23.3893115
+        ],
+        [
+          120.548391,
+          23.3892301
+        ],
+        [
+          120.5483227,
+          23.3891486
+        ],
+        [
+          120.5482642,
+          23.3891033
+        ],
+        [
+          120.5481275,
+          23.3890307
+        ],
+        [
+          120.5480689,
+          23.3889854
+        ],
+        [
+          120.547991,
+          23.3888768
+        ],
+        [
+          120.5479618,
+          23.3888496
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉140",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301678_20261230_023838_1662e0",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 大興產業道路 (legacy#905428, 545m)",
+      "link_id_hint": 1301678,
+      "coords": [
+        [
+          121.3706652,
+          23.6344996
+        ],
+        [
+          121.3704693,
+          23.6345362
+        ],
+        [
+          121.370391,
+          23.6345815
+        ],
+        [
+          121.3701956,
+          23.6347806
+        ],
+        [
+          121.3701173,
+          23.634835
+        ],
+        [
+          121.369951,
+          23.6349347
+        ],
+        [
+          121.3697747,
+          23.6349983
+        ],
+        [
+          121.3697258,
+          23.6350346
+        ],
+        [
+          121.36955,
+          23.6352427
+        ],
+        [
+          121.3694913,
+          23.635297
+        ],
+        [
+          121.3693837,
+          23.6353514
+        ],
+        [
+          121.3693249,
+          23.6353606
+        ],
+        [
+          121.3692661,
+          23.6353608
+        ],
+        [
+          121.3692171,
+          23.6353518
+        ],
+        [
+          121.3691876,
+          23.6353338
+        ],
+        [
+          121.3691679,
+          23.6353068
+        ],
+        [
+          121.3691678,
+          23.6352707
+        ],
+        [
+          121.3691775,
+          23.6352255
+        ],
+        [
+          121.369197,
+          23.6351984
+        ],
+        [
+          121.3692264,
+          23.6351712
+        ],
+        [
+          121.3694319,
+          23.6350804
+        ],
+        [
+          121.3694808,
+          23.6350442
+        ],
+        [
+          121.3696567,
+          23.6348361
+        ],
+        [
+          121.369774,
+          23.6347365
+        ],
+        [
+          121.3698131,
+          23.6346822
+        ],
+        [
+          121.3698714,
+          23.6345195
+        ],
+        [
+          121.3699592,
+          23.6343658
+        ],
+        [
+          121.3700081,
+          23.6343205
+        ],
+        [
+          121.3700765,
+          23.6342752
+        ],
+        [
+          121.3701549,
+          23.6342389
+        ],
+        [
+          121.3704193,
+          23.634157
+        ],
+        [
+          121.3706446,
+          23.6341204
+        ],
+        [
+          121.3707621,
+          23.6340749
+        ],
+        [
+          121.3708501,
+          23.6340025
+        ],
+        [
+          121.3709965,
+          23.6337945
+        ],
+        [
+          121.3710846,
+          23.6337401
+        ],
+        [
+          121.3712608,
+          23.6336674
+        ],
+        [
+          121.3713586,
+          23.633604
+        ],
+        [
+          121.3715052,
+          23.6334682
+        ],
+        [
+          121.3716518,
+          23.6332962
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "大興產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301679_20261230_023839_cbbaa1",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 大興產業道路 (legacy#905430, 347m)",
+      "link_id_hint": 1301679,
+      "coords": [
+        [
+          121.3733169,
+          23.632913
+        ],
+        [
+          121.3732876,
+          23.6329582
+        ],
+        [
+          121.3730138,
+          23.6331666
+        ],
+        [
+          121.3728378,
+          23.6333295
+        ],
+        [
+          121.3727598,
+          23.6334651
+        ],
+        [
+          121.3726334,
+          23.6338266
+        ],
+        [
+          121.3726139,
+          23.6338628
+        ],
+        [
+          121.3725356,
+          23.6339082
+        ],
+        [
+          121.3724769,
+          23.6339444
+        ],
+        [
+          121.3723301,
+          23.634008
+        ],
+        [
+          121.3722615,
+          23.6340172
+        ],
+        [
+          121.372046,
+          23.6340538
+        ],
+        [
+          121.3718402,
+          23.6340724
+        ],
+        [
+          121.3717324,
+          23.6340816
+        ],
+        [
+          121.3716148,
+          23.6340729
+        ],
+        [
+          121.3715364,
+          23.6340821
+        ],
+        [
+          121.3714189,
+          23.6341275
+        ],
+        [
+          121.3713211,
+          23.634191
+        ],
+        [
+          121.3710765,
+          23.6343541
+        ],
+        [
+          121.3709493,
+          23.6344176
+        ],
+        [
+          121.3708416,
+          23.634463
+        ],
+        [
+          121.3707436,
+          23.6344904
+        ],
+        [
+          121.3706652,
+          23.6344996
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "大興產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301680_20261230_023840_c422a5",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 清石產業道路 (legacy#278198, 416m)",
+      "link_id_hint": 1301680,
+      "coords": [
+        [
+          120.8689658,
+          24.0061823
+        ],
+        [
+          120.8688282,
+          24.0061641
+        ],
+        [
+          120.8687692,
+          24.0061551
+        ],
+        [
+          120.8686415,
+          24.0061188
+        ],
+        [
+          120.8684843,
+          24.0060555
+        ],
+        [
+          120.868288,
+          24.0058025
+        ],
+        [
+          120.8680915,
+          24.005694
+        ],
+        [
+          120.8680522,
+          24.0056398
+        ],
+        [
+          120.8679346,
+          24.0053597
+        ],
+        [
+          120.8678756,
+          24.0053145
+        ],
+        [
+          120.867797,
+          24.0052964
+        ],
+        [
+          120.8676299,
+          24.0053234
+        ],
+        [
+          120.8668824,
+          24.0057652
+        ],
+        [
+          120.8668038,
+          24.0058012
+        ],
+        [
+          120.8667546,
+          24.0057921
+        ],
+        [
+          120.8666957,
+          24.0057289
+        ],
+        [
+          120.8665289,
+          24.0054669
+        ],
+        [
+          120.8664601,
+          24.0054126
+        ],
+        [
+          120.8662833,
+          24.0053312
+        ],
+        [
+          120.8662342,
+          24.005286
+        ],
+        [
+          120.8661559,
+          24.0049789
+        ],
+        [
+          120.8661068,
+          24.0049247
+        ],
+        [
+          120.8660478,
+          24.0048976
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "清石產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301681_20261230_023842_a417cf",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 清石產業道路 (legacy#278187, 192m)",
+      "link_id_hint": 1301681,
+      "coords": [
+        [
+          120.8698883,
+          24.0076459
+        ],
+        [
+          120.8698098,
+          24.0074923
+        ],
+        [
+          120.8696233,
+          24.0072664
+        ],
+        [
+          120.8695154,
+          24.0070406
+        ],
+        [
+          120.8694763,
+          24.0068419
+        ],
+        [
+          120.8694076,
+          24.0067425
+        ],
+        [
+          120.869231,
+          24.0063992
+        ],
+        [
+          120.8691131,
+          24.0062727
+        ],
+        [
+          120.8690739,
+          24.0062275
+        ],
+        [
+          120.8690346,
+          24.0062095
+        ],
+        [
+          120.8689658,
+          24.0061823
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "清石產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301682_20261230_023843_09d07b",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 清石產業道路 (legacy#278185, 169m)",
+      "link_id_hint": 1301682,
+      "coords": [
+        [
+          120.8708406,
+          24.0087844
+        ],
+        [
+          120.8703985,
+          24.0085764
+        ],
+        [
+          120.8703495,
+          24.0084228
+        ],
+        [
+          120.8701826,
+          24.0082331
+        ],
+        [
+          120.8700746,
+          24.0080885
+        ],
+        [
+          120.870065,
+          24.0078718
+        ],
+        [
+          120.8698981,
+          24.007682
+        ],
+        [
+          120.8698883,
+          24.0076459
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "清石產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301683_20261230_023845_519468",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 清石產業道路 (legacy#278147, 65m)",
+      "link_id_hint": 1301683,
+      "coords": [
+        [
+          120.8660478,
+          24.0048976
+        ],
+        [
+          120.8660183,
+          24.0049066
+        ],
+        [
+          120.865979,
+          24.0049336
+        ],
+        [
+          120.8658707,
+          24.0051141
+        ],
+        [
+          120.8658116,
+          24.0051863
+        ],
+        [
+          120.8657034,
+          24.0052765
+        ],
+        [
+          120.8656149,
+          24.0053035
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "清石產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301684_20261230_023846_6c12f9",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 清石產業道路 (legacy#278152, 232m)",
+      "link_id_hint": 1301684,
+      "coords": [
+        [
+          120.8656149,
+          24.0053035
+        ],
+        [
+          120.8655461,
+          24.0053306
+        ],
+        [
+          120.8654674,
+          24.0053937
+        ],
+        [
+          120.8647982,
+          24.0061245
+        ],
+        [
+          120.8647097,
+          24.0061967
+        ],
+        [
+          120.8644835,
+          24.0063139
+        ],
+        [
+          120.8643852,
+          24.006377
+        ],
+        [
+          120.8643358,
+          24.0065304
+        ],
+        [
+          120.8643259,
+          24.0066839
+        ],
+        [
+          120.8643453,
+          24.0068826
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "清石產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301685_20261230_023848_77a5fa",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 清石產業道路 (legacy#278275, 64m)",
+      "link_id_hint": 1301685,
+      "coords": [
+        [
+          120.8703584,
+          24.0093258
+        ],
+        [
+          120.8705945,
+          24.0091093
+        ],
+        [
+          120.8708406,
+          24.0087844
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "清石產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301686_20261230_023849_14e873",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 清石產業道路 (legacy#278278, 274m)",
+      "link_id_hint": 1301686,
+      "coords": [
+        [
+          120.8709575,
+          24.0098771
+        ],
+        [
+          120.8708985,
+          24.009868
+        ],
+        [
+          120.87081,
+          24.0099131
+        ],
+        [
+          120.8705836,
+          24.0101747
+        ],
+        [
+          120.8704754,
+          24.0102559
+        ],
+        [
+          120.8703967,
+          24.010301
+        ],
+        [
+          120.8701706,
+          24.0103369
+        ],
+        [
+          120.8701214,
+          24.0104182
+        ],
+        [
+          120.8700918,
+          24.0104994
+        ],
+        [
+          120.8700525,
+          24.0105264
+        ],
+        [
+          120.870023,
+          24.0104903
+        ],
+        [
+          120.8699937,
+          24.0103729
+        ],
+        [
+          120.8699938,
+          24.0102375
+        ],
+        [
+          120.870102,
+          24.0101202
+        ],
+        [
+          120.8702496,
+          24.0100119
+        ],
+        [
+          120.870289,
+          24.0099397
+        ],
+        [
+          120.8702989,
+          24.0098946
+        ],
+        [
+          120.8702402,
+          24.0095604
+        ],
+        [
+          120.8702501,
+          24.0095063
+        ],
+        [
+          120.8703584,
+          24.0093258
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "清石產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301687_20261230_023850_08ad07",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 清石產業道路 (legacy#278271, 253m)",
+      "link_id_hint": 1301687,
+      "coords": [
+        [
+          120.8712802,
+          24.0115569
+        ],
+        [
+          120.8712704,
+          24.0114575
+        ],
+        [
+          120.8711629,
+          24.0108615
+        ],
+        [
+          120.8710843,
+          24.0108253
+        ],
+        [
+          120.8707402,
+          24.0109153
+        ],
+        [
+          120.870691,
+          24.0109243
+        ],
+        [
+          120.8706812,
+          24.0109152
+        ],
+        [
+          120.8706812,
+          24.0108882
+        ],
+        [
+          120.8707698,
+          24.0107257
+        ],
+        [
+          120.8707209,
+          24.0105631
+        ],
+        [
+          120.8708786,
+          24.0100666
+        ],
+        [
+          120.8709574,
+          24.0099403
+        ],
+        [
+          120.8709575,
+          24.0098771
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "清石產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301688_20261230_023852_58a54c",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 清石產業道路 (legacy#278270, 22m)",
+      "link_id_hint": 1301688,
+      "coords": [
+        [
+          120.8712996,
+          24.0117465
+        ],
+        [
+          120.8712802,
+          24.0115569
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "清石產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301689_20261230_023853_dff91d",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 清石產業道路 (legacy#278269, 244m)",
+      "link_id_hint": 1301689,
+      "coords": [
+        [
+          120.871573,
+          24.01367
+        ],
+        [
+          120.8715042,
+          24.0136248
+        ],
+        [
+          120.8713274,
+          24.0134982
+        ],
+        [
+          120.8712586,
+          24.013435
+        ],
+        [
+          120.871239,
+          24.0134079
+        ],
+        [
+          120.8712194,
+          24.0133627
+        ],
+        [
+          120.8712195,
+          24.0132724
+        ],
+        [
+          120.8712687,
+          24.0132183
+        ],
+        [
+          120.8713769,
+          24.0131461
+        ],
+        [
+          120.8714163,
+          24.0130739
+        ],
+        [
+          120.8714066,
+          24.0129565
+        ],
+        [
+          120.8712986,
+          24.0127939
+        ],
+        [
+          120.8712888,
+          24.0127307
+        ],
+        [
+          120.8713086,
+          24.0125862
+        ],
+        [
+          120.8714172,
+          24.0121439
+        ],
+        [
+          120.8714172,
+          24.0120987
+        ],
+        [
+          120.8713191,
+          24.0119361
+        ],
+        [
+          120.8712996,
+          24.0117465
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "清石產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301690_20261230_023855_13d358",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 清石產業道路 (legacy#278327, 71m)",
+      "link_id_hint": 1301690,
+      "coords": [
+        [
+          120.8717296,
+          24.0142932
+        ],
+        [
+          120.8715926,
+          24.0137061
+        ],
+        [
+          120.871573,
+          24.01367
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "清石產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301691_20261230_023856_9059e3",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 清石產業道路 (legacy#278324, 100m)",
+      "link_id_hint": 1301691,
+      "coords": [
+        [
+          120.8717484,
+          24.0151962
+        ],
+        [
+          120.8717586,
+          24.014844
+        ],
+        [
+          120.8717884,
+          24.0144738
+        ],
+        [
+          120.8717296,
+          24.0142932
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "清石產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301692_20261230_023857_beaf96",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 清石產業道路 (legacy#278328, 54m)",
+      "link_id_hint": 1301692,
+      "coords": [
+        [
+          120.8718855,
+          24.0156568
+        ],
+        [
+          120.8718856,
+          24.0156297
+        ],
+        [
+          120.8718758,
+          24.0155755
+        ],
+        [
+          120.8718758,
+          24.0155304
+        ],
+        [
+          120.8718169,
+          24.01544
+        ],
+        [
+          120.8718072,
+          24.0154039
+        ],
+        [
+          120.8717679,
+          24.0152865
+        ],
+        [
+          120.8717484,
+          24.0151962
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "清石產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301693_20261230_023858_56c9e8",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 清石產業道路 (legacy#278318, 271m)",
+      "link_id_hint": 1301693,
+      "coords": [
+        [
+          120.8722378,
+          24.0172463
+        ],
+        [
+          120.8723267,
+          24.0168581
+        ],
+        [
+          120.8723366,
+          24.0167407
+        ],
+        [
+          120.8723367,
+          24.0166955
+        ],
+        [
+          120.8722091,
+          24.0164607
+        ],
+        [
+          120.8721994,
+          24.0164065
+        ],
+        [
+          120.8722292,
+          24.0160363
+        ],
+        [
+          120.8721704,
+          24.0158195
+        ],
+        [
+          120.8721804,
+          24.0157473
+        ],
+        [
+          120.8722592,
+          24.0154855
+        ],
+        [
+          120.8722692,
+          24.0153862
+        ],
+        [
+          120.8722299,
+          24.0153501
+        ],
+        [
+          120.8721709,
+          24.01535
+        ],
+        [
+          120.8720726,
+          24.0154041
+        ],
+        [
+          120.8719741,
+          24.0155756
+        ],
+        [
+          120.8719544,
+          24.0156297
+        ],
+        [
+          120.8718855,
+          24.0156568
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "清石產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301694_20261230_023900_522df1",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 清石產業道路 (legacy#278316, 130m)",
+      "link_id_hint": 1301694,
+      "coords": [
+        [
+          120.8713524,
+          24.0180311
+        ],
+        [
+          120.8715982,
+          24.0179771
+        ],
+        [
+          120.871726,
+          24.017905
+        ],
+        [
+          120.8718343,
+          24.0177967
+        ],
+        [
+          120.8720016,
+          24.0176073
+        ],
+        [
+          120.8722378,
+          24.0172463
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "清石產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301695_20261230_023901_14f31c",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 清石產業道路 (legacy#277887, 41m)",
+      "link_id_hint": 1301695,
+      "coords": [
+        [
+          120.8711063,
+          24.0183198
+        ],
+        [
+          120.8712342,
+          24.0181845
+        ],
+        [
+          120.8713524,
+          24.0180311
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "清石產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301696_20261230_023903_3604c5",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 清石產業道路 (legacy#277883, 29m)",
+      "link_id_hint": 1301696,
+      "coords": [
+        [
+          120.871106,
+          24.0186359
+        ],
+        [
+          120.8710962,
+          24.0185997
+        ],
+        [
+          120.8710766,
+          24.0185546
+        ],
+        [
+          120.8710668,
+          24.0185185
+        ],
+        [
+          120.8710669,
+          24.0184552
+        ],
+        [
+          120.8711063,
+          24.0183198
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "清石產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301697_20261230_023905_4a456d",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 清石產業道路 (legacy#277895, 183m)",
+      "link_id_hint": 1301697,
+      "coords": [
+        [
+          120.8699448,
+          24.0198448
+        ],
+        [
+          120.8700432,
+          24.0197727
+        ],
+        [
+          120.87024,
+          24.0196103
+        ],
+        [
+          120.870427,
+          24.0193847
+        ],
+        [
+          120.8706139,
+          24.0192043
+        ],
+        [
+          120.8707614,
+          24.0191322
+        ],
+        [
+          120.8709286,
+          24.0190782
+        ],
+        [
+          120.871027,
+          24.019006
+        ],
+        [
+          120.8711057,
+          24.0189248
+        ],
+        [
+          120.8711648,
+          24.0188255
+        ],
+        [
+          120.871106,
+          24.0186359
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "清石產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301698_20261230_023906_07bf4e",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 產學三路 (legacy#147338, 59m)",
+      "link_id_hint": 1301698,
+      "coords": [
+        [
+          120.4375957,
+          23.9242046
+        ],
+        [
+          120.4375783,
+          23.9236718
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "產學三路",
+      "route_ref": "彰133",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301699_20261230_023907_acf943",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 翠巒產業道路 (legacy#1281242, 2227m)",
+      "link_id_hint": 1301699,
+      "coords": [
+        [
+          121.2212498,
+          24.2081026
+        ],
+        [
+          121.2213285,
+          24.2080664
+        ],
+        [
+          121.2213874,
+          24.207994
+        ],
+        [
+          121.2214463,
+          24.2078676
+        ],
+        [
+          121.2214855,
+          24.2077591
+        ],
+        [
+          121.2215442,
+          24.2075514
+        ],
+        [
+          121.2215932,
+          24.2074339
+        ],
+        [
+          121.2216521,
+          24.2073526
+        ],
+        [
+          121.2216914,
+          24.2072803
+        ],
+        [
+          121.2217105,
+          24.2069733
+        ],
+        [
+          121.2217103,
+          24.2068378
+        ],
+        [
+          121.2217397,
+          24.2067294
+        ],
+        [
+          121.2217691,
+          24.2066481
+        ],
+        [
+          121.2218476,
+          24.2065216
+        ],
+        [
+          121.2219459,
+          24.2064492
+        ],
+        [
+          121.2220443,
+          24.206422
+        ],
+        [
+          121.2222608,
+          24.2063675
+        ],
+        [
+          121.2226741,
+          24.2062947
+        ],
+        [
+          121.2228315,
+          24.2062222
+        ],
+        [
+          121.2229594,
+          24.2061678
+        ],
+        [
+          121.223038,
+          24.2060865
+        ],
+        [
+          121.2231657,
+          24.2059237
+        ],
+        [
+          121.2232049,
+          24.2058153
+        ],
+        [
+          121.2232342,
+          24.2056618
+        ],
+        [
+          121.2232635,
+          24.2055534
+        ],
+        [
+          121.2233713,
+          24.2052733
+        ],
+        [
+          121.2234204,
+          24.2051739
+        ],
+        [
+          121.2234793,
+          24.2051107
+        ],
+        [
+          121.2235482,
+          24.2050835
+        ],
+        [
+          121.2236565,
+          24.2050833
+        ],
+        [
+          121.2237747,
+          24.2051373
+        ],
+        [
+          121.2238633,
+          24.2051643
+        ],
+        [
+          121.2239815,
+          24.2051912
+        ],
+        [
+          121.224139,
+          24.2051729
+        ],
+        [
+          121.224267,
+          24.2051637
+        ],
+        [
+          121.224395,
+          24.2051815
+        ],
+        [
+          121.2244443,
+          24.2052266
+        ],
+        [
+          121.2244641,
+          24.2053078
+        ],
+        [
+          121.2245434,
+          24.2055876
+        ],
+        [
+          121.2245927,
+          24.2056417
+        ],
+        [
+          121.2246813,
+          24.2056506
+        ],
+        [
+          121.2247403,
+          24.2056415
+        ],
+        [
+          121.2248289,
+          24.2055962
+        ],
+        [
+          121.2249174,
+          24.20556
+        ],
+        [
+          121.2250552,
+          24.2055417
+        ],
+        [
+          121.2251339,
+          24.2054965
+        ],
+        [
+          121.2251633,
+          24.2054513
+        ],
+        [
+          121.2251829,
+          24.205379
+        ],
+        [
+          121.2252606,
+          24.204783
+        ],
+        [
+          121.2253097,
+          24.2047197
+        ],
+        [
+          121.2254967,
+          24.2046743
+        ],
+        [
+          121.2256148,
+          24.2046651
+        ],
+        [
+          121.2257328,
+          24.2046197
+        ],
+        [
+          121.2258312,
+          24.2045925
+        ],
+        [
+          121.2259297,
+          24.2046014
+        ],
+        [
+          121.2260578,
+          24.2046825
+        ],
+        [
+          121.2261366,
+          24.2047094
+        ],
+        [
+          121.2262055,
+          24.2046913
+        ],
+        [
+          121.226294,
+          24.204655
+        ],
+        [
+          121.2263923,
+          24.2045646
+        ],
+        [
+          121.2264315,
+          24.2044833
+        ],
+        [
+          121.2264412,
+          24.204402
+        ],
+        [
+          121.2264311,
+          24.2042485
+        ],
+        [
+          121.2263716,
+          24.2039687
+        ],
+        [
+          121.2263714,
+          24.2038784
+        ],
+        [
+          121.2264205,
+          24.2037971
+        ],
+        [
+          121.2266563,
+          24.2035529
+        ],
+        [
+          121.226794,
+          24.2034715
+        ],
+        [
+          121.2268726,
+          24.2034081
+        ],
+        [
+          121.2269414,
+          24.2033268
+        ],
+        [
+          121.2269511,
+          24.2032274
+        ],
+        [
+          121.2269214,
+          24.2031643
+        ],
+        [
+          121.2268623,
+          24.2031102
+        ],
+        [
+          121.2268032,
+          24.2030922
+        ],
+        [
+          121.2267539,
+          24.2030652
+        ],
+        [
+          121.2267243,
+          24.203002
+        ],
+        [
+          121.2265172,
+          24.2028037
+        ],
+        [
+          121.2264285,
+          24.2027406
+        ],
+        [
+          121.2262217,
+          24.2027048
+        ],
+        [
+          121.2261429,
+          24.2026688
+        ],
+        [
+          121.2261033,
+          24.2025695
+        ],
+        [
+          121.2261523,
+          24.202434
+        ],
+        [
+          121.2262896,
+          24.2021359
+        ],
+        [
+          121.2263682,
+          24.2020545
+        ],
+        [
+          121.2264468,
+          24.2019821
+        ],
+        [
+          121.226663,
+          24.2017832
+        ],
+        [
+          121.2268301,
+          24.2016114
+        ],
+        [
+          121.2268791,
+          24.201521
+        ],
+        [
+          121.2268396,
+          24.2014398
+        ],
+        [
+          121.2267608,
+          24.2013767
+        ],
+        [
+          121.2266622,
+          24.2013317
+        ],
+        [
+          121.2264357,
+          24.2012688
+        ],
+        [
+          121.2262978,
+          24.201242
+        ],
+        [
+          121.2261993,
+          24.2011879
+        ],
+        [
+          121.2260907,
+          24.2010165
+        ],
+        [
+          121.2259425,
+          24.2007188
+        ],
+        [
+          121.2258834,
+          24.2006737
+        ],
+        [
+          121.2257948,
+          24.2006558
+        ],
+        [
+          121.2257062,
+          24.200665
+        ],
+        [
+          121.2256176,
+          24.2006561
+        ],
+        [
+          121.2254994,
+          24.2006291
+        ],
+        [
+          121.2254108,
+          24.2006383
+        ],
+        [
+          121.2253321,
+          24.2006655
+        ],
+        [
+          121.2251749,
+          24.2008373
+        ],
+        [
+          121.2250865,
+          24.2009729
+        ],
+        [
+          121.2249882,
+          24.2010272
+        ],
+        [
+          121.2249193,
+          24.2010092
+        ],
+        [
+          121.2247322,
+          24.2009734
+        ],
+        [
+          121.2246533,
+          24.2009103
+        ],
+        [
+          121.2246039,
+          24.2008111
+        ],
+        [
+          121.2244654,
+          24.2003959
+        ],
+        [
+          121.2243172,
+          24.2001253
+        ],
+        [
+          121.2242679,
+          24.2000621
+        ],
+        [
+          121.2242776,
+          24.1999808
+        ],
+        [
+          121.2243364,
+          24.1998543
+        ],
+        [
+          121.2243462,
+          24.1997911
+        ],
+        [
+          121.2243263,
+          24.1997099
+        ],
+        [
+          121.2242672,
+          24.1996648
+        ],
+        [
+          121.2241785,
+          24.1996198
+        ],
+        [
+          121.2240308,
+          24.1995749
+        ],
+        [
+          121.2237844,
+          24.1994217
+        ],
+        [
+          121.2237155,
+          24.1994128
+        ],
+        [
+          121.223499,
+          24.1994402
+        ],
+        [
+          121.2234104,
+          24.1994404
+        ],
+        [
+          121.2232922,
+          24.1993954
+        ],
+        [
+          121.2231641,
+          24.1993414
+        ],
+        [
+          121.2230459,
+          24.1993055
+        ],
+        [
+          121.2229474,
+          24.1992695
+        ],
+        [
+          121.2228391,
+          24.1992425
+        ],
+        [
+          121.2228095,
+          24.1991974
+        ],
+        [
+          121.2227896,
+          24.1990711
+        ],
+        [
+          121.2227499,
+          24.1988815
+        ],
+        [
+          121.2227104,
+          24.1988184
+        ],
+        [
+          121.2226316,
+          24.1987914
+        ],
+        [
+          121.2225135,
+          24.1988006
+        ],
+        [
+          121.2224052,
+          24.1988278
+        ],
+        [
+          121.2223266,
+          24.1988912
+        ],
+        [
+          121.222238,
+          24.1988913
+        ],
+        [
+          121.2220017,
+          24.1988826
+        ],
+        [
+          121.2218146,
+          24.1988468
+        ],
+        [
+          121.2217063,
+          24.1988469
+        ],
+        [
+          121.2216079,
+          24.1988651
+        ],
+        [
+          121.2215293,
+          24.1989194
+        ],
+        [
+          121.2214507,
+          24.1990188
+        ],
+        [
+          121.221372,
+          24.1990731
+        ],
+        [
+          121.221313,
+          24.1990822
+        ],
+        [
+          121.2212244,
+          24.1990914
+        ],
+        [
+          121.2211062,
+          24.1990555
+        ],
+        [
+          121.2208501,
+          24.1989384
+        ],
+        [
+          121.2207615,
+          24.1989295
+        ],
+        [
+          121.2206138,
+          24.1989027
+        ],
+        [
+          121.2204857,
+          24.1988758
+        ],
+        [
+          121.2204266,
+          24.1988307
+        ],
+        [
+          121.2203771,
+          24.1986592
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "翠巒產業道路",
+      "route_ref": "投91",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301700_20261230_023909_8bbdea",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 翠巒產業道路 (legacy#1281856, 1609m)",
+      "link_id_hint": 1301700,
+      "coords": [
+        [
+          121.2270062,
+          24.2176561
+        ],
+        [
+          121.2269569,
+          24.2176111
+        ],
+        [
+          121.2268781,
+          24.2176022
+        ],
+        [
+          121.2267895,
+          24.2176294
+        ],
+        [
+          121.2267207,
+          24.2176837
+        ],
+        [
+          121.2266419,
+          24.2176838
+        ],
+        [
+          121.2264351,
+          24.2176299
+        ],
+        [
+          121.2262775,
+          24.217603
+        ],
+        [
+          121.226179,
+          24.2175851
+        ],
+        [
+          121.2261199,
+          24.2175762
+        ],
+        [
+          121.2260608,
+          24.2175311
+        ],
+        [
+          121.2260212,
+          24.2174409
+        ],
+        [
+          121.2259916,
+          24.2173687
+        ],
+        [
+          121.2259325,
+          24.2173507
+        ],
+        [
+          121.2258537,
+          24.2173509
+        ],
+        [
+          121.2257947,
+          24.2173961
+        ],
+        [
+          121.2256964,
+          24.2174504
+        ],
+        [
+          121.2256078,
+          24.2174686
+        ],
+        [
+          121.225283,
+          24.2175233
+        ],
+        [
+          121.2251452,
+          24.2175415
+        ],
+        [
+          121.2249581,
+          24.2175147
+        ],
+        [
+          121.2247906,
+          24.2174518
+        ],
+        [
+          121.2246428,
+          24.2173617
+        ],
+        [
+          121.2245244,
+          24.2172625
+        ],
+        [
+          121.224416,
+          24.2171905
+        ],
+        [
+          121.224288,
+          24.2171545
+        ],
+        [
+          121.2241205,
+          24.2171006
+        ],
+        [
+          121.2240219,
+          24.2170375
+        ],
+        [
+          121.2239923,
+          24.2170015
+        ],
+        [
+          121.2239724,
+          24.2168841
+        ],
+        [
+          121.223982,
+          24.2167487
+        ],
+        [
+          121.2240703,
+          24.2165499
+        ],
+        [
+          121.2241881,
+          24.2163691
+        ],
+        [
+          121.2243748,
+          24.2161612
+        ],
+        [
+          121.2246106,
+          24.21589
+        ],
+        [
+          121.224709,
+          24.2158266
+        ],
+        [
+          121.2248073,
+          24.2157633
+        ],
+        [
+          121.2248761,
+          24.215709
+        ],
+        [
+          121.2249644,
+          24.2155373
+        ],
+        [
+          121.2250529,
+          24.2154469
+        ],
+        [
+          121.2252495,
+          24.2152931
+        ],
+        [
+          121.2252691,
+          24.2152208
+        ],
+        [
+          121.2252394,
+          24.2151306
+        ],
+        [
+          121.2252097,
+          24.2150584
+        ],
+        [
+          121.2252096,
+          24.2149591
+        ],
+        [
+          121.2252193,
+          24.2148868
+        ],
+        [
+          121.2252684,
+          24.2148145
+        ],
+        [
+          121.2252978,
+          24.2147603
+        ],
+        [
+          121.2252682,
+          24.2147061
+        ],
+        [
+          121.2252189,
+          24.214652
+        ],
+        [
+          121.2251695,
+          24.2145618
+        ],
+        [
+          121.2251497,
+          24.2144986
+        ],
+        [
+          121.2251496,
+          24.2144445
+        ],
+        [
+          121.2251199,
+          24.2143633
+        ],
+        [
+          121.2250804,
+          24.2143001
+        ],
+        [
+          121.2249817,
+          24.2141468
+        ],
+        [
+          121.2249521,
+          24.2140926
+        ],
+        [
+          121.224942,
+          24.2139843
+        ],
+        [
+          121.2249418,
+          24.2138579
+        ],
+        [
+          121.2249515,
+          24.2137766
+        ],
+        [
+          121.2249612,
+          24.2137043
+        ],
+        [
+          121.2249612,
+          24.2136592
+        ],
+        [
+          121.2249512,
+          24.2136141
+        ],
+        [
+          121.2249216,
+          24.2135599
+        ],
+        [
+          121.2248821,
+          24.2135149
+        ],
+        [
+          121.2248624,
+          24.2134607
+        ],
+        [
+          121.2248425,
+          24.2133885
+        ],
+        [
+          121.2248325,
+          24.2132711
+        ],
+        [
+          121.2248421,
+          24.2131447
+        ],
+        [
+          121.2248223,
+          24.2130815
+        ],
+        [
+          121.2247828,
+          24.2130094
+        ],
+        [
+          121.2247334,
+          24.2129101
+        ],
+        [
+          121.2246939,
+          24.2128289
+        ],
+        [
+          121.224674,
+          24.2127025
+        ],
+        [
+          121.2246639,
+          24.2125671
+        ],
+        [
+          121.2246933,
+          24.2125129
+        ],
+        [
+          121.224772,
+          24.2124586
+        ],
+        [
+          121.2248704,
+          24.2124133
+        ],
+        [
+          121.2249293,
+          24.2123139
+        ],
+        [
+          121.224939,
+          24.2122687
+        ],
+        [
+          121.2249782,
+          24.2121693
+        ],
+        [
+          121.2249879,
+          24.2120881
+        ],
+        [
+          121.224978,
+          24.212052
+        ],
+        [
+          121.2248894,
+          24.212034
+        ],
+        [
+          121.2248696,
+          24.2119889
+        ],
+        [
+          121.2248695,
+          24.2119528
+        ],
+        [
+          121.2248891,
+          24.2118986
+        ],
+        [
+          121.2248989,
+          24.2118354
+        ],
+        [
+          121.2248988,
+          24.2117902
+        ],
+        [
+          121.2248495,
+          24.2117452
+        ],
+        [
+          121.2247015,
+          24.2115829
+        ],
+        [
+          121.2246128,
+          24.2115017
+        ],
+        [
+          121.2244353,
+          24.2113575
+        ],
+        [
+          121.2244254,
+          24.2113214
+        ],
+        [
+          121.2244155,
+          24.2112853
+        ],
+        [
+          121.2244154,
+          24.2112221
+        ],
+        [
+          121.2244055,
+          24.2111679
+        ],
+        [
+          121.2243856,
+          24.2110867
+        ],
+        [
+          121.224356,
+          24.2110416
+        ],
+        [
+          121.2242771,
+          24.2109514
+        ],
+        [
+          121.224208,
+          24.2108612
+        ],
+        [
+          121.2241686,
+          24.2108161
+        ],
+        [
+          121.2241095,
+          24.2108072
+        ],
+        [
+          121.2240602,
+          24.2107892
+        ],
+        [
+          121.2240405,
+          24.2107712
+        ],
+        [
+          121.2240109,
+          24.2107441
+        ],
+        [
+          121.2239715,
+          24.2107171
+        ],
+        [
+          121.2239419,
+          24.2106901
+        ],
+        [
+          121.2236165,
+          24.2103745
+        ],
+        [
+          121.2232614,
+          24.2100048
+        ],
+        [
+          121.2231727,
+          24.2099508
+        ],
+        [
+          121.2230643,
+          24.2098878
+        ],
+        [
+          121.2229658,
+          24.2098698
+        ],
+        [
+          121.2228772,
+          24.2098519
+        ],
+        [
+          121.2227787,
+          24.209825
+        ],
+        [
+          121.2227294,
+          24.2097799
+        ],
+        [
+          121.2226307,
+          24.2096536
+        ],
+        [
+          121.2225419,
+          24.2095183
+        ],
+        [
+          121.2224729,
+          24.2094552
+        ],
+        [
+          121.2223349,
+          24.209338
+        ],
+        [
+          121.2221181,
+          24.2092119
+        ],
+        [
+          121.2219308,
+          24.2090768
+        ],
+        [
+          121.2218815,
+          24.2090407
+        ],
+        [
+          121.2218321,
+          24.2089686
+        ],
+        [
+          121.2217926,
+          24.2089054
+        ],
+        [
+          121.2217237,
+          24.2088604
+        ],
+        [
+          121.2216547,
+          24.2088334
+        ],
+        [
+          121.2215168,
+          24.2087884
+        ],
+        [
+          121.221438,
+          24.2087524
+        ],
+        [
+          121.2212901,
+          24.2086443
+        ],
+        [
+          121.2211028,
+          24.208482
+        ],
+        [
+          121.2210928,
+          24.2084279
+        ],
+        [
+          121.2211026,
+          24.2083827
+        ],
+        [
+          121.2212498,
+          24.2081026
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "翠巒產業道路",
+      "route_ref": "投91",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301701_20261230_023910_109df4",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 補齊 T2 道路 興達路一段 (legacy#573632, 670m)",
+      "link_id_hint": 1301701,
+      "coords": [
+        [
+          120.187682,
+          22.8619124
+        ],
+        [
+          120.1883584,
+          22.8612386
+        ],
+        [
+          120.1913868,
+          22.8599446
+        ],
+        [
+          120.1935778,
+          22.8601905
+        ]
+      ],
+      "snap_radius_m": 20.0,
+      "auto_split_on_snap": true,
+      "name": "興達路一段",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 40,
+      "speed_bwd_kmh": 40,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301703_20261230_031127_d547ba",
+      "enabled": true,
+      "note": "Phase2B bridge for corridor #01 (清石產業道路)",
+      "link_id_hint": 1301703,
+      "coords": [
+        [
+          120.8643453,
+          24.0068826
+        ],
+        [
+          120.8643157,
+          24.007027
+        ],
+        [
+          120.8641581,
+          24.0072707
+        ],
+        [
+          120.8640793,
+          24.0074873
+        ],
+        [
+          120.8640693,
+          24.0076137
+        ],
+        [
+          120.8640789,
+          24.0078214
+        ],
+        [
+          120.8641083,
+          24.0079298
+        ],
+        [
+          120.8641966,
+          24.0080924
+        ],
+        [
+          120.8642063,
+          24.0081737
+        ],
+        [
+          120.8641866,
+          24.0082369
+        ],
+        [
+          120.8640587,
+          24.0083993
+        ],
+        [
+          120.8640094,
+          24.0084896
+        ],
+        [
+          120.8641671,
+          24.0085105
+        ]
+      ],
+      "snap_radius_m": 15.0,
+      "auto_split_on_snap": true,
+      "name": "清石產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301705_20261230_031130_cd3d5a",
+      "enabled": true,
+      "note": "Phase2B bridge for corridor #02 (嘉139)",
+      "link_id_hint": 1301705,
+      "coords": [
+        [
+          120.5142984,
+          23.3620648
+        ],
+        [
+          120.5143078,
+          23.3621731
+        ],
+        [
+          120.5142874,
+          23.3624079
+        ],
+        [
+          120.514297,
+          23.3624711
+        ],
+        [
+          120.5143164,
+          23.3624892
+        ],
+        [
+          120.5143753,
+          23.3624533
+        ],
+        [
+          120.5144638,
+          23.3623091
+        ],
+        [
+          120.5145324,
+          23.3622641
+        ],
+        [
+          120.5146108,
+          23.3622463
+        ],
+        [
+          120.5146498,
+          23.3622735
+        ],
+        [
+          120.5146594,
+          23.3623277
+        ],
+        [
+          120.5145314,
+          23.3625531
+        ],
+        [
+          120.5145408,
+          23.3626434
+        ],
+        [
+          120.5145699,
+          23.3627248
+        ],
+        [
+          120.5147644,
+          23.3630324
+        ],
+        [
+          120.5148813,
+          23.3631682
+        ],
+        [
+          120.5149983,
+          23.3632589
+        ],
+        [
+          120.5151155,
+          23.3633044
+        ],
+        [
+          120.5151742,
+          23.3632956
+        ],
+        [
+          120.5153995,
+          23.363215
+        ],
+        [
+          120.5155168,
+          23.3632244
+        ],
+        [
+          120.5157973,
+          23.3633565
+        ]
+      ],
+      "snap_radius_m": 15.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉139",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301706_20261230_031132_132696",
+      "enabled": true,
+      "note": "Phase2B bridge for corridor #03 (嘉140)",
+      "link_id_hint": 1301706,
+      "coords": [
+        [
+          120.5400216,
+          23.3849706
+        ],
+        [
+          120.5400418,
+          23.38479
+        ],
+        [
+          120.5399887,
+          23.3846653
+        ]
+      ],
+      "snap_radius_m": 15.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉140",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301707_20261230_031133_f461b8",
+      "enabled": true,
+      "note": "Phase2B bridge for corridor #04 (南34)",
+      "link_id_hint": 1301707,
+      "coords": [
+        [
+          120.1309661,
+          23.1443694
+        ],
+        [
+          120.1310447,
+          23.1442976
+        ],
+        [
+          120.1310936,
+          23.1442888
+        ],
+        [
+          120.1326195,
+          23.1438728
+        ],
+        [
+          120.1330889,
+          23.143758
+        ],
+        [
+          120.1344395,
+          23.1433907
+        ]
+      ],
+      "snap_radius_m": 15.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "南34",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301709_20261230_031136_36e14f",
+      "enabled": true,
+      "note": "Phase2B bridge for corridor #05 (大興產業道路)",
+      "link_id_hint": 1301709,
+      "coords": [
+        [
+          121.3733169,
+          23.632913
+        ],
+        [
+          121.373424,
+          23.632678
+        ],
+        [
+          121.3735314,
+          23.6325242
+        ],
+        [
+          121.3735901,
+          23.6324789
+        ],
+        [
+          121.3736684,
+          23.6324336
+        ],
+        [
+          121.3737271,
+          23.6323973
+        ],
+        [
+          121.3737955,
+          23.6323339
+        ],
+        [
+          121.3738834,
+          23.6322163
+        ],
+        [
+          121.373942,
+          23.632153
+        ],
+        [
+          121.3740398,
+          23.6320805
+        ],
+        [
+          121.3741376,
+          23.6320171
+        ],
+        [
+          121.3744411,
+          23.6318989
+        ],
+        [
+          121.3747251,
+          23.631817
+        ],
+        [
+          121.3749798,
+          23.6317532
+        ],
+        [
+          121.3755382,
+          23.6316796
+        ],
+        [
+          121.3757342,
+          23.6316701
+        ],
+        [
+          121.3761556,
+          23.631669
+        ],
+        [
+          121.3763027,
+          23.6316777
+        ],
+        [
+          121.3767241,
+          23.6316857
+        ],
+        [
+          121.3768613,
+          23.6316764
+        ],
+        [
+          121.3769789,
+          23.631658
+        ],
+        [
+          121.3770964,
+          23.6316306
+        ],
+        [
+          121.3772237,
+          23.6315942
+        ],
+        [
+          121.3773412,
+          23.6315307
+        ],
+        [
+          121.3774586,
+          23.6314672
+        ],
+        [
+          121.377664,
+          23.6313222
+        ],
+        [
+          121.3778987,
+          23.631132
+        ],
+        [
+          121.3779671,
+          23.6310687
+        ],
+        [
+          121.3780525,
+          23.6308826
+        ]
+      ],
+      "snap_radius_m": 15.0,
+      "auto_split_on_snap": true,
+      "name": "大興產業道路",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301711_20261230_031139_fb4ca1",
+      "enabled": true,
+      "note": "Phase2B bridge for corridor #06 (力行產業道路)",
+      "link_id_hint": 1301711,
+      "coords": [
+        [
+          121.2203771,
+          24.1986592
+        ],
+        [
+          121.2203076,
+          24.1983162
+        ],
+        [
+          121.2202678,
+          24.1980544
+        ],
+        [
+          121.2201886,
+          24.1978198
+        ],
+        [
+          121.2200897,
+          24.19754
+        ],
+        [
+          121.2199312,
+          24.1969804
+        ],
+        [
+          121.2199112,
+          24.1967908
+        ],
+        [
+          121.2198815,
+          24.1966735
+        ],
+        [
+          121.2197829,
+          24.1965833
+        ],
+        [
+          121.2195366,
+          24.1964573
+        ],
+        [
+          121.2194381,
+          24.1964394
+        ],
+        [
+          121.2193692,
+          24.1964575
+        ],
+        [
+          121.2192021,
+          24.1965571
+        ],
+        [
+          121.2190545,
+          24.1966115
+        ],
+        [
+          121.2189363,
+          24.1965846
+        ],
+        [
+          121.2185523,
+          24.1965309
+        ],
+        [
+          121.2179318,
+          24.1963422
+        ],
+        [
+          121.2174688,
+          24.1961352
+        ],
+        [
+          121.2173014,
+          24.1960722
+        ],
+        [
+          121.2171143,
+          24.1960454
+        ],
+        [
+          121.2169469,
+          24.1960366
+        ],
+        [
+          121.2166911,
+          24.1961182
+        ],
+        [
+          121.2165829,
+          24.1961455
+        ],
+        [
+          121.2163364,
+          24.1959111
+        ],
+        [
+          121.2161491,
+          24.1957488
+        ],
+        [
+          121.216031,
+          24.1957309
+        ],
+        [
+          121.2158834,
+          24.1957763
+        ],
+        [
+          121.2157948,
+          24.1957764
+        ],
+        [
+          121.2156765,
+          24.1957043
+        ],
+        [
+          121.2151743,
+          24.1954962
+        ]
+      ],
+      "snap_radius_m": 15.0,
+      "auto_split_on_snap": true,
+      "name": "力行產業道路",
+      "route_ref": "投91",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301713_20261230_031142_e82daa",
+      "enabled": true,
+      "note": "Phase2B bridge for corridor #07 ()",
+      "link_id_hint": 1301713,
+      "coords": [
+        [
+          120.837452,
+          24.564257
+        ],
+        [
+          120.837363,
+          24.5643562
+        ],
+        [
+          120.8366864,
+          24.5638921
+        ]
+      ],
+      "snap_radius_m": 15.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301715_20261230_031144_e085a2",
+      "enabled": true,
+      "note": "Phase2B bridge for corridor #08 (嘉115-1)",
+      "link_id_hint": 1301715,
+      "coords": [
+        [
+          120.5745779,
+          23.5517447
+        ],
+        [
+          120.5742837,
+          23.5518612
+        ],
+        [
+          120.5741953,
+          23.5519332
+        ],
+        [
+          120.5741657,
+          23.5520054
+        ],
+        [
+          120.574087,
+          23.5521045
+        ],
+        [
+          120.5741065,
+          23.5521407
+        ],
+        [
+          120.5741927,
+          23.5522598
+        ]
+      ],
+      "snap_radius_m": 15.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉115-1",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301716_20261230_031146_0e4730",
+      "enabled": true,
+      "note": "Phase2B bridge for corridor #09 (嘉136)",
+      "link_id_hint": 1301716,
+      "coords": [
+        [
+          120.4699785,
+          23.4143312
+        ],
+        [
+          120.4699875,
+          23.4145209
+        ],
+        [
+          120.4699871,
+          23.4146112
+        ],
+        [
+          120.4699674,
+          23.4146653
+        ],
+        [
+          120.4699379,
+          23.4146832
+        ],
+        [
+          120.4699085,
+          23.4146922
+        ],
+        [
+          120.4698498,
+          23.41471
+        ],
+        [
+          120.4697909,
+          23.4147459
+        ],
+        [
+          120.4696577,
+          23.4148749
+        ]
+      ],
+      "snap_radius_m": 15.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "嘉136",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301718_20261230_031149_d09b56",
+      "enabled": true,
+      "note": "Phase2B bridge for corridor #10 (花68)",
+      "link_id_hint": 1301718,
+      "coords": [
+        [
+          121.3222294,
+          23.3937493
+        ],
+        [
+          121.3213392,
+          23.3937782
+        ],
+        [
+          121.3212062,
+          23.3936848
+        ]
+      ],
+      "snap_radius_m": 15.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "花68",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301720_20261230_031152_9de76d",
+      "enabled": true,
+      "note": "Phase2B bridge for corridor #11 (南104)",
+      "link_id_hint": 1301720,
+      "coords": [
+        [
+          120.4993095,
+          23.2954113
+        ],
+        [
+          120.4995635,
+          23.2954754
+        ],
+        [
+          120.499866,
+          23.2956208
+        ],
+        [
+          120.4999443,
+          23.295594
+        ],
+        [
+          120.5000774,
+          23.2955029
+        ]
+      ],
+      "snap_radius_m": 15.0,
+      "auto_split_on_snap": true,
+      "name": "",
+      "route_ref": "南104",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301722_20261230_031155_9bb208",
+      "enabled": true,
+      "note": "Phase2B bridge for corridor #12 (產學三路)",
+      "link_id_hint": 1301722,
+      "coords": [
+        [
+          120.4375957,
+          23.9242046
+        ],
+        [
+          120.4379061,
+          23.9294747
+        ]
+      ],
+      "snap_radius_m": 15.0,
+      "auto_split_on_snap": true,
+      "name": "產學三路",
+      "route_ref": "彰133",
+      "road_class": "minor_road",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
+    },
+    {
+      "id": "add_1301723_20261230_031156_d16fde",
+      "enabled": true,
+      "note": "Phase2B bridge for corridor #13 (興達路一段)",
+      "link_id_hint": 1301723,
+      "coords": [
+        [
+          120.1935778,
+          22.8601905
+        ],
+        [
+          120.1940453,
+          22.86022
+        ],
+        [
+          120.1942871,
+          22.8602258
+        ]
+      ],
+      "snap_radius_m": 15.0,
+      "auto_split_on_snap": true,
+      "name": "興達路一段",
+      "route_ref": "",
+      "road_class": "collector",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "is_elevated": 0,
+      "is_tunnel": 0,
+      "is_ramp": 0,
+      "signal_fwd": 0,
+      "signal_bwd": 0,
+      "freeway_connected": 0,
+      "width_level": 2,
+      "height_limit_m": 0.0,
+      "weight_limit_t": 0.0
     }
   ],
   "geometry_overrides": [],
@@ -24390,6 +30890,276 @@
       "lat": 22.686656,
       "lon": 120.306809,
       "heading_deg": 321.3,
+      "radius_m": 25
+    },
+    {
+      "id": "del_621058_20261230_023023_17012b",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #621058",
+      "link_id_hint": 621058,
+      "lat": 24.961309,
+      "lon": 121.54383,
+      "heading_deg": 129.7,
+      "radius_m": 25
+    },
+    {
+      "id": "del_621059_20261230_023024_fc028e",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #621059",
+      "link_id_hint": 621059,
+      "lat": 24.962161,
+      "lon": 121.544549,
+      "heading_deg": 126.8,
+      "radius_m": 25
+    },
+    {
+      "id": "del_621060_20261230_023024_b38b60",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #621060",
+      "link_id_hint": 621060,
+      "lat": 24.977911,
+      "lon": 121.581349,
+      "heading_deg": 169.0,
+      "radius_m": 25
+    },
+    {
+      "id": "del_656101_20261230_023025_81c6d8",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #656101",
+      "link_id_hint": 656101,
+      "lat": 25.099887,
+      "lon": 121.675835,
+      "heading_deg": 336.4,
+      "radius_m": 25
+    },
+    {
+      "id": "del_669090_20261230_023025_bfacbe",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #669090",
+      "link_id_hint": 669090,
+      "lat": 25.136837,
+      "lon": 121.70862,
+      "heading_deg": 343.0,
+      "radius_m": 25
+    },
+    {
+      "id": "del_796060_20261230_023026_f696bf",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #796060",
+      "link_id_hint": 796060,
+      "lat": 24.938681,
+      "lon": 121.714396,
+      "heading_deg": 59.5,
+      "radius_m": 25
+    },
+    {
+      "id": "del_796062_20261230_023026_693e63",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #796062",
+      "link_id_hint": 796062,
+      "lat": 24.846035,
+      "lon": 121.790567,
+      "heading_deg": 113.5,
+      "radius_m": 25
+    },
+    {
+      "id": "del_796479_20261230_023027_be8cf8",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #796479",
+      "link_id_hint": 796479,
+      "lat": 25.117965,
+      "lon": 121.730957,
+      "heading_deg": 140.9,
+      "radius_m": 25
+    },
+    {
+      "id": "del_894364_20261230_023027_a491bb",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #894364",
+      "link_id_hint": 894364,
+      "lat": 25.129805,
+      "lon": 121.698449,
+      "heading_deg": 112.2,
+      "radius_m": 25
+    },
+    {
+      "id": "del_895136_20261230_023028_d9ba76",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #895136",
+      "link_id_hint": 895136,
+      "lat": 25.007237,
+      "lon": 121.574107,
+      "heading_deg": 193.5,
+      "radius_m": 25
+    },
+    {
+      "id": "del_895791_20261230_023028_178497",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #895791",
+      "link_id_hint": 895791,
+      "lat": 25.0093,
+      "lon": 121.5659,
+      "heading_deg": 16.7,
+      "radius_m": 25
+    },
+    {
+      "id": "del_940122_20261230_023029_d6c0fa",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #940122",
+      "link_id_hint": 940122,
+      "lat": 25.092285,
+      "lon": 121.661122,
+      "heading_deg": 337.1,
+      "radius_m": 25
+    },
+    {
+      "id": "del_964749_20261230_023029_bc30c6",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #964749",
+      "link_id_hint": 964749,
+      "lat": 23.978408,
+      "lon": 120.880242,
+      "heading_deg": 330.7,
+      "radius_m": 25
+    },
+    {
+      "id": "del_965068_20261230_023030_e61eea",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #965068",
+      "link_id_hint": 965068,
+      "lat": 24.004999,
+      "lon": 120.819126,
+      "heading_deg": 187.9,
+      "radius_m": 25
+    },
+    {
+      "id": "del_965262_20261230_023031_f6131e",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #965262",
+      "link_id_hint": 965262,
+      "lat": 23.976573,
+      "lon": 120.874963,
+      "heading_deg": 174.1,
+      "radius_m": 25
+    },
+    {
+      "id": "del_965502_20261230_023031_e91858",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #965502",
+      "link_id_hint": 965502,
+      "lat": 23.979088,
+      "lon": 120.917092,
+      "heading_deg": 349.4,
+      "radius_m": 25
+    },
+    {
+      "id": "del_1263699_20261230_023032_05d423",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #1263699",
+      "link_id_hint": 1263699,
+      "lat": 25.010098,
+      "lon": 121.646092,
+      "heading_deg": 230.9,
+      "radius_m": 25
+    },
+    {
+      "id": "del_1263700_20261230_023032_f551d8",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #1263700",
+      "link_id_hint": 1263700,
+      "lat": 24.982415,
+      "lon": 121.662803,
+      "heading_deg": 219.7,
+      "radius_m": 25
+    },
+    {
+      "id": "del_1263701_20261230_023033_270c22",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #1263701",
+      "link_id_hint": 1263701,
+      "lat": 24.949359,
+      "lon": 121.701745,
+      "heading_deg": 195.7,
+      "radius_m": 25
+    },
+    {
+      "id": "del_1263727_20261230_023033_737199",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #1263727",
+      "link_id_hint": 1263727,
+      "lat": 24.908838,
+      "lon": 121.288325,
+      "heading_deg": 156.7,
+      "radius_m": 25
+    },
+    {
+      "id": "del_1285238_20261230_023034_753765",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #1285238",
+      "link_id_hint": 1285238,
+      "lat": 25.090049,
+      "lon": 121.653939,
+      "heading_deg": 325.7,
+      "radius_m": 25
+    },
+    {
+      "id": "del_1285239_20261230_023034_3cca59",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #1285239",
+      "link_id_hint": 1285239,
+      "lat": 25.123044,
+      "lon": 121.735862,
+      "heading_deg": 299.0,
+      "radius_m": 25
+    },
+    {
+      "id": "del_1298439_20261230_023035_454c5e",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #1298439",
+      "link_id_hint": 1298439,
+      "lat": 25.034644,
+      "lon": 121.625365,
+      "heading_deg": 198.4,
+      "radius_m": 25
+    },
+    {
+      "id": "del_1274375_20261230_023035_402f63",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #1274375",
+      "link_id_hint": 1274375,
+      "lat": 25.032867,
+      "lon": 121.629937,
+      "heading_deg": 207.3,
+      "radius_m": 25
+    },
+    {
+      "id": "del_1263730_20261230_023036_1839f1",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉國道隧道口/分隔島公務緊急迴轉道 #1263730",
+      "link_id_hint": 1263730,
+      "lat": 25.033005,
+      "lon": 121.630016,
+      "heading_deg": 207.4,
+      "radius_m": 25
+    },
+    {
+      "id": "del_962324_20261230_023036_bc18fe",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉桃園機場管制區機坪地下道 #962324",
+      "link_id_hint": 962324,
+      "lat": 25.068744,
+      "lon": 121.224618,
+      "heading_deg": 57.0,
+      "radius_m": 25
+    },
+    {
+      "id": "del_1225713_20261230_023037_4daff6",
+      "enabled": true,
+      "note": "[Phase2 GoogleMaps+NLSC核實] 封閉桃園機場管制區機坪地下道 #1225713",
+      "link_id_hint": 1225713,
+      "lat": 25.069628,
+      "lon": 121.225958,
+      "heading_deg": 227.9,
       "radius_m": 25
     }
   ],
@@ -57937,6 +64707,51 @@
       "center_lat": 24.992826,
       "lat": 24.992826,
       "lon": 121.510342,
+      "radius_m": 12.0
+    },
+    {
+      "id": "jg_20261230_004603_52dd1d",
+      "enabled": true,
+      "action": "group",
+      "note": "複合路口 #22796 市民大道三段 × 建國南路一段",
+      "junction_id_hint": 22796,
+      "name": "市民大道三段 × 建國南路一段",
+      "node_anchors": [
+        {
+          "lat": 25.044774,
+          "lon": 121.536909,
+          "node_id_hint": 23471
+        },
+        {
+          "lat": 25.044784,
+          "lon": 121.536362,
+          "node_id_hint": 23482
+        },
+        {
+          "lat": 25.044667,
+          "lon": 121.53636,
+          "node_id_hint": 23483
+        },
+        {
+          "lat": 25.044843,
+          "lon": 121.536911,
+          "node_id_hint": 23488
+        },
+        {
+          "lat": 25.04464,
+          "lon": 121.536905,
+          "node_id_hint": 184078
+        },
+        {
+          "lat": 25.044874,
+          "lon": 121.536364,
+          "node_id_hint": 369217
+        }
+      ],
+      "center_lon": 121.536635,
+      "center_lat": 25.044764,
+      "lat": 25.044764,
+      "lon": 121.536635,
       "radius_m": 12.0
     }
   ]
