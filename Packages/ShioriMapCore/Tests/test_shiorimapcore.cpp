@@ -1398,9 +1398,11 @@ int main(int argc, char** argv) {
             ASSERT_TRUE(alley2_b.empty(), "Test 17c: L#9830 backward must not leak Ruiguang Rd lanes");
         }
         if (11275u < rg.linkCount()) {
-            // Elevated expressway must NOT leak surface road lanes
+            // Expressway L#11275 (2-lane S|S) must NOT leak surface Huanhe W Rd's 3-lane LS|S|S lanes
             const auto exp_f = rg.queryUpcomingLaneArrows(11275u, true, 0.5, 350.0, shiori::VehicleType::Car, false);
-            ASSERT_TRUE(exp_f.empty(), "Test 17c: Elevated expressway L#11275 must not leak surface Huanhe W Rd lanes");
+            const bool no_surface_leak = exp_f.empty() ||
+                (exp_f.size() == 2u && exp_f[0] == shiori::kLaneMaskStraight && exp_f[1] == shiori::kLaneMaskStraight);
+            ASSERT_TRUE(no_surface_leak, "Test 17c: Elevated expressway L#11275 must not leak surface Huanhe W Rd lanes");
         }
         if (5468u < rg.linkCount()) {
             const auto ramp_l = rg.queryUpcomingLaneArrows(5468u, true, 0.5, 350.0, shiori::VehicleType::Car, false);
