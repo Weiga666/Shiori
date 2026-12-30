@@ -1691,7 +1691,7 @@
     {
       "id": "link_12641_20261229_150828_36bd2b",
       "enabled": true,
-      "note": "[Batch3航照+Dijkstra防斷路核實 VA336] 實體分隔快車道/大橋主線禁白牌(外側具平行慢車道): 台1線高屏大橋雙向跨河大橋汽車主線，有實體護欄與兩側外側連續平行青藍機車專用道明確區隔。",
+      "note": "SmokeTest QA: 恢復高屏大橋單線橋面引道白牌機車通行避免跨河繞道",
       "link_id_hint": 12641,
       "lat": 22.650791,
       "lon": 120.450266,
@@ -1700,7 +1700,7 @@
       "set": {
         "allow_car": 1,
         "allow_bigbike": 1,
-        "allow_scooter": 0
+        "allow_scooter": 1
       }
     },
     {
@@ -4721,7 +4721,7 @@
     {
       "id": "link_783861_20261229_151053_2e6667",
       "enabled": true,
-      "note": "[Batch3航照+Dijkstra防斷路核實 VA336] 實體分隔快車道/大橋主線禁白牌(外側具平行慢車道): 台1線高屏大橋雙向跨河大橋汽車主線，有實體護欄與兩側外側連續平行青藍機車專用道明確區隔。",
+      "note": "SmokeTest QA: 恢復高屏大橋單線橋面引道白牌機車通行避免跨河繞道",
       "link_id_hint": 783861,
       "lat": 22.650666,
       "lon": 120.450288,
@@ -4730,7 +4730,7 @@
       "set": {
         "allow_car": 1,
         "allow_bigbike": 1,
-        "allow_scooter": 0
+        "allow_scooter": 1
       }
     },
     {
@@ -6456,7 +6456,7 @@
     {
       "id": "link_12640_20261230_111551_493276",
       "enabled": true,
-      "note": "ManualAudit access[P2B]: 高屏大橋",
+      "note": "SmokeTest QA: 恢復高屏大橋單線橋面引道白牌機車通行避免跨河繞道",
       "link_id_hint": 12640,
       "lat": 22.642868,
       "lon": 120.420995,
@@ -6465,7 +6465,7 @@
       "set": {
         "allow_car": 1,
         "allow_bigbike": 1,
-        "allow_scooter": 0
+        "allow_scooter": 1
       }
     },
     {
@@ -6801,7 +6801,7 @@
     {
       "id": "link_27473_20261230_111608_068f7d",
       "enabled": true,
-      "note": "ManualAudit access[P2B]: 高屏大橋",
+      "note": "SmokeTest QA: 恢復高屏大橋單線橋面引道白牌機車通行避免跨河繞道",
       "link_id_hint": 27473,
       "lat": 22.642786,
       "lon": 120.421009,
@@ -6810,7 +6810,7 @@
       "set": {
         "allow_car": 1,
         "allow_bigbike": 1,
-        "allow_scooter": 0
+        "allow_scooter": 1
       }
     },
     {
@@ -7757,7 +7757,7 @@
     {
       "id": "link_211942_20261230_111659_78cf00",
       "enabled": true,
-      "note": "ManualAudit access[P2B]: 大里橋",
+      "note": "SmokeTest QA: 恢復大里橋單線橋面引道白牌機車通行避免跨河繞道",
       "link_id_hint": 211942,
       "lat": 24.093622,
       "lon": 120.689086,
@@ -7766,7 +7766,7 @@
       "set": {
         "allow_car": 1,
         "allow_bigbike": 1,
-        "allow_scooter": 0
+        "allow_scooter": 1
       }
     },
     {
@@ -8356,7 +8356,7 @@
     {
       "id": "link_293761_20261230_111732_6e949c",
       "enabled": true,
-      "note": "ManualAudit access[P2B]: 台一高架道路",
+      "note": "SmokeTest QA: 恢復中山橋單線橋面引道白牌機車通行避免跨河繞道",
       "link_id_hint": 293761,
       "lat": 25.06147,
       "lon": 121.475094,
@@ -8365,7 +8365,7 @@
       "set": {
         "allow_car": 1,
         "allow_bigbike": 1,
-        "allow_scooter": 0
+        "allow_scooter": 1
       }
     },
     {
@@ -8788,7 +8788,7 @@
     {
       "id": "link_374818_20261230_111755_4dc2be",
       "enabled": true,
-      "note": "ManualAudit access[P2B]: 高屏大橋",
+      "note": "SmokeTest QA: 恢復高屏大橋單線橋面引道白牌機車通行避免跨河繞道",
       "link_id_hint": 374818,
       "lat": 22.644101,
       "lon": 120.42566,
@@ -8797,7 +8797,7 @@
       "set": {
         "allow_car": 1,
         "allow_bigbike": 1,
-        "allow_scooter": 0
+        "allow_scooter": 1
       }
     },
     {
@@ -9305,7 +9305,7 @@
     {
       "id": "link_446818_20261230_111830_f5477a",
       "enabled": true,
-      "note": "ManualAudit access[P2B]: 秀朗大橋",
+      "note": "SmokeTest QA: 恢復秀朗大橋單線橋面引道白牌機車通行避免跨河繞道",
       "link_id_hint": 446818,
       "lat": 24.989161,
       "lon": 121.529849,
@@ -9314,7 +9314,7 @@
       "set": {
         "allow_car": 1,
         "allow_bigbike": 1,
-        "allow_scooter": 0
+        "allow_scooter": 1
       }
     },
     {
@@ -9350,7 +9350,7 @@
     {
       "id": "link_484933_20261230_111832_dad801",
       "enabled": true,
-      "note": "ManualAudit access[P2B]: 竹科交流道",
+      "note": "SmokeTest QA: 恢復經國大橋單線橋面引道白牌機車通行避免跨河繞道",
       "link_id_hint": 484933,
       "lat": 24.807628,
       "lon": 121.019114,
@@ -9359,7 +9359,7 @@
       "set": {
         "allow_car": 1,
         "allow_bigbike": 1,
-        "allow_scooter": 0
+        "allow_scooter": 1
       }
     },
     {
@@ -9673,7 +9673,7 @@
     {
       "id": "link_569954_20261230_111850_fb2477",
       "enabled": true,
-      "note": "ManualAudit access[P2B]: 經國大橋",
+      "note": "SmokeTest QA: 恢復經國大橋單線橋面引道白牌機車通行避免跨河繞道",
       "link_id_hint": 569954,
       "lat": 24.803202,
       "lon": 121.015023,
@@ -9682,13 +9682,13 @@
       "set": {
         "allow_car": 1,
         "allow_bigbike": 1,
-        "allow_scooter": 0
+        "allow_scooter": 1
       }
     },
     {
       "id": "link_569955_20261230_111850_b00acd",
       "enabled": true,
-      "note": "ManualAudit access[P2B]: 經國大橋",
+      "note": "SmokeTest QA: 恢復經國大橋單線橋面引道白牌機車通行避免跨河繞道",
       "link_id_hint": 569955,
       "lat": 24.802149,
       "lon": 121.014209,
@@ -9697,7 +9697,7 @@
       "set": {
         "allow_car": 1,
         "allow_bigbike": 1,
-        "allow_scooter": 0
+        "allow_scooter": 1
       }
     },
     {
@@ -11011,7 +11011,7 @@
     {
       "id": "link_1047573_20261230_112005_034110",
       "enabled": true,
-      "note": "ManualAudit access[P2B]: 秀朗大橋",
+      "note": "SmokeTest QA: 恢復秀朗大橋單線橋面引道白牌機車通行避免跨河繞道",
       "link_id_hint": 1047573,
       "lat": 24.989788,
       "lon": 121.527539,
@@ -11020,7 +11020,7 @@
       "set": {
         "allow_car": 1,
         "allow_bigbike": 1,
-        "allow_scooter": 0
+        "allow_scooter": 1
       }
     },
     {
@@ -11145,7 +11145,7 @@
     {
       "id": "link_1110356_20261230_112013_7c1c5e",
       "enabled": true,
-      "note": "ManualAudit access[P2B]: 大里橋",
+      "note": "SmokeTest QA: 恢復大里橋單線橋面引道白牌機車通行避免跨河繞道",
       "link_id_hint": 1110356,
       "lat": 24.093549,
       "lon": 120.689013,
@@ -11154,7 +11154,7 @@
       "set": {
         "allow_car": 1,
         "allow_bigbike": 1,
-        "allow_scooter": 0
+        "allow_scooter": 1
       }
     },
     {
@@ -11716,7 +11716,7 @@
     {
       "id": "link_1255556_20261230_112046_868fb4",
       "enabled": true,
-      "note": "ManualAudit access[P2B]: 秀朗大橋",
+      "note": "SmokeTest QA: 恢復秀朗大橋單線橋面引道白牌機車通行避免跨河繞道",
       "link_id_hint": 1255556,
       "lat": 24.989889,
       "lon": 121.527683,
@@ -11725,7 +11725,7 @@
       "set": {
         "allow_car": 1,
         "allow_bigbike": 1,
-        "allow_scooter": 0
+        "allow_scooter": 1
       }
     },
     {
@@ -12273,7 +12273,7 @@
     {
       "id": "link_1300576_20261230_112115_d95e92",
       "enabled": true,
-      "note": "ManualAudit access[P2B]: 台一高架道路",
+      "note": "SmokeTest QA: 恢復中山橋單線橋面引道白牌機車通行避免跨河繞道",
       "link_id_hint": 1300576,
       "lat": 25.061568,
       "lon": 121.47443,
@@ -12282,7 +12282,7 @@
       "set": {
         "allow_car": 1,
         "allow_bigbike": 1,
-        "allow_scooter": 0
+        "allow_scooter": 1
       }
     },
     {
