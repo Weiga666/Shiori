@@ -6071,7 +6071,7 @@
     {
       "id": "link_1256775_20261229_151158_37b19d",
       "enabled": true,
-      "note": "[Batch3航照核實 VA006] 開放平面側車道/一般幹道白牌通行: 航照清楚顯示黃線位於實體護欄與綠帶外側，緊鄰路邊廠房出入口與平面路口停止線，前後皆銜接青藍色平面道路，實為一般",
+      "note": "HealthAudit: 國道3號南投交流道禁行白牌與重機",
       "link_id_hint": 1256775,
       "lat": 23.923568,
       "lon": 120.682887,
@@ -6079,8 +6079,8 @@
       "radius_m": 25,
       "set": {
         "allow_car": 1,
-        "allow_bigbike": 1,
-        "allow_scooter": 1
+        "allow_bigbike": 0,
+        "allow_scooter": 0
       }
     },
     {
@@ -7079,40 +7079,40 @@
     {
       "id": "link_48067_20261230_111624_306bc3",
       "enabled": true,
-      "note": "ManualAudit oneway->backward: 仁三路 (4586)",
+      "note": "HealthAudit: 基隆仁三路恢復西向(愛五路→愛四路)消除52342/16090死結",
       "link_id_hint": 48067,
       "lat": 25.127847,
       "lon": 121.744931,
       "heading_deg": 301.6,
       "radius_m": 25,
       "set": {
-        "oneway": "backward"
+        "oneway": "forward"
       }
     },
     {
       "id": "link_48068_20261230_111625_3ba426",
       "enabled": true,
-      "note": "ManualAudit oneway->backward: 仁三路 (4586)",
+      "note": "HealthAudit: 基隆仁三路恢復西向(愛五路→愛四路)消除52342/16090死結",
       "link_id_hint": 48068,
       "lat": 25.128017,
       "lon": 121.744491,
       "heading_deg": 290.8,
       "radius_m": 25,
       "set": {
-        "oneway": "backward"
+        "oneway": "forward"
       }
     },
     {
       "id": "link_48069_20261230_111625_4485c7",
       "enabled": true,
-      "note": "ManualAudit oneway->backward: 仁三路 (4586)",
+      "note": "HealthAudit: 基隆仁三路恢復西向(愛五路→愛四路)消除52342/16090死結",
       "link_id_hint": 48069,
       "lat": 25.128054,
       "lon": 121.743905,
       "heading_deg": 267.5,
       "radius_m": 25,
       "set": {
-        "oneway": "backward"
+        "oneway": "forward"
       }
     },
     {
@@ -12441,6 +12441,99 @@
       "radius_m": 25,
       "set": {
         "oneway": "backward"
+      }
+    },
+    {
+      "id": "link_1214364_20261230_124906_4ea391",
+      "enabled": true,
+      "note": "HealthAudit: 台北永春街154巷4弄依GMAP z19改東南向消除980546死結",
+      "link_id_hint": 1214364,
+      "lat": 25.016819,
+      "lon": 121.526659,
+      "heading_deg": 137.0,
+      "radius_m": 25,
+      "set": {
+        "oneway": "forward"
+      }
+    },
+    {
+      "id": "link_1286834_20261230_124907_864ebb",
+      "enabled": true,
+      "note": "HealthAudit: 內湖全國加油站文德站入口恢復通行消除1018274死結",
+      "link_id_hint": 1286834,
+      "lat": 25.065746,
+      "lon": 121.57567,
+      "heading_deg": 153.5,
+      "radius_m": 25,
+      "set": {
+        "allow_car": 1,
+        "allow_bigbike": 1,
+        "allow_scooter": 1
+      }
+    },
+    {
+      "id": "link_1301607_20261230_124907_77e62a",
+      "enabled": true,
+      "note": "HealthAudit: 修復speed_bwd_kmh=0",
+      "link_id_hint": 1301607,
+      "lat": 24.564741,
+      "lon": 120.837985,
+      "heading_deg": 43.6,
+      "radius_m": 25,
+      "set": {
+        "speed_bwd_kmh": 50
+      }
+    },
+    {
+      "id": "link_1301619_20261230_124908_5c0a53",
+      "enabled": true,
+      "note": "HealthAudit: 修復speed_bwd_kmh=0",
+      "link_id_hint": 1301619,
+      "lat": 23.089849,
+      "lon": 120.211839,
+      "heading_deg": 355.6,
+      "radius_m": 25,
+      "set": {
+        "speed_bwd_kmh": 40
+      }
+    },
+    {
+      "id": "link_1301628_20261230_124909_570c00",
+      "enabled": true,
+      "note": "HealthAudit: 修復speed_bwd_kmh=0",
+      "link_id_hint": 1301628,
+      "lat": 22.962696,
+      "lon": 120.309363,
+      "heading_deg": 108.2,
+      "radius_m": 25,
+      "set": {
+        "speed_bwd_kmh": 40
+      }
+    },
+    {
+      "id": "link_1301631_20261230_124910_c4ced3",
+      "enabled": true,
+      "note": "HealthAudit: 修復speed_bwd_kmh=0",
+      "link_id_hint": 1301631,
+      "lat": 23.089532,
+      "lon": 120.208966,
+      "heading_deg": 173.3,
+      "radius_m": 25,
+      "set": {
+        "speed_bwd_kmh": 40
+      }
+    },
+    {
+      "id": "link_1301634_20261230_124911_b6be39",
+      "enabled": true,
+      "note": "HealthAudit: 修復speed_bwd_kmh=0",
+      "link_id_hint": 1301634,
+      "lat": 25.047918,
+      "lon": 121.442233,
+      "heading_deg": 270.0,
+      "radius_m": 25,
+      "set": {
+        "speed_bwd_kmh": 40
       }
     }
   ],
