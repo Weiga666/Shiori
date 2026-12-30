@@ -3046,6 +3046,30 @@ public final class NavSessionController {
                         ? (remainingDistanceMeters - cumulativeRemainingMeters[endVtx])
                         : distToFirstFork
                     let maxPopupDist: Double = (targetStep.roadFRC <= 1) ? 260.0 : 170.0
+                    // Never stay locked on an already-passed straight (`Continue ↑`) step showing "即將通過"
+                    // once `currentStepIndex` itself is an upcoming non-straight complex junction within popup range.
+                    if sIdx < currentStepIndex && targetStep.maneuver == .straight && distToFirstFork < -15.0 &&
+                       currentStepIndex < route.steps.count {
+                        let cur = route.steps[currentStepIndex]
+                        let curHasAsset = (cur.junctionImageName?.isEmpty == false) ||
+                            (cur.realImageDay?.isEmpty == false) || (cur.realImageNight?.isEmpty == false)
+                        let curIsComplex =
+                            cur.maneuver == .enterRamp || cur.maneuver == .enterRampLeft ||
+                            cur.maneuver == .enterRoundabout ||
+                            ((cur.maneuver == .slightLeft || cur.maneuver == .slightRight) &&
+                             (cur.laneCount >= 2 || cur.signpostText != nil || cur.roadFRC <= 2)) ||
+                            (cur.roadFRC <= 1 && cur.maneuver != .straight && cur.maneuver != .depart && cur.maneuver != .arrive)
+                        if cur.maneuver != .straight && (curHasAsset || curIsComplex) {
+                            let curVtx = min(cur.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+                            let curDist = (curVtx < cumulativeRemainingMeters.count)
+                                ? (remainingDistanceMeters - cumulativeRemainingMeters[curVtx])
+                                : Self.planarApproxDistanceMeters(currentCoordinate, cur.coordinate)
+                            let curMaxDist: Double = (cur.roadFRC <= 1) ? 260.0 : 170.0
+                            if curDist <= curMaxDist {
+                                continue
+                            }
+                        }
+                    }
                     if distToFirstFork <= maxPopupDist && distToFinalFork >= -18.0 {
                         let key = explicitAssetKey ?? "tactical_\(targetStep.polylineVertexIndex)_\(targetStep.maneuver.rawValue)"
                         candidateJunction = (key, targetStep, max(0.0, distToFirstFork), carriedSignpost, carriedBoardStyle, carriedPhysicalLanes, cutInCoord)

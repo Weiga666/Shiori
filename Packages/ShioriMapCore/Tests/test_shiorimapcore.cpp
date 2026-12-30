@@ -1438,6 +1438,29 @@ int main(int argc, char** argv) {
         std::printf("[PASS] Test 17 Cruise Free-Drive Upcoming Lane Arrows (ES flip, mid-block turn peek, anti-leak, sanity guards)\n");
     }
 
+    // 18. Regression: OSM-split straight non-fork junction_views chain (Xi-Wu Viaduct -> Wugu Exit 33)
+    //     Must anchor j_fwy_0130 directly on the real EnterRamp step (N#93951) with zero phantom Continue step at N#735046.
+    {
+        shiori::RouteOptions wugu_opts{};
+        wugu_opts.vehicle = shiori::VehicleType::Car;
+        // Start on L#650749 (Xi-Wu Viaduct Southbound, past N#32413) -> End on L#867236 (Wugu Exit)
+        const auto wr = ctx.calculateRoute({121.4520, 25.0731}, {121.4398, 25.0698}, wugu_opts);
+        ASSERT_TRUE(wr.success && !wr.steps.empty(), "Test 18: Wugu exit route must succeed");
+        bool saw_phantom_straight_0130 = false;
+        bool saw_real_ramp_0130 = false;
+        for (const auto& s : wr.steps) {
+            if (s.junction_image_name == "j_fwy_0130") {
+                if (s.maneuver == shiori::ManeuverType::Continue) saw_phantom_straight_0130 = true;
+                if (s.maneuver == shiori::ManeuverType::EnterRamp && s.lane_count == 3u && s.recommended_lane_mask == 0x4u) {
+                    saw_real_ramp_0130 = true;
+                }
+            }
+        }
+        ASSERT_TRUE(!saw_phantom_straight_0130, "Test 18: j_fwy_0130 must NOT emit phantom Continue step on straight OSM-split node");
+        ASSERT_TRUE(saw_real_ramp_0130, "Test 18: j_fwy_0130 must attach to real Wugu EnterRamp step with rightmost lane 0x4");
+        std::printf("[PASS] Test 18 Wugu Exit j_fwy_0130 Real-Fork Anchoring (0 phantom straight steps, rightmost lane 0x4)\n");
+    }
+
     ctx.close();
     std::printf("=== ALL SHIORIMAPCORE V2 TESTS PASSED ===\n");
     return 0;

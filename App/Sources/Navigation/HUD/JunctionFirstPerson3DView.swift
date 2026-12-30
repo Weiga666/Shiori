@@ -12214,7 +12214,19 @@ private enum SHJunction3DSceneBuilder {
             let signedTurn = fullPts.count >= 2
                 ? SHJunction3DMath.signedTurnDegreesAtFork(points: fullPts, cumulativeLengths: fullCum, sFork: sFork)
                 : 0.0
-            let turnSideSign: Float = signedTurn >= 0.0 ? 1.0 : -1.0
+            let turnSideSign: Float = {
+                switch maneuver {
+                case .slightRight, .turnRight, .sharpRight, .enterRamp:
+                    return 1.0
+                case .slightLeft, .turnLeft, .sharpLeft, .enterRampLeft, .uTurn, .twoStageLeftTurn:
+                    return -1.0
+                default:
+                    if Swift.abs(signedTurn) >= 12.0 {
+                        return signedTurn > 0.0 ? 1.0 : -1.0
+                    }
+                    return 0.0
+                }
+            }()
 
             // 1. Split Y-Fork: single physical lane on approach -> single physical lane on exit
             if isSplit && splitAppPts.count >= 2 && splitExPts.count >= 2 {
@@ -12230,14 +12242,17 @@ private enum SHJunction3DSceneBuilder {
                     laneIdx: appLaneIdx,
                     roadWidth: layout.approachWidth
                 )
-                let exLaneIdx = SHJunction3DMath.pickSinglePhysicalLaneIndex(
-                    laneCount: max(1, layout.exitLanes),
-                    recommendedLaneMask: 0,
-                    arrowMasks: nil,
-                    turnBiasSign: -appSideSign
-                )
+                let exLanes = max(1, layout.exitLanes)
+                let exLaneIdx: Int = {
+                    if exLanes <= 1 { return 0 }
+                    let exLaneW = layout.exitWidth / Float(exLanes)
+                    guard exLaneW > 0.1 else { return 0 }
+                    let relLat = appLat - layout.exitCenterOffset
+                    let nearest = Int(round(relLat / exLaneW + Float(exLanes) * 0.5 - 0.5))
+                    return max(0, min(exLanes - 1, nearest))
+                }()
                 let exLat = SHJunction3DMath.singlePhysicalLaneOffset(
-                    laneCount: max(1, layout.exitLanes),
+                    laneCount: exLanes,
                     laneIdx: exLaneIdx,
                     roadWidth: layout.exitWidth
                 )
@@ -12301,12 +12316,35 @@ private enum SHJunction3DSceneBuilder {
                 deckWidth: CGFloat(layout.approachWidth),
                 twoWaySpec: appTwoWaySpec
             ))
-            let exLaneIdx = SHJunction3DMath.pickSinglePhysicalLaneIndex(
-                laneCount: max(1, trueExitLanes),
-                recommendedLaneMask: 0,
-                arrowMasks: nil,
-                turnBiasSign: -turnSideSign
-            )
+            let isUTurnExit = (maneuver == .uTurn || Swift.abs(signedTurn) >= 138.0)
+            let exLaneIdx: Int = {
+                let exN = max(1, trueExitLanes)
+                if exN <= 1 { return 0 }
+                if isUTurnExit {
+                    return SHJunction3DMath.pickSinglePhysicalLaneIndex(
+                        laneCount: exN,
+                        recommendedLaneMask: 0,
+                        arrowMasks: nil,
+                        turnBiasSign: -turnSideSign
+                    )
+                }
+                if Swift.abs(signedTurn) < 12.0 && turnSideSign == 0.0 {
+                    if exN == max(1, layout.approachLanes) {
+                        return max(0, min(exN - 1, appLaneIdx))
+                    }
+                    let laneW = trueExitWidth / Float(exN)
+                    if laneW > 0.1 {
+                        let nearest = Int(round(appLat / laneW + Float(exN) * 0.5 - 0.5))
+                        return max(0, min(exN - 1, nearest))
+                    }
+                }
+                return SHJunction3DMath.pickSinglePhysicalLaneIndex(
+                    laneCount: exN,
+                    recommendedLaneMask: 0,
+                    arrowMasks: nil,
+                    turnBiasSign: turnSideSign
+                )
+            }()
             let exLat = Float(SHJunction3DMath.forwardPhysicalLaneCenterOnDeck(
                 fwdLaneIdx: exLaneIdx,
                 fwdLanes: max(1, trueExitLanes),

@@ -1776,7 +1776,41 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
     std::unordered_map<size_t, JunctionAttachment> junction_img_at_idx;
     const auto junc_matches = net_.findAllJunctionMatchesForRoute(res.link_ids);
     for (const auto& jm : junc_matches) {
-        const size_t first_div = jm.start_link_idx + 1;
+        size_t first_div = jm.start_link_idx + 1;
+        // Skip OSM attribute-split non-fork straight intermediate links (e.g. Xi-Wu Viaduct
+        // L#867238 -> L#1298987 -> L#88533 where N#735046 has out_deg == 1) so junction diagrams
+        // and 3D views anchor directly at the real divergence fork instead of emitting a phantom
+        // straight step 100-200m before the exit!
+        const auto& all_edges = net_.adjEdges();
+        while (first_div < jm.end_link_idx && first_div < n_links) {
+            const uint32_t cur_st = state_seq[first_div];
+            const uint32_t cur_gl = cur_st >> 1;
+            const bool cur_fwd = ((cur_st & 1u) == 0u);
+            const auto& cur_cl = net_.link(cur_gl);
+            const uint32_t prev_gl_j = state_seq[first_div - 1] >> 1;
+            const auto& prev_cl_j = net_.link(prev_gl_j);
+            const uint32_t node_j = cur_fwd ? cur_cl.u_node : cur_cl.v_node;
+            int legal_out = 0;
+            if (node_j < net_.nodeCount()) {
+                const auto& nd = net_.node(node_j);
+                for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+                    const auto& e = all_edges[ei];
+                    if (e.link_id == prev_gl_j) continue;
+                    const auto& ecl = net_.link(e.link_id);
+                    if (!SnetRoadGraph::isVehicleAllowed(ecl, opts.vehicle, opts.unlock_bigbike_freeway)) continue;
+                    ++legal_out;
+                    if (legal_out >= 2) break;
+                }
+            }
+            const bool structural_change =
+                (cur_cl.isRamp() != prev_cl_j.isRamp()) ||
+                (cur_cl.isRoundabout() != prev_cl_j.isRoundabout()) ||
+                (cur_cl.isTunnel() != prev_cl_j.isTunnel());
+            if (legal_out >= 2 || structural_change) {
+                break;
+            }
+            ++first_div;
+        }
         if (first_div > 0 && first_div < n_links && jm.end_link_idx < n_links) {
             const size_t span = (jm.end_link_idx >= jm.start_link_idx) ? (jm.end_link_idx - jm.start_link_idx + 1) : 0;
             auto it = junction_img_at_idx.find(first_div);
