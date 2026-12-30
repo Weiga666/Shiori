@@ -154,6 +154,9 @@ private struct ShioriMapCanvasContainerView: View {
     @Binding var isFollowingMapCamera: Bool
     @Binding var isNorthUpCamera: Bool
     let visibleParkingLots: [SHParkingLotItem]
+    let parkingExploreState: SHMapParkingExploreState?
+    let pendingPlacePinCoordinate: CLLocationCoordinate2D?
+    let pendingPlacePinTitle: String?
     let onLongPressCoordinate: (CLLocationCoordinate2D) -> Void
     let onSelectEnforcement: (SHEnforcementDetailItem) -> Void
     let onSelectParkingLot: (SHParkingLotItem) -> Void
@@ -229,6 +232,9 @@ private struct ShioriMapCanvasContainerView: View {
             mapVersionTag: mapManager.tileVersionStamp,
             performanceSettings: theme.performanceSettings,
             visibleParkingLots: visibleParkingLots,
+            parkingExploreState: parkingExploreState,
+            pendingPlacePinCoordinate: pendingPlacePinCoordinate,
+            pendingPlacePinTitle: pendingPlacePinTitle,
             bottomHudOcclusionHeight: bottomOcclusion,
             isMusicExpanded: false,
             junctionBuildingQuery: activeJunctionBuildingQuery,
@@ -370,6 +376,14 @@ public struct RootNavigationShellView: View {
     @State private var visibleParkingLots: [SHParkingLotItem] = []
     @State private var lastParkingQueryCoord = kCLLocationCoordinate2DInvalid
     @State private var lastParkingQueryVehicle: SHVehicleMode?
+    @State private var parkingExploreState: SHMapParkingExploreState?
+    @State private var parkingInitialLandmark: (title: String, coordinate: CLLocationCoordinate2D)?
+    @State private var parkingDrawerExternalFocusLotID: Int64?
+    @State private var parkingDrawerExternalFocusTrigger: Int = 0
+    @State private var drawerRequestedDetent: SHGlassDrawerDetent?
+    @State private var drawerRequestedDetentTrigger: Int = 0
+    @State private var drawerPortraitOcclusion: CGFloat = 0.0
+    @State private var drawerLandscapeOcclusion: CGFloat = 0.0
 
     public init(
         modelContainer: ModelContainer,
@@ -456,15 +470,38 @@ public struct RootNavigationShellView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            // Req #117 (v1.0.63): Apple Maps iOS 26 Interactive Progressive Liquid Glass Drawers for Search, CCTV & Settings!
+            // Req #117 (v1.0.63) + v3.5.15: Apple Maps iOS 26 Interactive Map-Visible Liquid Glass Drawers!
+            // `.parking` and `.search` open at `.medium` with live map interaction pass-through above (portrait)
+            // or beside (landscape / iPad) so spatial distances between landmarks & parking are always visible.
             if let drawer = activeGlassDrawer, hasCompletedWelcomeIntro {
+                let isMapInteractiveDrawer = (drawer == .parking || drawer == .search)
                 SHAppleMapsGlassDrawerContainer(
                     theme: theme,
-                    initialDetent: .large,
-                    onDismissCompleted: {
-                        if activeGlassDrawer == drawer {
-                            activeGlassDrawer = nil
+                    initialDetent: isMapInteractiveDrawer ? .medium : .large,
+                    allowsMapInteraction: isMapInteractiveDrawer,
+                    requestedDetent: drawerRequestedDetent,
+                    requestedDetentTrigger: drawerRequestedDetentTrigger,
+                    onOcclusionChanged: { portraitOcc, landscapeOcc in
+                        guard activeGlassDrawer == drawer else { return }
+                        drawerPortraitOcclusion = portraitOcc
+                        drawerLandscapeOcclusion = landscapeOcc
+                        if var explore = parkingExploreState, explore.isActive {
+                            explore.bottomPortraitOcclusion = portraitOcc
+                            explore.leftLandscapeOcclusion = landscapeOcc
+                            parkingExploreState = explore
                         }
+                    },
+                    onDismissCompleted: {
+                        guard activeGlassDrawer == drawer else { return }
+                        activeGlassDrawer = nil
+                        if drawer == .parking {
+                            parkingExploreState = nil
+                            parkingInitialLandmark = nil
+                            parkingDrawerExternalFocusLotID = nil
+                        }
+                        drawerPortraitOcclusion = 0.0
+                        drawerLandscapeOcclusion = 0.0
+                        drawerRequestedDetent = nil
                     }
                 ) { requestDismiss in
                     activeGlassDrawerContent(for: drawer, requestDismiss: requestDismiss)
@@ -626,9 +663,19 @@ public struct RootNavigationShellView: View {
                 }
             }
             .onChange(of: activeGlassDrawer?.id) { _, newDrawer in
+                if newDrawer != ActiveGlassDrawer.parking.id {
+                    parkingExploreState = nil
+                    parkingDrawerExternalFocusLotID = nil
+                    if newDrawer == nil {
+                        parkingInitialLandmark = nil
+                    }
+                }
                 if newDrawer != nil {
                     hudInteractionClock.autoHideTask?.cancel()
                 } else {
+                    drawerPortraitOcclusion = 0.0
+                    drawerLandscapeOcclusion = 0.0
+                    drawerRequestedDetent = nil
                     scheduleHudAutoHide()
                 }
             }
@@ -649,6 +696,8 @@ public struct RootNavigationShellView: View {
                     openLiveRouteStopsEditor()
                 },
                 onSelectPlaceDuringActiveNav: { title, address, coord in
+                    isFollowingMapCamera = false
+                    nav.focusPreviewStep(coord)
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                         pendingLongPressPin = PendingLongPressPin(
                             coordinate: coord,
@@ -659,12 +708,21 @@ public struct RootNavigationShellView: View {
                 },
                 isParkingLayerVisible: showParkingMapLayer,
                 onOpenParking: {
+                    parkingInitialLandmark = nil
                     activeGlassDrawer = .parking
                 },
                 onToggleParkingLayer: {
                     toggleParkingMapLayerWithToast()
                 },
-                onRequestDismiss: requestDismiss
+                onRequestDismiss: requestDismiss,
+                onOpenParkingNearPlace: { title, coord in
+                    parkingInitialLandmark = (title, coord)
+                    activeGlassDrawer = .parking
+                },
+                onExpandDrawer: {
+                    drawerRequestedDetent = .large
+                    drawerRequestedDetentTrigger &+= 1
+                }
             )
         case .parking:
             makeParkingSearchDrawer(requestDismiss: requestDismiss)
@@ -695,19 +753,19 @@ public struct RootNavigationShellView: View {
     private func makeParkingSearchDrawer(requestDismiss: @escaping () -> Void) -> some View {
         let canAddStop = (nav.driveMode == .activeNavigation || nav.driveMode == .routePreview)
         let addWaypointClosure: ((SHParkingLotItem) -> Void)? = canAddStop ? { lot in
-            Task {
-                await nav.addWaypoint(
-                    title: lot.name,
-                    address: lot.displayAddress,
-                    coordinate: lot.navigationCoordinate
-                )
-                showTransientToast(theme.tr("已將「\(lot.name)」設為中途點", "Added \(lot.name) as stop"))
-            }
+            addStopWithPreferredRouteReview(
+                title: lot.name,
+                address: lot.displayAddress,
+                coordinate: lot.navigationCoordinate,
+                mode: .addWaypoint
+            )
         } : nil
         return ParkingSearchDrawerView(
             userCoordinate: nav.currentCoordinate,
             destinationCoordinate: nav.destinationCoordinate,
             destinationTitle: nav.destinationName,
+            initialLandmarkTitle: parkingInitialLandmark?.title,
+            initialLandmarkCoordinate: parkingInitialLandmark?.coordinate,
             initialVehicleMode: nav.preferences.vehicle,
             vehicleHeightMeters: nav.activeVehicleHeightMeters,
             theme: theme,
@@ -715,7 +773,22 @@ public struct RootNavigationShellView: View {
             nav: nav,
             mapVault: mapManager,
             reportService: reportService,
+            externalFocusedLotID: parkingDrawerExternalFocusLotID,
+            externalFocusedLotTapTrigger: parkingDrawerExternalFocusTrigger,
+            onExploreStateChanged: { newState in
+                var merged = newState
+                merged.bottomPortraitOcclusion = drawerPortraitOcclusion
+                merged.leftLandscapeOcclusion = drawerLandscapeOcclusion
+                isFollowingMapCamera = false
+                parkingExploreState = merged
+            },
+            onRevealMap: {
+                drawerRequestedDetent = .medium
+                drawerRequestedDetentTrigger &+= 1
+            },
             onNavigateToLot: { lot in
+                parkingExploreState = nil
+                parkingInitialLandmark = nil
                 isFollowingMapCamera = false
                 nav.enterRoutePreview(
                     destination: lot.navigationCoordinate,
@@ -732,14 +805,12 @@ public struct RootNavigationShellView: View {
         let canAddStop = (nav.driveMode == .activeNavigation || nav.driveMode == .routePreview)
         let addWaypointClosure: ((SHParkingLotItem) -> Void)? = canAddStop ? { selected in
             activeSheet = nil
-            Task {
-                await nav.addWaypoint(
-                    title: selected.name,
-                    address: selected.displayAddress,
-                    coordinate: selected.navigationCoordinate
-                )
-                showTransientToast(theme.tr("已將「\(selected.name)」設為中途點", "Added \(selected.name) as stop"))
-            }
+            addStopWithPreferredRouteReview(
+                title: selected.name,
+                address: selected.displayAddress,
+                coordinate: selected.navigationCoordinate,
+                mode: .addWaypoint
+            )
         } : nil
         return ParkingDetailSheetView(
             lot: lot,
@@ -760,6 +831,57 @@ public struct RootNavigationShellView: View {
             },
             onAddAsWaypoint: addWaypointClosure
         )
+    }
+
+    private enum StopModificationKind {
+        case addWaypoint
+        case extendDestination
+        case replaceDestination
+    }
+
+    /// Cohesive v3.5.15 multi-stop flow: when adding/extending/replacing stops during `.activeNavigation`,
+    /// snapshots the current active route and opens `LiveRouteStopsOverlayView` with full multi-stop
+    /// alternative routes & route-preference chips on the live map so the driver chooses their preferred route!
+    private func addStopWithPreferredRouteReview(
+        title: String,
+        address: String,
+        coordinate: CLLocationCoordinate2D,
+        mode: StopModificationKind
+    ) {
+        let wasActiveNav = (nav.driveMode == .activeNavigation)
+        Task {
+            if wasActiveNav && !nav.isLiveStopsEditingActive {
+                await nav.beginLiveStopsEditing(recalculateAlternatives: false)
+            }
+            switch mode {
+            case .addWaypoint:
+                await nav.addWaypoint(title: title, address: address, coordinate: coordinate)
+                showTransientToast(theme.tr(
+                    "已加入中途點「\(title)」• 可選擇偏好路線",
+                    "Added stop \(title) · Pick preferred route",
+                    "経由地「\(title)」を追加・ルート選択可"
+                ))
+            case .extendDestination:
+                await nav.extendRoute(to: title, address: address, coordinate: coordinate)
+                showTransientToast(theme.tr(
+                    "已延長終點至「\(title)」• 可選擇偏好路線",
+                    "Extended to \(title) · Pick preferred route",
+                    "目的地を「\(title)」へ延長・ルート選択可"
+                ))
+            case .replaceDestination:
+                await nav.replaceDestination(title: title, address: address, coordinate: coordinate, clearWaypoints: false)
+                showTransientToast(theme.tr(
+                    "已取代目的地「\(title)」• 可選擇偏好路線",
+                    "Replaced destination with \(title)",
+                    "目的地を「\(title)」に変更"
+                ))
+            }
+            if wasActiveNav && nav.driveMode == .activeNavigation && nav.isLiveStopsEditingActive {
+                openLiveRouteStopsEditor()
+            } else if nav.driveMode == .routePreview {
+                nav.fitEntirePreviewRoute()
+            }
+        }
     }
 
     @ViewBuilder
@@ -941,6 +1063,9 @@ public struct RootNavigationShellView: View {
                 isFollowingMapCamera: $isFollowingMapCamera,
                 isNorthUpCamera: $isNorthUpCamera,
                 visibleParkingLots: showParkingMapLayer ? visibleParkingLots : [],
+                parkingExploreState: parkingExploreState,
+                pendingPlacePinCoordinate: pendingLongPressPin?.coordinate,
+                pendingPlacePinTitle: pendingLongPressPin?.title,
                 onLongPressCoordinate: { coord in
                     Task {
                         if nav.isDeveloperDebugMode && nav.isPickingDebugOriginOnMap {
@@ -1016,8 +1141,13 @@ public struct RootNavigationShellView: View {
                     presentEnforcementDetail(item)
                 },
                 onSelectParkingLot: { lot in
-                    wakeHudControls()
-                    activeSheet = .parkingDetail(lot)
+                    if activeGlassDrawer == .parking {
+                        parkingDrawerExternalFocusLotID = lot.id
+                        parkingDrawerExternalFocusTrigger &+= 1
+                    } else {
+                        wakeHudControls()
+                        activeSheet = .parkingDetail(lot)
+                    }
                 },
                 onSelectRouteStep: { stepID in
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -1027,7 +1157,7 @@ public struct RootNavigationShellView: View {
                     nav.focusRouteStep(id: stepID)
                 },
                 onSelectAlternativeRoute: { routeID in
-                    guard nav.driveMode == .routePreview else { return }
+                    guard nav.driveMode == .routePreview || nav.isLiveStopsEditingActive else { return }
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     nav.selectPreviewRoute(routeID)
                 },
@@ -1041,6 +1171,9 @@ public struct RootNavigationShellView: View {
                     nav: nav,
                     theme: theme,
                     onDone: {
+                        closeLiveRouteStopsEditor()
+                    },
+                    onCancel: {
                         closeLiveRouteStopsEditor()
                     }
                 )
@@ -1226,6 +1359,23 @@ public struct RootNavigationShellView: View {
                 Spacer(minLength: 4)
 
                 Button {
+                    let chosen = pin
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                        pendingLongPressPin = nil
+                    }
+                    parkingInitialLandmark = (chosen.title, chosen.coordinate)
+                    activeGlassDrawer = .parking
+                } label: {
+                    Image(systemName: "parkingsign.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(Color.blue)
+                        .shMinimumTouchTarget()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(theme.tr("搜尋此地點附近停車場", "Find Parking Nearby", "周辺の駐車場を探す"))
+
+                Button {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                         pendingLongPressPin = nil
                     }
@@ -1240,21 +1390,19 @@ public struct RootNavigationShellView: View {
             }
 
             HStack(spacing: 8) {
-                // 1. Add as Intermediate Waypoint (go here first, then original destination)
+                // 1. Add as Intermediate Waypoint (go here first, then original destination) — with preferred route selection!
                 Button {
                     let chosen = pin
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                         pendingLongPressPin = nil
                     }
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    Task {
-                        await nav.addWaypoint(title: chosen.title, address: chosen.address, coordinate: chosen.coordinate)
-                        showTransientToast(theme.tr(
-                            "已加入中途點：\(chosen.title)",
-                            "Added waypoint: \(chosen.title)",
-                            "経由地に追加：\(chosen.title)"
-                        ))
-                    }
+                    addStopWithPreferredRouteReview(
+                        title: chosen.title,
+                        address: chosen.address,
+                        coordinate: chosen.coordinate,
+                        mode: .addWaypoint
+                    )
                 } label: {
                     VStack(spacing: 5) {
                         Image(systemName: "plus.circle.fill")
@@ -1277,21 +1425,19 @@ public struct RootNavigationShellView: View {
                     "\(pin.title) を経由地に追加"
                 ))
 
-                // 2. Extend Final Destination (go to original destination first, then continue here)
+                // 2. Extend Final Destination (go to original destination first, then continue here) — with preferred route selection!
                 Button {
                     let chosen = pin
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                         pendingLongPressPin = nil
                     }
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    Task {
-                        await nav.extendRoute(to: chosen.title, address: chosen.address, coordinate: chosen.coordinate)
-                        showTransientToast(theme.tr(
-                            "已延長終點至：\(chosen.title)",
-                            "Extended destination: \(chosen.title)",
-                            "目的地を延長：\(chosen.title)"
-                        ))
-                    }
+                    addStopWithPreferredRouteReview(
+                        title: chosen.title,
+                        address: chosen.address,
+                        coordinate: chosen.coordinate,
+                        mode: .extendDestination
+                    )
                 } label: {
                     VStack(spacing: 5) {
                         Image(systemName: "arrow.forward.to.line.circle.fill")
@@ -1314,21 +1460,19 @@ public struct RootNavigationShellView: View {
                     "目的地を \(pin.title) まで延長"
                 ))
 
-                // 3. Replace Destination (reroute directly here instead)
+                // 3. Replace Destination (reroute directly here instead) — with preferred route selection!
                 Button {
                     let chosen = pin
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                         pendingLongPressPin = nil
                     }
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    Task {
-                        await nav.replaceDestination(title: chosen.title, address: chosen.address, coordinate: chosen.coordinate, clearWaypoints: false)
-                        showTransientToast(theme.tr(
-                            "已取代目的地：\(chosen.title)",
-                            "Destination replaced: \(chosen.title)",
-                            "目的地を変更：\(chosen.title)"
-                        ))
-                    }
+                    addStopWithPreferredRouteReview(
+                        title: chosen.title,
+                        address: chosen.address,
+                        coordinate: chosen.coordinate,
+                        mode: .replaceDestination
+                    )
                 } label: {
                     VStack(spacing: 5) {
                         Image(systemName: "arrow.triangle.turn.up.right.circle.fill")

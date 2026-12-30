@@ -52,6 +52,10 @@ public struct ParkingSearchDrawerView: View {
     public var nav: NavSessionController? = nil
     public var mapVault: ShioriMapVault? = nil
     public var reportService: SHFeedbackReportService? = nil
+    public var externalFocusedLotID: Int64? = nil
+    public var externalFocusedLotTapTrigger: Int = 0
+    public let onExploreStateChanged: ((SHMapParkingExploreState) -> Void)?
+    public let onRevealMap: (() -> Void)?
     public let onNavigateToLot: ((SHParkingLotItem) -> Void)?
     public let onAddAsWaypoint: ((SHParkingLotItem) -> Void)?
     public let onRequestDismiss: (() -> Void)?
@@ -66,6 +70,9 @@ public struct ParkingSearchDrawerView: View {
     @State private var availabilities: [String: SHParkingAvailabilitySnapshot] = [:]
     @State private var isLoadingOffline: Bool = false
     @State private var isLoadingLive: Bool = false
+    @State private var focusedLotID: Int64? = nil
+    @State private var cameraFitMode: SHMapParkingExploreState.CameraFitMode = .overviewAll
+    @State private var cameraFitTrigger: Int = 0
     @State private var selectedLotForDetail: SHParkingLotItem?
     @State private var pendingSheetAction: PendingSheetAction?
 
@@ -109,6 +116,8 @@ public struct ParkingSearchDrawerView: View {
         userCoordinate: CLLocationCoordinate2D,
         destinationCoordinate: CLLocationCoordinate2D? = nil,
         destinationTitle: String = "",
+        initialLandmarkTitle: String? = nil,
+        initialLandmarkCoordinate: CLLocationCoordinate2D? = nil,
         initialVehicleMode: SHVehicleMode = .car,
         vehicleHeightMeters: Double = 0.0,
         theme: ThemeManager,
@@ -117,6 +126,10 @@ public struct ParkingSearchDrawerView: View {
         nav: NavSessionController? = nil,
         mapVault: ShioriMapVault? = nil,
         reportService: SHFeedbackReportService? = nil,
+        externalFocusedLotID: Int64? = nil,
+        externalFocusedLotTapTrigger: Int = 0,
+        onExploreStateChanged: ((SHMapParkingExploreState) -> Void)? = nil,
+        onRevealMap: (() -> Void)? = nil,
         onNavigateToLot: ((SHParkingLotItem) -> Void)? = nil,
         onAddAsWaypoint: ((SHParkingLotItem) -> Void)? = nil,
         onRequestDismiss: (() -> Void)? = nil
@@ -131,12 +144,29 @@ public struct ParkingSearchDrawerView: View {
         self.nav = nav
         self.mapVault = mapVault
         self.reportService = reportService
+        self.externalFocusedLotID = externalFocusedLotID
+        self.externalFocusedLotTapTrigger = externalFocusedLotTapTrigger
+        self.onExploreStateChanged = onExploreStateChanged
+        self.onRevealMap = onRevealMap
         self.onNavigateToLot = onNavigateToLot
         self.onAddAsWaypoint = onAddAsWaypoint
         self.onRequestDismiss = onRequestDismiss
 
         let startAnchor: SHParkingSearchAnchor = (destinationCoordinate != nil) ? .nearDestination : .nearbyMe
         self._searchAnchor = State(initialValue: startAnchor)
+        if let lmTitle = initialLandmarkTitle,
+           let lmCoord = initialLandmarkCoordinate,
+           CLLocationCoordinate2DIsValid(lmCoord) {
+            self._customLandmark = State(initialValue: LandmarkAnchor(
+                id: "init_\(lmTitle)_\(Int(lmCoord.latitude * 10000))_\(Int(lmCoord.longitude * 10000))",
+                title: lmTitle,
+                subtitle: "",
+                coordinate: lmCoord,
+                systemImage: "mappin.and.ellipse"
+            ))
+        } else {
+            self._customLandmark = State(initialValue: nil)
+        }
         self._filter = State(initialValue: SHParkingFilterOptions(
             vehicleMode: initialVehicleMode,
             radiusMeters: 1500,
@@ -151,27 +181,35 @@ public struct ParkingSearchDrawerView: View {
             GeometryReader { geo in
                 // Use verticalSizeClass only (keyboard-height invariant) so portrait keyboard presentation
                 // never flips the structural layout branch and destroys focused TextField responders.
-                let isCompactHeight = (verticalSizeClass == .compact)
+                let isCompactHeight = (verticalSizeClass == .compact) || (geo.size.height < 360)
 
                 Group {
                     if isCompactHeight {
-                        // Compact-height / landscape side drawer: fold all 4 top filter controls into the unified
-                        // ScrollView so the entire drawer scrolls smoothly with zero pinned-header squeeze!
-                        ScrollView {
-                            LazyVStack(spacing: 8) {
-                                topFilterControls(compact: true)
+                        // Compact-height / landscape side drawer / medium-detent ultra-short Duo:
+                        // fold all top filter controls into the unified ScrollView so cards stay generously visible!
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                LazyVStack(spacing: 8) {
+                                    topFilterControls(compact: true)
 
-                                resultsBodyItems(compact: true)
+                                    resultsBodyItems(compact: true)
+                                }
+                                .padding(.top, 4)
+                                .padding(.bottom, 20)
                             }
-                            .padding(.top, 4)
-                            .padding(.bottom, 20)
-                        }
-                        .scrollDismissesKeyboard(.interactively)
-                        .refreshable {
-                            await performQuery(forceLiveRefresh: true)
+                            .scrollDismissesKeyboard(.interactively)
+                            .refreshable {
+                                await performQuery(forceLiveRefresh: true)
+                            }
+                            .onChange(of: focusedLotID) { _, newID in
+                                guard let newID else { return }
+                                withAnimation(.easeInOut(duration: 0.25)) {
+                                    proxy.scrollTo(newID, anchor: .center)
+                                }
+                            }
                         }
                     } else {
-                        VStack(spacing: 10) {
+                        VStack(spacing: 8) {
                             topFilterControls(compact: false)
 
                             resultsContent
@@ -184,8 +222,21 @@ public struct ParkingSearchDrawerView: View {
             .navigationTitle(theme.tr("找停車場", "Find Parking", "駐車場検索"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
                     sortMenuButton
+                    Button {
+                        #if canImport(UIKit)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        #endif
+                        cameraFitMode = .overviewAll
+                        cameraFitTrigger &+= 1
+                        emitExploreState()
+                        onRevealMap?()
+                    } label: {
+                        Image(systemName: "viewfinder")
+                            .font(.body.weight(.semibold))
+                    }
+                    .accessibilityLabel(theme.tr("在地圖全覽全部停車場", "Fit All Parking on Map", "地図で駐車場全体を表示"))
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(theme.tr("關閉", "Close", "閉じる")) {
@@ -225,6 +276,33 @@ public struct ParkingSearchDrawerView: View {
             if customLandmark != nil {
                 customLandmark = nil
             }
+            cameraFitMode = .overviewAll
+            cameraFitTrigger &+= 1
+            emitExploreState()
+        }
+        .onChange(of: filter) { _, _ in
+            if let fid = focusedLotID, !displayedLots.contains(where: { $0.id == fid }) {
+                focusedLotID = displayedLots.first?.id
+            }
+            emitExploreState()
+        }
+        .onChange(of: externalFocusedLotTapTrigger) { _, _ in
+            guard let tappedID = externalFocusedLotID,
+                  let tappedLot = displayedLots.first(where: { $0.id == tappedID }) else { return }
+            #if canImport(UIKit)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            #endif
+            if focusedLotID == tappedID {
+                selectedLotForDetail = tappedLot
+            } else {
+                focusedLotID = tappedID
+                cameraFitMode = .focusAnchorAndSelectedLot
+                cameraFitTrigger &+= 1
+                emitExploreState()
+            }
+        }
+        .onAppear {
+            emitExploreState()
         }
         .task(id: queryKey) {
             await performQuery(forceLiveRefresh: false)
@@ -621,13 +699,31 @@ public struct ParkingSearchDrawerView: View {
                 .padding(.horizontal, hPad)
 
             ForEach(displayedLots) { lot in
+                let isFocused = (focusedLotID == lot.id)
                 ParkingLotRowCard(
                     lot: lot,
                     vehicleMode: filter.vehicleMode,
                     vehicleHeightMeters: vehicleHeightMeters,
                     availability: availabilities[lot.liveLookupKey],
+                    isFocusedOnMap: isFocused,
                     theme: theme,
                     onTapCard: {
+                        #if canImport(UIKit)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        #endif
+                        if isFocused {
+                            selectedLotForDetail = lot
+                        } else {
+                            focusedLotID = lot.id
+                            cameraFitMode = .focusAnchorAndSelectedLot
+                            cameraFitTrigger &+= 1
+                            emitExploreState()
+                            onRevealMap?()
+                        }
+                    },
+                    onOpenDetail: {
+                        focusedLotID = lot.id
+                        emitExploreState()
                         selectedLotForDetail = lot
                     },
                     onQuickNavigate: onNavigateToLot.map { cb in
@@ -643,6 +739,7 @@ public struct ParkingSearchDrawerView: View {
                         }
                     }
                 )
+                .id(lot.id)
                 .padding(.horizontal, hPad)
             }
         }
@@ -684,15 +781,23 @@ public struct ParkingSearchDrawerView: View {
                 }
             }
         } else {
-            ScrollView {
-                LazyVStack(spacing: 10) {
-                    resultsBodyItems(compact: false)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        resultsBodyItems(compact: false)
+                    }
+                    .padding(.bottom, 24)
                 }
-                .padding(.bottom, 24)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .refreshable {
-                await performQuery(forceLiveRefresh: true)
+                .scrollDismissesKeyboard(.interactively)
+                .refreshable {
+                    await performQuery(forceLiveRefresh: true)
+                }
+                .onChange(of: focusedLotID) { _, newID in
+                    guard let newID else { return }
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(newID, anchor: .center)
+                    }
+                }
             }
         }
     }
@@ -817,7 +922,46 @@ public struct ParkingSearchDrawerView: View {
             customLandmark = landmark
             landmarkSuggestions = []
             keyword = ""
+            focusedLotID = nil
+            cameraFitMode = .overviewAll
+            cameraFitTrigger &+= 1
         }
+        emitExploreState()
+        onRevealMap?()
+    }
+
+    private func emitExploreState() {
+        guard let onExploreStateChanged else { return }
+        let lots = displayedLots
+        let kind: SHMapParkingExploreState.AnchorKind
+        let title: String
+        if let lm = customLandmark {
+            kind = .landmark
+            title = lm.title
+        } else if searchAnchor == .nearDestination, destinationCoordinate != nil {
+            kind = .destination
+            title = destinationTitle.isEmpty ? theme.tr("目的地", "Destination", "目的地") : destinationTitle
+        } else {
+            kind = .user
+            title = theme.tr("目前位置", "My Location", "現在地")
+        }
+        let focusedLot = focusedLotID.flatMap { id in lots.first(where: { $0.id == id }) }
+        let distText: String = {
+            guard let lot = focusedLot else { return "" }
+            return SHParkingLotItem.formatDistanceWithWalk(lot.distanceMeters, lang: theme.appLanguage)
+        }()
+        onExploreStateChanged(SHMapParkingExploreState(
+            isActive: true,
+            anchorCoordinate: activeAnchorCoordinate,
+            anchorTitle: title,
+            anchorKind: kind,
+            searchRadiusMeters: filter.radiusMeters,
+            lots: lots,
+            focusedLotID: focusedLot?.id,
+            focusedLotDistanceText: distText,
+            cameraFitMode: cameraFitMode,
+            cameraFitTrigger: cameraFitTrigger
+        ))
     }
 
     private func searchLandmarks(keyword trimmed: String, near anchor: CLLocationCoordinate2D) async -> [LandmarkAnchor] {
@@ -960,6 +1104,15 @@ public struct ParkingSearchDrawerView: View {
         guard !Task.isCancelled else { return }
         rawLots = results
         isLoadingOffline = false
+        let currentVisible = displayedLots
+        if let currentFocus = focusedLotID, currentVisible.contains(where: { $0.id == currentFocus }) {
+            // Keep existing focused lot
+        } else {
+            focusedLotID = currentVisible.first?.id
+        }
+        cameraFitMode = .overviewAll
+        cameraFitTrigger &+= 1
+        emitExploreState()
 
         let liveEligible = results.filter(\.supportsLiveAvailability)
         guard !liveEligible.isEmpty else { return }
@@ -980,8 +1133,10 @@ private struct ParkingLotRowCard: View {
     let vehicleMode: SHVehicleMode
     let vehicleHeightMeters: Double
     let availability: SHParkingAvailabilitySnapshot?
+    let isFocusedOnMap: Bool
     let theme: ThemeManager
     let onTapCard: () -> Void
+    let onOpenDetail: () -> Void
     let onQuickNavigate: (() -> Void)?
     let onQuickWaypoint: (() -> Void)?
 
@@ -1035,9 +1190,10 @@ private struct ParkingLotRowCard: View {
                     Spacer(minLength: 8)
 
                     VStack(alignment: .trailing, spacing: 4) {
-                        Text(SHParkingLotItem.formatDistance(lot.distanceMeters, lang: theme.appLanguage))
+                        Text(SHParkingLotItem.formatDistanceWithWalk(lot.distanceMeters, lang: theme.appLanguage))
                             .font(.caption.weight(.heavy).monospacedDigit())
-                            .foregroundStyle(theme.routeGlowColor)
+                            .foregroundStyle(isFocusedOnMap ? Color.blue : theme.routeGlowColor)
+                            .lineLimit(1)
 
                         if let badge = liveBadge {
                             Text(badge.text)
@@ -1152,7 +1308,7 @@ private struct ParkingLotRowCard: View {
 
                     Spacer()
 
-                    Button(action: onTapCard) {
+                    Button(action: onOpenDetail) {
                         Text(theme.tr("詳情 ›", "Details ›", "詳細 ›"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
@@ -1174,6 +1330,10 @@ private struct ParkingLotRowCard: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .shContentCardSurface(theme, cornerRadius: 18)
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(isFocusedOnMap ? Color.blue.opacity(0.92) : Color.clear, lineWidth: isFocusedOnMap ? 2.0 : 0)
+        )
     }
 }
 

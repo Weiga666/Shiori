@@ -246,6 +246,19 @@ public final class NavSessionController {
     // Bug #30 & Req #16: Track foreground scene state for idle timer vs performance profile
     var isAppForegroundActive: Bool = true
 
+    /// Snapshot captured when opening the live Stop & Preferred Route Editor during `.activeNavigation`
+    /// so cancelling restores the exact pre-edit route, stops, destination, preferences, and simulation state.
+    struct LiveStopsEditSnapshot {
+        let activeRoute: SHCalculatedRoute?
+        let waypoints: [SHRouteWaypoint]
+        let destinationCoordinate: CLLocationCoordinate2D?
+        let destinationName: String
+        let previewDestinationAddress: String
+        let preferences: SHRoutePreferences
+        let wasSimulating: Bool
+        let simMultiplier: Double
+    }
+
     // Active Route & Turn-by-Turn Guidance
     public internal(set) var destinationName: String = ""
     public internal(set) var destinationCoordinate: CLLocationCoordinate2D?
@@ -261,6 +274,11 @@ public final class NavSessionController {
     public internal(set) var focusedStepTrigger: Int = 0
     public internal(set) var previewFitBoundsTrigger: Int = 0
     public internal(set) var isRecalculatingPreview: Bool = false
+    /// True while the live-map Stop & Preferred Route Editor is active (in `.routePreview` OR `.activeNavigation`),
+    /// surfacing alternative multi-stop polylines on the map and allowing tap/card selection before committing.
+    public internal(set) var isLiveStopsEditingActive: Bool = false
+    @ObservationIgnored var liveStopsEditSnapshot: LiveStopsEditSnapshot? = nil
+    @ObservationIgnored var liveStopsRecalcGeneration: UInt64 = 0
     public internal(set) var currentStepIndex: Int = 0
     public internal(set) var activePolylineSegmentIndex: Int = 0
     public internal(set) var activePolylineSegmentFraction: Double = 0.0
@@ -623,7 +641,9 @@ public final class NavSessionController {
         }
         preferences = updated
         themeManager.onVehicleModeChanged(mode)
-        if driveMode == .activeNavigation, let dest = destinationCoordinate {
+        if isLiveStopsEditingActive {
+            Task { await recalculateLiveStopsRouteAlternatives() }
+        } else if driveMode == .activeNavigation, let dest = destinationCoordinate {
             Task { await startNavigation(to: dest, title: destinationName) }
         } else if driveMode == .routePreview {
             Task { await recalculatePreviewRoutes() }
@@ -640,7 +660,7 @@ public final class NavSessionController {
     /// Alternative preview routes (all computed preview routes other than the currently selected one),
     /// carrying each route's `routeID` so tapping an alternative polyline on the map switches schemes directly.
     public var alternativePreviewRoutePolylines: [SHAlternativeRouteOverlay] {
-        guard driveMode == .routePreview else { return [] }
+        guard driveMode == .routePreview || isLiveStopsEditingActive else { return [] }
         return previewRoutes
             .filter { $0.id != selectedPreviewRouteID }
             .map { SHAlternativeRouteOverlay(routeID: $0.id, coordinates: $0.coordinates) }
@@ -657,6 +677,8 @@ public final class NavSessionController {
     ) {
         stopSimulation(restoreRealLocation: false, playEndPrompt: false)
         audioManager.stopAllPlayback()
+        isLiveStopsEditingActive = false
+        liveStopsEditSnapshot = nil
         driveMode = .routePreview
         waypoints = initialWaypoints
         destinationCoordinate = destination
@@ -694,7 +716,7 @@ public final class NavSessionController {
     }
 
     public func selectPreviewRoute(_ routeID: UUID) {
-        guard driveMode == .routePreview,
+        guard (driveMode == .routePreview || isLiveStopsEditingActive),
               let chosen = previewRoutes.first(where: { $0.id == routeID }) else { return }
         selectedPreviewRouteID = chosen.id
         activeRoute = chosen
@@ -731,6 +753,7 @@ public final class NavSessionController {
 
     public func focusPreviewStep(_ coordinate: CLLocationCoordinate2D) {
         guard driveMode == .routePreview || driveMode == .activeNavigation else { return }
+        focusedStepID = nil
         previewFocusCoordinate = coordinate
         focusedStepTrigger &+= 1
     }
@@ -771,6 +794,8 @@ public final class NavSessionController {
         let selected = previewRoutes.first(where: { $0.id == selectedPreviewRouteID }) ?? activeRoute
         let title = destinationName
         let preservedWaypoints = waypoints
+        isLiveStopsEditingActive = false
+        liveStopsEditSnapshot = nil
         previewRoutes = []
         selectedPreviewRouteID = nil
         focusedStepID = nil
@@ -791,6 +816,8 @@ public final class NavSessionController {
     }
 
     public func exitRoutePreview() {
+        isLiveStopsEditingActive = false
+        liveStopsEditSnapshot = nil
         previewRoutes = []
         selectedPreviewRouteID = nil
         previewDestinationAddress = ""
@@ -1206,6 +1233,10 @@ public final class NavSessionController {
             Task { [routingClient] in await routingClient.clearActiveRouteHandle(oldToken) }
         }
         activeRoute = nil
+        isLiveStopsEditingActive = false
+        liveStopsEditSnapshot = nil
+        previewRoutes = []
+        selectedPreviewRouteID = nil
         focusedStepID = nil
         previewFocusCoordinate = nil
         waypoints = []
@@ -1255,6 +1286,10 @@ public final class NavSessionController {
             Task { [routingClient] in await routingClient.clearActiveRouteHandle(oldStopToken) }
         }
         activeRoute = nil
+        isLiveStopsEditingActive = false
+        liveStopsEditSnapshot = nil
+        previewRoutes = []
+        selectedPreviewRouteID = nil
         focusedStepID = nil
         previewFocusCoordinate = nil
         waypoints = []
@@ -2431,7 +2466,7 @@ public final class NavSessionController {
         }
 
         // 3. Exact Point-to-Segment Projection, Live ETA Countdown & Debounced Reroute (DEF-04 & DEF-06)
-        guard driveMode == .activeNavigation, let route = activeRoute, route.coordinates.count >= 2 else { return }
+        guard driveMode == .activeNavigation, !isLiveStopsEditingActive, let route = activeRoute, route.coordinates.count >= 2 else { return }
 
         // v3.4.1 Task 2: When stationary/low-speed without reliable movement heading, omit heading penalty during
         // polyline projection so static compass angle NEVER skips segment 0 and chops off the initial blue route line!

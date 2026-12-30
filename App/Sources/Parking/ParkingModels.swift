@@ -519,6 +519,27 @@ public struct SHParkingLotItem: Identifiable, Sendable, Equatable, Hashable {
             : String(format: "%.1f km", km)
     }
 
+    /// Formats concise straight-line distance + walking time estimate (~75 m/min urban walking speed)
+    /// so users immediately understand the walking relationship between a searched landmark and a parking lot.
+    public static func formatDistanceWithWalk(_ meters: Double, lang: SHAppLanguage) -> String {
+        let distStr: String
+        if meters < 1000 {
+            let rounded = max(10, Int((meters / 10.0).rounded() * 10))
+            distStr = "\(rounded)m"
+        } else {
+            distStr = String(format: "%.1fkm", meters / 1000.0)
+        }
+        let walkMins = max(1, Int((meters / 75.0).rounded()))
+        if walkMins <= 30 {
+            switch lang {
+            case .traditionalChinese: return "\(distStr) • 步行 \(walkMins) 分"
+            case .english: return "\(distStr) · \(walkMins) min walk"
+            case .japanese: return "\(distStr)・徒歩 \(walkMins) 分"
+            }
+        }
+        return distStr
+    }
+
     public static func haversineMeters(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
         let r = 6_371_000.0
         let dLat = (b.latitude - a.latitude) * .pi / 180.0
@@ -549,6 +570,79 @@ public enum SHParkingSearchAnchor: String, CaseIterable, Sendable, Identifiable 
         case (.nearDestination, .english):            return "Near Destination"
         case (.nearDestination, .japanese):           return "目的地周辺"
         }
+    }
+}
+
+/// Live spatial bridge between `ParkingSearchDrawerView` and `ShioriMapLibreView` so the user can
+/// visually inspect searched landmarks, nearby parking `P` markers, selected lot highlight, and the
+/// dashed distance + walking-time connector inside the unoccluded map viewport across all devices.
+public struct SHMapParkingExploreState: Equatable, Sendable {
+    public enum AnchorKind: String, Equatable, Sendable {
+        case user
+        case destination
+        case landmark
+    }
+
+    public enum CameraFitMode: String, Equatable, Sendable {
+        case overviewAll
+        case focusAnchorAndSelectedLot
+    }
+
+    public var isActive: Bool
+    public var anchorCoordinate: CLLocationCoordinate2D
+    public var anchorTitle: String
+    public var anchorKind: AnchorKind
+    public var searchRadiusMeters: Double
+    public var lots: [SHParkingLotItem]
+    public var focusedLotID: Int64?
+    public var focusedLotDistanceText: String
+    public var cameraFitMode: CameraFitMode
+    public var cameraFitTrigger: Int
+    public var bottomPortraitOcclusion: CGFloat
+    public var leftLandscapeOcclusion: CGFloat
+
+    public init(
+        isActive: Bool = false,
+        anchorCoordinate: CLLocationCoordinate2D = kCLLocationCoordinate2DInvalid,
+        anchorTitle: String = "",
+        anchorKind: AnchorKind = .user,
+        searchRadiusMeters: Double = 1500,
+        lots: [SHParkingLotItem] = [],
+        focusedLotID: Int64? = nil,
+        focusedLotDistanceText: String = "",
+        cameraFitMode: CameraFitMode = .overviewAll,
+        cameraFitTrigger: Int = 0,
+        bottomPortraitOcclusion: CGFloat = 0,
+        leftLandscapeOcclusion: CGFloat = 0
+    ) {
+        self.isActive = isActive
+        self.anchorCoordinate = anchorCoordinate
+        self.anchorTitle = anchorTitle
+        self.anchorKind = anchorKind
+        self.searchRadiusMeters = searchRadiusMeters
+        self.lots = lots
+        self.focusedLotID = focusedLotID
+        self.focusedLotDistanceText = focusedLotDistanceText
+        self.cameraFitMode = cameraFitMode
+        self.cameraFitTrigger = cameraFitTrigger
+        self.bottomPortraitOcclusion = bottomPortraitOcclusion
+        self.leftLandscapeOcclusion = leftLandscapeOcclusion
+    }
+
+    public static func == (lhs: SHMapParkingExploreState, rhs: SHMapParkingExploreState) -> Bool {
+        lhs.isActive == rhs.isActive &&
+        lhs.anchorCoordinate.latitude == rhs.anchorCoordinate.latitude &&
+        lhs.anchorCoordinate.longitude == rhs.anchorCoordinate.longitude &&
+        lhs.anchorTitle == rhs.anchorTitle &&
+        lhs.anchorKind == rhs.anchorKind &&
+        lhs.searchRadiusMeters == rhs.searchRadiusMeters &&
+        lhs.lots.map(\.id) == rhs.lots.map(\.id) &&
+        lhs.focusedLotID == rhs.focusedLotID &&
+        lhs.focusedLotDistanceText == rhs.focusedLotDistanceText &&
+        lhs.cameraFitMode == rhs.cameraFitMode &&
+        lhs.cameraFitTrigger == rhs.cameraFitTrigger &&
+        Swift.abs(lhs.bottomPortraitOcclusion - rhs.bottomPortraitOcclusion) < 2.0 &&
+        Swift.abs(lhs.leftLandscapeOcclusion - rhs.leftLandscapeOcclusion) < 2.0
     }
 }
 

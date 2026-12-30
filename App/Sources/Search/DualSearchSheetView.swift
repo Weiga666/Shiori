@@ -71,6 +71,8 @@ public struct DualSearchSheetView: View {
     public var onOpenParking: (() -> Void)?
     public var onToggleParkingLayer: (() -> Void)?
     public var onRequestDismiss: (() -> Void)?
+    public var onOpenParkingNearPlace: ((_ title: String, _ coordinate: CLLocationCoordinate2D) -> Void)?
+    public var onExpandDrawer: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
@@ -147,7 +149,9 @@ public struct DualSearchSheetView: View {
         isParkingLayerVisible: Bool = false,
         onOpenParking: (() -> Void)? = nil,
         onToggleParkingLayer: (() -> Void)? = nil,
-        onRequestDismiss: (() -> Void)? = nil
+        onRequestDismiss: (() -> Void)? = nil,
+        onOpenParkingNearPlace: ((_ title: String, _ coordinate: CLLocationCoordinate2D) -> Void)? = nil,
+        onExpandDrawer: (() -> Void)? = nil
     ) {
         self.nav = nav
         self.theme = theme
@@ -158,6 +162,20 @@ public struct DualSearchSheetView: View {
         self.onOpenParking = onOpenParking
         self.onToggleParkingLayer = onToggleParkingLayer
         self.onRequestDismiss = onRequestDismiss
+        self.onOpenParkingNearPlace = onOpenParkingNearPlace
+        self.onExpandDrawer = onExpandDrawer
+    }
+
+    @MainActor
+    private static var activeWindowViewportSize: CGSize {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        if let windowSize = activeScene?.windows.first(where: { $0.isKeyWindow })?.bounds.size
+            ?? activeScene?.windows.first?.bounds.size,
+           windowSize.width > 0, windowSize.height > 0 {
+            return windowSize
+        }
+        return activeScene?.screen.bounds.size ?? CGSize(width: 393, height: 852)
     }
 
     private func dismissKeyboard() {
@@ -284,9 +302,13 @@ public struct DualSearchSheetView: View {
     public var body: some View {
         NavigationStack {
             GeometryReader { geo in
-                // Use verticalSizeClass only (keyboard-height invariant) so portrait keyboard presentation
-                // never flips the structural layout branch and destroys focused TextField responders.
-                let isCompactHeight = (verticalSizeClass == .compact)
+                // Structural branch depends ONLY on keyboard-invariant metrics (`verticalSizeClass` and
+                // window viewport bounds) so presenting the portrait keyboard NEVER unmounts a focused TextField.
+                // Visual spacing/padding tightens dynamically via `compactChrome` when opened in `.medium` detent.
+                let isLandscapeCompact = (verticalSizeClass == .compact)
+                let isUltraShortPortrait = !isLandscapeCompact && SHLayout.isUltraShortPortrait(viewport: Self.activeWindowViewportSize)
+                let foldHeaderIntoList = isLandscapeCompact || isUltraShortPortrait
+                let compactChrome = foldHeaderIntoList || (geo.size.height < 520)
 
                 Group {
                     if let destTitle = selectedTitle, let destCoord = selectedCoord {
@@ -294,19 +316,19 @@ public struct DualSearchSheetView: View {
                             title: destTitle,
                             address: selectedAddress,
                             destination: destCoord,
-                            isCompactHeight: isCompactHeight
+                            isCompactHeight: compactChrome
                         )
-                    } else if isCompactHeight && activeTab == .offlineTaiwan {
-                        // Compact-height / landscape side drawer: fold the entire header (engine picker,
+                    } else if foldHeaderIntoList && activeTab == .offlineTaiwan {
+                        // Landscape side drawer or ultra-short outer display: fold the entire header (engine picker,
                         // search field, sub-mode pills, parking strip) INTO the List so the full drawer scrolls smoothly!
-                        offlineSearchContent(isCompactHeight: true)
+                        offlineSearchContent(foldHeaderIntoList: true, compactChrome: true)
                     } else {
-                        VStack(spacing: isCompactHeight ? 6 : 10) {
-                            searchEngineSegmentedPicker(compact: isCompactHeight)
+                        VStack(spacing: compactChrome ? 5 : 10) {
+                            searchEngineSegmentedPicker(compact: compactChrome)
 
                             switch activeTab {
                             case .offlineTaiwan:
-                                offlineSearchContent(isCompactHeight: false)
+                                offlineSearchContent(foldHeaderIntoList: false, compactChrome: compactChrome)
                             case .embeddedGoogle:
                                 EmbeddedGoogleMapSearchView(
                                     initialCenter: nav.currentCoordinate,
@@ -314,7 +336,7 @@ public struct DualSearchSheetView: View {
                                     searchInput: $queryText,
                                     lastSubmittedQuery: $lastGoogleSubmittedQuery,
                                     lastSubmittedURL: $lastGoogleSubmittedURL,
-                                    confirmButtonTitle: nav.driveMode == .activeNavigation
+                                    confirmButtonTitle: (nav.driveMode == .activeNavigation || nav.driveMode == .routePreview)
                                         ? theme.tr("選擇此地點", "Select Place", "この地点を選択")
                                         : nil,
                                     onSelectDestination: { title, coord in
@@ -327,8 +349,8 @@ public struct DualSearchSheetView: View {
                                         }
                                     }
                                 )
-                                .padding(.horizontal, isCompactHeight ? 10 : 16)
-                                .padding(.bottom, isCompactHeight ? 6 : 0)
+                                .padding(.horizontal, compactChrome ? 10 : 16)
+                                .padding(.bottom, compactChrome ? 6 : 0)
                             }
                         }
                     }
@@ -395,6 +417,17 @@ public struct DualSearchSheetView: View {
             .onChange(of: activeTab) { _, newTab in
                 if newTab == .embeddedGoogle {
                     prepareSwitchToEmbeddedGoogle()
+                    onExpandDrawer?()
+                }
+            }
+            .onChange(of: queryText) { oldVal, newVal in
+                if oldVal.isEmpty && !newVal.isEmpty {
+                    onExpandDrawer?()
+                }
+            }
+            .onChange(of: crossRoadA) { oldVal, newVal in
+                if oldVal.isEmpty && !newVal.isEmpty {
+                    onExpandDrawer?()
                 }
             }
             .task(id: currentQueryTrigger) {
@@ -494,10 +527,10 @@ public struct DualSearchSheetView: View {
     }
 
     @ViewBuilder
-    private func offlineSearchHeaderChrome(compact: Bool) -> some View {
+    private func offlineSearchHeaderChrome(compact: Bool, includeEnginePicker: Bool) -> some View {
         let hPad: CGFloat = compact ? 12 : 16
-        VStack(spacing: compact ? 6 : 10) {
-            if compact {
+        VStack(spacing: compact ? 5 : 10) {
+            if includeEnginePicker {
                 searchEngineSegmentedPicker(compact: true)
             }
 
@@ -720,16 +753,16 @@ public struct DualSearchSheetView: View {
         }
     }
 
-    private func offlineSearchContent(isCompactHeight: Bool) -> some View {
-        VStack(spacing: isCompactHeight ? 0 : 10) {
-            if !isCompactHeight {
-                offlineSearchHeaderChrome(compact: false)
+    private func offlineSearchContent(foldHeaderIntoList: Bool, compactChrome: Bool) -> some View {
+        VStack(spacing: foldHeaderIntoList ? 0 : (compactChrome ? 4 : 10)) {
+            if !foldHeaderIntoList {
+                offlineSearchHeaderChrome(compact: compactChrome, includeEnginePicker: false)
             }
 
             List {
-                if isCompactHeight {
+                if foldHeaderIntoList {
                     Section {
-                        offlineSearchHeaderChrome(compact: true)
+                        offlineSearchHeaderChrome(compact: true, includeEnginePicker: true)
                             .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
@@ -743,7 +776,7 @@ public struct DualSearchSheetView: View {
                         if !favoriteModels.isEmpty {
                             Section(theme.tr("常用收藏", "Favorites", "お気に入り")) {
                                 ScrollView(.horizontal) {
-                                    HStack(spacing: 12) {
+                                    HStack(spacing: compactChrome ? 10 : 12) {
                                         ForEach(favoriteModels.prefix(8)) { fav in
                                             Button {
                                                 Task {
@@ -754,21 +787,31 @@ public struct DualSearchSheetView: View {
                                                     )
                                                 }
                                             } label: {
-                                                VStack(spacing: 6) {
+                                                VStack(spacing: compactChrome ? 4 : 6) {
                                                     Image(systemName: fav.title.contains("家") || fav.title.lowercased().contains("home") ? "house.fill" : (fav.title.contains("公司") || fav.title.lowercased().contains("work") ? "briefcase.fill" : "star.fill"))
-                                                        .font(.system(size: 17, weight: .semibold))
+                                                        .font(.system(size: compactChrome ? 15 : 17, weight: .semibold))
                                                         .foregroundStyle(.white)
-                                                        .frame(width: 46, height: 46)
+                                                        .frame(width: compactChrome ? 40 : 46, height: compactChrome ? 40 : 46)
                                                         .background(Color.blue.gradient, in: Circle())
                                                     Text(fav.title)
                                                         .font(.caption.weight(.medium))
                                                         .foregroundStyle(.primary)
                                                         .lineLimit(1)
-                                                        .frame(width: 64)
+                                                        .frame(width: compactChrome ? 58 : 64)
                                                 }
                                                 .contentShape(Rectangle())
                                             }
                                             .buttonStyle(.plain)
+                                            .contextMenu {
+                                                if let onOpenParkingNearPlace {
+                                                    Button {
+                                                        dismissKeyboard()
+                                                        onOpenParkingNearPlace(fav.title, fav.coordinate)
+                                                    } label: {
+                                                        Label(theme.tr("找附近停車場", "Find Nearby Parking", "周辺の駐車場を探す"), systemImage: "parkingsign.circle.fill")
+                                                    }
+                                                }
+                                            }
                                             .accessibilityLabel(theme.tr(
                                                 "規劃路線至常用收藏 \(fav.title)",
                                                 "Directions to favorite \(fav.title)",
@@ -776,10 +819,10 @@ public struct DualSearchSheetView: View {
                                             ))
                                         }
                                     }
-                                    .padding(.vertical, 4)
+                                    .padding(.vertical, compactChrome ? 2 : 4)
                                 }
                                 .scrollIndicators(.hidden)
-                                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                                .listRowInsets(EdgeInsets(top: compactChrome ? 2 : 4, leading: 16, bottom: compactChrome ? 2 : 4, trailing: 16))
                                 .listRowBackground(Color.clear)
                             }
                         }
@@ -849,6 +892,16 @@ public struct DualSearchSheetView: View {
                                         .contentShape(Rectangle())
                                     }
                                     .accessibilityLabel(item.fullAddress)
+                                    .contextMenu {
+                                        if let onOpenParkingNearPlace {
+                                            Button {
+                                                dismissKeyboard()
+                                                onOpenParkingNearPlace(item.fullAddress, item.coordinate)
+                                            } label: {
+                                                Label(theme.tr("找附近停車場", "Find Nearby Parking", "周辺の駐車場を探す"), systemImage: "parkingsign.circle.fill")
+                                            }
+                                        }
+                                    }
                                     .listRowBackground(Color.clear)
                                 }
                             }
@@ -1014,6 +1067,14 @@ public struct DualSearchSheetView: View {
                                 }
                             }
                             .contextMenu {
+                                if let onOpenParkingNearPlace {
+                                    Button {
+                                        dismissKeyboard()
+                                        onOpenParkingNearPlace(fav.title, fav.coordinate)
+                                    } label: {
+                                        Label(theme.tr("找附近停車場", "Find Nearby Parking", "周辺の駐車場を探す"), systemImage: "parkingsign.circle.fill")
+                                    }
+                                }
                                 Button {
                                     renameDraftTitle = fav.title
                                     renamingFavorite = fav
@@ -1163,6 +1224,16 @@ public struct DualSearchSheetView: View {
                             }
                         }
                     }
+                    .contextMenu {
+                        if let onOpenParkingNearPlace {
+                            Button {
+                                dismissKeyboard()
+                                onOpenParkingNearPlace(rec.title, rec.coordinate)
+                            } label: {
+                                Label(theme.tr("找附近停車場", "Find Nearby Parking", "周辺の駐車場を探す"), systemImage: "parkingsign.circle.fill")
+                            }
+                        }
+                    }
                     .listRowBackground(Color.clear)
                 }
                 .onDelete { idxSet in
@@ -1211,6 +1282,19 @@ public struct DualSearchSheetView: View {
                 Text(String(format: "%.1f km", poi.distanceMeters / 1000.0))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
+            }
+            .frame(minHeight: SHLayout.minTouchTarget)
+            .contentShape(Rectangle())
+        }
+        .contextMenu {
+            if let onOpenParkingNearPlace {
+                let fullTitle = poi.branchName.isEmpty ? poi.name : "\(poi.name) (\(poi.branchName))"
+                Button {
+                    dismissKeyboard()
+                    onOpenParkingNearPlace(fullTitle, poi.coordinate)
+                } label: {
+                    Label(theme.tr("找附近停車場", "Find Nearby Parking", "周辺の駐車場を探す"), systemImage: "parkingsign.circle.fill")
+                }
             }
         }
     }
@@ -1739,23 +1823,39 @@ public struct DualSearchSheetView: View {
         recordHistory: Bool = true,
         preserveDraftWaypoints: Bool = false
     ) async {
-        // Req #7 (v3.1.0): When searching for a place during Active Navigation, dismiss Search and present
-        // the unified bottom Place Action Card (Add Waypoint / Extend Destination / Replace Destination)!
-        if nav.driveMode == .activeNavigation, let onSelectPlaceDuringActiveNav {
+        // Case 1: Active Navigation or Live Route Preview — dismiss Search and pin the place right on the
+        // live map with the unified Place Action Card (Add Waypoint / Extend Destination / Replace / Parking).
+        if (nav.driveMode == .activeNavigation || nav.driveMode == .routePreview),
+           let onSelectPlaceDuringActiveNav {
             if recordHistory {
                 recordRecentSearch(title: title, address: address, coordinate: coordinate)
             }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             closeSheet()
             onSelectPlaceDuringActiveNav(title, address, coordinate)
+            return
+        }
+
+        // Case 2: Cruise Radar (or standalone search selection) — immediately close the Search drawer and
+        // enter the live interactive Map Route Preview so users see selectable route polylines, preferences,
+        // stop chain, destination parking, and 1-tap Go right on the map without an extra in-drawer step.
+        if !preserveDraftWaypoints {
+            if recordHistory {
+                recordRecentSearch(title: title, address: address, coordinate: coordinate)
+            }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            closeSheet()
+            nav.enterRoutePreview(
+                destination: coordinate,
+                title: title,
+                address: address
+            )
             return
         }
 
         selectedTitle = title
         selectedAddress = address
         selectedCoord = coordinate
-        if !preserveDraftWaypoints {
-            draftWaypoints = []
-        }
         if recordHistory {
             recordRecentSearch(title: title, address: address, coordinate: coordinate)
         }

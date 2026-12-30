@@ -14,6 +14,7 @@ public struct LiveRouteStopsOverlayView: View {
     @Bindable public var nav: NavSessionController
     public let theme: ThemeManager
     public var onDone: () -> Void
+    public var onCancel: (() -> Void)?
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -22,16 +23,32 @@ public struct LiveRouteStopsOverlayView: View {
     @State private var isUpdatingRoute: Bool = false
     @State private var showingAddStopSheet: Bool = false
     @State private var addStopSheetDetent: PresentationDetent = .medium
+    @State private var showPreferenceStrip: Bool = false
+    @State private var didFinishSession: Bool = false
     @State private var pendingRecalcTask: Task<Void, Never>?
 
     public init(
         nav: NavSessionController,
         theme: ThemeManager,
-        onDone: @escaping () -> Void
+        onDone: @escaping () -> Void,
+        onCancel: (() -> Void)? = nil
     ) {
         self.nav = nav
         self.theme = theme
         self.onDone = onDone
+        self.onCancel = onCancel
+    }
+
+    private var selectedRoute: SHCalculatedRoute? {
+        nav.previewRoutes.first(where: { $0.id == nav.selectedPreviewRouteID }) ?? nav.activeRoute
+    }
+
+    private var hasActiveRoutePreferences: Bool {
+        nav.preferences.useOfflineTraffic ||
+        nav.preferences.fewerTrafficLights ||
+        nav.preferences.avoidNarrowAlleys ||
+        (nav.preferences.vehicle == .car && nav.preferences.avoidTolls) ||
+        (nav.preferences.vehicle == .bigBike && nav.preferences.unlockBigBikeFreeway)
     }
 
     private var originLabel: String {
@@ -63,8 +80,8 @@ public struct LiveRouteStopsOverlayView: View {
     }
 
     private var totalSummaryText: String {
-        let durSec = nav.activeRoute?.expectedTravelTimeSeconds ?? nav.remainingDurationSeconds
-        let distM = nav.activeRoute?.totalDistanceMeters ?? nav.remainingDistanceMeters
+        let durSec = selectedRoute?.expectedTravelTimeSeconds ?? nav.remainingDurationSeconds
+        let distM = selectedRoute?.totalDistanceMeters ?? nav.remainingDistanceMeters
         guard durSec > 0 || distM > 0 else {
             return theme.tr("規劃中...", "Calculating...", "計算中...")
         }
@@ -79,9 +96,7 @@ public struct LiveRouteStopsOverlayView: View {
         } else {
             timeStr = theme.tr("\(mins) 分鐘", "\(mins) min", "\(mins) 分")
         }
-        let distStr = distM >= 1000.0
-            ? String(format: "%.1f km", distM / 1000.0)
-            : "\(max(10, Int((distM / 10.0).rounded() * 10))) m"
+        let distStr = formatMeters(distM)
         return theme.tr(
             "總行程：\(timeStr) • \(distStr)",
             "Total: \(timeStr) • \(distStr)",
@@ -96,21 +111,35 @@ public struct LiveRouteStopsOverlayView: View {
                 verticalSizeClass: verticalSizeClass,
                 horizontalSizeClass: horizontalSizeClass
             )
+            let isUltraShort = !isLandscape && SHLayout.isUltraShortPortrait(viewport: geo.size)
+            let isRegularCanvas = SHLayout.isRegularCanvas(viewport: geo.size, horizontalSizeClass: horizontalSizeClass)
             let hMargin = SHLayout.hudHorizontalMargin(isLandscape: isLandscape, viewportWidth: geo.size.width)
-            let topMargin = SHLayout.hudTopMargin(isLandscape: isLandscape)
-            let bottomMargin = SHLayout.hudBottomMargin(isLandscape: isLandscape, bottomSafeInset: geo.safeAreaInsets.bottom)
+            let topMargin = SHLayout.hudTopMargin(isLandscape: isLandscape, isUltraShortPortrait: isUltraShort)
+            let bottomMargin = SHLayout.hudBottomMargin(
+                isLandscape: isLandscape,
+                bottomSafeInset: geo.safeAreaInsets.bottom,
+                isUltraShortPortrait: isUltraShort
+            )
 
             if isLandscape {
                 let usableW = max(320, geo.size.width - hMargin * 2)
                 let sidebarWidth = SHLayout.landscapePreviewSidebarWidth(usableWidth: usableW)
-                let maxCardH = max(220, geo.size.height - 16)
-                let maxListH = max(56, maxCardH - 210)
+                let maxCardH = max(230, geo.size.height - 16)
+                let prefChrome: CGFloat = showPreferenceStrip ? 44 : 0
+                let routeChrome: CGFloat = nav.previewRoutes.isEmpty ? 0 : 88
+                let reservedChrome: CGFloat = 196 + prefChrome + routeChrome
+                let maxListH = max(52, min(220, maxCardH - reservedChrome))
                 HStack(alignment: .bottom, spacing: 10) {
-                    topItineraryCard(compact: true, maxListHeight: maxListH, maxCardHeight: maxCardH)
-                        .frame(width: sidebarWidth)
-                        .frame(maxHeight: maxCardH, alignment: .top)
-                        .padding(.leading, hMargin)
-                        .padding(.vertical, 8)
+                    topItineraryCard(
+                        compact: true,
+                        isUltraShort: false,
+                        maxListHeight: maxListH,
+                        maxCardHeight: maxCardH
+                    )
+                    .frame(width: sidebarWidth)
+                    .frame(maxHeight: maxCardH, alignment: .top)
+                    .padding(.leading, hMargin)
+                    .padding(.vertical, 8)
 
                     Spacer(minLength: 0)
 
@@ -129,18 +158,29 @@ public struct LiveRouteStopsOverlayView: View {
                     .padding(.bottom, bottomMargin)
                 }
             } else {
-                let portraitMaxW: CGFloat = SHLayout.isRegularCanvas(viewport: geo.size, horizontalSizeClass: horizontalSizeClass)
-                    ? SHLayout.portraitMaxFloatingWidth
-                    : .infinity
-                let maxCardH = max(260, geo.size.height - topMargin - bottomMargin - 76)
-                let maxListH = max(72, min(240, maxCardH - 240))
+                let portraitMaxW: CGFloat = isRegularCanvas ? SHLayout.portraitMaxFloatingWidth : .infinity
+                let mapRevealFloor: CGFloat = isUltraShort ? 104 : 92
+                let maxCardH: CGFloat = isUltraShort
+                    ? min(geo.size.height * 0.68, max(230, geo.size.height - topMargin - bottomMargin - mapRevealFloor))
+                    : min(geo.size.height * 0.72, max(280, geo.size.height - topMargin - bottomMargin - mapRevealFloor))
+                let prefChrome: CGFloat = showPreferenceStrip ? (isUltraShort ? 36 : 44) : 0
+                let routeChrome: CGFloat = nav.previewRoutes.isEmpty ? 0 : (isUltraShort ? 74 : 98)
+                let baseChrome: CGFloat = isUltraShort ? 172 : 216
+                let maxListH: CGFloat = isUltraShort
+                    ? max(54, min(showPreferenceStrip ? 96 : 112, maxCardH - baseChrome - prefChrome - routeChrome))
+                    : max(68, min(210, maxCardH - baseChrome - prefChrome - routeChrome))
                 VStack(spacing: 0) {
-                    topItineraryCard(compact: false, maxListHeight: maxListH, maxCardHeight: maxCardH)
-                        .frame(maxWidth: portraitMaxW, maxHeight: maxCardH, alignment: .top)
-                        .padding(.horizontal, hMargin)
-                        .padding(.top, topMargin)
+                    topItineraryCard(
+                        compact: isUltraShort,
+                        isUltraShort: isUltraShort,
+                        maxListHeight: maxListH,
+                        maxCardHeight: maxCardH
+                    )
+                    .frame(maxWidth: portraitMaxW, maxHeight: maxCardH, alignment: .top)
+                    .padding(.horizontal, hMargin)
+                    .padding(.top, topMargin)
 
-                    Spacer(minLength: 24)
+                    Spacer(minLength: isUltraShort ? 12 : 24)
 
                     // Bottom-right floating map recenter orb aligned cleanly with the unified horizontal margin
                     HStack {
@@ -164,9 +204,18 @@ public struct LiveRouteStopsOverlayView: View {
             }
         }
         .dynamicTypeSize(.xSmall ... .xxLarge)
+        .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: showPreferenceStrip)
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: nav.previewRoutes.count)
         .onAppear {
+            didFinishSession = false
             syncEditableStopsFromNav()
             nav.fitEntirePreviewRoute(allowDuringActiveNav: true)
+        }
+        .task {
+            if !nav.isLiveStopsEditingActive {
+                await nav.beginLiveStopsEditing()
+            }
         }
         .onChange(of: stopSyncFingerprint) { _, _ in
             if !isUpdatingRoute {
@@ -175,6 +224,9 @@ public struct LiveRouteStopsOverlayView: View {
         }
         .onDisappear {
             pendingRecalcTask?.cancel()
+            if !didFinishSession && nav.isLiveStopsEditingActive {
+                nav.cancelLiveStopsEditing()
+            }
         }
         .sheet(isPresented: $showingAddStopSheet) {
             AddRouteStopPickerSheet(
@@ -192,46 +244,59 @@ public struct LiveRouteStopsOverlayView: View {
         }
     }
 
-    // MARK: - Floating Top Apple Maps Liquid Glass Itinerary Card
+    // MARK: - Floating Top Apple Maps Liquid Glass Itinerary + Preferred Route Card
 
-    private func topItineraryCard(compact: Bool, maxListHeight: CGFloat, maxCardHeight: CGFloat) -> some View {
-        let estimatedRowHeight: CGFloat = compact ? 52 : 58
+    private func topItineraryCard(
+        compact: Bool,
+        isUltraShort: Bool,
+        maxListHeight: CGFloat,
+        maxCardHeight: CGFloat
+    ) -> some View {
+        let estimatedRowHeight: CGFloat = isUltraShort ? 46 : (compact ? 50 : 58)
         let listHeight: CGFloat = min(CGFloat(max(1, editableStops.count)) * estimatedRowHeight + 6, maxListHeight)
-        let outerRadius = SHLayout.primaryCardRadius(compact: compact)
-        let hPad: CGFloat = compact ? 12 : 14
+        let outerRadius = SHLayout.primaryCardRadius(compact: compact || isUltraShort)
+        let hPad: CGFloat = isUltraShort ? 10 : (compact ? 12 : 14)
         let innerRadius = SHLayout.concentricRadius(outer: outerRadius, padding: hPad, minRadius: 10)
+        let verticalSpacing: CGFloat = isUltraShort ? 5 : (compact ? 6 : 9)
+        let isActiveNav = (nav.driveMode == .activeNavigation)
 
-        return VStack(spacing: compact ? 7 : 10) {
-            // 1. Minimal Header Bar
-            HStack(spacing: 8) {
+        return VStack(spacing: verticalSpacing) {
+            // 1. Header Bar (Back/Cancel + Title + Clear Stops + Preference Toggle)
+            HStack(spacing: isUltraShort ? 5 : 8) {
                 Button {
-                    onDone()
+                    handleBackOrCancel()
                 } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 15, weight: .bold))
+                        .font(.system(size: isUltraShort ? 14 : 15, weight: .bold))
                         .foregroundStyle(.primary)
-                        .frame(width: 34, height: 34)
+                        .frame(width: isUltraShort ? 30 : 34, height: isUltraShort ? 30 : 34)
                         .background(Color.secondary.opacity(0.14), in: Circle())
                         .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(theme.tr("返回", "Back", "戻る"))
+                .accessibilityLabel(isActiveNav
+                    ? theme.tr("取消編輯並返回導航", "Cancel and return to navigation", "キャンセルして案内に戻る")
+                    : theme.tr("返回", "Back", "戻る"))
 
                 Text(theme.tr("編輯停靠點與順序", "Edit Stops", "経由地・ルート編集"))
-                    .font(.headline)
+                    .font(isUltraShort ? .subheadline.weight(.bold) : .headline)
                     .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.80)
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 if editableStops.count > 1 {
                     Button {
                         clearIntermediateStops()
                     } label: {
-                        Text(theme.tr("僅留終點", "Clear Stops", "経由地削除"))
+                        Text(theme.tr("僅留終點", "Clear", "経由地削除"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.red)
-                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                            .lineLimit(1)
+                            .frame(minHeight: SHLayout.minTouchTarget)
+                            .padding(.horizontal, 4)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -241,21 +306,100 @@ public struct LiveRouteStopsOverlayView: View {
                         "経由地を削除して目的地のみ残す"
                     ))
                 }
+
+                // Compact Preference Toggle Button (with active indicator dot)
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        showPreferenceStrip.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: isUltraShort ? 12 : 13, weight: .semibold))
+                        if !isUltraShort && !compact {
+                            Text(theme.tr("偏好", "Prefs", "条件"))
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                    }
+                    .foregroundStyle(showPreferenceStrip ? Color.white : (hasActiveRoutePreferences ? Color.blue : Color.primary))
+                    .padding(.horizontal, (isUltraShort || compact) ? 9 : 10)
+                    .frame(height: isUltraShort ? 30 : 34)
+                    .background(
+                        showPreferenceStrip
+                            ? Color.blue
+                            : (hasActiveRoutePreferences ? Color.blue.opacity(0.14) : Color.secondary.opacity(0.14)),
+                        in: Capsule()
+                    )
+                    .overlay(alignment: .topTrailing) {
+                        if hasActiveRoutePreferences && !showPreferenceStrip {
+                            Circle()
+                                .fill(Color.blue)
+                                .frame(width: 7, height: 7)
+                                .offset(x: 1, y: -1)
+                        }
+                    }
+                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(theme.tr("路線偏好選項", "Route Preferences", "ルート設定オプション"))
+                .accessibilityAddTraits(showPreferenceStrip ? .isSelected : [])
+            }
+
+            // 1b. Expandable Route Preferences Chip Strip
+            if showPreferenceStrip {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: isUltraShort ? 5 : 7) {
+                        preferenceChip(
+                            theme.tr("離線路況", "Offline Traffic", "渋滞考慮"),
+                            isOn: $nav.preferences.useOfflineTraffic,
+                            compact: compact || isUltraShort
+                        )
+                        preferenceChip(
+                            theme.tr("少紅綠燈", "Fewer Lights", "信号少なめ"),
+                            isOn: $nav.preferences.fewerTrafficLights,
+                            compact: compact || isUltraShort
+                        )
+                        preferenceChip(
+                            theme.tr("避開小巷", "Avoid Alleys", "細道回避"),
+                            isOn: $nav.preferences.avoidNarrowAlleys,
+                            compact: compact || isUltraShort
+                        )
+                        if nav.preferences.vehicle == .car {
+                            preferenceChip(
+                                theme.tr("避開收費國道", "Avoid Tolls", "有料回避"),
+                                isOn: $nav.preferences.avoidTolls,
+                                compact: compact || isUltraShort
+                            )
+                        }
+                        if nav.preferences.vehicle == .bigBike {
+                            preferenceChip(
+                                theme.tr("重機國道解鎖", "Freeway Unlock", "大型高速解禁"),
+                                isOn: $nav.preferences.unlockBigBikeFreeway,
+                                compact: compact || isUltraShort
+                            )
+                        }
+                    }
+                    .padding(.vertical, 1)
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
             // 2. Locked Origin Row
-            HStack(spacing: 10) {
+            HStack(spacing: isUltraShort ? 8 : 10) {
                 ZStack {
                     Circle()
                         .fill(Color.blue.opacity(0.20))
-                        .frame(width: 24, height: 24)
+                        .frame(width: isUltraShort ? 20 : 24, height: isUltraShort ? 20 : 24)
                     Circle()
                         .fill(Color.blue)
-                        .frame(width: 10, height: 10)
+                        .frame(width: isUltraShort ? 8 : 10, height: isUltraShort ? 8 : 10)
                         .overlay(Circle().strokeBorder(Color.white, lineWidth: 1.5))
                 }
                 Text(originLabel)
-                    .font(.subheadline.weight(.medium))
+                    .font((isUltraShort ? Font.caption : Font.subheadline).weight(.medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer()
@@ -263,33 +407,33 @@ public struct LiveRouteStopsOverlayView: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
+            .padding(.horizontal, isUltraShort ? 10 : 12)
+            .padding(.vertical, isUltraShort ? 6 : 8)
             .background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: innerRadius, style: .continuous))
 
             // 3. Unified Freely-Draggable Stop + Final Destination List (Google Maps Style!)
             List {
                 ForEach(Array(editableStops.enumerated()), id: \.element.id) { idx, stop in
                     let isFinalDest = (idx == editableStops.count - 1)
-                    HStack(spacing: 10) {
-                        stopBadge(index: idx, isFinalDestination: isFinalDest)
+                    HStack(spacing: isUltraShort ? 8 : 10) {
+                        stopBadge(index: idx, isFinalDestination: isFinalDest, compact: isUltraShort)
 
                         VStack(alignment: .leading, spacing: 1) {
-                            HStack(spacing: 6) {
+                            HStack(spacing: 5) {
                                 Text(stop.name)
-                                    .font(.subheadline.weight(.semibold))
+                                    .font((isUltraShort ? Font.caption : Font.subheadline).weight(.semibold))
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
                                 if isFinalDest {
                                     Text(theme.tr("終點", "Dest", "目的地"))
                                         .font(.system(size: SHLayout.minReadableFontPt, weight: .bold))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1.5)
                                         .background(Color.red.opacity(0.15), in: Capsule())
                                         .foregroundStyle(Color.red)
                                 }
                             }
-                            if !stop.address.isEmpty && stop.address != stop.name {
+                            if !isUltraShort && !stop.address.isEmpty && stop.address != stop.name {
                                 Text(stop.address)
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
@@ -304,20 +448,20 @@ public struct LiveRouteStopsOverlayView: View {
                                 removeStop(id: stop.id)
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 18))
+                                    .font(.system(size: isUltraShort ? 16 : 18))
                                     .foregroundStyle(.secondary)
-                                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                                    .frame(minWidth: isUltraShort ? 36 : SHLayout.minTouchTarget, minHeight: isUltraShort ? 36 : SHLayout.minTouchTarget)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .padding(.trailing, 6)
+                            .padding(.trailing, 4)
                             .accessibilityLabel(theme.tr("移除 \(stop.name)", "Remove \(stop.name)", "\(stop.name) を削除"))
                         }
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
+                    .padding(.horizontal, isUltraShort ? 8 : 10)
+                    .padding(.vertical, isUltraShort ? 3 : 5)
                     .background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: innerRadius, style: .continuous))
-                    .listRowInsets(EdgeInsets(top: 3, leading: 0, bottom: 3, trailing: 0))
+                    .listRowInsets(EdgeInsets(top: isUltraShort ? 2 : 3, leading: 0, bottom: isUltraShort ? 2 : 3, trailing: 0))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                     .deleteDisabled(true)
@@ -337,73 +481,291 @@ public struct LiveRouteStopsOverlayView: View {
                 addStopSheetDetent = .medium
                 showingAddStopSheet = true
             } label: {
-                HStack(spacing: 10) {
+                HStack(spacing: isUltraShort ? 7 : 10) {
                     Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 18))
+                        .font(.system(size: isUltraShort ? 16 : 18))
                         .foregroundStyle(Color.blue)
                     Text(theme.tr("新增停靠點", "Add Stop", "経由地を追加"))
-                        .font(.subheadline.weight(.semibold))
+                        .font((isUltraShort ? Font.caption : Font.subheadline).weight(.semibold))
                         .foregroundStyle(Color.blue)
                     Spacer()
                     Text(theme.tr("可拖曳 ≡ 調整順序", "Drag ≡ to reorder", "≡ で順番変更"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                .padding(.horizontal, 12)
-                .frame(minHeight: SHLayout.minTouchTarget)
+                .padding(.horizontal, isUltraShort ? 10 : 12)
+                .frame(minHeight: isUltraShort ? 38 : SHLayout.minTouchTarget)
                 .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: innerRadius, style: .continuous))
             }
             .buttonStyle(.plain)
 
-            // 5. Bottom Summary + Done CTA (Google Maps Footer)
-            HStack(spacing: 10) {
+            // 5. Horizontal Preferred Route Alternatives Selector (Synced with Map Polylines!)
+            if !nav.previewRoutes.isEmpty {
+                VStack(alignment: .leading, spacing: isUltraShort ? 3 : 5) {
+                    if !isUltraShort && nav.previewRoutes.count > 1 {
+                        HStack(spacing: 5) {
+                            Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Color.blue)
+                            Text(theme.tr(
+                                "選擇偏好路線（\(nav.previewRoutes.count) 種方案 • 點擊地圖灰線亦可切換）",
+                                "Preferred Routes (\(nav.previewRoutes.count) • Tap card or map line)",
+                                "希望ルート選択（\(nav.previewRoutes.count)案・地図タップ可）"
+                            ))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            Spacer(minLength: 0)
+                        }
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: isUltraShort ? 6 : 8) {
+                            ForEach(nav.previewRoutes) { route in
+                                let isSelected = (route.id == nav.selectedPreviewRouteID)
+                                    || (nav.selectedPreviewRouteID == nil && route.id == selectedRoute?.id)
+                                preferredRouteAlternativeCard(
+                                    route: route,
+                                    isSelected: isSelected,
+                                    compact: compact,
+                                    isUltraShort: isUltraShort
+                                )
+                            }
+                        }
+                        .padding(.vertical, 1)
+                    }
+                }
+            } else if !isUpdatingRoute && !nav.isRecalculatingPreview && nav.isLiveStopsEditingActive {
+                Text(theme.tr(
+                    "找不到符合目前偏好條件的多點路線，請調整停靠點或偏好選項。",
+                    "No route found for these stops/preferences. Try adjusting options.",
+                    "条件に合うルートが見つかりません。経由地や条件を調整してください。"
+                ))
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.orange)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 2)
+            }
+
+            // 6. Bottom Summary + Primary CTA (Google Maps Footer)
+            HStack(spacing: isUltraShort ? 8 : 10) {
                 if isUpdatingRoute || nav.isRecalculatingPreview {
                     ProgressView()
                         .scaleEffect(0.75)
                 }
                 Text(totalSummaryText)
-                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .font((isUltraShort ? Font.caption : Font.subheadline).weight(.semibold).monospacedDigit())
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .minimumScaleFactor(0.80)
 
-                Spacer(minLength: 6)
+                Spacer(minLength: 4)
 
                 Button {
-                    onDone()
+                    handleCommitAndDone()
                 } label: {
-                    Text(theme.tr("完成", "Done", "完了"))
-                        .font(.subheadline.weight(.bold))
+                    Text(isActiveNav
+                        ? theme.tr("套用並導航", "Apply & Go", "適用して案内")
+                        : theme.tr("完成", "Done", "完了"))
+                        .font((isUltraShort ? Font.caption : Font.subheadline).weight(.bold))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 20)
-                        .frame(minHeight: SHLayout.minTouchTarget)
-                        .background(Color.blue, in: Capsule())
+                        .lineLimit(1)
+                        .padding(.horizontal, isUltraShort ? 14 : 18)
+                        .frame(minHeight: isUltraShort ? 38 : SHLayout.minTouchTarget)
+                        .background(
+                            (isUpdatingRoute || nav.isRecalculatingPreview || (isActiveNav && selectedRoute == nil))
+                                ? Color.blue.opacity(0.45)
+                                : Color.blue,
+                            in: Capsule()
+                        )
                 }
                 .buttonStyle(.plain)
+                .disabled(isUpdatingRoute || nav.isRecalculatingPreview || (isActiveNav && selectedRoute == nil))
             }
-            .padding(.top, 2)
+            .padding(.top, isUltraShort ? 1 : 2)
         }
         .padding(.horizontal, hPad)
-        .padding(.vertical, compact ? 10 : 13)
+        .padding(.vertical, isUltraShort ? 8 : (compact ? 10 : 12))
         .frame(maxHeight: maxCardHeight, alignment: .top)
         .shAppleMapsSheetGlass(theme, cornerRadius: outerRadius)
     }
 
+    private func preferenceChip(_ title: String, isOn: Binding<Bool>, compact: Bool) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            isOn.wrappedValue.toggle()
+            triggerLiveAlternativesRecalculation()
+        } label: {
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .padding(.horizontal, compact ? 9 : 11)
+                .padding(.vertical, compact ? 5 : 6)
+                .background(
+                    isOn.wrappedValue ? Color.blue.opacity(0.18) : Color.primary.opacity(0.07),
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule().strokeBorder(isOn.wrappedValue ? Color.blue.opacity(0.70) : Color.clear, lineWidth: 1.0)
+                )
+                .foregroundStyle(isOn.wrappedValue ? Color.blue : Color.primary)
+                .frame(minHeight: compact ? 32 : 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn.wrappedValue ? .isSelected : [])
+    }
+
+    private func preferredRouteAlternativeCard(
+        route: SHCalculatedRoute,
+        isSelected: Bool,
+        compact: Bool,
+        isUltraShort: Bool
+    ) -> some View {
+        let cardMinWidth: CGFloat = isUltraShort ? 148 : (compact ? 156 : 170)
+        let cardCorner: CGFloat = isUltraShort ? 13 : (compact ? 14 : 16)
+        let etaClock = formattedArrivalTime(secondsFromNow: route.expectedTravelTimeSeconds)
+        let mins = max(1, Int((route.expectedTravelTimeSeconds / 60.0).rounded()))
+        let durationLabel: String = {
+            if mins >= 60 {
+                let h = mins / 60
+                let m = mins % 60
+                return m == 0
+                    ? theme.tr("\(h) 小時", "\(h)h", "\(h)時間")
+                    : theme.tr("\(h)時\(m)分", "\(h)h \(m)m", "\(h)時間\(m)分")
+            }
+            return theme.tr("\(mins) 分鐘", "\(mins) min", "\(mins) 分")
+        }()
+
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            nav.selectPreviewRoute(route.id)
+        } label: {
+            VStack(alignment: .leading, spacing: isUltraShort ? 2.5 : 4) {
+                HStack(spacing: 4) {
+                    Text(SHAppLocalizer.routeStrategyLabel(route.strategyLabel, lang: theme.appLanguage))
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(isSelected ? Color.blue : Color.secondary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    Text(theme.tr("\(etaClock) 抵達", "\(etaClock) ETA", "\(etaClock) 着"))
+                        .font(.system(size: SHLayout.minReadableFontPt, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(durationLabel)
+                        .font((isUltraShort ? Font.subheadline : Font.headline).weight(.bold).monospacedDigit())
+                        .foregroundStyle(isSelected ? Color.blue : Color.primary)
+                        .lineLimit(1)
+                    Text(formatMeters(route.totalDistanceMeters))
+                        .font(.caption2.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                HStack(spacing: isUltraShort ? 6 : 8) {
+                    Label("\(route.trafficLightCount)", systemImage: "light.beacon.max")
+                        .font(.system(size: SHLayout.minReadableFontPt, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+
+                    if route.usedOfflineTraffic {
+                        let delayMins = Int((route.trafficDelaySeconds / 60.0).rounded())
+                        if delayMins >= 1 {
+                            Label(theme.tr("+\(delayMins)分", "+\(delayMins)m", "+\(delayMins)分"), systemImage: "car.2.fill")
+                                .font(.system(size: SHLayout.minReadableFontPt, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(delayMins >= 5 ? Color.red : Color.orange)
+                        } else {
+                            Label(theme.tr("順暢", "Clear", "順調"), systemImage: "checkmark.circle.fill")
+                                .font(.system(size: SHLayout.minReadableFontPt, weight: .medium))
+                                .foregroundStyle(.mint)
+                        }
+                    }
+
+                    if route.vehicle == .scooter && route.twoStageLeftTurnCount > 0 {
+                        Label(
+                            theme.tr("待轉 \(route.twoStageLeftTurnCount)", "2-Stg \(route.twoStageLeftTurnCount)", "二段階 \(route.twoStageLeftTurnCount)"),
+                            systemImage: "2.square"
+                        )
+                        .font(.system(size: SHLayout.minReadableFontPt, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.orange)
+                    }
+                }
+            }
+            .padding(.horizontal, isUltraShort ? 9 : 11)
+            .padding(.vertical, isUltraShort ? 6 : 8)
+            .frame(minWidth: cardMinWidth, alignment: .leading)
+            .background(
+                isSelected ? Color.blue.opacity(0.16) : Color.primary.opacity(0.06),
+                in: RoundedRectangle(cornerRadius: cardCorner, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cardCorner, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? Color.blue.opacity(0.90) : Color.primary.opacity(0.10),
+                        lineWidth: isSelected ? 1.7 : 0.7
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
     @ViewBuilder
-    private func stopBadge(index: Int, isFinalDestination: Bool) -> some View {
+    private func stopBadge(index: Int, isFinalDestination: Bool, compact: Bool = false) -> some View {
         let letters = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]
         let label = index < letters.count ? letters[index] : "\(index + 1)"
+        let size: CGFloat = compact ? 20 : 24
         ZStack {
             Circle()
                 .fill(isFinalDestination ? Color.red : Color.primary.opacity(0.14))
-                .frame(width: 24, height: 24)
+                .frame(width: size, height: size)
             Text(label)
-                .font(.caption.weight(.bold).monospacedDigit())
+                .font((compact ? Font.caption2 : Font.caption).weight(.bold).monospacedDigit())
                 .foregroundStyle(isFinalDestination ? Color.white : Color.primary)
         }
     }
 
-    // MARK: - Stop Mutations
+    // MARK: - Session Completion & Stop Mutations
+
+    private func handleBackOrCancel() {
+        didFinishSession = true
+        pendingRecalcTask?.cancel()
+        if nav.driveMode == .activeNavigation {
+            nav.cancelLiveStopsEditing()
+            (onCancel ?? onDone)()
+        } else {
+            Task { @MainActor in
+                await nav.commitLiveStopsEditing()
+                (onCancel ?? onDone)()
+            }
+        }
+    }
+
+    private func handleCommitAndDone() {
+        didFinishSession = true
+        pendingRecalcTask?.cancel()
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        Task { @MainActor in
+            await nav.commitLiveStopsEditing()
+            onDone()
+        }
+    }
+
+    private func triggerLiveAlternativesRecalculation() {
+        pendingRecalcTask?.cancel()
+        pendingRecalcTask = Task { @MainActor in
+            isUpdatingRoute = true
+            await nav.recalculateLiveStopsRouteAlternatives()
+            if !Task.isCancelled {
+                isUpdatingRoute = false
+            }
+        }
+    }
 
     private func syncEditableStopsFromNav() {
         editableStops = nav.orderedStops
@@ -453,7 +815,9 @@ public struct LiveRouteStopsOverlayView: View {
         pendingRecalcTask = Task { @MainActor in
             isUpdatingRoute = true
             await nav.applyOrderedStops(snapshot)
-            isUpdatingRoute = false
+            if !Task.isCancelled {
+                isUpdatingRoute = false
+            }
         }
     }
 
@@ -465,6 +829,18 @@ public struct LiveRouteStopsOverlayView: View {
             )
         }
         return nav.currentCoordinate
+    }
+
+    private func formattedArrivalTime(secondsFromNow: Double) -> String {
+        let etaDate = Date().addingTimeInterval(max(60, secondsFromNow))
+        return etaDate.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted)).minute(.twoDigits))
+    }
+
+    private func formatMeters(_ meters: Double) -> String {
+        if meters >= 1000.0 {
+            return String(format: "%.1f km", meters / 1000.0)
+        }
+        return "\(max(10, Int((meters / 10.0).rounded() * 10))) m"
     }
 }
 

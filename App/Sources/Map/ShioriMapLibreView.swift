@@ -58,6 +58,9 @@ public struct ShioriMapLibreView: View {
     public let mapVersionTag: String
     public let performanceSettings: SHPerformanceSettings
     public let visibleParkingLots: [SHParkingLotItem]
+    public let parkingExploreState: SHMapParkingExploreState?
+    public let pendingPlacePinCoordinate: CLLocationCoordinate2D?
+    public let pendingPlacePinTitle: String?
     public let bottomHudOcclusionHeight: CGFloat
     public let isMusicExpanded: Bool
     public let junctionBuildingQuery: SHJunctionBuildingQueryRequest?
@@ -103,6 +106,9 @@ public struct ShioriMapLibreView: View {
         mapVersionTag: String = "1",
         performanceSettings: SHPerformanceSettings = SHPerformanceSettings(),
         visibleParkingLots: [SHParkingLotItem] = [],
+        parkingExploreState: SHMapParkingExploreState? = nil,
+        pendingPlacePinCoordinate: CLLocationCoordinate2D? = nil,
+        pendingPlacePinTitle: String? = nil,
         bottomHudOcclusionHeight: CGFloat = 0.0,
         isMusicExpanded: Bool = false,
         junctionBuildingQuery: SHJunctionBuildingQueryRequest? = nil,
@@ -147,6 +153,9 @@ public struct ShioriMapLibreView: View {
         self.mapVersionTag = mapVersionTag
         self.performanceSettings = performanceSettings
         self.visibleParkingLots = visibleParkingLots
+        self.parkingExploreState = parkingExploreState
+        self.pendingPlacePinCoordinate = pendingPlacePinCoordinate
+        self.pendingPlacePinTitle = pendingPlacePinTitle
         self.bottomHudOcclusionHeight = bottomHudOcclusionHeight
         self.isMusicExpanded = isMusicExpanded
         self.junctionBuildingQuery = junctionBuildingQuery
@@ -203,6 +212,9 @@ public struct ShioriMapLibreView: View {
             mapVersionTag: mapVersionTag,
             performanceSettings: performanceSettings,
             visibleParkingLots: visibleParkingLots,
+            parkingExploreState: parkingExploreState,
+            pendingPlacePinCoordinate: pendingPlacePinCoordinate,
+            pendingPlacePinTitle: pendingPlacePinTitle,
             bottomHudOcclusionHeight: bottomHudOcclusionHeight,
             isMusicExpanded: isMusicExpanded,
             junctionBuildingQuery: junctionBuildingQuery,
@@ -475,6 +487,9 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
     let mapVersionTag: String
     let performanceSettings: SHPerformanceSettings
     let visibleParkingLots: [SHParkingLotItem]
+    let parkingExploreState: SHMapParkingExploreState?
+    let pendingPlacePinCoordinate: CLLocationCoordinate2D?
+    let pendingPlacePinTitle: String?
     let bottomHudOcclusionHeight: CGFloat
     let isMusicExpanded: Bool
     let junctionBuildingQuery: SHJunctionBuildingQueryRequest?
@@ -625,18 +640,24 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         // inside the open right-hand map viewport (and resets cleanly to .zero in portrait / cruise / preview).
         context.coordinator.syncAdaptiveContentInset(on: mapView)
 
+        let isParkingExploreActive = parkingExploreState?.isActive == true
         // New Req #8 & Mod 7m1 & Req #13 & Bug #26: Feed smooth CADisplayLink vehicle & stabilized camera interpolator!
         context.coordinator.updateTargetTelemetry(
             coordinate: userCoordinate,
             heading: userHeading,
             speedKmh: speedKmh,
             maneuverDistanceMeters: distanceToNextManeuverMeters,
-            isFollowing: isFollowingUser && !isRoutePreviewMode,
+            isFollowing: isFollowingUser && !isRoutePreviewMode && !isParkingExploreActive,
             isNorthUp: isNorthUp,
             on: mapView
         )
-        context.coordinator.updatePreviewCameraIfNeeded(on: mapView)
-        context.coordinator.updateFocusedStepCameraIfNeeded(on: mapView)
+        if isParkingExploreActive {
+            context.coordinator.updateParkingExploreCameraIfNeeded(on: mapView)
+        } else {
+            context.coordinator.resetParkingExploreCameraState()
+            context.coordinator.updatePreviewCameraIfNeeded(on: mapView)
+            context.coordinator.updateFocusedStepCameraIfNeeded(on: mapView)
+        }
         context.coordinator.extractJunctionBuildingsIfNeeded(on: mapView)
     }
 
@@ -713,6 +734,14 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
 
         private var renderedAltRouteSignature: Int = -1
         private var renderedParkingSignature: Int = -1
+        private var renderedParkingExploreSignature: Int = -1
+        private var renderedPendingPinSignature: Int = -1
+        private var renderedParkingExploreWasActive: Bool = false
+        private var lastAppliedParkingExploreFitTrigger: Int = -1
+        private var lastAppliedParkingExploreFocusedLotID: Int64? = nil
+        private var lastAppliedParkingExploreBoundsSize: CGSize = .zero
+        private var lastAppliedParkingExplorePortraitOcc: CGFloat = -1
+        private var lastAppliedParkingExploreLandscapeOcc: CGFloat = -1
         private var renderedWasPreviewMode: Bool = false
         private var renderedStepRouteID: UUID?
         private var renderedStepWasPreviewMode: Bool = false
@@ -803,6 +832,9 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             renderedDestinationLon = nil
             renderedWaypointSignature = -1
             renderedParkingSignature = -1
+            renderedParkingExploreSignature = -1
+            renderedPendingPinSignature = -1
+            renderedParkingExploreWasActive = false
             renderedCameraIDs = []
             lastActiveSectionStartCameraID = nil
             hasSyncedActiveSectionStyle = false
@@ -851,11 +883,12 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         func syncAdaptiveContentInset(on mapView: MLNMapView) {
             let bounds = mapView.bounds
             guard bounds.width > 50, bounds.height > 50 else { return }
+            let suppressAdaptiveInset = parent.isRoutePreviewMode || (parent.parkingExploreState?.isActive == true)
             let desiredInset = ShioriMapLibreView.adaptiveContentInset(
                 viewportSize: bounds.size,
                 safeAreaInsets: mapView.safeAreaInsets,
                 isActiveNavigation: parent.isActiveNavigation,
-                isRoutePreviewMode: parent.isRoutePreviewMode,
+                isRoutePreviewMode: suppressAdaptiveInset,
                 bottomHudOcclusionHeight: parent.bottomHudOcclusionHeight,
                 isMusicExpanded: parent.isMusicExpanded,
                 uiScale: parent.uiScale
@@ -870,7 +903,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 mapView.setContentInset(desiredInset, animated: true, completionHandler: nil)
                 // v3.3.1: Smoothly re-focus the following camera over 0.32s the instant bottom cards expand/collapse,
                 // so the vehicle puck glides upward out of the way even when stationary at a red light!
-                if parent.isFollowingUser && !parent.isRoutePreviewMode && hasInitialPosition {
+                if parent.isFollowingUser && !parent.isRoutePreviewMode && !(parent.parkingExploreState?.isActive ?? false) && hasInitialPosition {
                     lastAppliedCamCoord = kCLLocationCoordinate2DInvalid
                     recenterAnimationUntil = CACurrentMediaTime() + 0.36
                     scheduleAnimatedCameraTransition(
@@ -1212,7 +1245,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 isPitchSettling = Swift.abs(desiredCam.pitch - smoothedPitch) > 0.35
             }
 
-            if parent.isFollowingUser && !parent.isRoutePreviewMode && mapView.bounds.width > 10 && now >= recenterAnimationUntil {
+            if parent.isFollowingUser && !parent.isRoutePreviewMode && !(parent.parkingExploreState?.isActive ?? false) && mapView.bounds.width > 10 && now >= recenterAnimationUntil {
                 syncAdaptiveContentInset(on: mapView)
                 applyFollowingCamera(
                     on: mapView,
@@ -1394,6 +1427,151 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 heading: 0.0
             )
             mapView.setCamera(cam, withDuration: 0.45, animationTimingFunction: CAMediaTimingFunction(name: .easeInEaseOut))
+        }
+
+        func resetParkingExploreCameraState() {
+            if lastAppliedParkingExploreFitTrigger != -1 {
+                lastAppliedParkingExploreFitTrigger = -1
+                lastAppliedParkingExploreFocusedLotID = nil
+                lastAppliedParkingExploreBoundsSize = .zero
+                lastAppliedParkingExplorePortraitOcc = -1
+                lastAppliedParkingExploreLandscapeOcc = -1
+            }
+        }
+
+        /// v3.5.15: Flat North-Up exact Web Mercator camera framing for Map-Visible Parking & Landmark Explore.
+        /// Keeps the searched landmark/destination anchor + nearby parking `P` pins + walking-distance connector
+        /// centered cleanly inside the unoccluded map viewport across iPhone, iPhone Duo, Landscape & iPad!
+        func updateParkingExploreCameraIfNeeded(on mapView: MLNMapView) {
+            guard let explore = parent.parkingExploreState, explore.isActive else {
+                resetParkingExploreCameraState()
+                return
+            }
+            guard mapView.bounds.width > 50, mapView.bounds.height > 100 else { return }
+
+            let boundsChanged = Swift.abs(mapView.bounds.width - lastAppliedParkingExploreBoundsSize.width) > 36.0 ||
+                Swift.abs(mapView.bounds.height - lastAppliedParkingExploreBoundsSize.height) > 36.0
+            let occlusionChanged = Swift.abs(explore.bottomPortraitOcclusion - lastAppliedParkingExplorePortraitOcc) > 32.0 ||
+                Swift.abs(explore.leftLandscapeOcclusion - lastAppliedParkingExploreLandscapeOcc) > 32.0
+            let triggerChanged = lastAppliedParkingExploreFitTrigger != explore.cameraFitTrigger
+            let focusChanged = lastAppliedParkingExploreFocusedLotID != explore.focusedLotID
+
+            guard triggerChanged || focusChanged || boundsChanged || occlusionChanged else { return }
+            lastAppliedParkingExploreFitTrigger = explore.cameraFitTrigger
+            lastAppliedParkingExploreFocusedLotID = explore.focusedLotID
+            lastAppliedParkingExploreBoundsSize = mapView.bounds.size
+            lastAppliedParkingExplorePortraitOcc = explore.bottomPortraitOcclusion
+            lastAppliedParkingExploreLandscapeOcc = explore.leftLandscapeOcclusion
+
+            var pts: [CLLocationCoordinate2D] = []
+            if CLLocationCoordinate2DIsValid(explore.anchorCoordinate) {
+                pts.append(explore.anchorCoordinate)
+            }
+            if let focusedID = explore.focusedLotID,
+               let focusedLot = explore.lots.first(where: { $0.id == focusedID }),
+               CLLocationCoordinate2DIsValid(focusedLot.coordinate) {
+                if explore.cameraFitMode == .focusAnchorAndSelectedLot {
+                    pts.append(focusedLot.coordinate)
+                } else {
+                    pts.append(focusedLot.coordinate)
+                    for lot in explore.lots.prefix(8) where lot.id != focusedID && CLLocationCoordinate2DIsValid(lot.coordinate) {
+                        pts.append(lot.coordinate)
+                    }
+                }
+            } else {
+                for lot in explore.lots.prefix(8) where CLLocationCoordinate2DIsValid(lot.coordinate) {
+                    pts.append(lot.coordinate)
+                }
+            }
+            guard !pts.isEmpty else { return }
+
+            let w = Double(mapView.bounds.width)
+            let h = Double(mapView.bounds.height)
+            let isLandscape = w > h * 1.12 || (w >= 680.0 && w >= h * 0.92)
+            let leftInset: Double
+            let rightInset: Double
+            let topInset: Double
+            let bottomInset: Double
+            if isLandscape {
+                let panelOcc = explore.leftLandscapeOcclusion > 40.0
+                    ? Double(explore.leftLandscapeOcclusion)
+                    : Double(SHLayout.landscapeDrawerWidth(viewportWidth: CGFloat(w)) + 24.0)
+                leftInset = min(w * 0.56, Double(mapView.safeAreaInsets.left) + panelOcc + 16.0)
+                rightInset = Double(mapView.safeAreaInsets.right) + 28.0
+                topInset = Double(mapView.safeAreaInsets.top) + 32.0
+                bottomInset = Double(mapView.safeAreaInsets.bottom) + 28.0
+            } else {
+                let rawBottom = Double(mapView.safeAreaInsets.bottom) + Double(explore.bottomPortraitOcclusion > 20.0 ? explore.bottomPortraitOcclusion : CGFloat(h * 0.50)) + 20.0
+                topInset = Double(mapView.safeAreaInsets.top) + 28.0
+                bottomInset = min(max(60.0, h - topInset - 140.0), rawBottom)
+                leftInset = 32.0
+                rightInset = 32.0
+            }
+
+            let availW = max(120.0, w - leftInset - rightInset)
+            let availH = max(120.0, h - topInset - bottomInset)
+
+            let targetZoom: Double
+            let midMx: Double
+            let midMy: Double
+            if pts.count == 1 {
+                targetZoom = 15.6
+                midMx = (pts[0].longitude + 180.0) / 360.0
+                midMy = Self.latToMercY(pts[0].latitude)
+            } else {
+                var minLat = Double.greatestFiniteMagnitude
+                var maxLat = -Double.greatestFiniteMagnitude
+                var minLon = Double.greatestFiniteMagnitude
+                var maxLon = -Double.greatestFiniteMagnitude
+                for c in pts {
+                    minLat = min(minLat, c.latitude)
+                    maxLat = max(maxLat, c.latitude)
+                    minLon = min(minLon, c.longitude)
+                    maxLon = max(maxLon, c.longitude)
+                }
+                let padFactor = (explore.cameraFitMode == .focusAnchorAndSelectedLot) ? 0.30 : 0.20
+                let latSpanRaw = max(0.0022, maxLat - minLat)
+                let lonSpanRaw = max(0.0022, maxLon - minLon)
+                let minLatPad = max(-85.0, minLat - latSpanRaw * padFactor)
+                let maxLatPad = min(85.0, maxLat + latSpanRaw * padFactor)
+                let minLonPad = minLon - lonSpanRaw * padFactor
+                let maxLonPad = maxLon + lonSpanRaw * padFactor
+
+                let mxMin = (minLonPad + 180.0) / 360.0
+                let mxMax = (maxLonPad + 180.0) / 360.0
+                let myMin = Self.latToMercY(maxLatPad)
+                let myMax = Self.latToMercY(minLatPad)
+
+                let spanX = max(1e-6, mxMax - mxMin)
+                let spanY = max(1e-6, myMax - myMin)
+                let zoomX = log2(availW / (512.0 * spanX))
+                let zoomY = log2(availH / (512.0 * spanY))
+                let maxZ: Double = (explore.cameraFitMode == .focusAnchorAndSelectedLot) ? 16.6 : 16.0
+                targetZoom = max(11.5, min(maxZ, min(zoomX, zoomY)))
+                midMx = (mxMin + mxMax) * 0.5
+                midMy = (myMin + myMax) * 0.5
+            }
+
+            let worldPx = 512.0 * pow(2.0, targetZoom)
+            let horizontalShiftPx = (rightInset - leftInset) * 0.5
+            let verticalShiftPx = (bottomInset - topInset) * 0.5
+            let centerMx = midMx + horizontalShiftPx / worldPx
+            let centerMy = max(0.01, min(0.99, midMy + verticalShiftPx / worldPx))
+            let centerCoord = CLLocationCoordinate2D(
+                latitude: Self.mercYToLat(centerMy),
+                longitude: centerMx * 360.0 - 180.0
+            )
+
+            recenterTask?.cancel()
+            recenterAnimationUntil = CACurrentMediaTime() + 0.50
+            let targetAltitude = MLNAltitudeForZoomLevel(targetZoom, 0.0, centerCoord.latitude, mapView.bounds.size)
+            let cam = MLNMapCamera(
+                lookingAtCenter: centerCoord,
+                altitude: targetAltitude,
+                pitch: 0.0,
+                heading: 0.0
+            )
+            mapView.setCamera(cam, withDuration: 0.42, animationTimingFunction: CAMediaTimingFunction(name: .easeInEaseOut))
         }
 
         /// Bug #96 (v1.0.31): Exact pitch=0 North-Up Web Mercator camera fitting for Route Preview!
@@ -1707,7 +1885,9 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 syncTunnelBuildingOpacity(on: mapView, inTunnel: parent.isInTunnel, force: true)
                 syncOverlaysIfNeeded(on: mapView, force: true)
                 extractJunctionBuildingsIfNeeded(on: mapView)
-                if parent.isRoutePreviewMode {
+                if parent.parkingExploreState?.isActive == true {
+                    updateParkingExploreCameraIfNeeded(on: mapView)
+                } else if parent.isRoutePreviewMode {
                     updatePreviewCameraIfNeeded(on: mapView)
                     updateFocusedStepCameraIfNeeded(on: mapView)
                 } else if parent.isActiveNavigation && !parent.isFollowingUser && parent.focusedStepID != nil {
@@ -1744,6 +1924,8 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             style.setImage(Self.makeParkingBadgeIcon(fillColor: .systemGreen, caution: false), forName: "shiori-icon-parking-bigbike")
             style.setImage(Self.makeParkingBadgeIcon(fillColor: .systemPurple, caution: false), forName: "shiori-icon-parking-scooter")
             style.setImage(Self.makeParkingBadgeIcon(fillColor: .systemOrange, caution: true), forName: "shiori-icon-parking-caution")
+            style.setImage(Self.makeSelectedParkingBadgeIcon(), forName: "shiori-icon-parking-selected")
+            style.setImage(Self.makeSearchAnchorPinIcon(), forName: "shiori-icon-search-anchor")
             for idx in 1...9 {
                 style.setImage(Self.makeWaypointPinIcon(number: idx), forName: "shiori-icon-waypoint-\(idx)")
             }
@@ -1958,6 +2140,72 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             }
         }
 
+        /// v3.5.15: Highlighted enlarged Retina `P` badge for the currently focused parking lot in Map-Visible Explore.
+        private static func makeSelectedParkingBadgeIcon() -> UIImage {
+            let size = CGSize(width: 40, height: 40)
+            let renderer = UIGraphicsImageRenderer(size: size)
+            return renderer.image { _ in
+                let shadowRect = CGRect(x: 5, y: 6, width: 30, height: 30)
+                UIColor.black.withAlphaComponent(0.30).setFill()
+                UIBezierPath(roundedRect: shadowRect, cornerRadius: 10.5).fill()
+
+                let rect = CGRect(x: 4.5, y: 3.5, width: 31, height: 31)
+                let rounded = UIBezierPath(roundedRect: rect, cornerRadius: 10.0)
+                UIColor(red: 0.08, green: 0.44, blue: 0.98, alpha: 1.0).setFill()
+                rounded.fill()
+                UIColor.white.setStroke()
+                rounded.lineWidth = 3.0
+                rounded.stroke()
+
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 19, weight: .black),
+                    .foregroundColor: UIColor.white
+                ]
+                let label: NSString = "P"
+                let textSize = label.size(withAttributes: attrs)
+                label.draw(
+                    at: CGPoint(x: rect.midX - textSize.width * 0.5, y: rect.midY - textSize.height * 0.5),
+                    withAttributes: attrs
+                )
+            }
+        }
+
+        /// v3.5.15: Crisp Retina indigo/blue teardrop anchor pin for searched landmarks and pinned map locations.
+        private static func makeSearchAnchorPinIcon() -> UIImage {
+            let size = CGSize(width: 44, height: 54)
+            let renderer = UIGraphicsImageRenderer(size: size)
+            return renderer.image { _ in
+                let shadowRect = CGRect(x: 14, y: 46, width: 16, height: 6)
+                UIColor.black.withAlphaComponent(0.30).setFill()
+                UIBezierPath(ovalIn: shadowRect).fill()
+
+                let pin = UIBezierPath()
+                let cx: CGFloat = 22
+                let cy: CGFloat = 20
+                let r: CGFloat = 17
+                pin.addArc(withCenter: CGPoint(x: cx, y: cy), radius: r, startAngle: .pi * 0.80, endAngle: .pi * 0.20, clockwise: true)
+                pin.addLine(to: CGPoint(x: cx, y: 49))
+                pin.close()
+
+                UIColor(red: 0.31, green: 0.27, blue: 0.90, alpha: 1.0).setFill()
+                pin.fill()
+                UIColor.white.setStroke()
+                pin.lineWidth = 3.0
+                pin.stroke()
+
+                let inner = UIBezierPath(ovalIn: CGRect(x: cx - 10.5, y: cy - 10.5, width: 21, height: 21))
+                UIColor.white.setFill()
+                inner.fill()
+
+                let cfg = UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)
+                if let sym = UIImage(systemName: "mappin", withConfiguration: cfg)?
+                    .withTintColor(UIColor(red: 0.31, green: 0.27, blue: 0.90, alpha: 1.0), renderingMode: .alwaysOriginal) {
+                    let fs = sym.size
+                    sym.draw(in: CGRect(x: cx - fs.width / 2, y: cy - fs.height / 2, width: fs.width, height: fs.height))
+                }
+            }
+        }
+
         /// New Req #2: Crisp Retina destination teardrop pin + checkered flag icon for active navigation!
         private static func makeDestinationPinIcon() -> UIImage {
             let size = CGSize(width: 44, height: 54)
@@ -2120,7 +2368,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                     parent.isFollowingUser = false
                 }
                 recenterTask?.cancel()
-                if parent.autoRecenterAfterPan && !parent.isRoutePreviewMode {
+                if parent.autoRecenterAfterPan && !parent.isRoutePreviewMode && !(parent.parkingExploreState?.isActive ?? false) {
                     recenterTask = Task { @MainActor [weak self] in
                         try? await Task.sleep(for: .seconds(8))
                         guard !Task.isCancelled else { return }
@@ -2552,13 +2800,26 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             let enforcementTopAnchor: String? = ["speed-cameras-symbol", "traffic-lights-symbol", "road-labels"]
                 .first(where: { style.layer(withIdentifier: $0) != nil })
             if let anchor = enforcementTopAnchor {
-                moveLayer("shiori-ov-parking-layer", above: anchor)
-                moveLayer("shiori-ov-cam-ripple-2", above: style.layer(withIdentifier: "shiori-ov-parking-layer") != nil ? "shiori-ov-parking-layer" : anchor)
+                moveLayer("shiori-ov-parking-connector-line", above: anchor)
+                let afterConnector = style.layer(withIdentifier: "shiori-ov-parking-connector-line") != nil
+                    ? "shiori-ov-parking-connector-line"
+                    : anchor
+                moveLayer("shiori-ov-parking-layer", above: afterConnector)
+                moveLayer("shiori-ov-cam-ripple-2", above: style.layer(withIdentifier: "shiori-ov-parking-layer") != nil ? "shiori-ov-parking-layer" : afterConnector)
                 moveLayer("shiori-ov-cam-ripple-1", above: "shiori-ov-cam-ripple-2")
                 moveLayer("shiori-ov-cam-ripple-0", above: "shiori-ov-cam-ripple-1")
                 moveLayer("shiori-ov-cam-active-icon", above: "shiori-ov-cam-ripple-0")
                 moveLayer("shiori-ov-waypoints-layer", above: "shiori-ov-cam-active-icon")
                 moveLayer("shiori-ov-dest-layer", above: "shiori-ov-waypoints-layer")
+                let pinTopAnchor = style.layer(withIdentifier: "shiori-ov-dest-layer") != nil
+                    ? "shiori-ov-dest-layer"
+                    : (style.layer(withIdentifier: "shiori-ov-waypoints-layer") != nil ? "shiori-ov-waypoints-layer" : afterConnector)
+                moveLayer("shiori-ov-search-anchor-halo", above: pinTopAnchor)
+                moveLayer("shiori-ov-search-anchor-layer", above: style.layer(withIdentifier: "shiori-ov-search-anchor-halo") != nil ? "shiori-ov-search-anchor-halo" : pinTopAnchor)
+                let focusedBase = style.layer(withIdentifier: "shiori-ov-search-anchor-layer") != nil ? "shiori-ov-search-anchor-layer" : pinTopAnchor
+                moveLayer("shiori-ov-parking-focused-halo", above: focusedBase)
+                moveLayer("shiori-ov-parking-focused-layer", above: style.layer(withIdentifier: "shiori-ov-parking-focused-halo") != nil ? "shiori-ov-parking-focused-halo" : focusedBase)
+                moveLayer("shiori-ov-parking-connector-label-layer", above: style.layer(withIdentifier: "shiori-ov-parking-focused-layer") != nil ? "shiori-ov-parking-focused-layer" : focusedBase)
             }
 
             // Req #80 Turn-by-Turn roadside badges + focused maneuver badge:
@@ -2972,13 +3233,20 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 }
             }
 
-            // 1d. Wave 2 Parking P-Badge Overlay Layer (zoom >= 13.5, vehicle-mode color-coded, zero per-frame churn)
-            let parkSig = parent.visibleParkingLots.reduce(parent.visibleParkingLots.count) { acc, lot in
+            // 1d. Wave 2 + v3.5.15 Spatial Parking P-Badge Overlay Layer (switches seamlessly to active Explore lots!)
+            let activeExplore = (parent.parkingExploreState?.isActive == true) ? parent.parkingExploreState : nil
+            let effectiveParkingLots = activeExplore?.lots ?? parent.visibleParkingLots
+            let exploreFocusedID = activeExplore?.focusedLotID
+            let parkSig = effectiveParkingLots.reduce((activeExplore != nil ? 1 : 0) &* 31 &+ effectiveParkingLots.count) { acc, lot in
                 acc &* 31 &+ Int(truncatingIfNeeded: lot.id) &+ Int(lot.heavyMotoTier.rawValue)
-            }
-            if force || parkSig != renderedParkingSignature {
+            } &* 31 &+ Int(truncatingIfNeeded: exploreFocusedID ?? -1)
+            if force || parkSig != renderedParkingSignature || renderedParkingExploreWasActive != (activeExplore != nil) {
                 renderedParkingSignature = parkSig
-                let parkFeatures: [MLNPointFeature] = parent.visibleParkingLots.map { lot in
+                renderedParkingExploreWasActive = (activeExplore != nil)
+                let parkFeatures: [MLNPointFeature] = effectiveParkingLots.compactMap { lot in
+                    if let fid = exploreFocusedID, lot.id == fid {
+                        return nil // Rendered prominently on top in `shiori-ov-parking-focused-layer`
+                    }
                     let f = MLNPointFeature()
                     f.coordinate = lot.coordinate
                     let iconImg: String = {
@@ -3002,6 +3270,11 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 let parkCollection = MLNShapeCollectionFeature(shapes: parkFeatures)
                 if let existingParkSrc = style.source(withIdentifier: "shiori-ov-parking-src") as? MLNShapeSource {
                     existingParkSrc.shape = parkCollection
+                    if let parkLayer = style.layer(withIdentifier: "shiori-ov-parking-layer") as? MLNSymbolStyleLayer {
+                        parkLayer.minimumZoomLevel = (activeExplore != nil) ? 9.0 : 13.5
+                        parkLayer.iconScale = NSExpression(forConstantValue: (activeExplore != nil) ? 0.96 : 0.90)
+                        parkLayer.iconAllowsOverlap = NSExpression(forConstantValue: activeExplore != nil)
+                    }
                 } else if !parkFeatures.isEmpty {
                     let parkSrc = MLNShapeSource(identifier: "shiori-ov-parking-src", shape: parkCollection, options: nil)
                     style.addSource(parkSrc)
@@ -3009,11 +3282,224 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                     let parkLayer = MLNSymbolStyleLayer(identifier: "shiori-ov-parking-layer", source: parkSrc)
                     parkLayer.iconImageName = NSExpression(forKeyPath: "icon_name")
                     parkLayer.iconAnchor = NSExpression(forConstantValue: "center")
-                    parkLayer.iconScale = NSExpression(forConstantValue: 0.90)
-                    parkLayer.iconAllowsOverlap = NSExpression(forConstantValue: false)
+                    parkLayer.iconScale = NSExpression(forConstantValue: (activeExplore != nil) ? 0.96 : 0.90)
+                    parkLayer.iconAllowsOverlap = NSExpression(forConstantValue: activeExplore != nil)
                     parkLayer.iconIgnoresPlacement = NSExpression(forConstantValue: false)
-                    parkLayer.minimumZoomLevel = 13.5
+                    parkLayer.minimumZoomLevel = (activeExplore != nil) ? 9.0 : 13.5
                     style.addLayer(parkLayer)
+                    enforceOverlayZOrder(in: style)
+                }
+            }
+
+            // 1e. v3.5.15 Spatial Parking Explore Overlays (Landmark/Anchor Pin + Selected Parking Highlight + Dashed Distance Connector)
+            let exploreOverlaySig: Int = {
+                var h = Hasher()
+                h.combine(activeExplore != nil)
+                if let ex = activeExplore {
+                    h.combine(Int((ex.anchorCoordinate.latitude * 100_000).rounded()))
+                    h.combine(Int((ex.anchorCoordinate.longitude * 100_000).rounded()))
+                    h.combine(ex.anchorTitle)
+                    h.combine(ex.anchorKind.rawValue)
+                    h.combine(ex.focusedLotID ?? -1)
+                    h.combine(ex.focusedLotDistanceText)
+                } else if let pending = parent.pendingPlacePinCoordinate, CLLocationCoordinate2DIsValid(pending) {
+                    h.combine(Int((pending.latitude * 100_000).rounded()))
+                    h.combine(Int((pending.longitude * 100_000).rounded()))
+                    h.combine(parent.pendingPlacePinTitle ?? "")
+                }
+                h.combine(parent.isDarkMap)
+                return h.finalize()
+            }()
+            if force || exploreOverlaySig != renderedParkingExploreSignature {
+                renderedParkingExploreSignature = exploreOverlaySig
+                var addedExploreLayer = false
+
+                // A. Search Anchor Pin (Landmark in Parking Explore OR Pending Long-Press/Search Pin during nav)
+                var anchorPinFeatures: [MLNPointFeature] = []
+                var anchorHaloFeatures: [MLNPointFeature] = []
+                if let ex = activeExplore, CLLocationCoordinate2DIsValid(ex.anchorCoordinate) {
+                    let haloPt = MLNPointFeature()
+                    haloPt.coordinate = ex.anchorCoordinate
+                    anchorHaloFeatures.append(haloPt)
+                    // Draw anchor teardrop pin + label for searched landmarks (or destination if no dest pin is already drawn)
+                    let showTeardrop = (ex.anchorKind == .landmark) || (ex.anchorKind == .destination && effectiveDest == nil)
+                    if showTeardrop {
+                        let pinPt = MLNPointFeature()
+                        pinPt.coordinate = ex.anchorCoordinate
+                        let clipped = ex.anchorTitle.count > 14 ? String(ex.anchorTitle.prefix(14)) + "…" : ex.anchorTitle
+                        pinPt.attributes = ["label": clipped]
+                        anchorPinFeatures.append(pinPt)
+                    }
+                } else if let pending = parent.pendingPlacePinCoordinate, CLLocationCoordinate2DIsValid(pending) {
+                    let haloPt = MLNPointFeature()
+                    haloPt.coordinate = pending
+                    anchorHaloFeatures.append(haloPt)
+                    let pinPt = MLNPointFeature()
+                    pinPt.coordinate = pending
+                    let rawTitle = parent.pendingPlacePinTitle ?? ""
+                    let clipped = rawTitle.count > 14 ? String(rawTitle.prefix(14)) + "…" : rawTitle
+                    pinPt.attributes = ["label": clipped]
+                    anchorPinFeatures.append(pinPt)
+                }
+
+                let haloCol = MLNShapeCollectionFeature(shapes: anchorHaloFeatures)
+                if let src = style.source(withIdentifier: "shiori-ov-search-anchor-halo-src") as? MLNShapeSource {
+                    src.shape = haloCol
+                } else if !anchorHaloFeatures.isEmpty {
+                    let src = MLNShapeSource(identifier: "shiori-ov-search-anchor-halo-src", shape: haloCol, options: nil)
+                    style.addSource(src)
+                    let haloLayer = MLNCircleStyleLayer(identifier: "shiori-ov-search-anchor-halo", source: src)
+                    haloLayer.circleRadius = NSExpression(forConstantValue: NSNumber(value: 18.0))
+                    haloLayer.circleColor = NSExpression(forConstantValue: UIColor(red: 0.31, green: 0.27, blue: 0.90, alpha: 0.20))
+                    haloLayer.circleStrokeColor = NSExpression(forConstantValue: UIColor(red: 0.31, green: 0.27, blue: 0.90, alpha: 0.85))
+                    haloLayer.circleStrokeWidth = NSExpression(forConstantValue: NSNumber(value: 2.0))
+                    haloLayer.circlePitchAlignment = NSExpression(forConstantValue: "viewport")
+                    style.addLayer(haloLayer)
+                    addedExploreLayer = true
+                }
+
+                let anchorCol = MLNShapeCollectionFeature(shapes: anchorPinFeatures)
+                if let src = style.source(withIdentifier: "shiori-ov-search-anchor-src") as? MLNShapeSource {
+                    src.shape = anchorCol
+                } else if !anchorPinFeatures.isEmpty {
+                    let src = MLNShapeSource(identifier: "shiori-ov-search-anchor-src", shape: anchorCol, options: nil)
+                    style.addSource(src)
+                    let layer = MLNSymbolStyleLayer(identifier: "shiori-ov-search-anchor-layer", source: src)
+                    layer.iconImageName = NSExpression(forConstantValue: "shiori-icon-search-anchor")
+                    layer.iconAnchor = NSExpression(forConstantValue: "bottom")
+                    layer.iconAllowsOverlap = NSExpression(forConstantValue: true)
+                    layer.iconIgnoresPlacement = NSExpression(forConstantValue: true)
+                    layer.text = NSExpression(forKeyPath: "label")
+                    layer.textFontNames = NSExpression(forConstantValue: ["Noto Sans Regular"])
+                    layer.textFontSize = NSExpression(forConstantValue: NSNumber(value: 12.5))
+                    layer.textAnchor = NSExpression(forConstantValue: "top")
+                    layer.textOffset = NSExpression(forConstantValue: NSValue(cgVector: CGVector(dx: 0, dy: 0.35)))
+                    layer.maximumTextWidth = NSExpression(forConstantValue: NSNumber(value: 12.0))
+                    layer.textColor = NSExpression(forConstantValue: parent.isDarkMap ? UIColor.white : UIColor(red: 0.14, green: 0.10, blue: 0.42, alpha: 1.0))
+                    layer.textHaloColor = NSExpression(forConstantValue: parent.isDarkMap ? UIColor(red: 0.12, green: 0.10, blue: 0.28, alpha: 0.94) : UIColor.white.withAlphaComponent(0.96))
+                    layer.textHaloWidth = NSExpression(forConstantValue: NSNumber(value: 2.2))
+                    layer.textAllowsOverlap = NSExpression(forConstantValue: true)
+                    layer.textIgnoresPlacement = NSExpression(forConstantValue: true)
+                    style.addLayer(layer)
+                    addedExploreLayer = true
+                }
+
+                // B. Focused Parking Lot Highlight + Dashed Walking Connector + Midpoint Distance Pill
+                let focusedLot: SHParkingLotItem? = {
+                    guard let ex = activeExplore, let fid = ex.focusedLotID else { return nil }
+                    return ex.lots.first(where: { $0.id == fid })
+                }()
+
+                var focusedFeatures: [MLNPointFeature] = []
+                var connectorLineShapes: [MLNPolylineFeature] = []
+                var connectorLabelFeatures: [MLNPointFeature] = []
+
+                if let ex = activeExplore, let lot = focusedLot, CLLocationCoordinate2DIsValid(lot.coordinate) {
+                    let fp = MLNPointFeature()
+                    fp.coordinate = lot.coordinate
+                    let clippedName = lot.name.count > 12 ? String(lot.name.prefix(12)) + "…" : lot.name
+                    fp.attributes = [
+                        "parking_id": NSNumber(value: lot.id),
+                        "label": clippedName
+                    ]
+                    focusedFeatures.append(fp)
+
+                    if CLLocationCoordinate2DIsValid(ex.anchorCoordinate),
+                       Self.planarDistanceMeters(ex.anchorCoordinate, lot.coordinate) >= 12.0 {
+                        var lineCoords = [ex.anchorCoordinate, lot.coordinate]
+                        connectorLineShapes.append(MLNPolylineFeature(coordinates: &lineCoords, count: 2))
+
+                        if !ex.focusedLotDistanceText.isEmpty {
+                            let midPt = MLNPointFeature()
+                            midPt.coordinate = CLLocationCoordinate2D(
+                                latitude: (ex.anchorCoordinate.latitude + lot.coordinate.latitude) * 0.5,
+                                longitude: (ex.anchorCoordinate.longitude + lot.coordinate.longitude) * 0.5
+                            )
+                            midPt.attributes = ["label": ex.focusedLotDistanceText]
+                            connectorLabelFeatures.append(midPt)
+                        }
+                    }
+                }
+
+                let focusedCol = MLNShapeCollectionFeature(shapes: focusedFeatures)
+                if let src = style.source(withIdentifier: "shiori-ov-parking-focused-src") as? MLNShapeSource {
+                    src.shape = focusedCol
+                } else if !focusedFeatures.isEmpty {
+                    let src = MLNShapeSource(identifier: "shiori-ov-parking-focused-src", shape: focusedCol, options: nil)
+                    style.addSource(src)
+
+                    let fHalo = MLNCircleStyleLayer(identifier: "shiori-ov-parking-focused-halo", source: src)
+                    fHalo.circleRadius = NSExpression(forConstantValue: NSNumber(value: 22.0))
+                    fHalo.circleColor = NSExpression(forConstantValue: UIColor.systemBlue.withAlphaComponent(0.24))
+                    fHalo.circleStrokeColor = NSExpression(forConstantValue: UIColor.systemBlue.withAlphaComponent(0.92))
+                    fHalo.circleStrokeWidth = NSExpression(forConstantValue: NSNumber(value: 2.2))
+                    fHalo.circlePitchAlignment = NSExpression(forConstantValue: "viewport")
+                    style.addLayer(fHalo)
+
+                    let fLayer = MLNSymbolStyleLayer(identifier: "shiori-ov-parking-focused-layer", source: src)
+                    fLayer.iconImageName = NSExpression(forConstantValue: "shiori-icon-parking-selected")
+                    fLayer.iconAnchor = NSExpression(forConstantValue: "center")
+                    fLayer.iconAllowsOverlap = NSExpression(forConstantValue: true)
+                    fLayer.iconIgnoresPlacement = NSExpression(forConstantValue: true)
+                    fLayer.text = NSExpression(forKeyPath: "label")
+                    fLayer.textFontNames = NSExpression(forConstantValue: ["Noto Sans Regular"])
+                    fLayer.textFontSize = NSExpression(forConstantValue: NSNumber(value: 12.0))
+                    fLayer.textAnchor = NSExpression(forConstantValue: "top")
+                    fLayer.textOffset = NSExpression(forConstantValue: NSValue(cgVector: CGVector(dx: 0, dy: 1.55)))
+                    fLayer.maximumTextWidth = NSExpression(forConstantValue: NSNumber(value: 12.0))
+                    fLayer.textColor = NSExpression(forConstantValue: parent.isDarkMap ? UIColor.white : UIColor(red: 0.04, green: 0.20, blue: 0.56, alpha: 1.0))
+                    fLayer.textHaloColor = NSExpression(forConstantValue: parent.isDarkMap ? UIColor(red: 0.06, green: 0.14, blue: 0.30, alpha: 0.94) : UIColor.white.withAlphaComponent(0.96))
+                    fLayer.textHaloWidth = NSExpression(forConstantValue: NSNumber(value: 2.2))
+                    fLayer.textAllowsOverlap = NSExpression(forConstantValue: true)
+                    fLayer.textIgnoresPlacement = NSExpression(forConstantValue: true)
+                    style.addLayer(fLayer)
+                    addedExploreLayer = true
+                }
+
+                let connCol = MLNShapeCollectionFeature(shapes: connectorLineShapes)
+                if let src = style.source(withIdentifier: "shiori-ov-parking-connector-src") as? MLNShapeSource {
+                    src.shape = connCol
+                } else if !connectorLineShapes.isEmpty {
+                    let src = MLNShapeSource(identifier: "shiori-ov-parking-connector-src", shape: connCol, options: nil)
+                    style.addSource(src)
+
+                    let lineLayer = MLNLineStyleLayer(identifier: "shiori-ov-parking-connector-line", source: src)
+                    lineLayer.lineColor = NSExpression(forConstantValue: parent.isDarkMap
+                        ? UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 0.95)
+                        : UIColor(red: 0.14, green: 0.39, blue: 0.92, alpha: 0.92))
+                    lineLayer.lineWidth = NSExpression(forConstantValue: NSNumber(value: 3.4))
+                    lineLayer.lineCap = NSExpression(forConstantValue: "round")
+                    lineLayer.lineDashPattern = NSExpression(forConstantValue: [NSNumber(value: 2.2), NSNumber(value: 1.8)])
+                    style.addLayer(lineLayer)
+                    addedExploreLayer = true
+                }
+
+                let connLabelCol = MLNShapeCollectionFeature(shapes: connectorLabelFeatures)
+                if let src = style.source(withIdentifier: "shiori-ov-parking-connector-label-src") as? MLNShapeSource {
+                    src.shape = connLabelCol
+                } else if !connectorLabelFeatures.isEmpty {
+                    let src = MLNShapeSource(identifier: "shiori-ov-parking-connector-label-src", shape: connLabelCol, options: nil)
+                    style.addSource(src)
+
+                    let labelLayer = MLNSymbolStyleLayer(identifier: "shiori-ov-parking-connector-label-layer", source: src)
+                    labelLayer.text = NSExpression(forKeyPath: "label")
+                    labelLayer.textFontNames = NSExpression(forConstantValue: ["Noto Sans Regular"])
+                    labelLayer.textFontSize = NSExpression(forConstantValue: NSNumber(value: 12.5))
+                    labelLayer.textAnchor = NSExpression(forConstantValue: "center")
+                    labelLayer.textColor = NSExpression(forConstantValue: parent.isDarkMap
+                        ? UIColor(red: 0.75, green: 0.93, blue: 1.0, alpha: 1.0)
+                        : UIColor(red: 0.08, green: 0.26, blue: 0.72, alpha: 1.0))
+                    labelLayer.textHaloColor = NSExpression(forConstantValue: parent.isDarkMap
+                        ? UIColor(red: 0.05, green: 0.09, blue: 0.18, alpha: 0.96)
+                        : UIColor.white.withAlphaComponent(0.98))
+                    labelLayer.textHaloWidth = NSExpression(forConstantValue: NSNumber(value: 2.6))
+                    labelLayer.textAllowsOverlap = NSExpression(forConstantValue: true)
+                    labelLayer.textIgnoresPlacement = NSExpression(forConstantValue: true)
+                    style.addLayer(labelLayer)
+                    addedExploreLayer = true
+                }
+
+                if addedExploreLayer {
                     enforceOverlayZOrder(in: style)
                 }
             }
@@ -3180,25 +3666,32 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                     }
                 }
             }
-            if let parkingCallback = parent.onSelectParkingLot, !parent.visibleParkingLots.isEmpty {
-                let parkHitRect = CGRect(x: pt.x - 16, y: pt.y - 16, width: 32, height: 32)
+            let isExploreActive = parent.parkingExploreState?.isActive == true
+            let tappableParkingLots = isExploreActive ? (parent.parkingExploreState?.lots ?? []) : parent.visibleParkingLots
+            if let parkingCallback = parent.onSelectParkingLot, !tappableParkingLots.isEmpty {
+                let parkHitRect = CGRect(x: pt.x - 20, y: pt.y - 20, width: 40, height: 40)
                 let parkFeatures = mapView.visibleFeatures(
                     in: parkHitRect,
-                    styleLayerIdentifiers: Set(["shiori-ov-parking-layer"])
+                    styleLayerIdentifiers: Set(["shiori-ov-parking-focused-layer", "shiori-ov-parking-layer"])
                 )
                 if let feature = parkFeatures.first,
                    let pid = (feature.attributes["parking_id"] as? NSNumber)?.int64Value,
-                   let lot = parent.visibleParkingLots.first(where: { $0.id == pid }) {
+                   let lot = tappableParkingLots.first(where: { $0.id == pid }) {
                     parkingCallback(lot)
                     return
                 }
-                if mapView.zoomLevel >= 13.5 {
-                    for lot in parent.visibleParkingLots {
+                if isExploreActive || mapView.zoomLevel >= 13.5 {
+                    var closest: (dist: CGFloat, lot: SHParkingLotItem)?
+                    for lot in tappableParkingLots {
                         let screenPt = mapView.convert(lot.coordinate, toPointTo: mapView)
-                        if hypot(screenPt.x - pt.x, screenPt.y - pt.y) <= 22.0 {
-                            parkingCallback(lot)
-                            return
+                        let d = hypot(screenPt.x - pt.x, screenPt.y - pt.y)
+                        if d <= 24.0, closest == nil || d < closest!.dist {
+                            closest = (d, lot)
                         }
+                    }
+                    if let hit = closest {
+                        parkingCallback(hit.lot)
+                        return
                     }
                 }
             }

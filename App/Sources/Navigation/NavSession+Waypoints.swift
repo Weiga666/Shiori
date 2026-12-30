@@ -35,7 +35,9 @@ extension NavSessionController {
         await recalculateCurrentModeRouteWithWaypoints()
         previewFocusCoordinate = nil
         previewFitBoundsTrigger &+= 1
-        await refreshDestinationEtaWeather(for: newFinal.coordinate)
+        if !isLiveStopsEditingActive {
+            await refreshDestinationEtaWeather(for: newFinal.coordinate)
+        }
     }
 
     public func addWaypoint(title: String, address: String = "", coordinate: CLLocationCoordinate2D) async {
@@ -56,7 +58,9 @@ extension NavSessionController {
         destinationCoordinate = coordinate
         previewDestinationAddress = address
         await recalculateCurrentModeRouteWithWaypoints()
-        await refreshDestinationEtaWeather(for: coordinate)
+        if !isLiveStopsEditingActive {
+            await refreshDestinationEtaWeather(for: coordinate)
+        }
     }
 
     /// Req #84 (v1.0.40): Replaces the final destination in-place while staying in Active Navigation or Route Preview!
@@ -74,7 +78,9 @@ extension NavSessionController {
         destinationCoordinate = coordinate
         previewDestinationAddress = address
         await recalculateCurrentModeRouteWithWaypoints()
-        await refreshDestinationEtaWeather(for: coordinate)
+        if !isLiveStopsEditingActive {
+            await refreshDestinationEtaWeather(for: coordinate)
+        }
     }
 
     /// Swaps the last intermediate stop with the final destination (1-tap Google Maps-style itinerary swap).
@@ -88,7 +94,9 @@ extension NavSessionController {
         destinationCoordinate = lastWP.coordinate
         previewDestinationAddress = lastWP.address
         await recalculateCurrentModeRouteWithWaypoints()
-        await refreshDestinationEtaWeather(for: lastWP.coordinate)
+        if !isLiveStopsEditingActive {
+            await refreshDestinationEtaWeather(for: lastWP.coordinate)
+        }
     }
 
     /// Removes the final destination and promotes the last intermediate stop to become the new final destination.
@@ -98,7 +106,9 @@ extension NavSessionController {
         destinationCoordinate = promoted.coordinate
         previewDestinationAddress = promoted.address
         await recalculateCurrentModeRouteWithWaypoints()
-        await refreshDestinationEtaWeather(for: promoted.coordinate)
+        if !isLiveStopsEditingActive {
+            await refreshDestinationEtaWeather(for: promoted.coordinate)
+        }
     }
 
     public func removeWaypoint(id: UUID) async {
@@ -126,8 +136,171 @@ extension NavSessionController {
         await recalculateCurrentModeRouteWithWaypoints()
     }
 
+    // MARK: - Live Stop & Preferred Route Editing Lifecycle (Both Route Preview & Active Navigation)
+
+    /// Enters live multi-stop & preferred-route editing mode.
+    /// During `.activeNavigation`, captures a full rollback snapshot (pausing simulation cleanly without
+    /// restoring real GPS) and calculates multi-stop alternative routes for live comparison on the map.
+    public func beginLiveStopsEditing(recalculateAlternatives: Bool = true) async {
+        guard canEditRouteStops else { return }
+        if isLiveStopsEditingActive {
+            if recalculateAlternatives && previewRoutes.isEmpty {
+                await recalculateLiveStopsRouteAlternatives()
+            }
+            return
+        }
+        isLiveStopsEditingActive = true
+        if driveMode == .activeNavigation {
+            let wasSim = isSimulating
+            let simMul = simulationSpeedMultiplier
+            liveStopsEditSnapshot = LiveStopsEditSnapshot(
+                activeRoute: activeRoute,
+                waypoints: waypoints,
+                destinationCoordinate: destinationCoordinate,
+                destinationName: destinationName,
+                previewDestinationAddress: previewDestinationAddress,
+                preferences: preferences,
+                wasSimulating: wasSim,
+                simMultiplier: simMul
+            )
+            if wasSim {
+                stopSimulation(restoreRealLocation: false, playEndPrompt: false, stopAudio: false)
+            }
+        } else {
+            liveStopsEditSnapshot = nil
+        }
+        if recalculateAlternatives && (driveMode == .activeNavigation || previewRoutes.isEmpty) {
+            await recalculateLiveStopsRouteAlternatives()
+        }
+    }
+
+    /// Recomputes multi-stop alternative route candidates for BOTH `.routePreview` and `.activeNavigation`
+    /// while live stop editing is active, updating map overlays, summary metrics, and camera framing.
+    public func recalculateLiveStopsRouteAlternatives() async {
+        guard (driveMode == .routePreview || driveMode == .activeNavigation),
+              let dest = destinationCoordinate else { return }
+        liveStopsRecalcGeneration &+= 1
+        let generation = liveStopsRecalcGeneration
+        isRecalculatingPreview = true
+        defer {
+            if liveStopsRecalcGeneration == generation {
+                isRecalculatingPreview = false
+            }
+        }
+
+        let previousSelectedStrategy = previewRoutes.first(where: { $0.id == selectedPreviewRouteID })?.strategyLabel
+        let computed = await calculateMultiStopRouteAlternatives(waypoints: waypoints, to: dest)
+        guard liveStopsRecalcGeneration == generation,
+              (driveMode == .routePreview || driveMode == .activeNavigation),
+              destinationCoordinate != nil else { return }
+        if driveMode == .activeNavigation && !isLiveStopsEditingActive {
+            return
+        }
+
+        previewRoutes = computed
+        if let chosen = previousSelectedStrategy.flatMap({ label in computed.first(where: { $0.strategyLabel == label }) }) ?? computed.first {
+            selectedPreviewRouteID = chosen.id
+            activeRoute = chosen
+            remainingDistanceMeters = chosen.totalDistanceMeters
+            remainingDurationSeconds = chosen.expectedTravelTimeSeconds
+            prewarmFreewayTunnelCacheIfNeeded(for: chosen)
+        } else {
+            selectedPreviewRouteID = nil
+            if driveMode == .routePreview {
+                activeRoute = nil
+            }
+        }
+        focusedStepID = nil
+        previewFocusCoordinate = nil
+        previewFitBoundsTrigger &+= 1
+    }
+
+    /// Commits the user's edited stops and chosen preferred route.
+    /// - During `.activeNavigation`: applies the selected route via `applyNewActiveRoute(_:)`, resumes simulation
+    ///   if it was previously running, clears preview overlays/snapshot, and refreshes destination ETA weather.
+    /// - During `.routePreview`: exits live stop editing cleanly and fits the preview route.
+    public func commitLiveStopsEditing() async {
+        liveStopsRecalcGeneration &+= 1
+        isRecalculatingPreview = false
+
+        if driveMode == .activeNavigation {
+            let chosen = previewRoutes.first(where: { $0.id == selectedPreviewRouteID })
+                ?? previewRoutes.first
+                ?? activeRoute
+            let snapshot = liveStopsEditSnapshot
+            let dest = destinationCoordinate
+            liveStopsEditSnapshot = nil
+            previewRoutes = []
+            selectedPreviewRouteID = nil
+            isLiveStopsEditingActive = false
+
+            if let chosen {
+                applyNewActiveRoute(chosen)
+            }
+            if snapshot?.wasSimulating == true {
+                startSimulation(multiplier: snapshot?.simMultiplier ?? simulationSpeedMultiplier)
+            }
+            if let dest {
+                Task { @MainActor [weak self] in
+                    await self?.refreshDestinationEtaWeather(for: dest)
+                }
+            }
+        } else if driveMode == .routePreview {
+            let dest = destinationCoordinate
+            liveStopsEditSnapshot = nil
+            isLiveStopsEditingActive = false
+            fitEntirePreviewRoute()
+            if let dest {
+                Task { @MainActor [weak self] in
+                    await self?.refreshDestinationEtaWeather(for: dest)
+                }
+            }
+        } else {
+            liveStopsEditSnapshot = nil
+            isLiveStopsEditingActive = false
+        }
+    }
+
+    /// Cancels live stop editing.
+    /// - During `.activeNavigation`: restores the pre-edit route, waypoints, destination, preferences,
+    ///   and simulation state from the snapshot, clearing preview overlays.
+    /// - During `.routePreview`: exits live stop editing mode cleanly.
+    public func cancelLiveStopsEditing() {
+        liveStopsRecalcGeneration &+= 1
+        isRecalculatingPreview = false
+
+        if driveMode == .activeNavigation {
+            let snapshot = liveStopsEditSnapshot
+            liveStopsEditSnapshot = nil
+            previewRoutes = []
+            selectedPreviewRouteID = nil
+            isLiveStopsEditingActive = false
+
+            if let snapshot {
+                waypoints = snapshot.waypoints
+                destinationCoordinate = snapshot.destinationCoordinate
+                destinationName = snapshot.destinationName
+                previewDestinationAddress = snapshot.previewDestinationAddress
+                preferences = snapshot.preferences
+                if let originalRoute = snapshot.activeRoute {
+                    applyNewActiveRoute(originalRoute)
+                } else {
+                    activeRoute = nil
+                }
+                if snapshot.wasSimulating {
+                    startSimulation(multiplier: snapshot.simMultiplier)
+                }
+            }
+        } else {
+            liveStopsEditSnapshot = nil
+            isLiveStopsEditingActive = false
+        }
+    }
+
     private func recalculateCurrentModeRouteWithWaypoints() async {
-        if driveMode == .routePreview {
+        if isLiveStopsEditingActive {
+            await recalculateLiveStopsRouteAlternatives()
+        } else if driveMode == .routePreview {
             await recalculatePreviewRoutes()
         } else if driveMode == .activeNavigation {
             await recalculateActiveRouteWithWaypoints()
@@ -190,10 +363,21 @@ extension NavSessionController {
         var fewerLights = startPrefs
         fewerLights.fewerTrafficLights = !startPrefs.fewerTrafficLights
         variants.append((fewerLights.fewerTrafficLights ? "少紅綠燈優先" : "標準幹道", fewerLights))
-        if startPrefs.vehicle == .car && !startPrefs.avoidTolls {
-            var noTolls = startPrefs
-            noTolls.avoidTolls = true
-            variants.append(("避開收費國道", noTolls))
+        if startPrefs.vehicle == .car {
+            if !startPrefs.avoidTolls {
+                var noTolls = startPrefs
+                noTolls.avoidTolls = true
+                variants.append(("避開收費國道", noTolls))
+            } else {
+                var allowTolls = startPrefs
+                allowTolls.avoidTolls = false
+                variants.append(("允許國道", allowTolls))
+            }
+        }
+        if !startPrefs.avoidNarrowAlleys {
+            var noAlleys = startPrefs
+            noAlleys.avoidNarrowAlleys = true
+            variants.append(("避開小巷", noAlleys))
         }
 
         var computed: [SHCalculatedRoute] = []

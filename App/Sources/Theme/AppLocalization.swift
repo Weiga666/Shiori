@@ -178,9 +178,11 @@ public enum SHAppLocalizer {
         case .english:
             switch raw {
             case "最快推薦", "推薦路線": return "Fastest"
-            case "推薦多點路線": return "Multi-Stop"
-            case "少紅綠燈": return "Fewer Lights"
-            case "避開收費", "避開國道": return "No Tolls"
+            case "推薦多點路線", "含中途點路線": return "Multi-Stop"
+            case "少紅綠燈", "少紅綠燈優先": return "Fewer Lights"
+            case "標準幹道": return "Standard"
+            case "避開收費", "避開國道", "避開收費國道": return "No Tolls"
+            case "允許國道": return "Allow Tolls"
             case "最短距離": return "Shortest"
             case "避開小巷": return "Main Roads"
             default: return raw
@@ -188,9 +190,11 @@ public enum SHAppLocalizer {
         case .japanese:
             switch raw {
             case "最快推薦", "推薦路線": return "最速ルート"
-            case "推薦多點路線": return "経由ルート"
-            case "少紅綠燈": return "信号少なめ"
-            case "避開收費", "避開國道": return "無料優先"
+            case "推薦多點路線", "含中途點路線": return "経由ルート"
+            case "少紅綠燈", "少紅綠燈優先": return "信号少なめ"
+            case "標準幹道": return "標準ルート"
+            case "避開收費", "避開國道", "避開收費國道": return "無料優先"
+            case "允許國道": return "高速利用"
             case "最短距離": return "距離優先"
             case "避開小巷": return "大通り優先"
             default: return raw

@@ -39,19 +39,28 @@ public extension View {
     }
 }
 
+/// Shared detent states for `SHAppleMapsGlassDrawerContainer` across portrait iPhone, iPhone Duo, and iPad.
+public enum SHGlassDrawerDetent: Equatable, Sendable {
+    case compact
+    case medium
+    case large
+}
+
 /// High-Performance Apple Maps 2-Stage Glass Drawer:
 /// - **Stage 1 (霧面透明)**: Frosted `Material` translucent glass when at `.medium`, dragging below the switch point, or closing.
 /// - **Stage 2 (不透)**: 100% solid `systemGroupedBackground` matching the top grabber bar and inner `NavigationStack` seamlessly.
 /// - Silky 0.24s crossfade between the two stages with constant frame height (GPU `.offset(y:)` only, 120 FPS).
 public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
-    public enum Detent {
-        case large
-        case medium
-    }
+    public typealias Detent = SHGlassDrawerDetent
 
     public let theme: ThemeManager
     public let initialDetent: Detent
+    public let allowsMapInteraction: Bool
+    public let requestedDetent: Detent?
+    public let requestedDetentTrigger: Int
     public let isDismissingExternally: Bool
+    public let onDetentChanged: ((Detent) -> Void)?
+    public let onOcclusionChanged: ((_ bottomPortraitOcclusion: CGFloat, _ leftLandscapeOcclusion: CGFloat) -> Void)?
     public let onDismissCompleted: () -> Void
     @ViewBuilder public let content: (_ requestDismiss: @escaping () -> Void) -> Content
 
@@ -66,20 +75,41 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
     @State private var liveDragTranslation: CGFloat = 0
     @State private var liveHorizontalDragTranslation: CGFloat = 0
     @State private var isClosing: Bool = false
+    @State private var lastReportedPortraitOcclusion: CGFloat = -1
+    @State private var lastReportedLandscapeOcclusion: CGFloat = -1
 
     public init(
         theme: ThemeManager,
         initialDetent: Detent = .large,
+        allowsMapInteraction: Bool = false,
+        requestedDetent: Detent? = nil,
+        requestedDetentTrigger: Int = 0,
         isDismissingExternally: Bool = false,
+        onDetentChanged: ((Detent) -> Void)? = nil,
+        onOcclusionChanged: ((_ bottomPortraitOcclusion: CGFloat, _ leftLandscapeOcclusion: CGFloat) -> Void)? = nil,
         onDismissCompleted: @escaping () -> Void,
         @ViewBuilder content: @escaping (_ requestDismiss: @escaping () -> Void) -> Content
     ) {
         self.theme = theme
         self.initialDetent = initialDetent
+        self.allowsMapInteraction = allowsMapInteraction
+        self.requestedDetent = requestedDetent
+        self.requestedDetentTrigger = requestedDetentTrigger
         self.isDismissingExternally = isDismissingExternally
+        self.onDetentChanged = onDetentChanged
+        self.onOcclusionChanged = onOcclusionChanged
         self.onDismissCompleted = onDismissCompleted
         self.content = content
         self._currentDetent = State(initialValue: initialDetent)
+    }
+
+    private func reportOcclusion(portrait: CGFloat, landscape: CGFloat) {
+        if Swift.abs(portrait - lastReportedPortraitOcclusion) > 2.0 ||
+           Swift.abs(landscape - lastReportedLandscapeOcclusion) > 2.0 {
+            lastReportedPortraitOcclusion = portrait
+            lastReportedLandscapeOcclusion = landscape
+            onOcclusionChanged?(portrait, landscape)
+        }
     }
 
     private func resignKeyboard() {
@@ -100,6 +130,7 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
             liveHorizontalDragTranslation = 0
         }
         let dismissDelayMs = reduceMotion ? 160 : 320
+        reportOcclusion(portrait: 0, landscape: 0)
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(dismissDelayMs))
             onDismissCompleted()
@@ -126,6 +157,17 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                 liveDragTranslation = 0
                 liveHorizontalDragTranslation = 0
             }
+            .onChange(of: requestedDetentTrigger) { _, _ in
+                guard let req = requestedDetent, req != currentDetent, !isClosing else { return }
+                withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.34, dampingFraction: 0.88)) {
+                    currentDetent = req
+                    liveDragTranslation = 0
+                }
+                onDetentChanged?(req)
+            }
+            .onDisappear {
+                onOcclusionChanged?(0, 0)
+            }
         }
     }
 
@@ -147,16 +189,21 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
         let isOpaqueStage = reduceTransparency || (isPresented && !isClosing && openProgress >= 0.72)
         let increasedContrast = (colorSchemeContrast == .increased)
 
+        let leadingMargin = SHLayout.hudHorizontalMargin(isLandscape: true, viewportWidth: geo.size.width)
+        let settledLeftOcclusion = panelWidth + leadingMargin + 12
+
         return ZStack(alignment: .leading) {
-            Color.black
-                .opacity(Double(openProgress) * (isDark ? 0.30 : 0.16))
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    performAnimatedDismiss()
-                }
-                .accessibilityLabel(theme.tr("關閉面板", "Dismiss panel", "パネルを閉じる"))
-                .accessibilityAddTraits(.isButton)
+            if !allowsMapInteraction {
+                Color.black
+                    .opacity(Double(openProgress) * (isDark ? 0.30 : 0.16))
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        performAnimatedDismiss()
+                    }
+                    .accessibilityLabel(theme.tr("關閉面板", "Dismiss panel", "パネルを閉じる"))
+                    .accessibilityAddTraits(.isButton)
+            }
 
             let safeHeaderDragWidth = max(96, min(160, panelWidth - 180))
 
@@ -210,8 +257,14 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
         }
         .environment(\.colorScheme, isDark ? .dark : .light)
         .onAppear {
+            reportOcclusion(portrait: 0, landscape: settledLeftOcclusion)
             withAnimation(reduceMotion ? .easeOut(duration: 0.18) : .spring(response: 0.36, dampingFraction: 0.88)) {
                 isPresented = true
+            }
+        }
+        .onChange(of: settledLeftOcclusion) { _, newWidth in
+            if isPresented && !isClosing {
+                reportOcclusion(portrait: 0, landscape: newWidth)
             }
         }
         .onChange(of: isDismissingExternally) { _, shouldDismiss in
@@ -263,10 +316,24 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
     private func portraitBottomDrawerBody(geo: GeometryProxy, isDark: Bool) -> some View {
             let bottomSafe = geo.safeAreaInsets.bottom
             let fullH = geo.size.height + bottomSafe
-            let largeTopY: CGFloat = 6
+            let isUltraShort = SHLayout.isUltraShortPortrait(viewport: geo.size)
+            let isRegularPortrait = SHLayout.isRegularCanvas(viewport: geo.size, horizontalSizeClass: horizontalSizeClass)
+            let sheetWidth = isRegularPortrait ? min(geo.size.width - 32, 540) : geo.size.width
+            let largeTopY: CGFloat = isUltraShort ? 4 : 6
             let largeH = max(360, fullH - largeTopY)
-            let mediumH = max(290, fullH * 0.48)
-            let targetH = (currentDetent == .large) ? largeH : mediumH
+            let mediumH: CGFloat = isUltraShort
+                ? min(largeH - 180, max(248, fullH * 0.50))
+                : min(largeH - 220, max(320, fullH * 0.52))
+            let compactH: CGFloat = isUltraShort
+                ? max(168, fullH * 0.30)
+                : max(206, fullH * 0.28)
+            let targetH: CGFloat = {
+                switch currentDetent {
+                case .large: return largeH
+                case .medium: return mediumH
+                case .compact: return allowsMapInteraction ? compactH : mediumH
+                }
+            }()
 
             let restingTopOffset = fullH - targetH
             let closedTopOffset = reduceMotion ? (restingTopOffset + 24) : (fullH + 36)
@@ -279,7 +346,7 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                 return dragged
             }()
 
-            // Continuous progress: 1.0 = full height, ~0.48 = medium, 0.0 = closed
+            // Continuous progress: 1.0 = full height, ~0.50 = medium, ~0.28 = compact, 0.0 = closed
             let visibleHeight = max(0, fullH - rawTopOffset)
             let openProgress = reduceMotion
                 ? (isPresented ? min(1.0, max(0.0, visibleHeight / max(1.0, largeH))) : 0.0)
@@ -290,18 +357,32 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
             // - Stage 1 (霧面透明): openProgress < 0.72 or closing
             let isOpaqueStage = reduceTransparency || (isPresented && !isClosing && openProgress >= 0.72)
             let increasedContrast = (colorSchemeContrast == .increased)
+            let shouldBlockMapScrim = !allowsMapInteraction || openProgress >= 0.78
+            let settledPortraitOcclusion = max(0, targetH - bottomSafe)
+            let offscreenTailPad = max(0, largeH - targetH)
 
             return ZStack(alignment: .top) {
-                // Dimmed scrim over exposed live map (tapping closes cleanly)
-                Color.black
-                    .opacity(Double(openProgress) * (isDark ? 0.34 : 0.18))
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        performAnimatedDismiss()
-                    }
-                    .accessibilityLabel(theme.tr("關閉面板", "Dismiss panel", "パネルを閉じる"))
-                    .accessibilityAddTraits(.isButton)
+                // Dimmed scrim over exposed live map — completely omitted in map-interactive `.compact`/`.medium`
+                // so users can freely pan, zoom, and tap map markers directly above the drawer!
+                if shouldBlockMapScrim {
+                    Color.black
+                        .opacity(Double(openProgress) * (isDark ? 0.34 : 0.18))
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if allowsMapInteraction && currentDetent == .large {
+                                withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.34, dampingFraction: 0.88)) {
+                                    currentDetent = .medium
+                                    liveDragTranslation = 0
+                                }
+                                onDetentChanged?(.medium)
+                            } else {
+                                performAnimatedDismiss()
+                            }
+                        }
+                        .accessibilityLabel(theme.tr("關閉面板", "Dismiss panel", "パネルを閉じる"))
+                        .accessibilityAddTraits(.isButton)
+                }
 
                 // Main 2-Stage Frosted Glass <-> Solid Sheet (constant height, GPU offset only!)
                 VStack(spacing: 0) {
@@ -310,12 +391,28 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                         Capsule()
                             .fill(isDark ? Color.white.opacity(0.36) : Color.primary.opacity(0.26))
                             .frame(width: 40, height: 4.5)
-                            .padding(.top, 10)
-                            .padding(.bottom, 10)
+                            .padding(.top, isUltraShort ? 7 : 10)
+                            .padding(.bottom, isUltraShort ? 7 : 10)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .frame(maxWidth: .infinity, minHeight: isUltraShort ? 22 : 28)
                     .contentShape(Rectangle())
-                    .gesture(drawerDragGesture(largeH: largeH, mediumH: mediumH))
+                    .onTapGesture {
+                        guard allowsMapInteraction else { return }
+                        let nextDetent: Detent = {
+                            switch currentDetent {
+                            case .compact: return .medium
+                            case .medium: return .large
+                            case .large: return .medium
+                            }
+                        }()
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.34, dampingFraction: 0.88)) {
+                            currentDetent = nextDetent
+                            liveDragTranslation = 0
+                        }
+                        onDetentChanged?(nextDetent)
+                    }
+                    .gesture(drawerDragGesture(largeH: largeH, mediumH: mediumH, compactH: compactH))
 
                     // Sheet content synchronized to the exact same 2-stage glass/opaque state
                     ZStack(alignment: .top) {
@@ -326,17 +423,17 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                         .environment(\.shDrawerIsOpaque, isOpaqueStage)
 
                         // Narrow centered drag strip over navigation title only (guaranteed clear of leading/trailing toolbar buttons on 375pt iPhones)
-                        let safeDragWidth = max(84, min(132, geo.size.width - 230))
+                        let safeDragWidth = max(84, min(132, sheetWidth - 230))
                         Color.clear
                             .frame(width: safeDragWidth, height: 34)
                             .contentShape(Rectangle())
-                            .gesture(drawerDragGesture(largeH: largeH, mediumH: mediumH))
+                            .gesture(drawerDragGesture(largeH: largeH, mediumH: mediumH, compactH: compactH))
                     }
                     .opacity(isClosing ? 0.55 : 1.0)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: isClosing)
                 }
-                .padding(.bottom, 36)
-                .frame(width: geo.size.width, height: largeH + 36, alignment: .top)
+                .padding(.bottom, 36 + offscreenTailPad)
+                .frame(width: sheetWidth, height: largeH + 36, alignment: .top)
                 .background {
                     twoStageGlassBackdrop(
                         isDark: isDark,
@@ -379,14 +476,22 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: isOpaqueStage)
                     .allowsHitTesting(false)
                 }
+                .shadow(color: .black.opacity(isDark ? 0.36 : 0.14), radius: 18, x: 0, y: -4)
                 .offset(y: rawTopOffset)
                 .opacity(reduceMotion ? (isPresented ? 1.0 : 0.0) : 1.0)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .ignoresSafeArea(edges: .bottom)
             .environment(\.colorScheme, isDark ? .dark : .light)
             .onAppear {
+                reportOcclusion(portrait: settledPortraitOcclusion, landscape: 0)
                 withAnimation(reduceMotion ? .easeOut(duration: 0.18) : .spring(response: 0.38, dampingFraction: 0.88)) {
                     isPresented = true
+                }
+            }
+            .onChange(of: settledPortraitOcclusion) { _, newOcc in
+                if isPresented && !isClosing {
+                    reportOcclusion(portrait: newOcc, landscape: 0)
                 }
             }
             .onChange(of: isDismissingExternally) { _, shouldDismiss in
@@ -428,7 +533,7 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: isOpaqueStage)
     }
 
-    private func drawerDragGesture(largeH: CGFloat, mediumH: CGFloat) -> some Gesture {
+    private func drawerDragGesture(largeH: CGFloat, mediumH: CGFloat, compactH: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 6, coordinateSpace: .global)
             .onChanged { value in
                 if liveDragTranslation == 0 && Swift.abs(value.translation.height) > 8 {
@@ -437,25 +542,57 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                 liveDragTranslation = value.translation.height
             }
             .onEnded { value in
-                let targetH = (currentDetent == .large) ? largeH : mediumH
+                let targetH: CGFloat = {
+                    switch currentDetent {
+                    case .large: return largeH
+                    case .medium: return mediumH
+                    case .compact: return allowsMapInteraction ? compactH : mediumH
+                    }
+                }()
                 let projectedVisible = targetH - value.predictedEndTranslation.height
                 let actualVisible = targetH - value.translation.height
                 let velocityDown = value.predictedEndTranslation.height - value.translation.height
 
-                // Fast downward flick or pulled below lower dismiss threshold -> close smoothly
-                if velocityDown > 200 || projectedVisible < mediumH * 0.68 || actualVisible < mediumH * 0.55 {
-                    performAnimatedDismiss()
-                    return
-                }
+                if allowsMapInteraction {
+                    // 3-Detent map-visible mode: dismiss only when pulled below `.compact` or flicked strongly down from `.compact`/`.medium`
+                    let dismissBelowProjected = compactH * 0.68
+                    let dismissBelowActual = compactH * 0.58
+                    if (currentDetent == .compact && velocityDown > 180) ||
+                        projectedVisible < dismissBelowProjected ||
+                        actualVisible < dismissBelowActual {
+                        performAnimatedDismiss()
+                        return
+                    }
 
-                // Snap cleanly between Full-height (Stage 2: opaque) and Half-height (Stage 1: frosted translucent)
-                let midpoint = (largeH + mediumH) * 0.5
-                let nextDetent: Detent = (projectedVisible >= midpoint) ? .large : .medium
-                withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.34, dampingFraction: 0.88)) {
-                    currentDetent = nextDetent
-                    liveDragTranslation = 0
+                    let candidates: [(Detent, CGFloat)] = [
+                        (.compact, compactH),
+                        (.medium, mediumH),
+                        (.large, largeH)
+                    ]
+                    let nextDetent = candidates.min(by: {
+                        Swift.abs($0.1 - projectedVisible) < Swift.abs($1.1 - projectedVisible)
+                    })?.0 ?? .medium
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.34, dampingFraction: 0.88)) {
+                        currentDetent = nextDetent
+                        liveDragTranslation = 0
+                    }
+                    onDetentChanged?(nextDetent)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                } else {
+                    // Classic 2-Detent modal drawer (Settings / CCTV)
+                    if velocityDown > 200 || projectedVisible < mediumH * 0.68 || actualVisible < mediumH * 0.55 {
+                        performAnimatedDismiss()
+                        return
+                    }
+                    let midpoint = (largeH + mediumH) * 0.5
+                    let nextDetent: Detent = (projectedVisible >= midpoint) ? .large : .medium
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.34, dampingFraction: 0.88)) {
+                        currentDetent = nextDetent
+                        liveDragTranslation = 0
+                    }
+                    onDetentChanged?(nextDetent)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 }
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
     }
 }
