@@ -1302,7 +1302,8 @@ uint16_t SnetRoadGraph::queryTransitionArrowMask(
 }
 
 std::vector<uint16_t> SnetRoadGraph::queryUpcomingLaneArrows(
-    uint32_t link_id, bool forward_se, double fraction_along_link, double lookahead_m) const {
+    uint32_t link_id, bool forward_se, double fraction_along_link, double lookahead_m,
+    VehicleType vt, bool unlock_bigbike_freeway) const {
     if (lane_conns_.empty() || link_id >= links_.size()) return {};
 
     auto extractArrowsFor = [&](uint32_t gl, bool fwd) -> std::vector<uint16_t> {
@@ -1338,30 +1339,99 @@ std::vector<uint16_t> SnetRoadGraph::queryUpcomingLaneArrows(
             }
         }
         if (max_lanes < 2u) return {};
+        // Reject incomplete/gapped approaches (any lane with zero arrow bits) or inverted lateral order
+        // (pure-right lane strictly left of pure-left lane) instead of letting UI fabricate fake arrows.
+        int min_right_only = 99;
+        int max_left_only = -1;
         std::vector<uint16_t> out(max_lanes, 0u);
-        bool any = false;
         for (uint8_t i = 0; i < max_lanes; ++i) {
-            out[i] = arrows[i];
-            if (arrows[i] != 0u) any = true;
+            const uint16_t a = arrows[i];
+            if (a == 0u) return {};
+            out[i] = a;
+            if ((a & kLaneMaskRight) != 0u && (a & kLaneMaskLeft) == 0u) {
+                min_right_only = std::min<int>(min_right_only, i);
+            }
+            if ((a & kLaneMaskLeft) != 0u && (a & kLaneMaskRight) == 0u) {
+                max_left_only = std::max<int>(max_left_only, i);
+            }
         }
-        return any ? out : std::vector<uint16_t>{};
+        if (min_right_only < max_left_only) return {};
+        return out;
     };
+
+    auto hasNonStraightTurn = [](const std::vector<uint16_t>& arr) -> bool {
+        constexpr uint16_t kTurnBits = kLaneMaskLeft | kLaneMaskRight | kLaneMaskUTurn;
+        for (uint16_t a : arr) {
+            if ((a & kTurnBits) != 0u) return true;
+        }
+        return false;
+    };
+
+    auto normalizeCorridorName = [](std::string_view raw) -> std::string_view {
+        auto stripSuffix = [&](std::string_view sfx) {
+            if (raw.size() > sfx.size() && raw.substr(raw.size() - sfx.size()) == sfx) {
+                raw.remove_suffix(sfx.size());
+            }
+        };
+        stripSuffix("(\xE5\xBF\xAB\xE8\xBB\x8A\xE9\x81\x93)"); // (快車道)
+        stripSuffix("(\xE6\x85\xA2\xE8\xBB\x8A\xE9\x81\x93)"); // (慢車道)
+        stripSuffix("\xE5\xBF\xAB\xE8\xBB\x8A\xE9\x81\x93");   // 快車道
+        stripSuffix("\xE6\x85\xA2\xE8\xBB\x8A\xE9\x81\x93");   // 慢車道
+        static constexpr std::string_view kSecSuffixes[] = {
+            "\xE4\xB8\x80\xE6\xAE\xB5", "\xE4\xBA\x8C\xE6\xAE\xB5", "\xE4\xB8\x89\xE6\xAE\xB5",
+            "\xE5\x9B\x9B\xE6\xAE\xB5", "\xE4\xBA\x94\xE6\xAE\xB5", "\xE5\x85\xAD\xE6\xAE\xB5",
+            "\xE4\xB8\x83\xE6\xAE\xB5", "\xE5\x85\xAB\xE6\xAE\xB5", "\xE4\xB9\x9D\xE6\xAE\xB5",
+            "\xE5\x8D\x81\xE6\xAE\xB5",
+        };
+        for (std::string_view sfx : kSecSuffixes) {
+            if (raw.size() > sfx.size() && raw.substr(raw.size() - sfx.size()) == sfx) {
+                raw.remove_suffix(sfx.size());
+                break;
+            }
+        }
+        return raw;
+    };
+
+    const auto& start_cl = links_[link_id];
+    const uint32_t orig_name_off = start_cl.name_str_off;
+    const std::string orig_name_str = (orig_name_off != 0u) ? roadName(orig_name_off) : std::string{};
+    const std::string_view orig_base_name = normalizeCorridorName(orig_name_str);
 
     uint32_t cur_gl = link_id;
     bool cur_fwd = forward_se;
-    const double max_dist = (links_[cur_gl].frc <= 1) ? std::max(lookahead_m, 700.0) : lookahead_m;
-    double dist_acc = std::max(0.0, (1.0 - std::clamp(fraction_along_link, 0.0, 1.0)) *
-                                    static_cast<double>(links_[cur_gl].length_m));
-    const uint32_t orig_name_off = links_[cur_gl].name_str_off;
+    const double max_dist = (start_cl.frc <= 1) ? std::max(lookahead_m, 700.0) : lookahead_m;
+    // Flip fraction_along_link when traversing ES (v -> u) so remaining distance to exit_node is always accurate.
+    const double frac_clamped = std::clamp(fraction_along_link, 0.0, 1.0);
+    const double vfrac = cur_fwd ? frac_clamped : (1.0 - frac_clamped);
+    double dist_acc = std::max(0.0, (1.0 - vfrac) * static_cast<double>(start_cl.length_m));
+
+    std::vector<uint16_t> fallback_straight;
+    const double turn_peek_max_dist = (start_cl.frc <= 1) ? max_dist : std::min(max_dist, 220.0);
 
     for (int hop = 0; hop < 6; ++hop) {
+        const auto& cl = links_[cur_gl];
+        const bool ends_at_signal = !cl.isJunctionInternal() &&
+                                    (cur_fwd ? cl.hasTrafficLightSE() : cl.hasTrafficLightES());
+
         if (dist_acc <= max_dist) {
             auto found = extractArrowsFor(cur_gl, cur_fwd);
-            if (!found.empty()) return found;
+            if (!found.empty()) {
+                // Immediately return genuine turn / dedicated lane arrows, or an all-straight approach
+                // that already terminates at a signalized intersection (do not skip past a red-light crossroad).
+                if (hasNonStraightTurn(found) || ends_at_signal) {
+                    return found;
+                }
+                if (fallback_straight.empty()) {
+                    fallback_straight = std::move(found);
+                }
+            }
         }
         if (dist_acc >= max_dist) break;
+        // If we already captured a valid straight lane fallback, only peek within turn_peek_max_dist for an upcoming turn lane.
+        if (!fallback_straight.empty() && dist_acc >= turn_peek_max_dist) break;
+        // Do not walk past a signalized intersection from a local/alley road onto another block.
+        if (ends_at_signal && start_cl.frc >= 6u) break;
 
-        const auto& cl = links_[cur_gl];
         const uint32_t exit_node = cur_fwd ? cl.v_node : cl.u_node;
         if (exit_node >= nodes_.size()) break;
 
@@ -1378,13 +1448,33 @@ std::vector<uint16_t> SnetRoadGraph::queryUpcomingLaneArrows(
         const auto& nd = nodes_[exit_node];
         uint32_t best_next = UINT32_MAX;
         bool best_fwd = true;
-        double best_score = 0.50;
+        double best_score = 0.70;
         for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
             const auto& e = adj_edges_[ei];
             if (e.link_id == cur_gl || e.link_id >= links_.size()) continue;
             const auto& ncl = links_[e.link_id];
             const bool nfwd = (e.forward_se != 0);
             if (nfwd ? !ncl.allowSE() : !ncl.allowES()) continue;
+            if (!isVehicleAllowed(ncl, vt, unlock_bigbike_freeway)) continue;
+
+            // Keep corridor continuity: never leak across elevation/tunnel/ramp tiers or from alleys onto major arterials.
+            if (ncl.isElevated() != start_cl.isElevated() || ncl.isTunnel() != start_cl.isTunnel()) continue;
+            if (ncl.isRamp() != start_cl.isRamp()) continue;
+            if (start_cl.frc >= 6u && ncl.frc <= 4u) continue;
+
+            // Never leak across a different named road (allow same corridor across section boundaries e.g. 三段 -> 四段).
+            bool same_corridor = false;
+            if (orig_name_off != 0u && ncl.name_str_off == orig_name_off) {
+                same_corridor = true;
+            } else if (!orig_base_name.empty() && ncl.name_str_off != 0u) {
+                const std::string next_name_str = roadName(ncl.name_str_off);
+                if (normalizeCorridorName(next_name_str) == orig_base_name) {
+                    same_corridor = true;
+                } else {
+                    continue;
+                }
+            }
+
             const auto nraw = linkPointsRaw(e.link_id);
             if (nraw.size() < 2) continue;
             const auto& np0 = nfwd ? nraw.front() : nraw.back();
@@ -1393,8 +1483,9 @@ std::vector<uint16_t> SnetRoadGraph::queryUpcomingLaneArrows(
             double dy = static_cast<double>(np1.y) - static_cast<double>(np0.y);
             const double len = std::hypot(dx, dy);
             if (len < 1e-3) continue;
-            double score = (dx * in_dx + dy * in_dy) / len;
-            if (orig_name_off != 0u && ncl.name_str_off == orig_name_off) score += 0.20;
+            const double cos_ang = (dx * in_dx + dy * in_dy) / len;
+            if (cos_ang < 0.70) continue;
+            double score = cos_ang + (same_corridor ? 0.20 : 0.0);
             if (score > best_score) {
                 best_score = score;
                 best_next = e.link_id;
@@ -1406,7 +1497,7 @@ std::vector<uint16_t> SnetRoadGraph::queryUpcomingLaneArrows(
         cur_fwd = best_fwd;
         dist_acc += static_cast<double>(links_[cur_gl].length_m);
     }
-    return {};
+    return fallback_straight;
 }
 
 std::vector<uint16_t> SnetRoadGraph::resolveLaneArrowMasks(

@@ -1077,7 +1077,26 @@ struct SHLaneArrowSymbolView: View {
         let hasLeft = (mask & 0x20) != 0
         let hasUTurn = (mask & 0x80) != 0
 
-        if hasUTurn {
+        if hasUTurn && hasLeft && hasStraight {
+            HStack(spacing: -3) {
+                Image(systemName: "arrow.uturn.down").font(.system(size: tripleSize, weight: .bold))
+                Image(systemName: "arrow.turn.up.left").font(.system(size: tripleSize, weight: .bold))
+                Image(systemName: "arrow.up").font(.system(size: tripleSize, weight: .bold))
+            }
+            .foregroundStyle(tint)
+        } else if hasUTurn && hasLeft {
+            HStack(spacing: -2.5) {
+                Image(systemName: "arrow.uturn.down").font(.system(size: dualSize, weight: .bold))
+                Image(systemName: "arrow.turn.up.left").font(.system(size: dualSize, weight: .bold))
+            }
+            .foregroundStyle(tint)
+        } else if hasUTurn && hasStraight {
+            HStack(spacing: -2.5) {
+                Image(systemName: "arrow.uturn.down").font(.system(size: dualSize, weight: .bold))
+                Image(systemName: "arrow.up").font(.system(size: dualSize, weight: .bold))
+            }
+            .foregroundStyle(tint)
+        } else if hasUTurn {
             Image(systemName: "arrow.uturn.down")
                 .font(.system(size: singleSize, weight: .bold))
                 .foregroundStyle(tint)
@@ -1114,10 +1133,14 @@ struct SHLaneArrowSymbolView: View {
             Image(systemName: "arrow.turn.up.right")
                 .font(.system(size: singleSize, weight: .bold))
                 .foregroundStyle(tint)
-        } else {
+        } else if hasStraight {
             Image(systemName: "arrow.up")
                 .font(.system(size: singleSize, weight: .bold))
                 .foregroundStyle(tint)
+        } else {
+            Image(systemName: "minus")
+                .font(.system(size: dualSize, weight: .semibold))
+                .foregroundStyle(tint.opacity(0.45))
         }
     }
 }

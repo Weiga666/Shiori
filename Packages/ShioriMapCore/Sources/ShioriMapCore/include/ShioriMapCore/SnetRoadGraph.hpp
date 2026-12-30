@@ -226,7 +226,9 @@ public:
     std::vector<uint16_t> queryUpcomingLaneArrows(uint32_t link_id,
                                                   bool forward_se,
                                                   double fraction_along_link,
-                                                  double lookahead_m = 350.0) const;
+                                                  double lookahead_m = 350.0,
+                                                  VehicleType vt = VehicleType::Car,
+                                                  bool unlock_bigbike_freeway = false) const;
     std::vector<uint16_t> resolveLaneArrowMasks(uint8_t lane_count, uint8_t recommended_mask, uint8_t maneuver_raw) const;
     std::optional<SignpostMatch> findSignpostForRouteStep(const std::vector<uint32_t>& state_seq, size_t step_idx) const;
     std::vector<RouteJunctionMatch> findAllJunctionMatchesForRoute(const std::vector<uint32_t>& route_links) const;

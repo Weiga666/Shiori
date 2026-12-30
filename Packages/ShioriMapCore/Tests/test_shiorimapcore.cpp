@@ -1349,6 +1349,93 @@ int main(int argc, char** argv) {
                     steps_with_phys_only, steps_with_both, segs_with_lanes, max_seg_lanes);
     }
 
+    // 17. Cruise Free-Drive Upcoming Lane Arrows Regression Suite:
+    //     - Two-way ES (forward_se=false) remaining distance flip
+    //     - Mid-block all-straight S|S does not mask immediate upcoming turn/trap lanes
+    //     - No cross-road / cross-tier / alley->arterial / ramp->surface leaking
+    //     - Reject gapped zero-arrow holes and inverted R-left-of-L rows
+    {
+        shiori::SnetRoadGraph rg;
+        ASSERT_TRUE(rg.open(paths.routing_snet), "Test 17 SnetRoadGraph open failed");
+
+        // 17a. Two-way ES inverted fraction_along_link fix: L#25372 (成美橋, 398m, two-way)
+        if (25372u < rg.linkCount()) {
+            const auto near_u = rg.queryUpcomingLaneArrows(25372u, false, 0.10, 350.0, shiori::VehicleType::Car, false);
+            ASSERT_TRUE(near_u.size() >= 2u, "Test 17a: ES near u_node (frac=0.10, ~40m left) must return lane arrows");
+            const auto far_from_u = rg.queryUpcomingLaneArrows(25372u, false, 0.95, 350.0, shiori::VehicleType::Car, false);
+            ASSERT_TRUE(far_from_u.empty(), "Test 17a: ES far from u_node (frac=0.95, ~378m > 350m) must stay empty");
+        }
+
+        // 17b. Mid-block non-signalized all-straight S|S|S must peek ahead to immediate turn/trap lane on same corridor:
+        //      - L#1492 (重慶南路三段 26m sig=0 S|S|S -> L#1493 32m LS|S|RS)
+        //      - L#206  (承德路一段 53m sig=0 S|S|S -> L#207 51m S|S|RS)
+        //      While signalized straight-only crossroad L#2812 (館前路 39m sig=1 S|S|S|S) must NOT skip past its red light!
+        if (1492u < rg.linkCount()) {
+            const auto cq = rg.queryUpcomingLaneArrows(1492u, true, 0.5, 350.0, shiori::VehicleType::Car, false);
+            ASSERT_TRUE(cq.size() == 3u && (cq[0] & shiori::kLaneMaskLeft) != 0u && (cq[2] & shiori::kLaneMaskRight) != 0u,
+                        "Test 17b: Chongqing S Rd mid-block S|S|S must preview upcoming LS|S|RS");
+        }
+        if (206u < rg.linkCount()) {
+            const auto cd = rg.queryUpcomingLaneArrows(206u, true, 0.5, 350.0, shiori::VehicleType::Car, false);
+            ASSERT_TRUE(cd.size() == 3u && (cd[2] & shiori::kLaneMaskRight) != 0u,
+                        "Test 17b: Chengde Rd mid-block S|S|S must preview upcoming S|S|RS");
+        }
+        if (2812u < rg.linkCount()) {
+            const auto gq = rg.queryUpcomingLaneArrows(2812u, true, 0.5, 350.0, shiori::VehicleType::Car, false);
+            ASSERT_TRUE(gq.size() == 4u && (gq[0] & shiori::kLaneMaskLeft) == 0u,
+                        "Test 17b: Signalized straight-only crossroad L#2812 must not skip past red light to next block");
+        }
+
+        // 17c. Alleys / ramps / elevated expressways must NEVER leak lane arrows from a different road or tier
+        if (7903u < rg.linkCount()) {
+            const auto alley1 = rg.queryUpcomingLaneArrows(7903u, true, 0.5, 350.0, shiori::VehicleType::Car, false);
+            const auto alley1_b = rg.queryUpcomingLaneArrows(7903u, false, 0.5, 350.0, shiori::VehicleType::Car, false);
+            ASSERT_TRUE(alley1.empty() && alley1_b.empty(), "Test 17c: Alley L#7903 must not leak arterial lanes");
+        }
+        if (9830u < rg.linkCount()) {
+            // Backward (11262 -> 11261) faces 瑞光路 (different road name) -> must NOT leak 瑞光路 lanes!
+            const auto alley2_b = rg.queryUpcomingLaneArrows(9830u, false, 0.5, 350.0, shiori::VehicleType::Car, false);
+            ASSERT_TRUE(alley2_b.empty(), "Test 17c: L#9830 backward must not leak Ruiguang Rd lanes");
+        }
+        if (11275u < rg.linkCount()) {
+            // Elevated expressway must NOT leak surface road lanes
+            const auto exp_f = rg.queryUpcomingLaneArrows(11275u, true, 0.5, 350.0, shiori::VehicleType::Car, false);
+            ASSERT_TRUE(exp_f.empty(), "Test 17c: Elevated expressway L#11275 must not leak surface Huanhe W Rd lanes");
+        }
+        if (5468u < rg.linkCount()) {
+            const auto ramp_l = rg.queryUpcomingLaneArrows(5468u, true, 0.5, 350.0, shiori::VehicleType::Car, false);
+            ASSERT_TRUE(ramp_l.empty(), "Test 17c: Exit ramp L#5468 must not leak surface arterial lanes");
+        }
+
+        // 17d. Gapped hole (L#1274247: L|_|R) & inverted R-left-of-L (L#30487: S|RS|LS|RS) must never emit malformed arrows
+        if (1274247u < rg.linkCount()) {
+            const auto gapped = rg.queryUpcomingLaneArrows(1274247u, true, 0.5, 350.0, shiori::VehicleType::Car, false);
+            for (uint16_t a : gapped) {
+                ASSERT_TRUE(a != 0u, "Test 17d: queryUpcomingLaneArrows must never return a zero-mask lane hole");
+            }
+        }
+        if (30487u < rg.linkCount()) {
+            // Forward direction has valid S|SR (2 lanes), while backward direction has inverted S|SR|LS|SR and MUST be rejected!
+            const auto valid_f0 = rg.queryUpcomingLaneArrows(30487u, true, 1.0, 1.0, shiori::VehicleType::Car, false);
+            const auto inv_b0 = rg.queryUpcomingLaneArrows(30487u, false, 0.0, 1.0, shiori::VehicleType::Car, false);
+            ASSERT_TRUE(valid_f0.size() == 2u && inv_b0.empty(), "Test 17d: Valid fwd L#30487 preserved & inverted bwd rejected");
+            // Even with full 350m lookahead, any returned arrow vector must never have zero holes or R strictly left of L
+            for (const auto& arr : {
+                rg.queryUpcomingLaneArrows(30487u, true, 0.5, 350.0, shiori::VehicleType::Car, false),
+                rg.queryUpcomingLaneArrows(30487u, false, 0.5, 350.0, shiori::VehicleType::Car, false)
+            }) {
+                int min_r = 99, max_l = -1;
+                for (int i = 0; i < static_cast<int>(arr.size()); ++i) {
+                    ASSERT_TRUE(arr[i] != 0u, "Test 17d: zero arrow hole forbidden");
+                    if ((arr[i] & shiori::kLaneMaskRight) && !(arr[i] & shiori::kLaneMaskLeft)) min_r = std::min(min_r, i);
+                    if ((arr[i] & shiori::kLaneMaskLeft) && !(arr[i] & shiori::kLaneMaskRight)) max_l = std::max(max_l, i);
+                }
+                ASSERT_TRUE(min_r >= max_l, "Test 17d: returned arrows must never have R strictly left of L");
+            }
+        }
+        std::printf("[PASS] Test 17 Cruise Free-Drive Upcoming Lane Arrows (ES flip, mid-block turn peek, anti-leak, sanity guards)\n");
+    }
+
     ctx.close();
     std::printf("=== ALL SHIORIMAPCORE V2 TESTS PASSED ===\n");
     return 0;

@@ -339,7 +339,8 @@ RoadSnapResult ShioriMapContext::snapLocationWithToken(
             }
         }
         res.upcoming_lane_arrows = snap->graph.queryUpcomingLaneArrows(
-            res.global_link_id, res.snapped_forward_se, res.fraction_along_link, 350.0);
+            res.global_link_id, res.snapped_forward_se, res.fraction_along_link, 350.0,
+            vehicle, unlock_bigbike_freeway);
     }
     return res;
 }

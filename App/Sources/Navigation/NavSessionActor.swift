@@ -1971,6 +1971,8 @@ public final class NavSessionController {
         } else {
             lastSnappedLinkID = nil
             lastCommittedSnap = nil
+            if !currentFreeDriveLaneArrows.isEmpty { currentFreeDriveLaneArrows = [] }
+            if !currentLaneLabel.isEmpty { currentLaneLabel = "" }
             currentCoordinate = sample.coordinate
             if let fallback = effectiveHeadingHint {
                 currentHeading = fallback
