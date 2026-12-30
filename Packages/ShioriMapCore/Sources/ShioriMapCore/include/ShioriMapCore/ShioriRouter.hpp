@@ -44,6 +44,40 @@ enum class ManeuverType : uint8_t {
     EnterRoundabout = 14
 };
 
+enum class JunctionEventTriggerKind : uint8_t {
+    FreewayExitOrSplit = 0, // Freeway / expressway exit, system interchange, highway Y-fork
+    ComplexRampOrMerge = 1, // Ramp-to-ramp split, viaduct/expressway entrance/exit cut-in
+    Roundabout = 2,         // Roundabout entry/ring navigation
+    ComplexSurface = 3      // Multi-lane surface fork, official junction view, or major urban turn
+};
+
+struct RouteJunctionEvent {
+    uint32_t event_id = 0;
+    JunctionEventTriggerKind kind = JunctionEventTriggerKind::ComplexSurface;
+    uint32_t anchor_link_idx = 0;
+    uint32_t anchor_vertex_idx = 0;
+    uint32_t exit_vertex_idx = 0;
+    double anchor_route_m = 0.0;
+    double exit_route_m = 0.0;
+    Wgs84Coord anchor_location{};
+    double approach_heading_deg = 0.0;
+    ManeuverType maneuver = ManeuverType::Continue;
+    uint8_t road_frc = 5;
+    uint8_t lane_count = 0;
+    uint8_t physical_lane_count = 0;
+    uint8_t recommended_lane_mask = 0;
+    std::vector<uint16_t> lane_arrow_masks;
+    std::string road_name;
+    std::string signpost_text;
+    uint8_t signpost_board_style = 0;
+    std::string static_image_key;
+    std::string real_image_day;
+    std::string real_image_night;
+    bool has_pre_merge_cut_in = false;
+    Wgs84Coord pre_merge_cut_in_location{};
+    uint8_t priority = 0;
+};
+
 struct RouteStep {
     ManeuverType maneuver = ManeuverType::Continue;
     std::string road_name;
@@ -91,6 +125,7 @@ struct RouteResult {
     double traffic_moderate_m = 0.0;
     double traffic_congested_m = 0.0;
     bool used_offline_traffic = false;
+    std::vector<RouteJunctionEvent> junction_events;
 };
 
 class ShioriRouter {

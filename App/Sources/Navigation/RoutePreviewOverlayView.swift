@@ -20,6 +20,7 @@ public struct RoutePreviewOverlayView: View {
     public var onStartNavigation: () -> Void
     public var onStartSimulation: () -> Void
     public var onOpenWaypoints: () -> Void
+    public var onOpenParking: (() -> Void)?
     public var onBottomOcclusionHeightChanged: ((CGFloat) -> Void)?
 
     @Environment(\.modelContext) private var modelContext
@@ -53,6 +54,7 @@ public struct RoutePreviewOverlayView: View {
         onStartNavigation: @escaping () -> Void,
         onStartSimulation: @escaping () -> Void,
         onOpenWaypoints: @escaping () -> Void = {},
+        onOpenParking: (() -> Void)? = nil,
         onBottomOcclusionHeightChanged: ((CGFloat) -> Void)? = nil
     ) {
         self.nav = nav
@@ -61,6 +63,7 @@ public struct RoutePreviewOverlayView: View {
         self.onStartNavigation = onStartNavigation
         self.onStartSimulation = onStartSimulation
         self.onOpenWaypoints = onOpenWaypoints
+        self.onOpenParking = onOpenParking
         self.onBottomOcclusionHeightChanged = onBottomOcclusionHeightChanged
     }
 
@@ -426,6 +429,21 @@ public struct RoutePreviewOverlayView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(selectedRoute == nil || nav.isRecalculatingPreview)
+
+                    if let onOpenParking, nav.destinationCoordinate != nil {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onOpenParking()
+                        } label: {
+                            Image(systemName: "parkingsign.circle.fill")
+                                .font(.body.weight(.bold))
+                                .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                                .background(Color.blue.opacity(0.14), in: Circle())
+                                .foregroundStyle(Color.blue)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(theme.tr("搜尋目的地附近停車場", "Search Parking Near Destination", "目的地周辺の駐車場を検索"))
+                    }
 
                     if nav.isDeveloperDebugMode {
                         Button {
@@ -975,6 +993,32 @@ public struct RoutePreviewOverlayView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(selectedRoute == nil || nav.isRecalculatingPreview)
+
+                if let onOpenParking, nav.destinationCoordinate != nil {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onOpenParking()
+                    } label: {
+                        Group {
+                            if nav.isDeveloperDebugMode {
+                                Image(systemName: "parkingsign.circle.fill")
+                                    .font(.title3.weight(.bold))
+                                    .frame(width: 48, height: 48)
+                                    .background(Color.blue.opacity(0.14), in: Circle())
+                            } else {
+                                Label(theme.tr("停車", "Parking", "駐車"), systemImage: "parkingsign.circle.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 14)
+                                    .frame(minHeight: 48)
+                                    .background(Color.blue.opacity(0.14), in: Capsule())
+                            }
+                        }
+                        .foregroundStyle(Color.blue)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(theme.tr("搜尋目的地附近停車場", "Search Parking Near Destination", "目的地周辺の駐車場を検索"))
+                }
 
                 if nav.isDeveloperDebugMode {
                     Button {

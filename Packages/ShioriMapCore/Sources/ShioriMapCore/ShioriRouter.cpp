@@ -2912,6 +2912,198 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         res.steps.push_back(std::move(arr_step));
     }
 
+    // Pass 3: Independent Junction Real-View Event Track (`res.junction_events`),
+    // strictly decoupled from TBT step index progression and driven by monotonic route mileage.
+    if (!route_twd97.empty() && !res.steps.empty()) {
+        std::vector<double> vtx_cum_m(route_twd97.size(), 0.0);
+        for (size_t k = 1; k < route_twd97.size(); ++k) {
+            const double dx = route_twd97[k].x - route_twd97[k - 1].x;
+            const double dy = route_twd97[k].y - route_twd97[k - 1].y;
+            vtx_cum_m[k] = vtx_cum_m[k - 1] + std::hypot(dx, dy);
+        }
+        auto computeApproachHeadingDeg = [&](uint32_t vtx_idx) -> double {
+            if (route_twd97.size() < 2) return 0.0;
+            const size_t idx = std::min<size_t>(vtx_idx, route_twd97.size() - 1);
+            if (idx >= 1) {
+                size_t back = idx - 1;
+                double acc = std::hypot(route_twd97[idx].x - route_twd97[back].x,
+                                        route_twd97[idx].y - route_twd97[back].y);
+                while (back > 0 && acc < 22.0) {
+                    const size_t prev_b = back - 1;
+                    acc += std::hypot(route_twd97[back].x - route_twd97[prev_b].x,
+                                      route_twd97[back].y - route_twd97[prev_b].y);
+                    back = prev_b;
+                }
+                const double dx = route_twd97[idx].x - route_twd97[back].x;
+                const double dy = route_twd97[idx].y - route_twd97[back].y;
+                if (std::hypot(dx, dy) > 0.5) {
+                    double brg = std::atan2(dx, dy) * 180.0 / 3.14159265358979323846;
+                    if (brg < 0.0) brg += 360.0;
+                    return brg;
+                }
+            }
+            if (idx + 1 < route_twd97.size()) {
+                const double dx = route_twd97[idx + 1].x - route_twd97[idx].x;
+                const double dy = route_twd97[idx + 1].y - route_twd97[idx].y;
+                if (std::hypot(dx, dy) > 0.5) {
+                    double brg = std::atan2(dx, dy) * 180.0 / 3.14159265358979323846;
+                    if (brg < 0.0) brg += 360.0;
+                    return brg;
+                }
+            }
+            return 0.0;
+        };
+        auto findLinkIdxForVertex = [&](uint32_t vtx_idx) -> uint32_t {
+            if (link_start_vtx.empty()) return 0u;
+            auto it = std::upper_bound(link_start_vtx.begin(), link_start_vtx.end(), vtx_idx);
+            if (it == link_start_vtx.begin()) return 0u;
+            return static_cast<uint32_t>((it - link_start_vtx.begin()) - 1);
+        };
+
+        uint32_t next_event_id = 1u;
+        for (size_t sIdx = 0; sIdx < res.steps.size(); ++sIdx) {
+            const auto& s = res.steps[sIdx];
+            if (s.maneuver == ManeuverType::Depart || s.maneuver == ManeuverType::Arrive) continue;
+
+            const bool has_static_asset = !s.junction_image_name.empty() ||
+                                          !s.real_image_day.empty() || !s.real_image_night.empty();
+            const bool is_ramp_maneuver = (s.maneuver == ManeuverType::EnterRamp ||
+                                           s.maneuver == ManeuverType::EnterRampLeft);
+            const bool is_roundabout = (s.maneuver == ManeuverType::EnterRoundabout);
+            const bool is_slight = (s.maneuver == ManeuverType::SlightLeft ||
+                                    s.maneuver == ManeuverType::SlightRight);
+            const bool is_major_turn = (s.maneuver == ManeuverType::TurnLeft ||
+                                        s.maneuver == ManeuverType::TurnRight ||
+                                        s.maneuver == ManeuverType::SharpLeft ||
+                                        s.maneuver == ManeuverType::SharpRight ||
+                                        s.maneuver == ManeuverType::UTurn ||
+                                        s.maneuver == ManeuverType::TwoStageLeftTurn);
+            const bool is_complex_slight = is_slight &&
+                                           (s.lane_count >= 2u || !s.signpost_text.empty() || s.road_frc <= 2u);
+            const bool is_hwy_action = (s.road_frc <= 1u && s.maneuver != ManeuverType::Continue);
+
+            if (!has_static_asset && !is_ramp_maneuver && !is_roundabout &&
+                !is_complex_slight && !is_hwy_action && !is_major_turn) {
+                continue;
+            }
+
+            // Merge ultra-short approach straight (<=55m) or slight cut-in (<=22m) into an immediate major turn
+            // so the 3D scene centers directly on the real turn and carries the cut-in point cleanly.
+            size_t chosen_idx = sIdx;
+            std::string carried_sp = s.signpost_text;
+            uint8_t carried_sp_style = s.signpost_board_style;
+            uint8_t carried_phys = std::max(s.lane_count, s.physical_lane_count);
+            std::string carried_static = s.junction_image_name;
+            std::string carried_ri_day = s.real_image_day;
+            std::string carried_ri_night = s.real_image_night;
+            bool has_cut_in = false;
+            Wgs84Coord cut_in_loc{};
+
+            if ((s.maneuver == ManeuverType::Continue || is_slight) && sIdx + 1 < res.steps.size()) {
+                const auto& nxt = res.steps[sIdx + 1];
+                const bool nxt_major_turn = (nxt.maneuver == ManeuverType::TurnLeft ||
+                                             nxt.maneuver == ManeuverType::TurnRight ||
+                                             nxt.maneuver == ManeuverType::SharpLeft ||
+                                             nxt.maneuver == ManeuverType::SharpRight ||
+                                             nxt.maneuver == ManeuverType::UTurn);
+                const bool allow_merge =
+                    (s.maneuver == ManeuverType::Continue && nxt.maneuver != ManeuverType::Continue &&
+                     nxt.maneuver != ManeuverType::Arrive && nxt.maneuver != ManeuverType::Depart) ||
+                    (is_slight && nxt_major_turn);
+                if (allow_merge) {
+                    const size_t s_v = std::min<size_t>(s.polyline_vertex_index, vtx_cum_m.size() - 1);
+                    const size_t n_v = std::min<size_t>(nxt.polyline_vertex_index, vtx_cum_m.size() - 1);
+                    const double gap_m = std::abs(vtx_cum_m[n_v] - vtx_cum_m[s_v]);
+                    const double merge_cap = (s.maneuver == ManeuverType::Continue) ? 55.0 : 22.0;
+                    if (gap_m <= merge_cap) {
+                        chosen_idx = sIdx + 1;
+                        carried_phys = std::max(carried_phys, std::max(nxt.lane_count, nxt.physical_lane_count));
+                        if (gap_m >= 6.0) {
+                            has_cut_in = true;
+                            cut_in_loc = s.location;
+                        }
+                        if (!nxt.signpost_text.empty()) {
+                            carried_sp = nxt.signpost_text;
+                            carried_sp_style = nxt.signpost_board_style;
+                        }
+                        if (!nxt.junction_image_name.empty()) carried_static = nxt.junction_image_name;
+                        if (!nxt.real_image_day.empty()) carried_ri_day = nxt.real_image_day;
+                        if (!nxt.real_image_night.empty()) carried_ri_night = nxt.real_image_night;
+                        sIdx = chosen_idx; // Consume merged next step so we never emit duplicate events
+                    }
+                }
+            }
+
+            const auto& tgt = res.steps[chosen_idx];
+            const uint32_t anchor_vtx = std::min<uint32_t>(
+                tgt.polyline_vertex_index, static_cast<uint32_t>(vtx_cum_m.size() - 1));
+            const uint32_t exit_vtx = std::min<uint32_t>(
+                std::max(tgt.polyline_vertex_index, tgt.junction_end_vertex_index),
+                static_cast<uint32_t>(vtx_cum_m.size() - 1));
+            const double anchor_m = vtx_cum_m[anchor_vtx];
+            const double exit_m = std::max(anchor_m, vtx_cum_m[exit_vtx]);
+
+            // Deduplicate if an earlier event already anchored at the same vertex (< 4m apart)
+            if (!res.junction_events.empty() &&
+                std::abs(anchor_m - res.junction_events.back().anchor_route_m) < 4.0) {
+                continue;
+            }
+
+            const bool tgt_has_asset = !carried_static.empty() || !carried_ri_day.empty() || !carried_ri_night.empty();
+            const bool tgt_is_ramp = (tgt.maneuver == ManeuverType::EnterRamp ||
+                                      tgt.maneuver == ManeuverType::EnterRampLeft);
+            const bool tgt_is_slight = (tgt.maneuver == ManeuverType::SlightLeft ||
+                                        tgt.maneuver == ManeuverType::SlightRight);
+
+            JunctionEventTriggerKind kind = JunctionEventTriggerKind::ComplexSurface;
+            uint8_t priority = 1u;
+            if (tgt.maneuver == ManeuverType::EnterRoundabout) {
+                kind = JunctionEventTriggerKind::Roundabout;
+                priority = 3u;
+            } else if (tgt.road_frc <= 1u || (tgt_is_ramp && (tgt.is_elevated || tgt.road_frc <= 2u))) {
+                kind = JunctionEventTriggerKind::FreewayExitOrSplit;
+                priority = 4u;
+            } else if (tgt_is_ramp || tgt.is_elevated || tgt.enters_fast_lane || tgt.enters_slow_lane) {
+                kind = JunctionEventTriggerKind::ComplexRampOrMerge;
+                priority = 3u;
+            } else if (tgt_has_asset || (tgt_is_slight && (tgt.lane_count >= 2u || !carried_sp.empty() || tgt.road_frc <= 2u))) {
+                kind = JunctionEventTriggerKind::ComplexSurface;
+                priority = 2u;
+            } else {
+                // Ordinary major urban turn (TurnLeft/TurnRight/UTurn etc.): available when user selects "allMajorJunctions"
+                kind = JunctionEventTriggerKind::ComplexSurface;
+                priority = 1u;
+            }
+
+            RouteJunctionEvent ev{};
+            ev.event_id = next_event_id++;
+            ev.kind = kind;
+            ev.anchor_link_idx = findLinkIdxForVertex(anchor_vtx);
+            ev.anchor_vertex_idx = anchor_vtx;
+            ev.exit_vertex_idx = exit_vtx;
+            ev.anchor_route_m = anchor_m;
+            ev.exit_route_m = exit_m;
+            ev.anchor_location = tgt.location;
+            ev.approach_heading_deg = computeApproachHeadingDeg(anchor_vtx);
+            ev.maneuver = tgt.maneuver;
+            ev.road_frc = tgt.road_frc;
+            ev.lane_count = tgt.lane_count;
+            ev.physical_lane_count = std::max(carried_phys, std::max(tgt.lane_count, tgt.physical_lane_count));
+            ev.recommended_lane_mask = tgt.recommended_lane_mask;
+            ev.lane_arrow_masks = tgt.lane_arrow_masks;
+            ev.road_name = tgt.road_name;
+            ev.signpost_text = std::move(carried_sp);
+            ev.signpost_board_style = carried_sp_style;
+            ev.static_image_key = std::move(carried_static);
+            ev.real_image_day = std::move(carried_ri_day);
+            ev.real_image_night = std::move(carried_ri_night);
+            ev.has_pre_merge_cut_in = has_cut_in;
+            ev.pre_merge_cut_in_location = cut_in_loc;
+            ev.priority = priority;
+            res.junction_events.push_back(std::move(ev));
+        }
+    }
+
     res.success = true;
     const auto t1 = std::chrono::steady_clock::now();
     res.compute_time_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();

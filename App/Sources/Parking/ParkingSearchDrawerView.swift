@@ -1,5 +1,6 @@
 import SwiftUI
 import CoreLocation
+@preconcurrency import MapKit
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -7,11 +8,27 @@ import ShioriMapCoreSwift
 
 /// Three-Vehicle Offline + Keyless Live Parking Search Drawer.
 /// Designed to sit seamlessly inside `SHAppleMapsGlassDrawerContainer` (via `.shDrawerNavigationBackground()`)
-/// or as a standalone `.sheet`. Supports Near-Me & Near-Destination anchors, Car / BigBike / Scooter switching,
+/// or as a standalone `.sheet`. Supports Near-Me, Near-Destination & Custom Landmark anchors, Car / BigBike / Scooter switching,
 /// mechanical/height/EV/free/live-space filters, and 1-tap Navigate or Add-as-Waypoint actions.
 public struct ParkingSearchDrawerView: View {
+    private struct LandmarkAnchor: Identifiable, Equatable, Sendable {
+        let id: String
+        let title: String
+        let subtitle: String
+        let coordinate: CLLocationCoordinate2D
+        let systemImage: String
+
+        static func == (lhs: LandmarkAnchor, rhs: LandmarkAnchor) -> Bool {
+            lhs.id == rhs.id &&
+            lhs.title == rhs.title &&
+            lhs.coordinate.latitude == rhs.coordinate.latitude &&
+            lhs.coordinate.longitude == rhs.coordinate.longitude
+        }
+    }
+
     private struct QueryKey: Equatable {
         let anchor: SHParkingSearchAnchor
+        let customLandmarkID: String?
         let vehicleMode: SHVehicleMode
         let radiusMeters: Double
         let keyword: String
@@ -40,6 +57,9 @@ public struct ParkingSearchDrawerView: View {
     public let onRequestDismiss: (() -> Void)?
 
     @State private var searchAnchor: SHParkingSearchAnchor
+    @State private var customLandmark: LandmarkAnchor? = nil
+    @State private var landmarkSuggestions: [LandmarkAnchor] = []
+    @State private var isSearchingLandmarks: Bool = false
     @State private var filter: SHParkingFilterOptions
     @State private var keyword: String = ""
     @State private var rawLots: [SHParkingLotItem] = []
@@ -59,6 +79,9 @@ public struct ParkingSearchDrawerView: View {
     }
 
     private var activeAnchorCoordinate: CLLocationCoordinate2D {
+        if let customLandmark {
+            return customLandmark.coordinate
+        }
         if searchAnchor == .nearDestination, let dest = destinationCoordinate {
             return dest
         }
@@ -68,6 +91,7 @@ public struct ParkingSearchDrawerView: View {
     private var queryKey: QueryKey {
         QueryKey(
             anchor: searchAnchor,
+            customLandmarkID: customLandmark?.id,
             vehicleMode: filter.vehicleMode,
             radiusMeters: filter.radiusMeters,
             keyword: keyword
@@ -197,6 +221,11 @@ public struct ParkingSearchDrawerView: View {
             )
             .presentationDragIndicator(.visible)
         }
+        .onChange(of: searchAnchor) { _, _ in
+            if customLandmark != nil {
+                customLandmark = nil
+            }
+        }
         .task(id: queryKey) {
             await performQuery(forceLiveRefresh: false)
         }
@@ -212,12 +241,71 @@ public struct ParkingSearchDrawerView: View {
                 anchorPicker(horizontalPadding: hPad)
             }
 
+            if let pinned = customLandmark {
+                pinnedLandmarkBanner(pinned, horizontalPadding: hPad)
+            }
+
             vehicleModePicker(horizontalPadding: hPad)
 
             searchBarRow(horizontalPadding: hPad)
 
             filterChipsBar(horizontalPadding: hPad)
         }
+    }
+
+    private func pinnedLandmarkBanner(_ landmark: LandmarkAnchor, horizontalPadding: CGFloat = 16) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: landmark.systemImage)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 26, height: 26)
+                .background(Color.blue.gradient, in: Circle())
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(theme.tr(
+                    "「\(landmark.title)」周邊停車場",
+                    "Parking near \(landmark.title)",
+                    "\(landmark.title) 周辺の駐車場"
+                ))
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+                if !landmark.subtitle.isEmpty {
+                    Text(landmark.subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                #if canImport(UIKit)
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                #endif
+                withAnimation(.spring(duration: 0.24)) {
+                    customLandmark = nil
+                }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .shMinimumTouchTarget()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(theme.tr("清除地標基準", "Clear Landmark Anchor", "目印をクリア"))
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 4)
+        .padding(.vertical, 6)
+        .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.blue.opacity(0.32), lineWidth: 0.8)
+        )
+        .padding(.horizontal, horizontalPadding)
     }
 
     private func anchorPicker(horizontalPadding: CGFloat = 16) -> some View {
@@ -276,7 +364,7 @@ public struct ParkingSearchDrawerView: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
                 TextField(
-                    theme.tr("搜尋場名、路名或行政區…", "Search lot name, road, district…", "駐車場名・エリアで検索…"),
+                    theme.tr("搜尋停車場、地標或地址…", "Search parking, landmark, or address…", "駐車場・施設・住所を検索…"),
                     text: $keyword
                 )
                 .textFieldStyle(.plain)
@@ -421,9 +509,77 @@ public struct ParkingSearchDrawerView: View {
     // MARK: - Results List
 
     @ViewBuilder
+    private func landmarkSuggestionsSection(horizontalPadding: CGFloat) -> some View {
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && (!landmarkSuggestions.isEmpty || isSearchingLandmarks) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "mappin.and.ellipse")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Color.blue)
+                    Text(theme.tr("以地標為中心找附近停車場", "Find Parking Around Landmark", "施設周辺の駐車場を探す"))
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if isSearchingLandmarks {
+                        ProgressView().controlSize(.mini)
+                    }
+                }
+                .padding(.horizontal, 2)
+
+                ForEach(landmarkSuggestions) { item in
+                    Button {
+                        selectLandmarkAnchor(item)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: item.systemImage)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.blue)
+                                .frame(width: 28, height: 28)
+                                .background(Color.blue.opacity(0.12), in: Circle())
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                if !item.subtitle.isEmpty {
+                                    Text(item.subtitle)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+
+                            Spacer(minLength: 6)
+
+                            Text(theme.tr("找附近停車", "Nearby P", "周辺駐車"))
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(Color.blue)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(Color.blue.opacity(0.14), in: Capsule())
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .frame(minHeight: SHLayout.minTouchTarget)
+                        .shContentCardSurface(theme, cornerRadius: 14)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, horizontalPadding)
+            .padding(.bottom, 4)
+        }
+    }
+
+    @ViewBuilder
     private func resultsBodyItems(compact: Bool) -> some View {
         let hPad: CGFloat = compact ? 12 : 16
-        if isLoadingOffline && rawLots.isEmpty {
+        landmarkSuggestionsSection(horizontalPadding: hPad)
+
+        if isLoadingOffline && rawLots.isEmpty && landmarkSuggestions.isEmpty {
             VStack(spacing: 10) {
                 ProgressView()
                 Text(theme.tr("正在搜尋離線停車場…", "Searching offline parking…", "オフライン駐車場を検索中…"))
@@ -433,31 +589,33 @@ public struct ParkingSearchDrawerView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 24)
         } else if displayedLots.isEmpty {
-            ContentUnavailableView {
-                Label(
-                    theme.tr("附近查無符合條件的停車場", "No Matching Parking Found", "条件に合う駐車場がありません"),
-                    systemImage: "parkingsign.circle"
-                )
-            } description: {
-                Text(theme.tr(
-                    "試著放寬篩選條件、擴大搜尋半徑，或切換其他車種。",
-                    "Try clearing filters, expanding search radius, or switching vehicle mode.",
-                    "条件を緩めるか検索範囲を広げてみてください。"
-                ))
-            } actions: {
-                if hasActiveFilters {
-                    Button(theme.tr("重設篩選條件", "Reset Filters", "条件をリセット")) {
-                        filter.onlyWithLiveAvailability = false
-                        filter.onlyFree = false
-                        filter.onlyEVCharging = false
-                        filter.onlyHeavyMotoFriendlyOrDedicated = false
-                        filter.excludeMechanical = false
-                        filter.minHeightMeters = nil
+            if landmarkSuggestions.isEmpty {
+                ContentUnavailableView {
+                    Label(
+                        theme.tr("附近查無符合條件的停車場", "No Matching Parking Found", "条件に合う駐車場がありません"),
+                        systemImage: "parkingsign.circle"
+                    )
+                } description: {
+                    Text(theme.tr(
+                        "試著放寬篩選條件、擴大搜尋半徑、切換其他車種，或直接輸入地標名稱查詢附近停車場。",
+                        "Try clearing filters, expanding search radius, switching vehicle mode, or searching a landmark.",
+                        "条件を緩めるか、施設名を入力して周辺の駐車場を検索してみてください。"
+                    ))
+                } actions: {
+                    if hasActiveFilters {
+                        Button(theme.tr("重設篩選條件", "Reset Filters", "条件をリセット")) {
+                            filter.onlyWithLiveAvailability = false
+                            filter.onlyFree = false
+                            filter.onlyEVCharging = false
+                            filter.onlyHeavyMotoFriendlyOrDedicated = false
+                            filter.excludeMechanical = false
+                            filter.minHeightMeters = nil
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
-                    .buttonStyle(.borderedProminent)
                 }
+                .padding(.vertical, 12)
             }
-            .padding(.vertical, 12)
         } else {
             summaryHeaderRow
                 .padding(.horizontal, hPad)
@@ -492,7 +650,7 @@ public struct ParkingSearchDrawerView: View {
 
     @ViewBuilder
     private var resultsContent: some View {
-        if isLoadingOffline && rawLots.isEmpty {
+        if isLoadingOffline && rawLots.isEmpty && landmarkSuggestions.isEmpty {
             VStack(spacing: 12) {
                 ProgressView()
                 Text(theme.tr("正在搜尋離線停車場…", "Searching offline parking…", "オフライン駐車場を検索中…"))
@@ -500,7 +658,7 @@ public struct ParkingSearchDrawerView: View {
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if displayedLots.isEmpty {
+        } else if displayedLots.isEmpty && landmarkSuggestions.isEmpty {
             ContentUnavailableView {
                 Label(
                     theme.tr("附近查無符合條件的停車場", "No Matching Parking Found", "条件に合う駐車場がありません"),
@@ -508,9 +666,9 @@ public struct ParkingSearchDrawerView: View {
                 )
             } description: {
                 Text(theme.tr(
-                    "試著放寬篩選條件、擴大搜尋半徑，或切換其他車種。",
-                    "Try clearing filters, expanding search radius, or switching vehicle mode.",
-                    "条件を緩めるか検索範囲を広げてみてください。"
+                    "試著放寬篩選條件、擴大搜尋半徑、切換其他車種，或直接輸入地標名稱查詢附近停車場。",
+                    "Try clearing filters, expanding search radius, switching vehicle mode, or searching a landmark.",
+                    "条件を緩めるか、施設名を入力して周辺の駐車場を検索してみてください。"
                 ))
             } actions: {
                 if hasActiveFilters {
@@ -541,11 +699,27 @@ public struct ParkingSearchDrawerView: View {
 
     private var summaryHeaderRow: some View {
         HStack {
-            Text(theme.tr(
-                "找到 \(displayedLots.count) 處停車場",
-                "\(displayedLots.count) parking lots found",
-                "\(displayedLots.count) 件の駐車場"
-            ))
+            Text({
+                if let customLandmark {
+                    return theme.tr(
+                        "「\(customLandmark.title)」周邊 \(displayedLots.count) 處停車場",
+                        "\(displayedLots.count) lots near \(customLandmark.title)",
+                        "\(customLandmark.title) 周辺 \(displayedLots.count) 件"
+                    )
+                }
+                if searchAnchor == .nearDestination && destinationCoordinate != nil {
+                    return theme.tr(
+                        "終點周邊找到 \(displayedLots.count) 處停車場",
+                        "\(displayedLots.count) lots near destination",
+                        "目的地周辺 \(displayedLots.count) 件"
+                    )
+                }
+                return theme.tr(
+                    "找到 \(displayedLots.count) 處停車場",
+                    "\(displayedLots.count) parking lots found",
+                    "\(displayedLots.count) 件の駐車場"
+                )
+            }())
             .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)
 
@@ -634,6 +808,117 @@ public struct ParkingSearchDrawerView: View {
         }
     }
 
+    private func selectLandmarkAnchor(_ landmark: LandmarkAnchor) {
+        #if canImport(UIKit)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
+        withAnimation(.spring(duration: 0.24)) {
+            customLandmark = landmark
+            landmarkSuggestions = []
+            keyword = ""
+        }
+    }
+
+    private func searchLandmarks(keyword trimmed: String, near anchor: CLLocationCoordinate2D) async -> [LandmarkAnchor] {
+        guard trimmed.count >= 2 else { return [] }
+        async let poisTask = ShioriMapEngine.shared.searchPoi(
+            keyword: trimmed,
+            near: anchor,
+            radiusMeters: 150_000,
+            limit: 6
+        )
+        async let addrsTask = ShioriMapEngine.shared.searchAddress(trimmed, limit: 4)
+
+        // Optional crossroad detection (e.g. "仁愛路 敦化南路" / "忠孝東路x敦化南路")
+        let crossParts = trimmed
+            .replacingOccurrences(of: "×", with: " ")
+            .replacingOccurrences(of: "與", with: " ")
+            .replacingOccurrences(of: "/", with: " ")
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+        let intersections: [SHIntersectionItem]
+        if crossParts.count == 2 && crossParts[0].count >= 2 && crossParts[1].count >= 2 {
+            intersections = await ShioriMapEngine.shared.searchIntersection(roadA: crossParts[0], roadB: crossParts[1])
+        } else {
+            intersections = []
+        }
+
+        let (pois, addrs) = await (poisTask, addrsTask)
+        guard !Task.isCancelled else { return [] }
+
+        var candidates: [LandmarkAnchor] = []
+        func appendDedup(_ item: LandmarkAnchor) {
+            guard candidates.count < 5 else { return }
+            let dup = candidates.contains { existing in
+                SHParkingLotItem.haversineMeters(existing.coordinate, item.coordinate) < 40.0 &&
+                existing.title.caseInsensitiveCompare(item.title) == .orderedSame
+            }
+            if !dup { candidates.append(item) }
+        }
+
+        for ix in intersections.prefix(2) {
+            appendDedup(LandmarkAnchor(
+                id: "ix_\(ix.roadA)_\(ix.roadB)_\(Int(ix.coordinate.latitude * 10000))",
+                title: ix.description.isEmpty ? "\(ix.roadA) × \(ix.roadB)" : ix.description,
+                subtitle: theme.tr("交叉路口", "Intersection", "交差点"),
+                coordinate: ix.coordinate,
+                systemImage: "arrow.triangle.branch"
+            ))
+        }
+        for poi in pois {
+            let fullTitle = poi.branchName.isEmpty ? poi.name : "\(poi.name)（\(poi.branchName)）"
+            appendDedup(LandmarkAnchor(
+                id: "poi_\(poi.id)",
+                title: fullTitle,
+                subtitle: poi.address,
+                coordinate: poi.coordinate,
+                systemImage: "mappin.and.ellipse"
+            ))
+        }
+        for addr in addrs {
+            appendDedup(LandmarkAnchor(
+                id: "addr_\(addr.fullAddress)",
+                title: addr.fullAddress,
+                subtitle: "\(addr.county)\(addr.town)",
+                coordinate: addr.coordinate,
+                systemImage: "house.fill"
+            ))
+        }
+
+        // Online MapKit fallback when offline index returns < 3 hits (e.g., new stores or English landmark names)
+        if candidates.count < 3 && !Task.isCancelled {
+            let req = MKLocalSearch.Request()
+            req.naturalLanguageQuery = trimmed
+            req.region = MKCoordinateRegion(
+                center: anchor,
+                latitudinalMeters: 80_000,
+                longitudinalMeters: 80_000
+            )
+            if let resp = try? await MKLocalSearch(request: req).start(), !Task.isCancelled {
+                for mapItem in resp.mapItems.prefix(4) {
+                    let coord = mapItem.placemark.coordinate
+                    guard coord.latitude.isFinite, coord.longitude.isFinite else { continue }
+                    let name = mapItem.name ?? trimmed
+                    let sub = [
+                        mapItem.placemark.administrativeArea,
+                        mapItem.placemark.locality,
+                        mapItem.placemark.thoroughfare,
+                        mapItem.placemark.subThoroughfare
+                    ].compactMap { $0 }.joined()
+                    appendDedup(LandmarkAnchor(
+                        id: "mk_\(name)_\(Int(coord.latitude * 10000))_\(Int(coord.longitude * 10000))",
+                        title: name,
+                        subtitle: sub,
+                        coordinate: coord,
+                        systemImage: "mappin.circle.fill"
+                    ))
+                }
+            }
+        }
+        return Array(candidates.prefix(4))
+    }
+
     private func performQuery(forceLiveRefresh: Bool) async {
         let trimmedKeyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedKeyword.isEmpty && !forceLiveRefresh {
@@ -648,6 +933,8 @@ public struct ParkingSearchDrawerView: View {
         let anchor = activeAnchorCoordinate
         let results: [SHParkingLotItem]
         if trimmedKeyword.isEmpty {
+            landmarkSuggestions = []
+            isSearchingLandmarks = false
             results = await repository.nearbyParkingLots(
                 center: anchor,
                 radiusMeters: filter.radiusMeters,
@@ -655,13 +942,20 @@ public struct ParkingSearchDrawerView: View {
                 limit: 80
             )
         } else {
-            results = await repository.searchParkingLots(
+            isSearchingLandmarks = true
+            async let lotsTask = repository.searchParkingLots(
                 keyword: trimmedKeyword,
                 center: anchor,
                 radiusMeters: max(filter.radiusMeters, 15_000),
                 vehicleMode: filter.vehicleMode,
                 limit: 60
             )
+            async let lmTask = searchLandmarks(keyword: trimmedKeyword, near: anchor)
+            let (lotsRes, lmRes) = await (lotsTask, lmTask)
+            guard !Task.isCancelled else { return }
+            results = lotsRes
+            landmarkSuggestions = lmRes
+            isSearchingLandmarks = false
         }
         guard !Task.isCancelled else { return }
         rawLots = results

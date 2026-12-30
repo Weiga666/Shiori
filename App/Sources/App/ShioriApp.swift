@@ -1073,6 +1073,10 @@ public struct RootNavigationShellView: View {
                     onOpenWaypoints: {
                         openLiveRouteStopsEditor()
                     },
+                    onOpenParking: {
+                        isEditingRouteStops = false
+                        activeGlassDrawer = .parking
+                    },
                     onBottomOcclusionHeightChanged: { height in
                         if Swift.abs(previewBottomOcclusionHeight - height) > 2.0 {
                             previewBottomOcclusionHeight = height

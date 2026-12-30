@@ -264,6 +264,100 @@ public struct SHRouteStep: Identifiable, Sendable {
     }
 }
 
+public enum SHJunctionEventTriggerKind: UInt8, Sendable, Codable, Equatable {
+    case freewayExitOrSplit = 0
+    case complexRampOrMerge = 1
+    case roundabout = 2
+    case complexSurface = 3
+}
+
+public struct SHRouteJunctionEvent: Identifiable, Sendable, Equatable {
+    public let id: UInt32
+    public let kind: SHJunctionEventTriggerKind
+    public let anchorLinkIndex: Int
+    public let anchorVertexIndex: Int
+    public let exitVertexIndex: Int
+    public let anchorRouteMeters: Double
+    public let exitRouteMeters: Double
+    public let anchorCoordinate: CLLocationCoordinate2D
+    public let approachHeadingDegrees: Double
+    public let maneuver: SHManeuverKind
+    public let roadFRC: UInt8
+    public let laneCount: UInt8
+    public let physicalLaneCount: UInt8
+    public let recommendedLaneMask: UInt8
+    public let laneArrowMasks: [UInt16]
+    public let roadName: String
+    public let signpostText: String?
+    public let signpostBoardStyle: UInt8
+    public let staticImageKey: String?
+    public let realImageDay: String?
+    public let realImageNight: String?
+    public let preMergeCutInCoordinate: CLLocationCoordinate2D?
+    public let priority: UInt8
+
+    public init(
+        id: UInt32,
+        kind: SHJunctionEventTriggerKind,
+        anchorLinkIndex: Int,
+        anchorVertexIndex: Int,
+        exitVertexIndex: Int,
+        anchorRouteMeters: Double,
+        exitRouteMeters: Double,
+        anchorCoordinate: CLLocationCoordinate2D,
+        approachHeadingDegrees: Double,
+        maneuver: SHManeuverKind,
+        roadFRC: UInt8,
+        laneCount: UInt8 = 0,
+        physicalLaneCount: UInt8 = 0,
+        recommendedLaneMask: UInt8 = 0,
+        laneArrowMasks: [UInt16] = [],
+        roadName: String = "",
+        signpostText: String? = nil,
+        signpostBoardStyle: UInt8 = 0,
+        staticImageKey: String? = nil,
+        realImageDay: String? = nil,
+        realImageNight: String? = nil,
+        preMergeCutInCoordinate: CLLocationCoordinate2D? = nil,
+        priority: UInt8 = 2
+    ) {
+        self.id = id
+        self.kind = kind
+        self.anchorLinkIndex = anchorLinkIndex
+        self.anchorVertexIndex = anchorVertexIndex
+        self.exitVertexIndex = exitVertexIndex
+        self.anchorRouteMeters = anchorRouteMeters
+        self.exitRouteMeters = exitRouteMeters
+        self.anchorCoordinate = anchorCoordinate
+        self.approachHeadingDegrees = approachHeadingDegrees
+        self.maneuver = maneuver
+        self.roadFRC = roadFRC
+        self.laneCount = laneCount
+        self.physicalLaneCount = physicalLaneCount
+        self.recommendedLaneMask = recommendedLaneMask
+        self.laneArrowMasks = laneArrowMasks
+        self.roadName = roadName
+        self.signpostText = signpostText
+        self.signpostBoardStyle = signpostBoardStyle
+        self.staticImageKey = staticImageKey
+        self.realImageDay = realImageDay
+        self.realImageNight = realImageNight
+        self.preMergeCutInCoordinate = preMergeCutInCoordinate
+        self.priority = priority
+    }
+
+    public static func == (lhs: SHRouteJunctionEvent, rhs: SHRouteJunctionEvent) -> Bool {
+        lhs.id == rhs.id &&
+        lhs.kind == rhs.kind &&
+        lhs.anchorVertexIndex == rhs.anchorVertexIndex &&
+        lhs.exitVertexIndex == rhs.exitVertexIndex &&
+        lhs.anchorRouteMeters == rhs.anchorRouteMeters &&
+        lhs.exitRouteMeters == rhs.exitRouteMeters &&
+        lhs.maneuver == rhs.maneuver &&
+        lhs.priority == rhs.priority
+    }
+}
+
 public struct SHCalculatedRoute: Identifiable, Sendable {
     public let id = UUID()
     public let strategyLabel: String
@@ -283,6 +377,7 @@ public struct SHCalculatedRoute: Identifiable, Sendable {
     public let trafficModerateMeters: Double
     public let trafficCongestedMeters: Double
     public let usedOfflineTraffic: Bool
+    public let junctionEvents: [SHRouteJunctionEvent]
 
     public init(
         strategyLabel: String,
@@ -301,7 +396,8 @@ public struct SHCalculatedRoute: Identifiable, Sendable {
         trafficDelaySeconds: Double = 0.0,
         trafficModerateMeters: Double = 0.0,
         trafficCongestedMeters: Double = 0.0,
-        usedOfflineTraffic: Bool = false
+        usedOfflineTraffic: Bool = false,
+        junctionEvents: [SHRouteJunctionEvent] = []
     ) {
         self.strategyLabel = strategyLabel
         self.vehicle = vehicle
@@ -320,6 +416,7 @@ public struct SHCalculatedRoute: Identifiable, Sendable {
         self.trafficModerateMeters = trafficModerateMeters
         self.trafficCongestedMeters = trafficCongestedMeters
         self.usedOfflineTraffic = usedOfflineTraffic
+        self.junctionEvents = junctionEvents
     }
 }
 
@@ -1622,6 +1719,49 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
             unsigRightIndices.append(Int(res.unsignalized_right_turn_vertex_indices[i]))
         }
 
+        var junctionEvents: [SHRouteJunctionEvent] = []
+        junctionEvents.reserveCapacity(res.junction_events.size())
+        for i in 0..<res.junction_events.size() {
+            let je = res.junction_events[i]
+            let sp = String(je.signpost_text)
+            let sk = String(je.static_image_key)
+            let rd = String(je.real_image_day)
+            let rn = String(je.real_image_night)
+            var jeArrows: [UInt16] = []
+            jeArrows.reserveCapacity(je.lane_arrow_masks.size())
+            for k in 0..<je.lane_arrow_masks.size() {
+                jeArrows.append(je.lane_arrow_masks[k])
+            }
+            let cutIn: CLLocationCoordinate2D? = je.has_pre_merge_cut_in
+                ? CLLocationCoordinate2D(latitude: je.pre_merge_cut_in_location.lat, longitude: je.pre_merge_cut_in_location.lon)
+                : nil
+            junctionEvents.append(SHRouteJunctionEvent(
+                id: je.event_id,
+                kind: SHJunctionEventTriggerKind(rawValue: je.kind.rawValue) ?? .complexSurface,
+                anchorLinkIndex: Int(je.anchor_link_idx),
+                anchorVertexIndex: Int(je.anchor_vertex_idx),
+                exitVertexIndex: Int(je.exit_vertex_idx),
+                anchorRouteMeters: je.anchor_route_m,
+                exitRouteMeters: je.exit_route_m,
+                anchorCoordinate: CLLocationCoordinate2D(latitude: je.anchor_location.lat, longitude: je.anchor_location.lon),
+                approachHeadingDegrees: je.approach_heading_deg,
+                maneuver: SHManeuverKind(rawValue: je.maneuver.rawValue) ?? .straight,
+                roadFRC: je.road_frc,
+                laneCount: je.lane_count,
+                physicalLaneCount: je.physical_lane_count,
+                recommendedLaneMask: je.recommended_lane_mask,
+                laneArrowMasks: jeArrows,
+                roadName: String(je.road_name),
+                signpostText: sp.isEmpty ? nil : sp,
+                signpostBoardStyle: je.signpost_board_style,
+                staticImageKey: sk.isEmpty ? nil : sk,
+                realImageDay: rd.isEmpty ? nil : rd,
+                realImageNight: rn.isEmpty ? nil : rn,
+                preMergeCutInCoordinate: cutIn,
+                priority: je.priority
+            ))
+        }
+
         return SHCalculatedRoute(
             strategyLabel: strategyLabel,
             vehicle: preferences.vehicle,
@@ -1639,7 +1779,8 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
             trafficDelaySeconds: res.traffic_delay_sec,
             trafficModerateMeters: res.traffic_moderate_m,
             trafficCongestedMeters: res.traffic_congested_m,
-            usedOfflineTraffic: res.used_offline_traffic
+            usedOfflineTraffic: res.used_offline_traffic,
+            junctionEvents: junctionEvents
         )
     }
 

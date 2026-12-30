@@ -348,6 +348,8 @@ public final class ThemeManager {
     public var enableFreewayLaneSpeedAdvisory: Bool { didSet { persist() } }
     public var enableJunctionRealViewPopup: Bool { didSet { persist() } }
     public var junctionFallbackMode: SHJunctionFallbackMode { didSet { persist() } }
+    public var junctionTriggerScope: SHJunctionTriggerScope { didSet { persist() } }
+    public var junctionTriggerTiming: SHJunctionTriggerTiming { didSet { persist() } }
     public var enableVoiceGuidance: Bool { didSet { persist() } }
     // Granular voice prompt category switches (persisted under "shiori.alert.voice.*" -> auto-included in .sbak!)
     // Group 1: Enforcement, Speed Camera & Overspeed Voice/Audio
@@ -537,6 +539,10 @@ public final class ThemeManager {
         self.enableFreewayLaneSpeedAdvisory = UserDefaults.standard.object(forKey: "shiori.alert.freewayLaneSpeed") as? Bool ?? true
         self.enableJunctionRealViewPopup = UserDefaults.standard.object(forKey: "shiori.alert.junctionPopup") as? Bool ?? true
         self.junctionFallbackMode = Self.resolveMigratedJunctionFallbackMode(defaults: UserDefaults.standard)
+        self.junctionTriggerScope = UserDefaults.standard.string(forKey: "shiori.alert.junctionTriggerScope")
+            .flatMap(SHJunctionTriggerScope.init(rawValue:)) ?? .highwaysAndComplex
+        self.junctionTriggerTiming = UserDefaults.standard.string(forKey: "shiori.alert.junctionTriggerTiming")
+            .flatMap(SHJunctionTriggerTiming.init(rawValue:)) ?? .standard
         self.enableVoiceGuidance = UserDefaults.standard.object(forKey: "shiori.alert.voiceGuidance") as? Bool ?? true
         self.enableEnforcementVoiceGroup = UserDefaults.standard.object(forKey: "shiori.alert.voice.enforcementGroup") as? Bool ?? true
         self.enableSpeedCameraVoice = UserDefaults.standard.object(forKey: "shiori.alert.voice.speedCamera") as? Bool ?? true
@@ -952,6 +958,8 @@ public final class ThemeManager {
         UserDefaults.standard.set(enableFreewayLaneSpeedAdvisory, forKey: "shiori.alert.freewayLaneSpeed")
         UserDefaults.standard.set(enableJunctionRealViewPopup, forKey: "shiori.alert.junctionPopup")
         UserDefaults.standard.set(junctionFallbackMode.rawValue, forKey: "shiori.alert.junctionFallbackMode")
+        UserDefaults.standard.set(junctionTriggerScope.rawValue, forKey: "shiori.alert.junctionTriggerScope")
+        UserDefaults.standard.set(junctionTriggerTiming.rawValue, forKey: "shiori.alert.junctionTriggerTiming")
         UserDefaults.standard.set(enableVoiceGuidance, forKey: "shiori.alert.voiceGuidance")
         UserDefaults.standard.set(enableEnforcementVoiceGroup, forKey: "shiori.alert.voice.enforcementGroup")
         UserDefaults.standard.set(enableSpeedCameraVoice, forKey: "shiori.alert.voice.speedCamera")

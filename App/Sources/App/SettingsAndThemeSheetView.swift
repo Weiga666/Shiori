@@ -448,6 +448,22 @@ private struct NavAlertSettingsSubView: View {
                             Text(mode.localizedTitle(theme.appLanguage)).tag(mode)
                         }
                     }
+                    Picker(
+                        theme.tr("實景觸發範圍", "Junction Trigger Scope", "表示対象"),
+                        selection: $theme.junctionTriggerScope
+                    ) {
+                        ForEach(SHJunctionTriggerScope.allCases) { scope in
+                            Text(scope.localizedTitle(theme.appLanguage)).tag(scope)
+                        }
+                    }
+                    Picker(
+                        theme.tr("實景觸發時機", "Junction Trigger Timing", "表示タイミング"),
+                        selection: $theme.junctionTriggerTiming
+                    ) {
+                        ForEach(SHJunctionTriggerTiming.allCases) { timing in
+                            Text(timing.localizedTitle(theme.appLanguage)).tag(timing)
+                        }
+                    }
                 }
                 Toggle(isOn: $theme.enableOverspeedWarning) {
                     Label(theme.tr("超速警示", "Overspeed Warning"), systemImage: "speedometer")

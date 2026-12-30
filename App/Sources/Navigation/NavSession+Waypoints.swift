@@ -304,6 +304,8 @@ extension NavSessionController {
         var mergedTLIndices: [Int] = []
         var mergedUnsigLeftIndices: [Int] = []
         var mergedUnsigRightIndices: [Int] = []
+        var mergedJunctionEvents: [SHRouteJunctionEvent] = []
+        var nextEventID: UInt32 = 1
 
         for (legIdx, stopCoord) in stopCoords.enumerated() {
             var curPrefs = legPrefs
@@ -334,6 +336,7 @@ extension NavSessionController {
                 }
             }
 
+            let linkOffset = mergedLinks.count
             mergedLinks.append(contentsOf: leg.linkIDs)
             for tlIdx in leg.trafficLightVertexIndices {
                 mergedTLIndices.append(tlIdx + vtxOffset)
@@ -343,6 +346,34 @@ extension NavSessionController {
             }
             for uIdx in leg.unsignalizedRightTurnVertexIndices {
                 mergedUnsigRightIndices.append(uIdx + vtxOffset)
+            }
+            for je in leg.junctionEvents {
+                mergedJunctionEvents.append(SHRouteJunctionEvent(
+                    id: nextEventID,
+                    kind: je.kind,
+                    anchorLinkIndex: je.anchorLinkIndex + linkOffset,
+                    anchorVertexIndex: je.anchorVertexIndex + vtxOffset,
+                    exitVertexIndex: je.exitVertexIndex + vtxOffset,
+                    anchorRouteMeters: je.anchorRouteMeters + totalDist,
+                    exitRouteMeters: je.exitRouteMeters + totalDist,
+                    anchorCoordinate: je.anchorCoordinate,
+                    approachHeadingDegrees: je.approachHeadingDegrees,
+                    maneuver: je.maneuver,
+                    roadFRC: je.roadFRC,
+                    laneCount: je.laneCount,
+                    physicalLaneCount: je.physicalLaneCount,
+                    recommendedLaneMask: je.recommendedLaneMask,
+                    laneArrowMasks: je.laneArrowMasks,
+                    roadName: je.roadName,
+                    signpostText: je.signpostText,
+                    signpostBoardStyle: je.signpostBoardStyle,
+                    staticImageKey: je.staticImageKey,
+                    realImageDay: je.realImageDay,
+                    realImageNight: je.realImageNight,
+                    preMergeCutInCoordinate: je.preMergeCutInCoordinate,
+                    priority: je.priority
+                ))
+                nextEventID &+= 1
             }
 
             let isIntermediateLeg = (legIdx < wps.count)
@@ -391,7 +422,8 @@ extension NavSessionController {
                         signpostBoardStyle: st.signpostBoardStyle,
                         realImageDay: st.realImageDay,
                         realImageNight: st.realImageNight,
-                        laneArrowMasks: st.laneArrowMasks
+                        laneArrowMasks: st.laneArrowMasks,
+                        physicalLaneCount: st.physicalLaneCount
                     ))
                 }
             }
@@ -422,7 +454,8 @@ extension NavSessionController {
             computeTimeMs: totalMs,
             trafficLightVertexIndices: mergedTLIndices,
             unsignalizedLeftTurnVertexIndices: mergedUnsigLeftIndices,
-            unsignalizedRightTurnVertexIndices: mergedUnsigRightIndices
+            unsignalizedRightTurnVertexIndices: mergedUnsigRightIndices,
+            junctionEvents: mergedJunctionEvents
         )
     }
 }

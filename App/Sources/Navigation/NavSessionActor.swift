@@ -288,6 +288,9 @@ public final class NavSessionController {
     var loadedJunctionImageName: String?
     var loadedJunctionFallbackMode: SHJunctionFallbackMode?
     var dismissedJunctionImageName: String?
+    var junctionViewCoordinator = SHJunctionViewCoordinator()
+    var cachedJunctionEventsRouteID: UUID?
+    var cachedJunctionEvents: [SHRouteJunctionEvent] = []
     var activeRouteToken: UInt64 = 0
     var cumulativeRemainingMeters: [Double] = []
     // Req #18 + Bug #43/#44: Section speed zone tracking
@@ -815,6 +818,7 @@ public final class NavSessionController {
     }
 
     public func dismissActiveJunctionImage() {
+        junctionViewCoordinator.dismissActive()
         dismissedJunctionImageName = loadedJunctionImageName
         activeJunctionImage = nil
         activeJunctionFallback = nil
@@ -1097,6 +1101,9 @@ public final class NavSessionController {
         resetSustainedParallelOffRouteState()
         activeAnnouncedCamera = nil
         activeAnnouncedCameras.removeAll()
+        junctionViewCoordinator.reset()
+        cachedJunctionEventsRouteID = nil
+        cachedJunctionEvents = []
         loadedJunctionImageName = nil
         dismissedJunctionImageName = nil
         activeJunctionImage = nil
@@ -1214,6 +1221,9 @@ public final class NavSessionController {
         resetSustainedParallelOffRouteState()
         voiceGuidanceEngine.reset(steps: [])
         lastSpokenRouteStepIndex = nil
+        junctionViewCoordinator.reset()
+        cachedJunctionEventsRouteID = nil
+        cachedJunctionEvents = []
         loadedJunctionImageName = nil
         dismissedJunctionImageName = nil
         activeJunctionImage = nil
@@ -1258,6 +1268,9 @@ public final class NavSessionController {
         voiceGuidanceEngine.reset(steps: [])
         lastSpokenRouteStepIndex = nil
         announcedCameraCoords.removeAll()
+        junctionViewCoordinator.reset()
+        cachedJunctionEventsRouteID = nil
+        cachedJunctionEvents = []
         loadedJunctionImageName = nil
         dismissedJunctionImageName = nil
         activeJunctionImage = nil
@@ -2832,9 +2845,6 @@ public final class NavSessionController {
             if passedStep {
                 let completedIdx = currentStepIndex
                 currentStepIndex += 1
-                loadedJunctionImageName = nil
-                dismissedJunctionImageName = nil
-                activeJunctionImage = nil
                 // Bug #86 Defense-in-Depth: If a delayed P2/P3 prompt for the just-completed turn is still speaking
                 // (e.g. "左轉") after the HUD already flipped to the next maneuver (e.g. "右轉"), cancel it immediately!
                 if let spokenIdx = lastSpokenRouteStepIndex, spokenIdx <= completedIdx {
@@ -2966,11 +2976,11 @@ public final class NavSessionController {
             }
         }
 
-        // Complex Junction Real-View & Automatic Top-Down Tactical Fallback View:
-        // Displays custom WebP/PNG from `junctions.spack` if present; otherwise seamlessly renders
-        // a heading-up real-geometry tactical intersection overview (unless mode == .customImagesOnly).
+        // Independent Junction Real-View Event Track (decoupled from `currentStepIndex`):
+        // Driven purely by monotonic route mileage (`traveledMeters`) and speed-adaptive TTC lead windows.
         if !themeManager.enableJunctionRealViewPopup {
             if activeJunctionImage != nil || activeJunctionFallback != nil {
+                junctionViewCoordinator.reset()
                 loadedJunctionImageName = nil
                 activeJunctionImage = nil
                 activeJunctionFallback = nil
@@ -2978,107 +2988,27 @@ public final class NavSessionController {
                 activeJunctionBuildings = []
             }
         } else {
-            var candidateJunction: (key: String, step: SHRouteStep, distToFork: Double, overrideSignpost: String?, overrideBoardStyle: UInt8, physicalLaneCount: UInt8, preMergeCutInCoordinate: CLLocationCoordinate2D?)?
-            let prefersNightImg = themeManager.selectedPreset.prefersDarkMap || themeManager.isTunnelDarkActive
-            let peekStart = max(0, currentStepIndex - 1)
-            let peekEnd = min(route.steps.count - 1, currentStepIndex + 2)
-            if peekStart <= peekEnd {
-                for sIdx in peekStart...peekEnd {
-                    let s = route.steps[sIdx]
-                    let explicitAssetKey: String? = {
-                        if let img = s.junctionImageName, !img.isEmpty { return img }
-                        let ri = prefersNightImg ? (s.realImageNight ?? s.realImageDay) : (s.realImageDay ?? s.realImageNight)
-                        if let ri, !ri.isEmpty { return ri }
-                        return nil
-                    }()
-                    let isComplexFallbackCandidate =
-                        s.maneuver == .enterRamp || s.maneuver == .enterRampLeft ||
-                        s.maneuver == .enterRoundabout ||
-                        ((s.maneuver == .slightLeft || s.maneuver == .slightRight) &&
-                         (s.laneCount >= 2 || s.signpostText != nil || s.roadFRC <= 2)) ||
-                        (s.roadFRC <= 1 && s.maneuver != .straight && s.maneuver != .depart && s.maneuver != .arrive)
-                    guard explicitAssetKey != nil || isComplexFallbackCandidate else { continue }
-
-                    // If an approach `go_straight` (<=55m) OR ultra-short `slightLeft/slightRight` transition (<=20m,
-                    // e.g. 6m keep-right on 新生北路一段 right into a 125° turn onto 吉林路6巷) is immediately followed
-                    // by a real turn, center & display the REAL turn step so the icon & drawn bend never contradict!
-                    var targetStep = s
-                    var carriedSignpost: String? = s.signpostText
-                    var carriedBoardStyle: UInt8 = s.signpostBoardStyle
-                    var carriedPhysicalLanes: UInt8 = max(s.laneCount, s.physicalLaneCount)
-                    var cutInCoord: CLLocationCoordinate2D? = nil
-                    if (s.maneuver == .straight || s.maneuver == .slightLeft || s.maneuver == .slightRight),
-                       sIdx + 1 < route.steps.count {
-                        let nxt = route.steps[sIdx + 1]
-                        let isMajorTurnNxt =
-                            nxt.maneuver == .turnLeft || nxt.maneuver == .turnRight ||
-                            nxt.maneuver == .sharpLeft || nxt.maneuver == .sharpRight ||
-                            nxt.maneuver == .uTurn
-                        let allowMerge = (s.maneuver == .straight && nxt.maneuver != .straight && nxt.maneuver != .arrive && nxt.maneuver != .depart)
-                            || (s.maneuver != .straight && isMajorTurnNxt)
-                        if allowMerge {
-                            let sVtx = min(s.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
-                            let nVtx = min(nxt.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
-                            let gapM = (sVtx < cumulativeRemainingMeters.count && nVtx < cumulativeRemainingMeters.count)
-                                ? Swift.abs(cumulativeRemainingMeters[sVtx] - cumulativeRemainingMeters[nVtx])
-                                : Self.planarApproxDistanceMeters(s.coordinate, nxt.coordinate)
-                            let mergeCapM: Double = (s.maneuver == .straight) ? 55.0 : 22.0
-                            if gapM <= mergeCapM {
-                                targetStep = nxt
-                                carriedPhysicalLanes = max(carriedPhysicalLanes, max(nxt.laneCount, nxt.physicalLaneCount))
-                                if gapM >= 6.0 {
-                                    cutInCoord = s.coordinate
-                                }
-                                if let ns = nxt.signpostText, !ns.isEmpty {
-                                    carriedSignpost = ns
-                                    carriedBoardStyle = nxt.signpostBoardStyle
-                                }
-                            }
-                        }
-                    }
-
-                    let startVtx = min(targetStep.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
-                    let endVtx = min(max(targetStep.polylineVertexIndex, targetStep.junctionEndVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
-                    let distToFirstFork = (startVtx < cumulativeRemainingMeters.count)
-                        ? (remainingDistanceMeters - cumulativeRemainingMeters[startVtx])
-                        : Self.planarApproxDistanceMeters(currentCoordinate, targetStep.coordinate)
-                    let distToFinalFork = (endVtx < cumulativeRemainingMeters.count)
-                        ? (remainingDistanceMeters - cumulativeRemainingMeters[endVtx])
-                        : distToFirstFork
-                    let maxPopupDist: Double = (targetStep.roadFRC <= 1) ? 260.0 : 170.0
-                    // Never stay locked on an already-passed straight (`Continue ↑`) step showing "即將通過"
-                    // once `currentStepIndex` itself is an upcoming non-straight complex junction within popup range.
-                    if sIdx < currentStepIndex && targetStep.maneuver == .straight && distToFirstFork < -15.0 &&
-                       currentStepIndex < route.steps.count {
-                        let cur = route.steps[currentStepIndex]
-                        let curHasAsset = (cur.junctionImageName?.isEmpty == false) ||
-                            (cur.realImageDay?.isEmpty == false) || (cur.realImageNight?.isEmpty == false)
-                        let curIsComplex =
-                            cur.maneuver == .enterRamp || cur.maneuver == .enterRampLeft ||
-                            cur.maneuver == .enterRoundabout ||
-                            ((cur.maneuver == .slightLeft || cur.maneuver == .slightRight) &&
-                             (cur.laneCount >= 2 || cur.signpostText != nil || cur.roadFRC <= 2)) ||
-                            (cur.roadFRC <= 1 && cur.maneuver != .straight && cur.maneuver != .depart && cur.maneuver != .arrive)
-                        if cur.maneuver != .straight && (curHasAsset || curIsComplex) {
-                            let curVtx = min(cur.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
-                            let curDist = (curVtx < cumulativeRemainingMeters.count)
-                                ? (remainingDistanceMeters - cumulativeRemainingMeters[curVtx])
-                                : Self.planarApproxDistanceMeters(currentCoordinate, cur.coordinate)
-                            let curMaxDist: Double = (cur.roadFRC <= 1) ? 260.0 : 170.0
-                            if curDist <= curMaxDist {
-                                continue
-                            }
-                        }
-                    }
-                    if distToFirstFork <= maxPopupDist && distToFinalFork >= -18.0 {
-                        let key = explicitAssetKey ?? "tactical_\(targetStep.polylineVertexIndex)_\(targetStep.maneuver.rawValue)"
-                        candidateJunction = (key, targetStep, max(0.0, distToFirstFork), carriedSignpost, carriedBoardStyle, carriedPhysicalLanes, cutInCoord)
-                        break
-                    }
-                }
+            if cachedJunctionEventsRouteID != route.id {
+                cachedJunctionEventsRouteID = route.id
+                cachedJunctionEvents = SHJunctionViewCoordinator.effectiveEvents(for: route)
+                junctionViewCoordinator.reset()
             }
-            if let picked = candidateJunction, picked.key != dismissedJunctionImageName {
-                activeJunctionFallbackDistanceMeters = picked.distToFork
+            let routeTotalM = cumulativeRemainingMeters.first ?? route.totalDistanceMeters
+            let traveledM = max(0.0, routeTotalM - remainingDistanceMeters)
+            let speedMps = max(0.0, currentSpeedKmh / 3.6)
+            let prefersNightImg = themeManager.selectedPreset.prefersDarkMap || themeManager.isTunnelDarkActive
+            let decision = junctionViewCoordinator.evaluate(
+                events: cachedJunctionEvents,
+                traveledMeters: traveledM,
+                speedMps: speedMps,
+                scope: themeManager.junctionTriggerScope,
+                timing: themeManager.junctionTriggerTiming,
+                prefersNightAsset: prefersNightImg,
+                isFirstPerson3D: themeManager.junctionFallbackMode == .firstPerson3D
+            )
+
+            if let picked = decision {
+                activeJunctionFallbackDistanceMeters = picked.distanceToAnchorMeters
                 let needsLocalGeometry = (themeManager.junctionFallbackMode == .topDownTactical ||
                                           themeManager.junctionFallbackMode == .firstPerson3D)
                 let needsGeometryUpgrade = (activeJunctionImage == nil &&
@@ -3088,9 +3018,12 @@ public final class NavSessionController {
                 if loadedJunctionImageName != picked.key || needsGeometryUpgrade {
                     loadedJunctionImageName = picked.key
                     loadedJunctionFallbackMode = themeManager.junctionFallbackMode
-                    let imgData = picked.key.hasPrefix("tactical_")
-                        ? nil
-                        : await routingClient.junctionAssetData(named: picked.key)
+                    let imgData: Data?
+                    if let assetKey = picked.explicitAssetKey {
+                        imgData = await routingClient.junctionAssetData(named: assetKey)
+                    } else {
+                        imgData = nil
+                    }
                     if let imgData, let decoded = UIImage(data: imgData) {
                         activeJunctionImage = decoded
                         activeJunctionFallback = nil
@@ -3098,43 +3031,21 @@ public final class NavSessionController {
                     } else {
                         activeJunctionImage = nil
                         if themeManager.junctionFallbackMode != .customImagesOnly {
-                            // Compute approach heading cleanly over ~22-35m immediately before the fork vertex
-                            // so sharp bends further back never skew the heading-up frame.
-                            let approachHdg: Double = {
-                                let vIdx = picked.step.polylineVertexIndex
-                                if vIdx >= 1 && vIdx < route.coordinates.count {
-                                    let p1 = route.coordinates[vIdx]
-                                    var backIdx = vIdx - 1
-                                    var accM = Self.planarApproxDistanceMeters(route.coordinates[backIdx], p1)
-                                    while backIdx > 0 && accM < 22.0 {
-                                        let nextBack = backIdx - 1
-                                        accM += Self.planarApproxDistanceMeters(route.coordinates[nextBack], route.coordinates[backIdx])
-                                        backIdx = nextBack
-                                    }
-                                    let p0 = route.coordinates[backIdx]
-                                    let dx = (p1.longitude - p0.longitude) * cos(p1.latitude * .pi / 180.0)
-                                    let dy = p1.latitude - p0.latitude
-                                    if Swift.abs(dx) + Swift.abs(dy) > 1e-7 {
-                                        var brg = atan2(dx, dy) * 180.0 / .pi
-                                        if brg < 0 { brg += 360.0 }
-                                        return brg
-                                    }
-                                }
-                                return currentHeading
-                            }()
-                            let queryRadiusMeters: Double = (themeManager.junctionFallbackMode == .firstPerson3D)
-                                ? (picked.step.roadFRC <= 1 ? 140.0 : 95.0)
-                                : (picked.step.roadFRC <= 1 ? 84.0 : 56.0)
+                            let ev = picked.event
+                            let approachHdg: Double = ev.approachHeadingDegrees.isFinite && ev.approachHeadingDegrees >= 0.0
+                                ? ev.approachHeadingDegrees
+                                : currentHeading
                             let expectedRouteID = route.id
                             let expectedKey = picked.key
                             let expectedMode = themeManager.junctionFallbackMode
+                            let centerRouteIdx = ev.anchorLinkIndex > 0 ? ev.anchorLinkIndex : activeRouteLinkIndex
                             let geom: SHJunctionLocalGeometry? = needsLocalGeometry
                                 ? await routingClient.junctionLocalGeometry(
-                                    center: picked.step.coordinate,
+                                    center: ev.anchorCoordinate,
                                     approachHeadingDegrees: approachHdg,
-                                    radiusMeters: queryRadiusMeters,
+                                    radiusMeters: picked.queryRadiusMeters,
                                     activeRouteToken: activeRouteToken,
-                                    centerRouteIndex: activeRouteLinkIndex
+                                    centerRouteIndex: centerRouteIdx
                                 )
                                 : nil
                             guard driveMode == .activeNavigation,
@@ -3142,21 +3053,21 @@ public final class NavSessionController {
                                 return
                             }
                             if loadedJunctionImageName == expectedKey,
-                               dismissedJunctionImageName != expectedKey,
+                               !junctionViewCoordinator.dismissedKeys.contains(expectedKey),
                                themeManager.junctionFallbackMode == expectedMode {
                                 activeJunctionBuildings = []
                                 activeJunctionFallback = SHJunctionFallbackPayload(
                                     junctionKey: picked.key,
-                                    maneuver: picked.step.maneuver,
-                                    roadName: picked.step.roadName,
-                                    signpostText: picked.overrideSignpost ?? picked.step.signpostText,
-                                    signpostBoardStyle: picked.overrideSignpost != nil ? picked.overrideBoardStyle : picked.step.signpostBoardStyle,
-                                    laneCount: picked.step.laneCount,
-                                    recommendedLaneMask: picked.step.recommendedLaneMask,
-                                    laneArrowMasks: picked.step.laneArrowMasks,
+                                    maneuver: ev.maneuver,
+                                    roadName: ev.roadName,
+                                    signpostText: ev.signpostText,
+                                    signpostBoardStyle: ev.signpostBoardStyle,
+                                    laneCount: ev.laneCount,
+                                    recommendedLaneMask: ev.recommendedLaneMask,
+                                    laneArrowMasks: ev.laneArrowMasks,
                                     geometry: geom,
-                                    physicalLaneCount: picked.physicalLaneCount,
-                                    preMergeCutInCoordinate: picked.preMergeCutInCoordinate
+                                    physicalLaneCount: ev.physicalLaneCount,
+                                    preMergeCutInCoordinate: ev.preMergeCutInCoordinate
                                 )
                             }
                         } else {

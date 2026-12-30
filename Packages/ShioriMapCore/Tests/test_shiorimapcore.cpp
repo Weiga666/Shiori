@@ -1443,6 +1443,8 @@ int main(int argc, char** argv) {
     {
         shiori::RouteOptions wugu_opts{};
         wugu_opts.vehicle = shiori::VehicleType::Car;
+        wugu_opts.has_pinned_origin_link = true;
+        wugu_opts.pinned_origin_link_id = 650749u; // Pin strictly onto Xi-Wu Viaduct Southbound
         // Start on L#650749 (Xi-Wu Viaduct Southbound, past N#32413) -> End on L#867236 (Wugu Exit)
         const auto wr = ctx.calculateRoute({121.4520, 25.0731}, {121.4398, 25.0698}, wugu_opts);
         ASSERT_TRUE(wr.success && !wr.steps.empty(), "Test 18: Wugu exit route must succeed");
@@ -1459,6 +1461,36 @@ int main(int argc, char** argv) {
         ASSERT_TRUE(!saw_phantom_straight_0130, "Test 18: j_fwy_0130 must NOT emit phantom Continue step on straight OSM-split node");
         ASSERT_TRUE(saw_real_ramp_0130, "Test 18: j_fwy_0130 must attach to real Wugu EnterRamp step with rightmost lane 0x4");
         std::printf("[PASS] Test 18 Wugu Exit j_fwy_0130 Real-Fork Anchoring (0 phantom straight steps, rightmost lane 0x4)\n");
+
+        // 19. Independent Junction Real-View Event Track (`route.junction_events`)
+        ASSERT_TRUE(!wr.junction_events.empty(), "Test 19: Wugu route must populate independent junction_events");
+        bool saw_wugu_event = false;
+        double prev_ev_m = -1.0;
+        for (const auto& ev : wr.junction_events) {
+            ASSERT_TRUE(ev.anchor_route_m >= prev_ev_m, "Test 19: junction_events must be monotonically ordered by anchor_route_m");
+            ASSERT_TRUE(ev.exit_route_m >= ev.anchor_route_m, "Test 19: exit_route_m must be >= anchor_route_m");
+            ASSERT_TRUE(ev.approach_heading_deg >= 0.0 && ev.approach_heading_deg < 360.0, "Test 19: approach_heading_deg in [0, 360)");
+            prev_ev_m = ev.anchor_route_m;
+            if (ev.static_image_key == "j_fwy_0130") {
+                ASSERT_TRUE(ev.kind == shiori::JunctionEventTriggerKind::FreewayExitOrSplit, "Test 19: Wugu exit must be FreewayExitOrSplit");
+                ASSERT_TRUE(ev.maneuver == shiori::ManeuverType::EnterRamp, "Test 19: Wugu exit event maneuver must be EnterRamp");
+                ASSERT_TRUE(ev.lane_count == 3u && ev.recommended_lane_mask == 0x4u, "Test 19: Wugu exit event must carry rightmost lane 0x4");
+                ASSERT_TRUE(ev.approach_heading_deg >= 235.0 && ev.approach_heading_deg <= 265.0, "Test 19: Wugu exit heading ~251 deg");
+                saw_wugu_event = true;
+            }
+        }
+        ASSERT_TRUE(saw_wugu_event, "Test 19: Must find independent j_fwy_0130 FreewayExitOrSplit event");
+        shiori::RouteOptions long_opts{};
+        long_opts.vehicle = shiori::VehicleType::Car;
+        const auto long_r = ctx.calculateRoute({121.5645, 25.0339}, {120.3014, 22.6273}, long_opts);
+        ASSERT_TRUE(long_r.success && long_r.junction_events.size() >= 10u, "Test 19: Taipei->Kaohsiung must produce >= 10 junction_events");
+        double prev_long_m = -1.0;
+        for (const auto& ev : long_r.junction_events) {
+            ASSERT_TRUE(ev.anchor_route_m >= prev_long_m && ev.exit_route_m >= ev.anchor_route_m, "Test 19: Long route junction_events monotonic");
+            prev_long_m = ev.anchor_route_m;
+        }
+        std::printf("[PASS] Test 19 Independent Junction Event Track (Wugu=%zu events, Taipei->Kaohsiung=%zu events, monotonic)\n",
+                    wr.junction_events.size(), long_r.junction_events.size());
     }
 
     ctx.close();
