@@ -5369,14 +5369,16 @@ def _jg_compute_group_fields(
             u_in = int(l["from_node"]) in g_set
             v_in = int(l["to_node"]) in g_set
             if u_in and v_in:
-                if _jg_is_clean_surface_link(l) or (
-                    not l.get("_removed_from_graph")
-                    and l.get("oneway", "both") != "closed"
-                    and int(l.get("is_elevated", 0)) == 0
-                    and int(l.get("is_tunnel", 0)) == 0
-                    and l.get("road_class", "") not in _JG_EXCLUDED_ROAD_CLASSES
-                    and l.get("road_form", "") not in _JG_EXCLUDED_ROAD_FORMS
-                    and int(l.get("length_m", 0)) <= 65
+                if int(l.get("length_m", 0)) <= 50 and (
+                    _jg_is_clean_surface_link(l)
+                    or (
+                        not l.get("_removed_from_graph")
+                        and l.get("oneway", "both") != "closed"
+                        and int(l.get("is_elevated", 0)) == 0
+                        and int(l.get("is_tunnel", 0)) == 0
+                        and l.get("road_class", "") not in _JG_EXCLUDED_ROAD_CLASSES
+                        and l.get("road_form", "") not in _JG_EXCLUDED_ROAD_FORMS
+                    )
                 ):
                     internal_lids_set.add(lid)
             elif u_in ^ v_in:
@@ -5500,8 +5502,9 @@ def build_junction_groups(
 
     node_deg = {nid: len(lst) for nid, lst in node_inc_all.items()}
 
-    # Spatial index of overhead elevated viaduct segments (for wide under-viaduct crossings 43m..64m, e.g. 建國高架下)
-    _VIADUCT_OVERHEAD_FORMS = frozenset({"expressway_viaduct", "freeway_viaduct", "arterial_viaduct", "overpass"})
+    # Spatial index of overhead elevated viaduct/bridge segments (for under-viaduct separation >= 26m, e.g. 建國高架, 台64/65/74, 國道, 大橋引道)
+    _VIADUCT_OVERHEAD_FORMS = frozenset({"expressway_viaduct", "freeway_viaduct", "arterial_viaduct", "overpass", "bridge"})
+    _VIADUCT_BRIDGE_CLASSES = frozenset({"freeway", "expressway", "arterial", "major_road", "secondary_road"})
     VIADUCT_CELL = 50.0
     viaduct_grid: dict[tuple[int, int], list[tuple[float, float, float, float, float, float]]] = collections.defaultdict(list)
     for l in links:
@@ -5512,7 +5515,10 @@ def build_junction_groups(
         rf = l.get("road_form", "")
         rc = l.get("road_class", "")
         nm = l.get("name", "") or ""
-        if rf not in _VIADUCT_OVERHEAD_FORMS and rc not in ("freeway", "expressway") and "高架" not in nm:
+        if rf == "bridge":
+            if rc not in _VIADUCT_BRIDGE_CLASSES and "高架" not in nm and "大橋" not in nm:
+                continue
+        elif rf not in _VIADUCT_OVERHEAD_FORMS and rc not in ("freeway", "expressway") and "高架" not in nm:
             continue
         pts97 = l.get("pts97")
         if pts97 and len(pts97) >= 2:
@@ -5554,7 +5560,7 @@ def build_junction_groups(
             return False
         ex, ey = dir_uv
         for ax, ay, bx, by, tx, ty in bucket:
-            if abs(tx * ex + ty * ey) > 0.65:
+            if abs(tx * ex + ty * ey) > 0.78:
                 continue
             dx = bx - ax
             dy = by - ay
@@ -5744,27 +5750,88 @@ def build_junction_groups(
                 return False
         return True
 
-    # Collect Condition A, B, C merge candidates: (length_m, priority, tuple_of_nodes, is_under_viaduct)
-    candidates: list[tuple[int, int, tuple[int, ...], bool]] = []
-    cond_hits = {"A": 0, "B": 0, "C": 0, "D": 0, "E": 0, "closure": 0}
+    # Collect Condition A, B, C merge candidates: (length_m, priority, tuple_of_nodes)
+    # Two-Traffic-Light / Under-Viaduct Separation Rules:
+    #   1. NEVER widen under-viaduct bridges beyond standard 42m (reverts af71513 wide under-viaduct merge).
+    #   2. Under-Viaduct Separation: if a bridge passes directly beneath an overhead viaduct (e.g. 建國高架, 台64, 台65,
+    #      台61, 台74, 台88, 新生高架, 國1/3/4/5/10) with total span >= 26m (or chord >= 26m), DO NOT merge u and v —
+    #      each side of the viaduct remains its own independent compound junction (drivers stop for 2 separate lights).
+    #   3. General Two-Signal Separation: even without an overhead viaduct, if a bridge connecting two deg>=3
+    #      intersections (u, v) has total span >= 28m (or chord >= 28m) AND drivers traversing straight across u->...->v
+    #      (or v->...->u) encounter TWO sequential traffic lights (an external collinear approach entering u has a
+    #      signal at u AND the bridge link entering v also has a signal at v), keep them as 2 separate compound junctions.
     MAX_STANDARD_BRIDGE_M = 42
-    MAX_UNDER_VIADUCT_BRIDGE_M = 64
+    UNDER_VIADUCT_SEPARATE_M = 26
+    TWO_SIGNAL_SEPARATE_M = 28
+
+    def _has_signal_into(link_dict: dict, target_node: int) -> bool:
+        if int(link_dict.get("from_node")) == target_node:
+            return int(link_dict.get("signal_bwd", 0)) != 0
+        if int(link_dict.get("to_node")) == target_node:
+            return int(link_dict.get("signal_fwd", 0)) != 0
+        return False
+
+    def _has_collinear_external_signal_entry(node_id: int, travel_dir: tuple[float, float], exclude_lids: set[int]) -> bool:
+        """True if an external link approaching `node_id` roughly along `travel_dir` (dot >= 0.65) has a signal at `node_id`."""
+        tx, ty = travel_dir
+        for l in node_inc_all.get(node_id, ()):
+            if int(l["link_id"]) in exclude_lids:
+                continue
+            if not _has_signal_into(l, node_id):
+                continue
+            # Check travel direction of `l` entering `node_id`
+            u_l, v_l = int(l["from_node"]), int(l["to_node"])
+            nu_l, nv_l = node_map.get(u_l), node_map.get(v_l)
+            if not nu_l or not nv_l:
+                continue
+            if v_l == node_id:
+                dx_l, dy_l = nv_l[0] - nu_l[0], nv_l[1] - nu_l[1]
+            else:
+                dx_l, dy_l = nu_l[0] - nv_l[0], nu_l[1] - nv_l[1]
+            nl = math.hypot(dx_l, dy_l)
+            if nl <= 1e-6:
+                continue
+            if (dx_l * tx + dy_l * ty) / nl >= 0.65:
+                return True
+        return False
+
+    def _should_keep_separate_two_junctions(
+        u: int, v: int, chain_links: list[dict], tot_lm: int, chord_m: float, dir_uv: tuple[float, float]
+    ) -> bool:
+        # Rule 1: Wide under-viaduct crossing (>= 26m beneath overhead viaduct) -> 2 independent compound junctions
+        if (tot_lm >= UNDER_VIADUCT_SEPARATE_M or chord_m >= float(UNDER_VIADUCT_SEPARATE_M)) and _is_under_viaduct_crossing(u, v, dir_uv):
+            return True
+        # Rule 2: Consecutive double-signaled crossroads (>= 28m) where straight-through traffic stops at 2 signals
+        if (
+            (tot_lm >= TWO_SIGNAL_SEPARATE_M or chord_m >= float(TWO_SIGNAL_SEPARATE_M))
+            and node_deg.get(u, 0) >= 3
+            and node_deg.get(v, 0) >= 3
+            and u in signal_nodes
+            and v in signal_nodes
+        ):
+            chain_lids = {int(l["link_id"]) for l in chain_links}
+            # Forward direction u -> ... -> v: external collinear signal into u AND chain link signal into v
+            last_to_v = next((l for l in chain_links if int(l["from_node"]) == v or int(l["to_node"]) == v), None)
+            if last_to_v is not None and _has_signal_into(last_to_v, v) and _has_collinear_external_signal_entry(u, dir_uv, chain_lids):
+                return True
+            # Reverse direction v -> ... -> u: external collinear signal into v AND chain link signal into u
+            rev_dir = (-dir_uv[0], -dir_uv[1])
+            last_to_u = next((l for l in chain_links if int(l["from_node"]) == u or int(l["to_node"]) == u), None)
+            if last_to_u is not None and _has_signal_into(last_to_u, u) and _has_collinear_external_signal_entry(v, rev_dir, chain_lids):
+                return True
+        return False
+
+    candidates: list[tuple[int, int, tuple[int, ...]]] = []
+    cond_hits = {"A": 0, "B": 0, "C": 0, "D": 0, "E": 0, "closure": 0, "blocked_two_sig": 0}
 
     for e in clean_links:
         lm = int(e.get("length_m", 0))
-        if lm > MAX_UNDER_VIADUCT_BRIDGE_M:
+        if lm > MAX_STANDARD_BRIDGE_M:
             continue
         u = int(e["from_node"])
         v = int(e["to_node"])
         if u in rb_nodes or v in rb_nodes:
             continue
-        # Condition B (explicit junction_connector / lane_connector <= 38m, both deg >= 3)
-        if lm <= 38 and e.get("road_form") in ("junction_connector", "lane_connector"):
-            if node_deg.get(u, 0) >= 3 and node_deg.get(v, 0) >= 3:
-                candidates.append((lm, 0, (u, v), False))
-                cond_hits["B"] += 1
-                continue
-        # Condition A (median crossing <= 42m, or 43..64m directly beneath a perpendicular overhead viaduct)
         nu = node_map.get(u)
         nv = node_map.get(v)
         if not nu or not nv:
@@ -5778,24 +5845,61 @@ def build_junction_groups(
                 continue
         else:
             de = (dx / dn, dy / dn)
-        is_uv = lm > MAX_STANDARD_BRIDGE_M
-        if is_uv and not _is_under_viaduct_crossing(u, v, de):
+        if _should_keep_separate_two_junctions(u, v, [e], lm, dn, de):
+            cond_hits["blocked_two_sig"] += 1
             continue
+        # Condition B (explicit junction_connector / lane_connector <= 38m, both deg >= 3)
+        if lm <= 38 and e.get("road_form") in ("junction_connector", "lane_connector"):
+            if node_deg.get(u, 0) >= 3 and node_deg.get(v, 0) >= 3:
+                candidates.append((lm, 0, (u, v)))
+                cond_hits["B"] += 1
+                continue
+        # Condition A (median crossing <= 42m)
         be = _base(e.get("name", ""))
         excl_bases = {be} if be else set()
         if _matches_cond_a(u, v, de, {int(e["link_id"])}, excl_bases):
-            candidates.append((lm, 1, (u, v), is_uv))
+            candidates.append((lm, 1, (u, v)))
             cond_hits["A"] += 1
+            continue
+        # Condition A2 (same-side parallel one-way frontage + surface ramp / slow-lane <= 16m, e.g. 建國高架同側平面與閘道/慢車道)
+        if lm <= 16 and dn <= 16.5 and node_deg.get(u, 0) >= 3 and node_deg.get(v, 0) >= 3 and (u in signal_nodes or v in signal_nodes):
+            lid_e = int(e["link_id"])
+            _RAMP_OR_AUX_FORMS = ("interchange_ramp", "slow_lane", "under_viaduct", "bridge")
+            def _oneway_cross_dirs(nid: int) -> list[tuple[tuple[float, float], bool]]:
+                out_d: list[tuple[tuple[float, float], bool]] = []
+                for l_c in node_inc_all.get(nid, ()):
+                    if int(l_c["link_id"]) == lid_e or l_c.get("oneway", "both") == "both" or l_c.get("oneway") == "closed":
+                        continue
+                    if int(l_c.get("is_tunnel", 0)) != 0 or l_c.get("road_form", "") == "roundabout":
+                        continue
+                    # Skip overhead viaducts, but allow surface ramps and low-speed motorcycle bridges (e.g. 機慢車專用道)
+                    if _is_blocking_elevated_link(l_c):
+                        continue
+                    dc = _travel_dir_at_node(l_c, nid)
+                    if dc is None or abs(dc[0] * de[0] + dc[1] * de[1]) > 0.55:
+                        continue
+                    is_aux = int(l_c.get("is_ramp", 0)) == 1 or l_c.get("road_form", "") in _RAMP_OR_AUX_FORMS
+                    out_d.append((dc, is_aux))
+                return out_d
+            du_c = _oneway_cross_dirs(u)
+            dv_c = _oneway_cross_dirs(v)
+            if du_c and dv_c and any(
+                (a_is_aux or b_is_aux) and (da[0] * db[0] + da[1] * db[1] >= 0.70)
+                for da, a_is_aux in du_c
+                for db, b_is_aux in dv_c
+            ):
+                candidates.append((lm, 1, (u, v)))
+                cond_hits["A"] += 1
 
-    # Condition C (2-hop & 3-hop median crossing bridges, <= 42m standard or <= 64m directly beneath an overhead viaduct):
+    # Condition C (2-hop & 3-hop median crossing bridges, <= 42m):
     # - Classic deg-2 split-node bridge (2-hop)
-    # - Collinear median-carriageway bridge across deg>=3 surface nodes (e.g. under-viaduct surface ramps, central bus/fast lanes)
+    # - Collinear median-carriageway bridge across deg>=3 surface nodes
     short_clean_by_node: dict[int, list[dict]] = collections.defaultdict(list)
     for nid, lst in node_inc_clean.items():
         if nid in rb_nodes:
             continue
         for l in lst:
-            if int(l.get("length_m", 0)) <= MAX_UNDER_VIADUCT_BRIDGE_M:
+            if int(l.get("length_m", 0)) <= MAX_STANDARD_BRIDGE_M:
                 short_clean_by_node[nid].append(l)
 
     seen_c_tuples: set[tuple[int, ...]] = set()
@@ -5816,7 +5920,7 @@ def build_junction_groups(
                 continue
             e1, e2 = inc_m[0], inc_m[1]
             tot_lm = int(e1.get("length_m", 0)) + int(e2.get("length_m", 0))
-            if tot_lm > MAX_UNDER_VIADUCT_BRIDGE_M:
+            if tot_lm > MAX_STANDARD_BRIDGE_M:
                 continue
             u = int(e1["to_node"]) if int(e1["from_node"]) == m else int(e1["from_node"])
             v = int(e2["to_node"]) if int(e2["from_node"]) == m else int(e2["from_node"])
@@ -5829,11 +5933,11 @@ def build_junction_groups(
                 continue
             dx, dy = nv[0] - nu[0], nv[1] - nu[1]
             dn = math.hypot(dx, dy)
-            if dn <= 1e-6:
+            if dn <= 1e-6 or dn > float(MAX_STANDARD_BRIDGE_M):
                 continue
             dir_uv = (dx / dn, dy / dn)
-            is_uv = tot_lm > MAX_STANDARD_BRIDGE_M or dn > float(MAX_STANDARD_BRIDGE_M)
-            if is_uv and not _is_under_viaduct_crossing(u, v, dir_uv):
+            if _should_keep_separate_two_junctions(u, v, [e1, e2], tot_lm, dn, dir_uv):
+                cond_hits["blocked_two_sig"] += 1
                 continue
             excl_lids = {int(e1["link_id"]), int(e2["link_id"])}
             excl_bases = {b for b in (_base(e1.get("name", "")), _base(e2.get("name", ""))) if b}
@@ -5841,7 +5945,7 @@ def build_junction_groups(
                 nt = (u, m, v) if u < v else (v, m, u)
                 if nt not in seen_c_tuples:
                     seen_c_tuples.add(nt)
-                    candidates.append((tot_lm, 2, nt, is_uv))
+                    candidates.append((tot_lm, 2, nt))
                     cond_hits["C"] += 1
             continue
 
@@ -5871,7 +5975,7 @@ def build_junction_groups(
             for j in range(i + 1, len(inc_m_short)):
                 e2 = inc_m_short[j]
                 tot_lm = int(e1.get("length_m", 0)) + int(e2.get("length_m", 0))
-                if tot_lm > MAX_UNDER_VIADUCT_BRIDGE_M:
+                if tot_lm > MAX_STANDARD_BRIDGE_M:
                     continue
                 v = int(e2["to_node"]) if int(e2["from_node"]) == m else int(e2["from_node"])
                 if v == u or v in rb_nodes or node_deg.get(v, 0) < 3:
@@ -5888,11 +5992,11 @@ def build_junction_groups(
                     continue
                 dx, dy = nv[0] - nu[0], nv[1] - nu[1]
                 dn = math.hypot(dx, dy)
-                if dn <= 1e-6 or dn > float(MAX_UNDER_VIADUCT_BRIDGE_M):
+                if dn <= 1e-6 or dn > float(MAX_STANDARD_BRIDGE_M):
                     continue
                 dir_uv = (dx / dn, dy / dn)
-                is_uv = tot_lm > MAX_STANDARD_BRIDGE_M or dn > float(MAX_STANDARD_BRIDGE_M)
-                if is_uv and not _is_under_viaduct_crossing(u, v, dir_uv):
+                if _should_keep_separate_two_junctions(u, v, [e1, e2], tot_lm, dn, dir_uv):
+                    cond_hits["blocked_two_sig"] += 1
                     continue
                 excl_lids = {int(e1["link_id"]), int(e2["link_id"])}
                 excl_bases = {b for b in (b1, b2) if b}
@@ -5904,10 +6008,10 @@ def build_junction_groups(
                 nt = (u, m, v) if u < v else (v, m, u)
                 if nt not in seen_c_tuples:
                     seen_c_tuples.add(nt)
-                    candidates.append((tot_lm, 2, nt, is_uv))
+                    candidates.append((tot_lm, 2, nt))
                     cond_hits["C"] += 1
 
-    # 3-hop collinear median bridge u --e1--> m1 --e2--> m2 --e3--> v (<= 42m standard or <= 64m under overhead viaduct)
+    # 3-hop collinear median bridge u --e1--> m1 --e2--> m2 --e3--> v (<= 42m)
     for u, deg_u in node_deg.items():
         if deg_u < 3 or u in rb_nodes:
             continue
@@ -5939,7 +6043,7 @@ def build_junction_groups(
                 if int(e2["link_id"]) == int(e1["link_id"]):
                     continue
                 l12 = l1 + int(e2.get("length_m", 0))
-                if l12 > MAX_UNDER_VIADUCT_BRIDGE_M:
+                if l12 > MAX_STANDARD_BRIDGE_M:
                     continue
                 m2 = int(e2["to_node"]) if int(e2["from_node"]) == m1 else int(e2["from_node"])
                 if m2 in (u, m1) or m2 in rb_nodes:
@@ -5959,7 +6063,7 @@ def build_junction_groups(
                     if lid3 == int(e1["link_id"]) or lid3 == int(e2["link_id"]):
                         continue
                     tot_lm = l12 + int(e3.get("length_m", 0))
-                    if tot_lm > MAX_UNDER_VIADUCT_BRIDGE_M:
+                    if tot_lm > MAX_STANDARD_BRIDGE_M:
                         continue
                     v = int(e3["to_node"]) if int(e3["from_node"]) == m2 else int(e3["from_node"])
                     if v in (u, m1, m2) or v <= u or v in rb_nodes or node_deg.get(v, 0) < 3:
@@ -5977,11 +6081,11 @@ def build_junction_groups(
                         continue
                     dx, dy = nv[0] - nu[0], nv[1] - nu[1]
                     dn = math.hypot(dx, dy)
-                    if dn <= 1e-6 or dn > float(MAX_UNDER_VIADUCT_BRIDGE_M):
+                    if dn <= 1e-6 or dn > float(MAX_STANDARD_BRIDGE_M):
                         continue
                     dir_uv = (dx / dn, dy / dn)
-                    is_uv = tot_lm > MAX_STANDARD_BRIDGE_M or dn > float(MAX_STANDARD_BRIDGE_M)
-                    if is_uv and not _is_under_viaduct_crossing(u, v, dir_uv):
+                    if _should_keep_separate_two_junctions(u, v, [e1, e2, e3], tot_lm, dn, dir_uv):
+                        cond_hits["blocked_two_sig"] += 1
                         continue
                     chain_lids = {int(e1["link_id"]), int(e2["link_id"]), lid3}
                     matched_av = _matches_cond_a_bases(u, v, dir_uv, chain_lids, excl_bases)
@@ -5995,13 +6099,12 @@ def build_junction_groups(
                     nt = (u, m1, m2, v)
                     if nt not in seen_c_tuples:
                         seen_c_tuples.add(nt)
-                        candidates.append((tot_lm, 3, nt, is_uv))
+                        candidates.append((tot_lm, 3, nt))
                         cond_hits["C"] += 1
 
-    # Guarded Union-Find (<= 12 nodes, <= 70.0m standard or <= 82.0m for wide under-viaduct crossings)
+    # Guarded Union-Find (<= 12 nodes, <= 70.0m max pairwise TWD97 distance)
     MAX_GROUP_NODES = 12
     MAX_DIAMETER_SQ = 70.0 * 70.0
-    UNDER_VIADUCT_MAX_DIAMETER_SQ = 82.0 * 82.0
     parent: dict[int, int] = {}
     comp_members: dict[int, list[int]] = {}
 
@@ -6059,8 +6162,8 @@ def build_junction_groups(
         return True
 
     candidates.sort(key=lambda item: (item[0], item[1], item[2]))
-    for _lm, _prio, ntuple, is_uv in candidates:
-        _try_merge_nodes(ntuple, max_diam_sq=(UNDER_VIADUCT_MAX_DIAMETER_SQ if is_uv else MAX_DIAMETER_SQ))
+    for _lm, _prio, ntuple in candidates:
+        _try_merge_nodes(ntuple)
 
     # Condition E: Solid-median opposite-carriageway signal pairing (no vehicular link across raised median).
     # Ultra-conservative guards:
@@ -6172,6 +6275,14 @@ def build_junction_groups(
             continue
         if _comp_has_opposite_dirs(ru, bn) and _comp_has_opposite_dirs(rv, bn):
             continue
+        # Never pair across an overhead viaduct if >= 22m (keep both sides as independent junctions!)
+        if _dist >= 22.0:
+            nu_e, nv_e = node_map.get(u), node_map.get(v)
+            if nu_e and nv_e:
+                dx_e, dy_e = nv_e[0] - nu_e[0], nv_e[1] - nu_e[1]
+                dn_e = math.hypot(dx_e, dy_e)
+                if dn_e > 1e-6 and _is_under_viaduct_crossing(u, v, (dx_e / dn_e, dy_e / dn_e)):
+                    continue
         if _try_merge_nodes((u, v), max_diam_sq=E_MAX_DIAM_SQ):
             cond_hits["E"] += 1
 
