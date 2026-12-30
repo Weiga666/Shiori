@@ -40,6 +40,7 @@ public struct ShioriMapLibreView: View {
     public let activeRouteSegmentIndex: Int
     public let activeRouteSegmentFraction: Double
     public let destinationCoordinate: CLLocationCoordinate2D?
+    public let snappedDestinationCoordinate: CLLocationCoordinate2D?
     public let destinationTitle: String?
     public let waypointCoordinates: [CLLocationCoordinate2D]
     public let approachingCameras: [SHSpeedCameraAlert]
@@ -88,6 +89,7 @@ public struct ShioriMapLibreView: View {
         activeRouteSegmentIndex: Int = 0,
         activeRouteSegmentFraction: Double = 0.0,
         destinationCoordinate: CLLocationCoordinate2D? = nil,
+        snappedDestinationCoordinate: CLLocationCoordinate2D? = nil,
         destinationTitle: String? = nil,
         waypointCoordinates: [CLLocationCoordinate2D] = [],
         approachingCameras: [SHSpeedCameraAlert] = [],
@@ -135,6 +137,7 @@ public struct ShioriMapLibreView: View {
         self.activeRouteSegmentIndex = activeRouteSegmentIndex
         self.activeRouteSegmentFraction = activeRouteSegmentFraction
         self.destinationCoordinate = destinationCoordinate
+        self.snappedDestinationCoordinate = snappedDestinationCoordinate
         self.destinationTitle = destinationTitle
         self.waypointCoordinates = waypointCoordinates
         self.approachingCameras = approachingCameras
@@ -186,6 +189,7 @@ public struct ShioriMapLibreView: View {
             activeRouteSegmentIndex: activeRouteSegmentIndex,
             activeRouteSegmentFraction: activeRouteSegmentFraction,
             destinationCoordinate: destinationCoordinate,
+            snappedDestinationCoordinate: snappedDestinationCoordinate,
             destinationTitle: destinationTitle,
             waypointCoordinates: waypointCoordinates,
             approachingCameras: approachingCameras,
@@ -461,6 +465,7 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
     let activeRouteSegmentIndex: Int
     let activeRouteSegmentFraction: Double
     let destinationCoordinate: CLLocationCoordinate2D?
+    let snappedDestinationCoordinate: CLLocationCoordinate2D?
     let destinationTitle: String?
     let waypointCoordinates: [CLLocationCoordinate2D]
     let approachingCameras: [SHSpeedCameraAlert]
@@ -711,6 +716,8 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
         private var renderedFarTailStartIndex: Int = -1
         private var renderedDestinationLat: Double?
         private var renderedDestinationLon: Double?
+        private var renderedArrivalConnectorSignature: Int = -1
+        private var renderedArrivalConnectorDarkMap: Bool? = nil
         private var renderedWaypointSignature: Int = -1
         private var renderedCameraIDs: [Int32] = []
         private var lastActiveSectionStartCameraID: Int32? = nil
@@ -830,6 +837,8 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
             renderedFarTailStartIndex = -1
             renderedDestinationLat = nil
             renderedDestinationLon = nil
+            renderedArrivalConnectorSignature = -1
+            renderedArrivalConnectorDarkMap = nil
             renderedWaypointSignature = -1
             renderedParkingSignature = -1
             renderedParkingExploreSignature = -1
@@ -2810,7 +2819,11 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                 moveLayer("shiori-ov-cam-ripple-0", above: "shiori-ov-cam-ripple-1")
                 moveLayer("shiori-ov-cam-active-icon", above: "shiori-ov-cam-ripple-0")
                 moveLayer("shiori-ov-waypoints-layer", above: "shiori-ov-cam-active-icon")
-                moveLayer("shiori-ov-dest-layer", above: "shiori-ov-waypoints-layer")
+                moveLayer("shiori-ov-arrival-connector-line", above: style.layer(withIdentifier: "shiori-ov-waypoints-layer") != nil ? "shiori-ov-waypoints-layer" : "shiori-ov-cam-active-icon")
+                let destBaseAnchor = style.layer(withIdentifier: "shiori-ov-arrival-connector-line") != nil
+                    ? "shiori-ov-arrival-connector-line"
+                    : "shiori-ov-waypoints-layer"
+                moveLayer("shiori-ov-dest-layer", above: destBaseAnchor)
                 let pinTopAnchor = style.layer(withIdentifier: "shiori-ov-dest-layer") != nil
                     ? "shiori-ov-dest-layer"
                     : (style.layer(withIdentifier: "shiori-ov-waypoints-layer") != nil ? "shiori-ov-waypoints-layer" : afterConnector)
@@ -3195,6 +3208,76 @@ private struct ShioriMapLibreRepresentable: UIViewRepresentable {
                     destLayer.iconAllowsOverlap = NSExpression(forConstantValue: true)
                     destLayer.iconIgnoresPlacement = NSExpression(forConstantValue: true)
                     style.addLayer(destLayer)
+                    enforceOverlayZOrder(in: style)
+                }
+            }
+
+            // 1b-2. Final Arrival Dashed Connector (road-snapped route endpoint -> raw building destination pin)
+            let arrivalConnectorEndpoints: (CLLocationCoordinate2D, CLLocationCoordinate2D)? = {
+                guard parent.activeRouteID != nil,
+                      (parent.isActiveNavigation || parent.isRoutePreviewMode),
+                      let rawDest = parent.destinationCoordinate,
+                      CLLocationCoordinate2DIsValid(rawDest) else {
+                    return nil
+                }
+                let snapEnd: CLLocationCoordinate2D? = {
+                    if let snapped = parent.snappedDestinationCoordinate, CLLocationCoordinate2DIsValid(snapped) {
+                        return snapped
+                    }
+                    if let last = parent.activeRouteCoordinates.last, CLLocationCoordinate2DIsValid(last) {
+                        return last
+                    }
+                    return nil
+                }()
+                guard let endCoord = snapEnd else { return nil }
+                let gapMeters = Self.planarDistanceMeters(endCoord, rawDest)
+                guard gapMeters >= 3.0 && gapMeters <= 200.0 else { return nil }
+                return (endCoord, rawDest)
+            }()
+            let arrivalConnSig: Int = {
+                var h = Hasher()
+                h.combine(parent.activeRouteID)
+                h.combine(parent.isDarkMap)
+                if let (s, d) = arrivalConnectorEndpoints {
+                    h.combine(Int((s.latitude * 1_000_000.0).rounded()))
+                    h.combine(Int((s.longitude * 1_000_000.0).rounded()))
+                    h.combine(Int((d.latitude * 1_000_000.0).rounded()))
+                    h.combine(Int((d.longitude * 1_000_000.0).rounded()))
+                } else {
+                    h.combine(0)
+                }
+                return h.finalize()
+            }()
+            if force || arrivalConnSig != renderedArrivalConnectorSignature {
+                let darkChanged = (renderedArrivalConnectorDarkMap != parent.isDarkMap)
+                renderedArrivalConnectorSignature = arrivalConnSig
+                renderedArrivalConnectorDarkMap = parent.isDarkMap
+                var connShapes: [MLNPolylineFeature] = []
+                if let (s, d) = arrivalConnectorEndpoints {
+                    var pts = [s, d]
+                    connShapes.append(MLNPolylineFeature(coordinates: &pts, count: 2))
+                }
+                let connCol = MLNShapeCollectionFeature(shapes: connShapes)
+                if let existingConnSrc = style.source(withIdentifier: "shiori-ov-arrival-connector-src") as? MLNShapeSource {
+                    existingConnSrc.shape = connCol
+                    if darkChanged,
+                       let lineLayer = style.layer(withIdentifier: "shiori-ov-arrival-connector-line") as? MLNLineStyleLayer {
+                        lineLayer.lineColor = NSExpression(forConstantValue: parent.isDarkMap
+                            ? UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 0.95)
+                            : UIColor(red: 0.14, green: 0.39, blue: 0.92, alpha: 0.92))
+                    }
+                } else if !connShapes.isEmpty {
+                    let connSrc = MLNShapeSource(identifier: "shiori-ov-arrival-connector-src", shape: connCol, options: nil)
+                    style.addSource(connSrc)
+
+                    let lineLayer = MLNLineStyleLayer(identifier: "shiori-ov-arrival-connector-line", source: connSrc)
+                    lineLayer.lineColor = NSExpression(forConstantValue: parent.isDarkMap
+                        ? UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 0.95)
+                        : UIColor(red: 0.14, green: 0.39, blue: 0.92, alpha: 0.92))
+                    lineLayer.lineWidth = NSExpression(forConstantValue: NSNumber(value: 3.4))
+                    lineLayer.lineCap = NSExpression(forConstantValue: "round")
+                    lineLayer.lineDashPattern = NSExpression(forConstantValue: [NSNumber(value: 2.2), NSNumber(value: 1.8)])
+                    style.addLayer(lineLayer)
                     enforceOverlayZOrder(in: style)
                 }
             }

@@ -105,6 +105,253 @@ sqlite3* openReadOnlyDb(const std::filesystem::path& path) {
     return db;
 }
 
+bool tableHasColumn(sqlite3* db, const char* table_sql, const char* col_name) {
+    if (!db || !table_sql || !col_name) return false;
+    sqlite3_stmt* st = nullptr;
+    bool found = false;
+    if (sqlite3_prepare_v2(db, table_sql, -1, &st, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            if (colText(st, 1) == col_name) {
+                found = true;
+                break;
+            }
+        }
+        sqlite3_finalize(st);
+    }
+    return found;
+}
+
+inline bool isAsciiDigit(char c) noexcept {
+    return c >= '0' && c <= '9';
+}
+
+inline bool isAlleyTokenCharAt(std::string_view s, size_t pos, size_t& out_step_back) noexcept {
+    const char c = s[pos];
+    if (isAsciiDigit(c) || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+        out_step_back = 1;
+        return true;
+    }
+    // UTF-8 "之" = E4 B9 8B
+    if (pos >= 2 &&
+        static_cast<uint8_t>(s[pos - 2]) == 0xE4 &&
+        static_cast<uint8_t>(s[pos - 1]) == 0xB9 &&
+        static_cast<uint8_t>(s[pos]) == 0x8B) {
+        out_step_back = 3;
+        return true;
+    }
+    return false;
+}
+
+inline bool endsWithAny(std::string_view s, std::initializer_list<std::string_view> suffixes) noexcept {
+    for (std::string_view suf : suffixes) {
+        if (s.size() >= suf.size() && s.substr(s.size() - suf.size()) == suf) return true;
+    }
+    return false;
+}
+
+void stripTrailingLaneAnnotations(std::string& s) {
+    // Strip trailing "(...)" annotations (e.g. "(快車道)", "(慢車道)", "(單行道)")
+    while (!s.empty() && s.back() == ')') {
+        const size_t open = s.rfind('(');
+        if (open == std::string::npos) break;
+        s.erase(open);
+    }
+    static constexpr const char* kLaneSuffixes[] = {
+        "\xE6\xA9\x9F\xE6\x85\xA2\xE8\xBB\x8A\xE9\x81\x93", // 機慢車道
+        "\xE5\xBF\xAB\xE8\xBB\x8A\xE9\x81\x93",             // 快車道
+        "\xE6\x85\xA2\xE8\xBB\x8A\xE9\x81\x93",             // 慢車道
+        "\xE6\xA9\x9F\xE8\xBB\x8A\xE9\x81\x93"              // 機車道
+    };
+    bool stripped = true;
+    while (stripped) {
+        stripped = false;
+        for (const char* suf : kLaneSuffixes) {
+            const size_t slen = std::strlen(suf);
+            if (s.size() > slen && s.compare(s.size() - slen, slen, suf) == 0) {
+                s.erase(s.size() - slen);
+                stripped = true;
+                break;
+            }
+        }
+    }
+}
+
+bool hasRoadSuffix(std::string_view s) noexcept {
+    static constexpr std::string_view kSuffixes[] = {
+        "\xE8\xB7\xAF", // 路
+        "\xE8\xA1\x97", // 街
+        "\xE9\x81\x93", // 道
+        "\xE6\xAE\xB5", // 段
+        "\xE7\xB7\x9A"  // 線
+    };
+    for (std::string_view suf : kSuffixes) {
+        if (s.size() > suf.size() && s.substr(s.size() - suf.size()) == suf) {
+            return true;
+        }
+    }
+    return false;
+}
+
+template <typename AdminVec>
+void parseTaiwanAddressRoadAndAlley(std::string_view raw,
+                                    const AdminVec& admins,
+                                    std::string& out_road,
+                                    std::string& out_alley) {
+    out_road.clear();
+    out_alley.clear();
+    if (raw.empty()) return;
+
+    std::string rem = SqliteSearchEngine::normalizeTaiwanQuery(raw);
+    if (rem.empty()) return;
+
+    // Strip leading postal code digits (3-6 ASCII digits)
+    size_t p0 = 0;
+    while (p0 < rem.size() && isAsciiDigit(rem[p0])) ++p0;
+    if (p0 > 0 && p0 <= 6 && p0 < rem.size()) {
+        rem.erase(0, p0);
+    }
+
+    // Strip county prefix using loaded admin_regions or known Taiwan 22 counties/cities
+    int matched_county_id = -1;
+    bool stripped_county = false;
+    for (const auto& ad : admins) {
+        if (ad.level == 1 && !ad.name.empty() && rem.rfind(ad.name, 0) == 0) {
+            matched_county_id = ad.id;
+            rem.erase(0, ad.name.size());
+            stripped_county = true;
+            break;
+        }
+    }
+    if (!stripped_county) {
+        static constexpr const char* kCounties[] = {
+            "\xE5\x8F\xB0\xE5\x8C\x97\xE5\xB8\x82", "\xE6\x96\xB0\xE5\x8C\x97\xE5\xB8\x82",
+            "\xE6\xA1\x83\xE5\x9C\x92\xE5\xB8\x82", "\xE5\x8F\xB0\xE4\xB8\xAD\xE5\xB8\x82",
+            "\xE5\x8F\xB0\xE5\x8D\x97\xE5\xB8\x82", "\xE9\xAB\x98\xE9\x9B\x84\xE5\xB8\x82",
+            "\xE5\x9F\xBA\xE9\x9A\x86\xE5\xB8\x82", "\xE6\x96\xB0\xE7\xAB\xB9\xE5\xB8\x82",
+            "\xE5\x98\x89\xE7\xBE\xA9\xE5\xB8\x82", "\xE6\x96\xB0\xE7\xAB\xB9\xE7\xB8\xA3",
+            "\xE8\x8B\x97\xE6\xA0\x97\xE7\xB8\xA3", "\xE5\xBD\xB0\xE5\x8C\x96\xE7\xB8\xA3",
+            "\xE5\x8D\x97\xE6\x8A\x95\xE7\xB8\xA3", "\xE9\x9B\xB2\xE6\x9E\x97\xE7\xB8\xA3",
+            "\xE5\x98\x89\xE7\xBE\xA9\xE7\xB8\xA3", "\xE5\xB1\x8F\xE6\x9D\xB1\xE7\xB8\xA3",
+            "\xE5\xAE\x9C\xE8\x98\xAD\xE7\xB8\xA3", "\xE8\x8A\xB1\xE8\x93\xAE\xE7\xB8\xA3",
+            "\xE5\x8F\xB0\xE6\x9D\xB1\xE7\xB8\xA3", "\xE6\xBE\x8E\xE6\xB9\x96\xE7\xB8\xA3",
+            "\xE9\x87\x91\xE9\x96\x80\xE7\xB8\xA3", "\xE9\x80\xA3\xE6\xB1\x9F\xE7\xB8\xA3"
+        };
+        for (const char* cname : kCounties) {
+            const size_t clen = std::strlen(cname);
+            if (rem.size() > clen && rem.compare(0, clen, cname) == 0) {
+                rem.erase(0, clen);
+                break;
+            }
+        }
+    }
+
+    // Strip town/district prefix using loaded admin_regions
+    for (const auto& ad : admins) {
+        if (ad.level != 2 || ad.name.empty()) continue;
+        if (matched_county_id > 0 && ad.parent_id != matched_county_id) continue;
+        if (rem.size() > ad.name.size() && rem.rfind(ad.name, 0) == 0) {
+            rem.erase(0, ad.name.size());
+            break;
+        }
+    }
+
+    // Strip optional "<digits>鄰" prefix
+    {
+        static constexpr std::string_view kLin = "\xE9\x84\xB0"; // 鄰
+        const size_t lin_pos = rem.find(kLin);
+        if (lin_pos != std::string::npos && lin_pos > 0 && lin_pos <= 4) {
+            bool all_digits = true;
+            for (size_t i = 0; i < lin_pos; ++i) {
+                if (!isAsciiDigit(rem[i])) { all_digits = false; break; }
+            }
+            if (all_digits && lin_pos + kLin.size() < rem.size()) {
+                rem.erase(0, lin_pos + kLin.size());
+            }
+        }
+    }
+
+    stripTrailingLaneAnnotations(rem);
+    if (rem.empty()) return;
+
+    static constexpr std::string_view kXiang = "\xE5\xB7\xB7"; // 巷
+    static constexpr std::string_view kNong = "\xE5\xBC\x84";  // 弄
+    static constexpr std::string_view kRoadSufs[] = {
+        "\xE8\xB7\xAF", "\xE8\xA1\x97", "\xE9\x81\x93", "\xE6\xAE\xB5", "\xE7\xB7\x9A"
+    };
+    const auto isSuffixBefore = [&](size_t idx) noexcept -> bool {
+        const std::string_view prefix(rem.data(), idx);
+        return endsWithAny(prefix, {"\xE8\xB7\xAF", "\xE8\xA1\x97", "\xE9\x81\x93", "\xE6\xAE\xB5", "\xE7\xB7\x9A"});
+    };
+    (void)kRoadSufs;
+
+    // 1. Check for "巷" / "弄" token preceded by digits / "之"
+    const size_t xiang_pos = rem.find(kXiang);
+    const size_t nong_pos = rem.find(kNong);
+    size_t first_alley_unit_pos = std::string::npos;
+    size_t first_alley_unit_len = 0;
+    bool first_is_xiang = false;
+    if (xiang_pos != std::string::npos && (nong_pos == std::string::npos || xiang_pos < nong_pos)) {
+        first_alley_unit_pos = xiang_pos;
+        first_alley_unit_len = kXiang.size();
+        first_is_xiang = true;
+    } else if (nong_pos != std::string::npos) {
+        first_alley_unit_pos = nong_pos;
+        first_alley_unit_len = kNong.size();
+    }
+
+    if (first_alley_unit_pos != std::string::npos && first_alley_unit_pos > 0) {
+        size_t tok_start = first_alley_unit_pos;
+        while (tok_start > 0) {
+            size_t step = 0;
+            if (!isAlleyTokenCharAt(rem, tok_start - 1, step)) break;
+            tok_start -= step;
+        }
+        if (tok_start < first_alley_unit_pos) {
+            std::string road_cand = rem.substr(0, tok_start);
+            stripTrailingLaneAnnotations(road_cand);
+            size_t alley_end = first_alley_unit_pos + first_alley_unit_len;
+            if (first_is_xiang && nong_pos != std::string::npos && nong_pos > alley_end) {
+                // Verify only [0-9A-Za-z之]+ sits between 巷 and 弄
+                size_t scan = nong_pos;
+                bool ok = (scan > alley_end);
+                while (scan > alley_end && ok) {
+                    size_t step = 0;
+                    if (!isAlleyTokenCharAt(rem, scan - 1, step) || scan < alley_end + step) {
+                        ok = false;
+                        break;
+                    }
+                    scan -= step;
+                }
+                if (ok && scan == alley_end) {
+                    alley_end = nong_pos + kNong.size();
+                }
+            }
+            if (hasRoadSuffix(road_cand)) {
+                out_road = std::move(road_cand);
+                out_alley = rem.substr(tok_start, alley_end - tok_start);
+                return;
+            }
+        }
+    }
+
+    // 2. No alley token: split road name from doorplate number starting at the first digit preceded by 路/街/道/段/線
+    for (size_t i = 3; i < rem.size(); ++i) {
+        if (isAsciiDigit(rem[i]) && isSuffixBefore(i)) {
+            std::string road_cand = rem.substr(0, i);
+            stripTrailingLaneAnnotations(road_cand);
+            if (hasRoadSuffix(road_cand)) {
+                out_road = std::move(road_cand);
+                return;
+            }
+        }
+    }
+
+    // 3. No digits after road suffix (e.g. "信義路五段")
+    if (hasRoadSuffix(rem)) {
+        out_road = std::move(rem);
+    }
+}
+
 } // namespace
 
 std::string SqliteSearchEngine::normalizeTaiwanQuery(std::string_view input) {
@@ -223,6 +470,11 @@ bool SqliteSearchEngine::open(const std::filesystem::path& search_sqlite_path) {
         sqlite3_finalize(st);
     }
 
+    // Optional schema capability detection (never fails on older packs lacking pre-bound link columns)
+    dp_has_target_link_ = tableHasColumn(search_db_, "PRAGMA table_info(doorplates);", "target_link_id");
+    dp_has_bind_quality_ = tableHasColumn(search_db_, "PRAGMA table_info(doorplates);", "bind_quality");
+    poi_has_target_link_ = tableHasColumn(search_db_, "PRAGMA table_info(pois);", "target_link_id");
+
     // Pre-prepare hot 4Hz statements on dedicated track_db_ handle
     sqlite3_prepare_v2(
         track_db_,
@@ -258,6 +510,9 @@ void SqliteSearchEngine::close() noexcept {
     admins_.clear();
     doorplate_count_ = 0;
     poi_count_ = 0;
+    dp_has_target_link_ = false;
+    dp_has_bind_quality_ = false;
+    poi_has_target_link_ = false;
 }
 
 std::string SqliteSearchEngine::findNearestDoorplateForLink(uint32_t link_id, double dist_along_link_m) const {
@@ -353,16 +608,37 @@ std::vector<AddressResult> SqliteSearchEngine::searchAddress(std::string_view qu
 
     std::lock_guard<std::mutex> lk(search_mutex_);
 
+    auto populateAddressParsed = [&](AddressResult& ar) {
+        const std::string src = !ar.full_address.empty() ? ar.full_address : (ar.road + ar.doorplate);
+        std::string parsed_road;
+        std::string parsed_alley;
+        parseTaiwanAddressRoadAndAlley(src, admins_, parsed_road, parsed_alley);
+        if (ar.road.empty() && !parsed_road.empty()) {
+            ar.road = std::move(parsed_road);
+        }
+        ar.alley_token = std::move(parsed_alley);
+    };
+
     // Pass 1: Fast indexed lookup on (road_name, doorplate) or road_catalog
     if (!road_part.empty() && !dp_part.empty()) {
-        const char* sql =
-            "SELECT county, town, road_name, doorplate, full_address, lon, lat "
-            "FROM doorplates "
-            "WHERE road_name = ? AND doorplate >= ? AND doorplate < ? "
-            "AND (? = '' OR county = ?) AND (? = '' OR town = ?) "
-            "ORDER BY (doorplate = ?) DESC, LENGTH(doorplate) ASC LIMIT ?;";
+        std::string sql = "SELECT county, town, road_name, doorplate, full_address, lon, lat";
+        int next_col = 7;
+        int col_target_link = -1;
+        int col_bind_quality = -1;
+        if (dp_has_target_link_) {
+            sql += ", target_link_id";
+            col_target_link = next_col++;
+        }
+        if (dp_has_bind_quality_) {
+            sql += ", bind_quality";
+            col_bind_quality = next_col++;
+        }
+        sql += " FROM doorplates "
+               "WHERE road_name = ? AND doorplate >= ? AND doorplate < ? "
+               "AND (? = '' OR county = ?) AND (? = '' OR town = ?) "
+               "ORDER BY (doorplate = ?) DESC, LENGTH(doorplate) ASC LIMIT ?;";
         sqlite3_stmt* st = nullptr;
-        if (sqlite3_prepare_v2(search_db_, sql, -1, &st, nullptr) == SQLITE_OK) {
+        if (sqlite3_prepare_v2(search_db_, sql.c_str(), -1, &st, nullptr) == SQLITE_OK) {
             const std::string dp_hi = dp_part + "\xFF";
             sqlite3_bind_text(st, 1, road_part.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_bind_text(st, 2, dp_part.c_str(), -1, SQLITE_TRANSIENT);
@@ -382,6 +658,17 @@ std::vector<AddressResult> SqliteSearchEngine::searchAddress(std::string_view qu
                 ar.full_address = colText(st, 4);
                 ar.wgs84 = {sqlite3_column_double(st, 5), sqlite3_column_double(st, 6)};
                 ar.twd97 = GeoProjection::wgs84ToTwd97(ar.wgs84.lon, ar.wgs84.lat);
+                if (col_target_link >= 0 && sqlite3_column_type(st, col_target_link) != SQLITE_NULL) {
+                    const sqlite3_int64 raw_lid = sqlite3_column_int64(st, col_target_link);
+                    if (raw_lid >= 0 && raw_lid < static_cast<sqlite3_int64>(UINT32_MAX)) {
+                        ar.target_link_id = static_cast<uint32_t>(raw_lid);
+                        ar.has_target_link = true;
+                    }
+                }
+                if (col_bind_quality >= 0 && sqlite3_column_type(st, col_bind_quality) != SQLITE_NULL) {
+                    ar.bind_quality = static_cast<uint8_t>(std::clamp<int>(sqlite3_column_int(st, col_bind_quality), 0, 255));
+                }
+                populateAddressParsed(ar);
                 results.push_back(std::move(ar));
             }
             sqlite3_finalize(st);
@@ -412,6 +699,7 @@ std::vector<AddressResult> SqliteSearchEngine::searchAddress(std::string_view qu
                 ar.full_address = ar.county + ar.town + ar.road;
                 ar.wgs84 = {sqlite3_column_double(st, 3), sqlite3_column_double(st, 4)};
                 ar.twd97 = GeoProjection::wgs84ToTwd97(ar.wgs84.lon, ar.wgs84.lat);
+                populateAddressParsed(ar);
                 results.push_back(std::move(ar));
             }
             sqlite3_finalize(st);
@@ -421,11 +709,21 @@ std::vector<AddressResult> SqliteSearchEngine::searchAddress(std::string_view qu
     // Pass 3: Full-address prefix fallback for complex lane/alley queries
     if (results.empty()) {
         const std::string full_norm = normalizeTaiwanQuery(query);
-        const char* sql =
-            "SELECT county, town, road_name, doorplate, full_address, lon, lat "
-            "FROM doorplates WHERE full_address >= ? AND full_address < ? LIMIT ?;";
+        std::string sql = "SELECT county, town, road_name, doorplate, full_address, lon, lat";
+        int next_col = 7;
+        int col_target_link = -1;
+        int col_bind_quality = -1;
+        if (dp_has_target_link_) {
+            sql += ", target_link_id";
+            col_target_link = next_col++;
+        }
+        if (dp_has_bind_quality_) {
+            sql += ", bind_quality";
+            col_bind_quality = next_col++;
+        }
+        sql += " FROM doorplates WHERE full_address >= ? AND full_address < ? LIMIT ?;";
         sqlite3_stmt* st = nullptr;
-        if (sqlite3_prepare_v2(search_db_, sql, -1, &st, nullptr) == SQLITE_OK) {
+        if (sqlite3_prepare_v2(search_db_, sql.c_str(), -1, &st, nullptr) == SQLITE_OK) {
             const std::string hi = full_norm + "\xFF";
             sqlite3_bind_text(st, 1, full_norm.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_bind_text(st, 2, hi.c_str(), -1, SQLITE_TRANSIENT);
@@ -439,6 +737,17 @@ std::vector<AddressResult> SqliteSearchEngine::searchAddress(std::string_view qu
                 ar.full_address = colText(st, 4);
                 ar.wgs84 = {sqlite3_column_double(st, 5), sqlite3_column_double(st, 6)};
                 ar.twd97 = GeoProjection::wgs84ToTwd97(ar.wgs84.lon, ar.wgs84.lat);
+                if (col_target_link >= 0 && sqlite3_column_type(st, col_target_link) != SQLITE_NULL) {
+                    const sqlite3_int64 raw_lid = sqlite3_column_int64(st, col_target_link);
+                    if (raw_lid >= 0 && raw_lid < static_cast<sqlite3_int64>(UINT32_MAX)) {
+                        ar.target_link_id = static_cast<uint32_t>(raw_lid);
+                        ar.has_target_link = true;
+                    }
+                }
+                if (col_bind_quality >= 0 && sqlite3_column_type(st, col_bind_quality) != SQLITE_NULL) {
+                    ar.bind_quality = static_cast<uint8_t>(std::clamp<int>(sqlite3_column_int(st, col_bind_quality), 0, 255));
+                }
+                populateAddressParsed(ar);
                 results.push_back(std::move(ar));
             }
             sqlite3_finalize(st);
@@ -460,30 +769,31 @@ std::vector<PoiResult> SqliteSearchEngine::searchPoi(
 
     std::lock_guard<std::mutex> lk(search_mutex_);
 
+    const std::string poi_extra_col = poi_has_target_link_ ? ", p.target_link_id" : "";
     sqlite3_stmt* st = nullptr;
     if (!kw.empty() && kw.size() >= 3) {
         // Use FTS5 trigram match when keyword is >= 3 UTF-8 bytes (1+ CJK char or 3+ ASCII chars)
         // combined with R-Tree bounding filter for blazing speed!
         const bool use_fts = (kw.size() >= 6); // >= 2 CJK chars for trigram/bigram FTS5
-        const char* sql_fts =
-            "SELECT p.poi_id, p.name, p.branch_name, p.full_address, p.phone, 0, p.lon, p.lat "
-            "FROM pois_fts f JOIN pois p ON p.poi_id = f.rowid "
+        const std::string sql_fts =
+            "SELECT p.poi_id, p.name, p.branch_name, p.full_address, p.phone, 0, p.lon, p.lat" + poi_extra_col +
+            " FROM pois_fts f JOIN pois p ON p.poi_id = f.rowid "
             "WHERE pois_fts MATCH ? AND p.lon BETWEEN ? AND ? AND p.lat BETWEEN ? AND ? "
             "LIMIT 500;";
-        const char* sql_rtree =
-            "SELECT p.poi_id, p.name, p.branch_name, p.full_address, p.phone, 0, p.lon, p.lat "
-            "FROM poi_rtree r JOIN pois p ON p.poi_id = r.id "
+        const std::string sql_rtree =
+            "SELECT p.poi_id, p.name, p.branch_name, p.full_address, p.phone, 0, p.lon, p.lat" + poi_extra_col +
+            " FROM poi_rtree r JOIN pois p ON p.poi_id = r.id "
             "WHERE r.min_x >= ? AND r.max_x <= ? AND r.min_y >= ? AND r.max_y <= ? "
             "AND (p.name_norm LIKE ? OR p.branch_name LIKE ?) LIMIT 500;";
 
-        if (use_fts && sqlite3_prepare_v2(search_db_, sql_fts, -1, &st, nullptr) == SQLITE_OK) {
+        if (use_fts && sqlite3_prepare_v2(search_db_, sql_fts.c_str(), -1, &st, nullptr) == SQLITE_OK) {
             const std::string fts_q = "\"" + kw + "\"";
             sqlite3_bind_text(st, 1, fts_q.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_bind_double(st, 2, center.lon - dlon);
             sqlite3_bind_double(st, 3, center.lon + dlon);
             sqlite3_bind_double(st, 4, center.lat - dlat);
             sqlite3_bind_double(st, 5, center.lat + dlat);
-        } else if (sqlite3_prepare_v2(search_db_, sql_rtree, -1, &st, nullptr) == SQLITE_OK) {
+        } else if (sqlite3_prepare_v2(search_db_, sql_rtree.c_str(), -1, &st, nullptr) == SQLITE_OK) {
             const std::string pat = "%" + kw + "%";
             sqlite3_bind_double(st, 1, center.lon - dlon);
             sqlite3_bind_double(st, 2, center.lon + dlon);
@@ -493,11 +803,11 @@ std::vector<PoiResult> SqliteSearchEngine::searchPoi(
             sqlite3_bind_text(st, 6, pat.c_str(), -1, SQLITE_TRANSIENT);
         }
     } else {
-        const char* sql_near =
-            "SELECT p.poi_id, p.name, p.branch_name, p.full_address, p.phone, 0, p.lon, p.lat "
-            "FROM poi_rtree r JOIN pois p ON p.poi_id = r.id "
+        const std::string sql_near =
+            "SELECT p.poi_id, p.name, p.branch_name, p.full_address, p.phone, 0, p.lon, p.lat" + poi_extra_col +
+            " FROM poi_rtree r JOIN pois p ON p.poi_id = r.id "
             "WHERE r.min_x >= ? AND r.max_x <= ? AND r.min_y >= ? AND r.max_y <= ? LIMIT 400;";
-        if (sqlite3_prepare_v2(search_db_, sql_near, -1, &st, nullptr) == SQLITE_OK) {
+        if (sqlite3_prepare_v2(search_db_, sql_near.c_str(), -1, &st, nullptr) == SQLITE_OK) {
             sqlite3_bind_double(st, 1, center.lon - dlon);
             sqlite3_bind_double(st, 2, center.lon + dlon);
             sqlite3_bind_double(st, 3, center.lat - dlat);
@@ -522,6 +832,14 @@ std::vector<PoiResult> SqliteSearchEngine::searchPoi(
             pr.distance_m = dist;
             pr.twd97 = p97;
             pr.wgs84 = {lon, lat};
+            parseTaiwanAddressRoadAndAlley(pr.full_address, admins_, pr.addr_road_name, pr.addr_alley_token);
+            if (poi_has_target_link_ && sqlite3_column_type(st, 8) != SQLITE_NULL) {
+                const sqlite3_int64 raw_lid = sqlite3_column_int64(st, 8);
+                if (raw_lid >= 0 && raw_lid < static_cast<sqlite3_int64>(UINT32_MAX)) {
+                    pr.target_link_id = static_cast<uint32_t>(raw_lid);
+                    pr.has_target_link = true;
+                }
+            }
             out.push_back(std::move(pr));
         }
         sqlite3_finalize(st);

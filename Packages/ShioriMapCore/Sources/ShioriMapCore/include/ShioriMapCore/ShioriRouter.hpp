@@ -24,7 +24,14 @@ struct RouteOptions {
     bool use_offline_traffic = true;
     bool has_pinned_origin_link = false;
     uint32_t pinned_origin_link_id = 0;
+    bool has_pinned_dest_link = false;
+    uint32_t pinned_dest_link_id = 0;
+    std::string dest_road_name;
+    std::string dest_alley_token;
+    bool prefer_right_side_arrival = true;
 };
+
+enum class ArrivalSide : uint8_t { Ahead = 0, Left = 1, Right = 2, Unknown = 3 };
 
 enum class ManeuverType : uint8_t {
     Depart = 0,
@@ -126,6 +133,13 @@ struct RouteResult {
     double traffic_congested_m = 0.0;
     bool used_offline_traffic = false;
     std::vector<RouteJunctionEvent> junction_events;
+    Wgs84Coord raw_destination{};
+    Wgs84Coord snapped_destination{};
+    uint32_t destination_link_id = UINT32_MAX;
+    double destination_approach_heading_deg = -1.0;
+    double destination_lateral_offset_m = 0.0;
+    ArrivalSide arrival_side = ArrivalSide::Unknown;
+    bool destination_road_matched = false;
 };
 
 class ShioriRouter {

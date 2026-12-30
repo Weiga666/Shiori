@@ -378,6 +378,11 @@ public struct SHCalculatedRoute: Identifiable, Sendable {
     public let trafficCongestedMeters: Double
     public let usedOfflineTraffic: Bool
     public let junctionEvents: [SHRouteJunctionEvent]
+    public let snappedDestinationCoordinate: CLLocationCoordinate2D?
+    public let destinationArrivalSide: SHDestinationArrivalSide
+    public let destinationLateralOffsetMeters: Double
+    public let destinationApproachHeadingDegrees: Double?
+    public let destinationRoadMatched: Bool
 
     public init(
         strategyLabel: String,
@@ -397,7 +402,12 @@ public struct SHCalculatedRoute: Identifiable, Sendable {
         trafficModerateMeters: Double = 0.0,
         trafficCongestedMeters: Double = 0.0,
         usedOfflineTraffic: Bool = false,
-        junctionEvents: [SHRouteJunctionEvent] = []
+        junctionEvents: [SHRouteJunctionEvent] = [],
+        snappedDestinationCoordinate: CLLocationCoordinate2D? = nil,
+        destinationArrivalSide: SHDestinationArrivalSide = .unknown,
+        destinationLateralOffsetMeters: Double = 0.0,
+        destinationApproachHeadingDegrees: Double? = nil,
+        destinationRoadMatched: Bool = true
     ) {
         self.strategyLabel = strategyLabel
         self.vehicle = vehicle
@@ -417,6 +427,159 @@ public struct SHCalculatedRoute: Identifiable, Sendable {
         self.trafficCongestedMeters = trafficCongestedMeters
         self.usedOfflineTraffic = usedOfflineTraffic
         self.junctionEvents = junctionEvents
+        self.snappedDestinationCoordinate = snappedDestinationCoordinate
+        self.destinationArrivalSide = destinationArrivalSide
+        self.destinationLateralOffsetMeters = destinationLateralOffsetMeters
+        self.destinationApproachHeadingDegrees = destinationApproachHeadingDegrees
+        self.destinationRoadMatched = destinationRoadMatched
+    }
+}
+
+public enum SHDestinationArrivalSide: UInt8, Sendable, Codable, Equatable {
+    case ahead = 0
+    case left = 1
+    case right = 2
+    case unknown = 3
+
+    public init(rawCode: UInt8) {
+        self = SHDestinationArrivalSide(rawValue: rawCode) ?? .unknown
+    }
+}
+
+public struct SHDestinationHint: Sendable, Codable, Equatable {
+    public let roadName: String
+    public let alleyToken: String
+    public let targetLinkID: UInt32?
+    public let preferRightSide: Bool
+
+    public init(
+        roadName: String = "",
+        alleyToken: String = "",
+        targetLinkID: UInt32? = nil,
+        preferRightSide: Bool = true
+    ) {
+        self.roadName = roadName
+        self.alleyToken = alleyToken
+        self.targetLinkID = targetLinkID
+        self.preferRightSide = preferRightSide
+    }
+
+    public var isEmpty: Bool {
+        roadName.isEmpty && alleyToken.isEmpty && targetLinkID == nil
+    }
+
+    /// Normalizes a Taiwan road name (`臺→台`, half-width digits, strips fast/slow lane suffixes & delimiters).
+    public static func normalizeRoadName(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "" }
+        text = text.replacingOccurrences(of: "臺", with: "台")
+        var halfWidth = ""
+        halfWidth.reserveCapacity(text.count)
+        for ch in text {
+            if ch.unicodeScalars.count == 1, let scalar = ch.unicodeScalars.first {
+                let v = scalar.value
+                if v >= 0xFF10 && v <= 0xFF19, let ascii = UnicodeScalar(v - 0xFEE0) {
+                    halfWidth.append(Character(ascii))
+                    continue
+                }
+            }
+            halfWidth.append(ch)
+        }
+        text = halfWidth
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "\u{3000}", with: "")
+        for suffix in ["(快車道)", "(慢車道)", "（快車道）", "（慢車道）", "機慢車道", "快車道", "慢車道"] {
+            text = text.replacingOccurrences(of: suffix, with: "")
+        }
+        let segDigits: [(String, String)] = [
+            ("10段", "十段"), ("1段", "一段"), ("2段", "二段"), ("3段", "三段"),
+            ("4段", "四段"), ("5段", "五段"), ("6段", "六段"), ("7段", "七段"),
+            ("8段", "八段"), ("9段", "九段")
+        ]
+        for (d, zh) in segDigits where text.contains(d) {
+            text = text.replacingOccurrences(of: d, with: zh)
+        }
+        return text.trimmingCharacters(in: CharacterSet(charactersIn: "•·/\\:-—、："))
+    }
+
+    /// Parses normalized Taiwan road name and alley/lane token (`"188巷"`, `"188巷4弄"`, `"4弄"`)
+    /// from an address string (fallback for legacy favorites, recents, Google Maps links, and POIs).
+    public static func parse(
+        fromAddress address: String?,
+        targetLinkID: UInt32? = nil,
+        preferRightSide: Bool = true
+    ) -> SHDestinationHint? {
+        let validLinkID: UInt32? = (targetLinkID != nil && targetLinkID != UInt32.max) ? targetLinkID : nil
+        guard let raw = address?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            if let lid = validLinkID {
+                return SHDestinationHint(roadName: "", alleyToken: "", targetLinkID: lid, preferRightSide: preferRightSide)
+            }
+            return nil
+        }
+
+        var text = normalizeRoadName(raw)
+        // Strip leading Taiwan postal code (3–6 digits)
+        if let postal = text.range(of: #"^\d{3,6}"#, options: .regularExpression) {
+            text.removeSubrange(postal)
+        }
+        // Ignore bare coordinate pairs ("25.03396,121.56447")
+        if text.range(of: #"^-?\d{1,2}\.\d+[,，]-?\d{1,3}\.\d+$"#, options: .regularExpression) != nil {
+            if let lid = validLinkID {
+                return SHDestinationHint(roadName: "", alleyToken: "", targetLinkID: lid, preferRightSide: preferRightSide)
+            }
+            return nil
+        }
+        // Strip country/county/district prefixes without clipping road names like 台灣大道 or 新市路
+        if let adminRange = text.range(
+            of: #"^(?:台灣(?!大道|路|街)|中華民國)?(?:[^縣市]{1,4}[縣市])?(?:[^區市鎮鄉]{1,5}(?:區|鎮|鄉|市(?!路|街|大道|[一二三四五六七八九十\d]路)))?"#,
+            options: .regularExpression
+        ) {
+            let remainder = String(text[adminRange.upperBound...])
+            if !remainder.isEmpty {
+                text = remainder
+            }
+        }
+        // Strip optional village/neighbor prefixes (without crossing 路/街)
+        if let liRange = text.range(of: #"^(?:[^里路街]{1,4}里)?(?:\d+鄰)?"#, options: .regularExpression) {
+            let remainder = String(text[liRange.upperBound...])
+            if !remainder.isEmpty {
+                text = remainder
+            }
+        }
+
+        let roadPattern = #"([^0-9\s,，\(\)（）•·]+?(?:大道|路|街)(?:[一二三四五六七八九十]+段)?)"#
+        var roadName = ""
+        var afterRoad = text
+        if let r = text.range(of: roadPattern, options: .regularExpression) {
+            roadName = String(text[r])
+            if let sepIdx = roadName.lastIndex(where: { $0 == "/" || $0 == "：" || $0 == ":" || $0 == "、" || $0 == "—" || $0 == "-" }) {
+                roadName = String(roadName[roadName.index(after: sepIdx)...])
+            }
+            afterRoad = String(text[r.upperBound...])
+        }
+
+        var lanePart = ""
+        var alleyPart = ""
+        if let lr = afterRoad.range(of: #"^(\d+(?:之\d+|-\d+)?巷)"#, options: .regularExpression) {
+            lanePart = String(afterRoad[lr]).replacingOccurrences(of: "-", with: "之")
+            let rest = String(afterRoad[lr.upperBound...])
+            if let ar = rest.range(of: #"^(\d+(?:之\d+|-\d+)?弄)"#, options: .regularExpression) {
+                alleyPart = String(rest[ar]).replacingOccurrences(of: "-", with: "之")
+            }
+        } else if let ar = afterRoad.range(of: #"^(\d+(?:之\d+|-\d+)?弄)"#, options: .regularExpression) {
+            alleyPart = String(afterRoad[ar]).replacingOccurrences(of: "-", with: "之")
+        }
+        let alleyToken = lanePart + alleyPart
+
+        guard !roadName.isEmpty || !alleyToken.isEmpty || validLinkID != nil else {
+            return nil
+        }
+        return SHDestinationHint(
+            roadName: roadName,
+            alleyToken: alleyToken,
+            targetLinkID: validLinkID,
+            preferRightSide: preferRightSide
+        )
     }
 }
 
@@ -648,6 +811,48 @@ public struct SHAddressItem: Identifiable, Sendable {
     public let road: String
     public let doorplate: String
     public let coordinate: CLLocationCoordinate2D
+    public let targetLinkID: UInt32?
+    public let alleyToken: String
+    public let bindQuality: UInt8
+
+    public init(
+        fullAddress: String,
+        county: String,
+        town: String,
+        road: String,
+        doorplate: String,
+        coordinate: CLLocationCoordinate2D,
+        targetLinkID: UInt32? = nil,
+        alleyToken: String = "",
+        bindQuality: UInt8 = 255
+    ) {
+        self.fullAddress = fullAddress
+        self.county = county
+        self.town = town
+        self.road = road
+        self.doorplate = doorplate
+        self.coordinate = coordinate
+        self.targetLinkID = (targetLinkID != nil && targetLinkID != UInt32.max) ? targetLinkID : nil
+        self.alleyToken = alleyToken
+        self.bindQuality = bindQuality
+    }
+
+    public var destinationHint: SHDestinationHint {
+        let parsed = SHDestinationHint.parse(fromAddress: fullAddress, targetLinkID: targetLinkID)
+        let roadSplit = SHDestinationHint.parse(fromAddress: road, targetLinkID: targetLinkID)
+        let resolvedRoad = (roadSplit?.roadName.isEmpty == false ? roadSplit!.roadName : nil)
+            ?? (parsed?.roadName.isEmpty == false ? parsed!.roadName : nil)
+            ?? SHDestinationHint.normalizeRoadName(road)
+        let resolvedAlley = !alleyToken.isEmpty
+            ? alleyToken
+            : ((roadSplit?.alleyToken.isEmpty == false ? roadSplit!.alleyToken : nil) ?? parsed?.alleyToken ?? "")
+        return SHDestinationHint(
+            roadName: resolvedRoad,
+            alleyToken: resolvedAlley,
+            targetLinkID: targetLinkID,
+            preferRightSide: true
+        )
+    }
 }
 
 public struct SHPoiItem: Identifiable, Sendable {
@@ -658,6 +863,50 @@ public struct SHPoiItem: Identifiable, Sendable {
     public let phone: String
     public let distanceMeters: Double
     public let coordinate: CLLocationCoordinate2D
+    public let addrRoadName: String
+    public let addrAlleyToken: String
+    public let targetLinkID: UInt32?
+
+    public init(
+        id: UInt32,
+        name: String,
+        branchName: String,
+        address: String,
+        phone: String,
+        distanceMeters: Double,
+        coordinate: CLLocationCoordinate2D,
+        addrRoadName: String = "",
+        addrAlleyToken: String = "",
+        targetLinkID: UInt32? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.branchName = branchName
+        self.address = address
+        self.phone = phone
+        self.distanceMeters = distanceMeters
+        self.coordinate = coordinate
+        self.addrRoadName = addrRoadName
+        self.addrAlleyToken = addrAlleyToken
+        self.targetLinkID = (targetLinkID != nil && targetLinkID != UInt32.max) ? targetLinkID : nil
+    }
+
+    public var destinationHint: SHDestinationHint {
+        let parsed = SHDestinationHint.parse(fromAddress: address, targetLinkID: targetLinkID)
+        let roadSplit = addrRoadName.isEmpty ? nil : SHDestinationHint.parse(fromAddress: addrRoadName, targetLinkID: targetLinkID)
+        let resolvedRoad = (roadSplit?.roadName.isEmpty == false ? roadSplit!.roadName : nil)
+            ?? (!addrRoadName.isEmpty ? SHDestinationHint.normalizeRoadName(addrRoadName) : nil)
+            ?? (parsed?.roadName ?? "")
+        let resolvedAlley = !addrAlleyToken.isEmpty
+            ? addrAlleyToken
+            : ((roadSplit?.alleyToken.isEmpty == false ? roadSplit!.alleyToken : nil) ?? parsed?.alleyToken ?? "")
+        return SHDestinationHint(
+            roadName: resolvedRoad,
+            alleyToken: resolvedAlley,
+            targetLinkID: targetLinkID,
+            preferRightSide: true
+        )
+    }
 }
 
 public struct SHIntersectionItem: Identifiable, Sendable {
@@ -666,6 +915,11 @@ public struct SHIntersectionItem: Identifiable, Sendable {
     public let roadA: String
     public let roadB: String
     public let coordinate: CLLocationCoordinate2D
+
+    public var destinationHint: SHDestinationHint? {
+        let primary = !roadA.isEmpty ? roadA : roadB
+        return SHDestinationHint.parse(fromAddress: primary, preferRightSide: true)
+    }
 }
 
 /// Enforcement camera type (alerts.sqlite `camera_type`). Raw values mirror `shiori::CameraType`.
@@ -1053,14 +1307,16 @@ public protocol ShioriMapRoutingClient: Sendable {
         preferences: SHRoutePreferences,
         strategyLabel: String,
         isReroute: Bool,
-        rerouteBufferMeters: Double
+        rerouteBufferMeters: Double,
+        destinationHint: SHDestinationHint?
     ) async -> SHCalculatedRoute?
 
     func calculateRouteAlternatives(
         from origin: CLLocationCoordinate2D,
         to destination: CLLocationCoordinate2D,
         originHeadingDegrees: Double?,
-        basePreferences: SHRoutePreferences
+        basePreferences: SHRoutePreferences,
+        destinationHint: SHDestinationHint?
     ) async -> [SHCalculatedRoute]
 
     func registerActiveRouteLinks(_ routeLinkIDs: [UInt32]) async -> UInt64
@@ -1156,7 +1412,8 @@ public extension ShioriMapRoutingClient {
         to destination: CLLocationCoordinate2D,
         originHeadingDegrees: Double? = nil,
         preferences: SHRoutePreferences,
-        strategyLabel: String = "推薦路線"
+        strategyLabel: String = "推薦路線",
+        destinationHint: SHDestinationHint? = nil
     ) async -> SHCalculatedRoute? {
         await calculateRoute(
             from: origin,
@@ -1165,7 +1422,44 @@ public extension ShioriMapRoutingClient {
             preferences: preferences,
             strategyLabel: strategyLabel,
             isReroute: false,
-            rerouteBufferMeters: 0.0
+            rerouteBufferMeters: 0.0,
+            destinationHint: destinationHint
+        )
+    }
+
+    func calculateRoute(
+        from origin: CLLocationCoordinate2D,
+        to destination: CLLocationCoordinate2D,
+        originHeadingDegrees: Double?,
+        preferences: SHRoutePreferences,
+        strategyLabel: String,
+        isReroute: Bool,
+        rerouteBufferMeters: Double
+    ) async -> SHCalculatedRoute? {
+        await calculateRoute(
+            from: origin,
+            to: destination,
+            originHeadingDegrees: originHeadingDegrees,
+            preferences: preferences,
+            strategyLabel: strategyLabel,
+            isReroute: isReroute,
+            rerouteBufferMeters: rerouteBufferMeters,
+            destinationHint: nil
+        )
+    }
+
+    func calculateRouteAlternatives(
+        from origin: CLLocationCoordinate2D,
+        to destination: CLLocationCoordinate2D,
+        originHeadingDegrees: Double?,
+        basePreferences: SHRoutePreferences
+    ) async -> [SHCalculatedRoute] {
+        await calculateRouteAlternatives(
+            from: origin,
+            to: destination,
+            originHeadingDegrees: originHeadingDegrees,
+            basePreferences: basePreferences,
+            destinationHint: nil
         )
     }
 
@@ -1213,7 +1507,8 @@ public struct SHPreviewMapRoutingClient: ShioriMapRoutingClient {
         preferences: SHRoutePreferences,
         strategyLabel: String,
         isReroute: Bool,
-        rerouteBufferMeters: Double
+        rerouteBufferMeters: Double,
+        destinationHint: SHDestinationHint?
     ) async -> SHCalculatedRoute? {
         let mid = CLLocationCoordinate2D(
             latitude: (origin.latitude + destination.latitude) * 0.5,
@@ -1266,7 +1561,8 @@ public struct SHPreviewMapRoutingClient: ShioriMapRoutingClient {
             twoStageLeftTurnCount: preferences.vehicle == .scooter ? 1 : 0,
             coordinates: [origin, mid, destination],
             steps: steps,
-            computeTimeMs: 3.1
+            computeTimeMs: 3.1,
+            snappedDestinationCoordinate: destination
         )
     }
 
@@ -1274,14 +1570,16 @@ public struct SHPreviewMapRoutingClient: ShioriMapRoutingClient {
         from origin: CLLocationCoordinate2D,
         to destination: CLLocationCoordinate2D,
         originHeadingDegrees: Double?,
-        basePreferences: SHRoutePreferences
+        basePreferences: SHRoutePreferences,
+        destinationHint: SHDestinationHint?
     ) async -> [SHCalculatedRoute] {
         guard let r1 = await calculateRoute(
             from: origin,
             to: destination,
             originHeadingDegrees: originHeadingDegrees,
             preferences: basePreferences,
-            strategyLabel: "最快推薦"
+            strategyLabel: "最快推薦",
+            destinationHint: destinationHint
         ) else { return [] }
         return [r1]
     }
@@ -1585,7 +1883,8 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
         preferences: SHRoutePreferences,
         strategyLabel: String,
         isReroute: Bool,
-        rerouteBufferMeters: Double
+        rerouteBufferMeters: Double,
+        destinationHint: SHDestinationHint?
     ) async -> SHCalculatedRoute? {
         await runOnEngineQueue { [self] () -> SHCalculatedRoute? in
             calculateRouteSync(
@@ -1595,7 +1894,8 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
                 preferences: preferences,
                 strategyLabel: strategyLabel,
                 isReroute: isReroute,
-                rerouteBufferMeters: rerouteBufferMeters
+                rerouteBufferMeters: rerouteBufferMeters,
+                destinationHint: destinationHint
             )
         }
     }
@@ -1607,7 +1907,8 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
         preferences: SHRoutePreferences,
         strategyLabel: String,
         isReroute: Bool = false,
-        rerouteBufferMeters: Double = 0.0
+        rerouteBufferMeters: Double = 0.0,
+        destinationHint: SHDestinationHint? = nil
     ) -> SHCalculatedRoute? {
         guard ctx.isOpen() else { return nil }
         var opts = shiori.RouteOptions()
@@ -1621,6 +1922,21 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
         if let pinnedID = preferences.pinnedOriginLinkID {
             opts.has_pinned_origin_link = true
             opts.pinned_origin_link_id = pinnedID
+        }
+        if let hint = destinationHint {
+            if let targetID = hint.targetLinkID, targetID != UInt32.max {
+                opts.has_pinned_dest_link = true
+                opts.pinned_dest_link_id = targetID
+            }
+            if !hint.roadName.isEmpty {
+                opts.dest_road_name = std.string(hint.roadName)
+            }
+            if !hint.alleyToken.isEmpty {
+                opts.dest_alley_token = std.string(hint.alleyToken)
+            }
+            opts.prefer_right_side_arrival = hint.preferRightSide
+        } else {
+            opts.prefer_right_side_arrival = true
         }
         opts.is_reroute = isReroute
         opts.reroute_buffer_m = rerouteBufferMeters
@@ -1762,6 +2078,14 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
             ))
         }
 
+        let snappedDestCoord: CLLocationCoordinate2D? = (res.snapped_destination.lat != 0.0 || res.snapped_destination.lon != 0.0)
+            ? CLLocationCoordinate2D(latitude: res.snapped_destination.lat, longitude: res.snapped_destination.lon)
+            : coords.last
+        let destArrivalSide = SHDestinationArrivalSide(rawCode: res.arrival_side.rawValue)
+        let destApproachHeading: Double? = (res.destination_approach_heading_deg.isFinite && res.destination_approach_heading_deg >= 0.0)
+            ? res.destination_approach_heading_deg
+            : nil
+
         return SHCalculatedRoute(
             strategyLabel: strategyLabel,
             vehicle: preferences.vehicle,
@@ -1780,7 +2104,12 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
             trafficModerateMeters: res.traffic_moderate_m,
             trafficCongestedMeters: res.traffic_congested_m,
             usedOfflineTraffic: res.used_offline_traffic,
-            junctionEvents: junctionEvents
+            junctionEvents: junctionEvents,
+            snappedDestinationCoordinate: snappedDestCoord,
+            destinationArrivalSide: destArrivalSide,
+            destinationLateralOffsetMeters: res.destination_lateral_offset_m,
+            destinationApproachHeadingDegrees: destApproachHeading,
+            destinationRoadMatched: res.destination_road_matched
         )
     }
 
@@ -1788,7 +2117,8 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
         from origin: CLLocationCoordinate2D,
         to destination: CLLocationCoordinate2D,
         originHeadingDegrees: Double? = nil,
-        basePreferences: SHRoutePreferences
+        basePreferences: SHRoutePreferences,
+        destinationHint: SHDestinationHint?
     ) async -> [SHCalculatedRoute] {
         var specs: [(Int, SHRoutePreferences, String)] = [(0, basePreferences, "最快推薦")]
         if !basePreferences.fewerTrafficLights {
@@ -1812,7 +2142,8 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
                         preferences: prefs,
                         strategyLabel: label,
                         isReroute: false,
-                        rerouteBufferMeters: 0.0
+                        rerouteBufferMeters: 0.0,
+                        destinationHint: destinationHint
                     )
                     return (idx, route)
                 }
@@ -1987,13 +2318,19 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
             out.reserveCapacity(vec.size())
             for i in 0..<vec.size() {
                 let item = vec[i]
+                let targetLink: UInt32? = (item.has_target_link && item.target_link_id != UInt32.max)
+                    ? item.target_link_id
+                    : nil
                 out.append(SHAddressItem(
                     fullAddress: String(item.full_address),
                     county: String(item.county),
                     town: String(item.town),
                     road: String(item.road),
                     doorplate: String(item.doorplate),
-                    coordinate: CLLocationCoordinate2D(latitude: item.wgs84.lat, longitude: item.wgs84.lon)
+                    coordinate: CLLocationCoordinate2D(latitude: item.wgs84.lat, longitude: item.wgs84.lon),
+                    targetLinkID: targetLink,
+                    alleyToken: String(item.alley_token),
+                    bindQuality: item.bind_quality
                 ))
             }
             return out
@@ -2014,6 +2351,9 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
             out.reserveCapacity(vec.size())
             for i in 0..<vec.size() {
                 let p = vec[i]
+                let targetLink: UInt32? = (p.has_target_link && p.target_link_id != UInt32.max)
+                    ? p.target_link_id
+                    : nil
                 out.append(SHPoiItem(
                     id: p.poi_id,
                     name: String(p.name),
@@ -2021,7 +2361,10 @@ public final class ShioriMapEngine: ShioriMapRoutingClient, @unchecked Sendable 
                     address: String(p.full_address),
                     phone: String(p.phone),
                     distanceMeters: p.distance_m,
-                    coordinate: CLLocationCoordinate2D(latitude: p.wgs84.lat, longitude: p.wgs84.lon)
+                    coordinate: CLLocationCoordinate2D(latitude: p.wgs84.lat, longitude: p.wgs84.lon),
+                    addrRoadName: String(p.addr_road_name),
+                    addrAlleyToken: String(p.addr_alley_token),
+                    targetLinkID: targetLink
                 ))
             }
             return out

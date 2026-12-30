@@ -80,6 +80,7 @@ public struct SHVoiceGuidanceStep: Sendable, Equatable {
     public let category: SHManeuverCategory
     public let isDestination: Bool
     public let destinationSide: SHDestinationSide
+    public let isLowConfidenceArrival: Bool
     public let atSignal: Bool
     public let isFirstIntersectionAfterSignal: Bool
     public let roundaboutExitNumber: UInt8
@@ -108,6 +109,7 @@ public struct SHVoiceGuidanceStep: Sendable, Equatable {
             category: category,
             isDestination: isDestination,
             destinationSide: destinationSide,
+            isLowConfidenceArrival: isLowConfidenceArrival,
             atSignal: atSignal,
             isFirstIntersectionAfterSignal: isFirstIntersectionAfterSignal,
             roundaboutExitNumber: roundaboutExitNumber,
@@ -137,6 +139,7 @@ public struct SHVoiceGuidanceStep: Sendable, Equatable {
             category: category,
             isDestination: isDestination,
             destinationSide: destinationSide,
+            isLowConfidenceArrival: isLowConfidenceArrival,
             atSignal: atSignal,
             isFirstIntersectionAfterSignal: isFirstIntersectionAfterSignal,
             roundaboutExitNumber: roundaboutExitNumber,
@@ -170,6 +173,7 @@ public struct SHVoiceGuidanceStep: Sendable, Equatable {
         category: SHManeuverCategory,
         isDestination: Bool,
         destinationSide: SHDestinationSide,
+        isLowConfidenceArrival: Bool = false,
         atSignal: Bool,
         isFirstIntersectionAfterSignal: Bool,
         roundaboutExitNumber: UInt8,
@@ -189,6 +193,7 @@ public struct SHVoiceGuidanceStep: Sendable, Equatable {
         self.category = category
         self.isDestination = isDestination
         self.destinationSide = destinationSide
+        self.isLowConfidenceArrival = isLowConfidenceArrival
         self.atSignal = atSignal
         self.isFirstIntersectionAfterSignal = isFirstIntersectionAfterSignal
         self.roundaboutExitNumber = roundaboutExitNumber
@@ -306,7 +311,42 @@ public struct NavVoiceGuidanceEngine: Sendable {
     ) -> [SHVoiceGuidanceStep] {
         guard !route.steps.isEmpty else { return [] }
         let totalLen = cumulativeRemainingMeters.first ?? route.totalDistanceMeters
-        let destSide = computeDestinationSide(polyline: route.coordinates, destination: destinationCoordinate)
+        let snappedDest = route.snappedDestinationCoordinate ?? route.coordinates.last
+        let snapOffsetMeters: Double = {
+            guard let rawDest = destinationCoordinate, CLLocationCoordinate2DIsValid(rawDest),
+                  let snapped = snappedDest, CLLocationCoordinate2DIsValid(snapped) else {
+                return 0.0
+            }
+            let cosLat = cos(rawDest.latitude * .pi / 180.0)
+            let dx = (rawDest.longitude - snapped.longitude) * 111_320.0 * cosLat
+            let dy = (rawDest.latitude - snapped.latitude) * 111_132.0
+            return hypot(dx, dy)
+        }()
+        let isLowConfidenceArrival = (!route.destinationRoadMatched && snapOffsetMeters > 25.0)
+        let destSide: SHDestinationSide = {
+            if isLowConfidenceArrival {
+                return .ahead
+            }
+            switch route.destinationArrivalSide {
+            case .left:
+                return .left
+            case .right:
+                return .right
+            case .ahead:
+                return .ahead
+            case .unknown:
+                let lastTurnVertexIdx = route.steps.last(where: {
+                    $0.maneuver != .arrive && $0.maneuver != .depart && $0.voiceKey != "go_straight"
+                })?.polylineVertexIndex ?? 0
+                let finalRoadFRC = route.steps.last?.roadFRC ?? 5
+                return computeDestinationSide(
+                    polyline: route.coordinates,
+                    destination: destinationCoordinate,
+                    minBacktrackVertexIndex: lastTurnVertexIdx,
+                    roadFRC: finalRoadFRC
+                )
+            }
+        }()
 
         var result: [SHVoiceGuidanceStep] = []
         var prevCumDistFromStart: Double = 0.0
@@ -352,6 +392,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 category: category,
                 isDestination: isDest,
                 destinationSide: isDest ? destSide : .ahead,
+                isLowConfidenceArrival: isDest ? isLowConfidenceArrival : false,
                 atSignal: atSignal,
                 isFirstIntersectionAfterSignal: !atSignal && !isStraightLaneKeep && st.isFirstIntersectionAfterSignal && category == .intersectionTurn,
                 roundaboutExitNumber: st.roundaboutExitNumber,
@@ -617,10 +658,18 @@ public struct NavVoiceGuidanceEngine: Sendable {
                             state = .arrived
                             return SHVoiceGuidanceEmission(
                                 priority: .p1Arrival,
-                                tokens: Self.buildArrivalAnnouncement(side: step.destinationSide, language: language)
+                                tokens: Self.buildArrivalAnnouncement(
+                                    side: step.destinationSide,
+                                    isLowConfidence: step.isLowConfidenceArrival,
+                                    language: language
+                                )
                             )
                         }
-                        let tokens = Self.buildDestinationApproachingAnnouncement(side: step.destinationSide, language: language)
+                        let tokens = Self.buildDestinationApproachingAnnouncement(
+                            side: step.destinationSide,
+                            isLowConfidence: step.isLowConfidenceArrival,
+                            language: language
+                        )
                         let prio: SHVoicePriority = (rem < dCloseVal) ? .p1Arrival : .p2PreManeuver
                         return SHVoiceGuidanceEmission(priority: prio, tokens: tokens)
                     } else if step.isStraightLaneKeep {
@@ -717,6 +766,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                         tokens: Self.buildArrivalAnnouncement(
                             side: step.destinationSide,
                             includeSide: !step.preAnnounced,
+                            isLowConfidence: step.isLowConfidenceArrival,
                             language: language
                         )
                     )
@@ -805,13 +855,21 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 state = .arrived
                 return SHVoiceGuidanceEmission(
                     priority: .p1Arrival,
-                    tokens: Self.buildArrivalAnnouncement(side: step.destinationSide, language: language)
+                    tokens: Self.buildArrivalAnnouncement(
+                        side: step.destinationSide,
+                        isLowConfidence: step.isLowConfidenceArrival,
+                        language: language
+                    )
                 )
             } else {
                 state = .waitComplete
                 return SHVoiceGuidanceEmission(
                     priority: .p1Arrival,
-                    tokens: Self.buildDestinationApproachingAnnouncement(side: step.destinationSide, language: language)
+                    tokens: Self.buildDestinationApproachingAnnouncement(
+                        side: step.destinationSide,
+                        isLowConfidence: step.isLowConfidenceArrival,
+                        language: language
+                    )
                 )
             }
         }
@@ -1219,8 +1277,19 @@ public struct NavVoiceGuidanceEngine: Sendable {
     /// Section 5.3 / 5.4: Approaching destination prompt
     public static func buildDestinationApproachingAnnouncement(
         side: SHDestinationSide,
+        isLowConfidence: Bool = false,
         language: SHVoiceLanguage = .traditionalChinese
     ) -> [SHVoiceToken] {
+        if isLowConfidence {
+            let nearTxt: String = {
+                switch language {
+                case .english: return "Approaching near your destination"
+                case .japanese: return "目的地付近に近づいています"
+                case .traditionalChinese: return "即將抵達目的地附近"
+                }
+            }()
+            return [SHVoiceToken(slotID: nil, text: nearTxt, pauseAfter: false)]
+        }
         switch side {
         case .left:
             return [SHVoiceToken(slotID: "dest_on_left", text: localizedText(slotID: "dest_on_left", fallbackZh: "目的地就在您的左側", language: language), pauseAfter: false)]
@@ -1237,8 +1306,19 @@ public struct NavVoiceGuidanceEngine: Sendable {
     public static func buildArrivalAnnouncement(
         side: SHDestinationSide,
         includeSide: Bool = true,
+        isLowConfidence: Bool = false,
         language: SHVoiceLanguage = .traditionalChinese
     ) -> [SHVoiceToken] {
+        if isLowConfidence {
+            let arrivedNearTxt: String = {
+                switch language {
+                case .english: return "You have arrived near your destination"
+                case .japanese: return "目的地付近に到着しました"
+                case .traditionalChinese: return "已抵達目的地附近"
+                }
+            }()
+            return [SHVoiceToken(slotID: nil, text: arrivedNearTxt, pauseAfter: false)]
+        }
         let arrivedTxt = localizedText(slotID: "arrived", fallbackZh: "已抵達目的地", language: language)
         guard includeSide else {
             return [SHVoiceToken(slotID: "arrived", text: arrivedTxt, pauseAfter: false)]
@@ -1402,15 +1482,19 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
     public static func computeDestinationSide(
         polyline: [CLLocationCoordinate2D],
-        destination: CLLocationCoordinate2D?
+        destination: CLLocationCoordinate2D?,
+        minBacktrackVertexIndex: Int = 0,
+        roadFRC: UInt8 = 5
     ) -> SHDestinationSide {
         guard let dest = destination, CLLocationCoordinate2DIsValid(dest), polyline.count >= 2 else {
             return .ahead
         }
-        let end = polyline[polyline.count - 1]
-        var prevIdx = polyline.count - 2
+        let endIdx = polyline.count - 1
+        let floorIdx = min(max(0, minBacktrackVertexIndex), endIdx - 1)
+        let end = polyline[endIdx]
+        var prevIdx = endIdx - 1
         let cosLat = cos(end.latitude * .pi / 180.0)
-        while prevIdx > 0 {
+        while prevIdx > floorIdx {
             let p = polyline[prevIdx]
             let dx = (end.longitude - p.longitude) * 111_320.0 * cosLat
             let dy = (end.latitude - p.latitude) * 111_132.0
@@ -1427,9 +1511,11 @@ public struct NavVoiceGuidanceEngine: Sendable {
         let dy = (dest.latitude - end.latitude) * 111_132.0
         // 2D cross product (v x d) / |v|: positive = left of travel vector, negative = right of travel vector
         let signedLateralMeters = (vx * dy - vy * dx) / vLen
-        if signedLateralMeters >= 3.0 {
+        // Narrow alleys (FRC >= 8) use ±1.8m deadzone; regular/major roads use ±2.5m.
+        let deadzoneMeters: Double = (roadFRC >= 8) ? 1.8 : 2.5
+        if signedLateralMeters >= deadzoneMeters {
             return .left
-        } else if signedLateralMeters <= -3.0 {
+        } else if signedLateralMeters <= -deadzoneMeters {
             return .right
         }
         return .ahead

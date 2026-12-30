@@ -428,6 +428,11 @@ public struct SHParkingLotItem: Identifiable, Sendable, Equatable, Hashable {
         entryCoordinate ?? coordinate
     }
 
+    /// Destination road/alley hint derived from the parking lot's address (Taiwan RHT right-side arrival).
+    public var destinationHint: SHDestinationHint? {
+        SHDestinationHint.parse(fromAddress: displayAddress, preferRightSide: true)
+    }
+
     public var hasDedicatedEntrance: Bool { entryCoordinate != nil }
 
     public var supportsLiveAvailability: Bool {

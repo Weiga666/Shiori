@@ -1445,6 +1445,8 @@ int main(int argc, char** argv) {
         wugu_opts.vehicle = shiori::VehicleType::Car;
         wugu_opts.has_pinned_origin_link = true;
         wugu_opts.pinned_origin_link_id = 650749u; // Pin strictly onto Xi-Wu Viaduct Southbound
+        wugu_opts.has_pinned_dest_link = true;
+        wugu_opts.pinned_dest_link_id = 867236u;   // Pin strictly onto Wugu Exit ramp (not adjacent untagged mainline)
         // Start on L#650749 (Xi-Wu Viaduct Southbound, past N#32413) -> End on L#867236 (Wugu Exit)
         const auto wr = ctx.calculateRoute({121.4520, 25.0731}, {121.4398, 25.0698}, wugu_opts);
         ASSERT_TRUE(wr.success && !wr.steps.empty(), "Test 18: Wugu exit route must succeed");
@@ -1491,6 +1493,467 @@ int main(int argc, char** argv) {
         }
         std::printf("[PASS] Test 19 Independent Junction Event Track (Wugu=%zu events, Taipei->Kaohsiung=%zu events, monotonic)\n",
                     wr.junction_events.size(), long_r.junction_events.size());
+    }
+
+    // 20. Destination Side & Anti-Back-Alley Regression Suite (9 required tests)
+    if (ctx.networkEpoch().find("osm") != std::string::npos) {
+        shiori::SnetRoadGraph rg;
+        ASSERT_TRUE(rg.open(paths.routing_snet), "Test 20 SnetRoadGraph open failed");
+
+        auto trimErrorM = [](const shiori::RouteResult& r) -> double {
+            if (r.geometry.empty()) return 1e9;
+            const auto gb = shiori::GeoProjection::wgs84ToTwd97(r.geometry.back().lon, r.geometry.back().lat);
+            const auto sn = shiori::GeoProjection::wgs84ToTwd97(r.snapped_destination.lon, r.snapped_destination.lat);
+            return shiori::GeoProjection::planarDistance(gb.x, gb.y, sn.x, sn.y);
+        };
+        auto rawDestErrM = [](const shiori::RouteResult& r, shiori::Wgs84Coord expected) -> double {
+            const auto a = shiori::GeoProjection::wgs84ToTwd97(r.raw_destination.lon, r.raw_destination.lat);
+            const auto b = shiori::GeoProjection::wgs84ToTwd97(expected.lon, expected.lat);
+            return shiori::GeoProjection::planarDistance(a.x, a.y, b.x, b.y);
+        };
+        auto angleDiff = [](double a, double b) -> double {
+            return std::abs(std::fmod(a - b + 540.0, 360.0) - 180.0);
+        };
+        auto hasAlley = [](const std::string& name) -> bool {
+            return name.find("\xE5\xB7\xB7") != std::string::npos || // 巷
+                   name.find("\xE5\xBC\x84") != std::string::npos;   // 弄
+        };
+        auto projectPolyExact = [](const std::vector<shiori::Twd97Coord>& poly,
+                                   shiori::Twd97Coord pt,
+                                   shiori::Twd97Coord& out_proj,
+                                   double& out_dist) -> bool {
+            if (poly.size() < 2) return false;
+            double best_d2 = 1e18;
+            for (size_t k = 0; k + 1 < poly.size(); ++k) {
+                const double vx = poly[k + 1].x - poly[k].x, vy = poly[k + 1].y - poly[k].y;
+                const double l2 = vx * vx + vy * vy;
+                const double t = (l2 > 1e-6) ? std::clamp(((pt.x - poly[k].x) * vx + (pt.y - poly[k].y) * vy) / l2, 0.0, 1.0) : 0.0;
+                const double px = poly[k].x + t * vx, py = poly[k].y + t * vy;
+                const double d2 = (pt.x - px) * (pt.x - px) + (pt.y - py) * (pt.y - py);
+                if (d2 < best_d2) { best_d2 = d2; out_proj = {px, py}; }
+            }
+            out_dist = std::sqrt(best_d2);
+            return true;
+        };
+
+        // 20.0 SqliteSearchEngine Taiwan address road & alley parser verification
+        {
+            const auto a101 = ctx.searchAddress("\xE5\x8F\xB0\xE5\x8C\x97\xE5\xB8\x82\xE4\xBF\xA1\xE7\xBE\xA9\xE5\x8D\x80\xE4\xBF\xA1\xE7\xBE\xA9\xE8\xB7\xAF\xE4\xBA\x94\xE6\xAE\xB5" "7\xE8\x99\x9F", 5);
+            ASSERT_TRUE(!a101.empty(), "Test 20.0 searchAddress 信義路五段7號 empty");
+            ASSERT_TRUE(a101[0].road == "\xE4\xBF\xA1\xE7\xBE\xA9\xE8\xB7\xAF\xE4\xBA\x94\xE6\xAE\xB5" && a101[0].alley_token.empty(),
+                        "Test 20.0 信義路五段7號 must parse road='信義路五段', alley_token=''");
+            const auto awh = ctx.searchAddress("\xE6\x96\xB0\xE5\x8C\x97\xE5\xB8\x82\xE6\x9D\xBF\xE6\xA9\x8B\xE5\x8D\x80\xE6\x96\x87\xE5\x8C\x96\xE8\xB7\xAF\xE4\xB8\x80\xE6\xAE\xB5" "188\xE5\xB7\xB7" "4\xE5\xBC\x84", 5);
+            if (!awh.empty()) {
+                ASSERT_TRUE(awh[0].alley_token.find("188\xE5\xB7\xB7") != std::string::npos,
+                            "Test 20.0 文化路一段188巷4弄 must populate alley_token containing 188巷");
+            }
+            const auto awh2 = ctx.searchAddress("\xE6\x96\xB0\xE5\x8C\x97\xE5\xB8\x82\xE6\x9D\xBF\xE6\xA9\x8B\xE5\x8D\x80\xE6\x96\x87\xE5\x8C\x96\xE8\xB7\xAF\xE4\xB8\x80\xE6\xAE\xB5" "188\xE5\xB7\xB7" "11\xE5\xBC\x84" "14\xE8\x99\x9F", 5);
+            ASSERT_TRUE(!awh2.empty() && awh2[0].alley_token == "188\xE5\xB7\xB7" "11\xE5\xBC\x84",
+                        "Test 20.0 文化路一段188巷11弄14號 must parse alley_token='188巷11弄'");
+            std::printf("[PASS] Test 20.0 Search Address Parser: 信義路五段7號(alley='%s'), 文化路一段188巷11弄14號(alley='%s')\n",
+                        a101[0].alley_token.c_str(), awh2[0].alley_token.c_str());
+        }
+
+        // 20.1 Back-alley sandwich regression (6 landmark doorplates)
+        {
+            struct DpCase {
+                const char* label;
+                shiori::Wgs84Coord orig;
+                shiori::Wgs84Coord dest;
+                const char* road;
+            };
+            const DpCase cases[] = {
+                {"文化路一段188號",   {121.4620, 25.0180}, {121.4660902, 25.0196323}, "\xE6\x96\x87\xE5\x8C\x96\xE8\xB7\xAF\xE4\xB8\x80\xE6\xAE\xB5"},
+                {"北新路二段108號",   {121.5425, 24.9700}, {121.5432436, 24.9741576}, "\xE5\x8C\x97\xE6\x96\xB0\xE8\xB7\xAF\xE4\xBA\x8C\xE6\xAE\xB5"},
+                {"敦化南路二段105號", {121.5490, 25.0340}, {121.5492096, 25.0284398}, "\xE6\x95\xA6\xE5\x8C\x96\xE5\x8D\x97\xE8\xB7\xAF\xE4\xBA\x8C\xE6\xAE\xB5"},
+                {"仁愛路四段110號",   {121.5550, 25.0372}, {121.5494661, 25.0370697}, "\xE4\xBB\x81\xE6\x84\x9B\xE8\xB7\xAF\xE5\x9B\x9B\xE6\xAE\xB5"},
+                {"忠孝東路四段45號",  {121.5400, 25.0418}, {121.5449299, 25.0420970}, "\xE5\xBF\xA0\xE5\xAD\x9D\xE6\x9D\xB1\xE8\xB7\xAF\xE5\x9B\x9B\xE6\xAE\xB5"},
+                {"信義路五段7號",     {121.5600, 25.0335}, {121.5648006, 25.0337170}, "\xE4\xBF\xA1\xE7\xBE\xA9\xE8\xB7\xAF\xE4\xBA\x94\xE6\xAE\xB5"},
+            };
+            for (const auto& tc : cases) {
+                shiori::RouteOptions opts{};
+                opts.vehicle = shiori::VehicleType::Car;
+                opts.dest_road_name = tc.road;
+                opts.use_offline_traffic = false;
+                const auto r = ctx.calculateRoute(tc.orig, tc.dest, opts);
+                ASSERT_TRUE(r.success && r.destination_link_id < rg.linkCount(), "Test 20.1 route failed");
+                const auto& lnk = rg.link(r.destination_link_id);
+                const std::string nm = rg.roadName(lnk.name_str_off);
+                ASSERT_TRUE(r.destination_road_matched, "Test 20.1 destination_road_matched must be true");
+                ASSERT_TRUE(!hasAlley(nm) && !lnk.isRestrictedLane() && !lnk.isElevated() && !lnk.isRamp() && !lnk.isTunnel(),
+                            "Test 20.1 must NOT snap onto back alley, restricted_lane, or grade-separated link");
+                ASSERT_TRUE(nm.find(tc.road) != std::string::npos, "Test 20.1 destination link name mismatch");
+                ASSERT_TRUE(trimErrorM(r) < 1.0 && rawDestErrM(r, tc.dest) < 0.1, "Test 20.1 trim/raw mismatch");
+                std::printf("[PASS] Test 20.1 %-20s -> L%u '%s' side=%d lat=%.2fm matched=%d dur=%.1fs trim=%.3fm\n",
+                            tc.label, r.destination_link_id, nm.c_str(), static_cast<int>(r.arrival_side),
+                            r.destination_lateral_offset_m, r.destination_road_matched ? 1 : 0, r.total_duration_sec, trimErrorM(r));
+            }
+            // Verify Dunhua 105 specifically avoids the opposite-side fast lane and stops on the right-side slow lane
+            {
+                shiori::RouteOptions dh_opts{};
+                dh_opts.vehicle = shiori::VehicleType::Car;
+                dh_opts.dest_road_name = "\xE6\x95\xA6\xE5\x8C\x96\xE5\x8D\x97\xE8\xB7\xAF\xE4\xBA\x8C\xE6\xAE\xB5";
+                dh_opts.use_offline_traffic = false;
+                const auto r_dh = ctx.calculateRoute({121.5490, 25.0340}, {121.5492096, 25.0284398}, dh_opts);
+                ASSERT_TRUE(r_dh.success && r_dh.arrival_side == shiori::ArrivalSide::Right,
+                            "Test 20.1 Dunhua105 must arrive on right-side carriageway");
+            }
+        }
+
+        // 20.2 POI address regression (via searchPoi -> addr_road_name / addr_alley_token)
+        {
+            struct PoiCase {
+                const char* keyword;
+                shiori::Wgs84Coord center;
+                shiori::Wgs84Coord orig;
+                const char* expect_road;
+            };
+            const PoiCase cases[] = {
+                {"\xE4\xBD\xB3\xE9\xA6\xA8\xE7\xBE\x8E\xE9\xA3\x9F\xE5\xB0\x8F\xE8\x88\x96",
+                 {121.5284284, 25.1156809}, {121.5260, 25.1130}, "\xE4\xB8\xAD\xE5\xB1\xB1\xE5\x8C\x97\xE8\xB7\xAF\xE5\x85\xAD\xE6\xAE\xB5"},
+                {"\xE4\xB8\xAD\xE5\x92\x8C\xE5\x8D\x80\xE5\xBE\xA9\xE8\x88\x88\xE5\xA4\xA7\xE6\xA8\x93\xE5\x9C\xB0\xE4\xB8\x8B\xE5\x81\x9C\xE8\xBB\x8A\xE5\xA0\xB4",
+                 {121.5064722, 24.9896893}, {121.5040, 24.9880}, "\xE5\x8D\x97\xE5\xB1\xB1\xE8\xB7\xAF"},
+                {"\xE9\xA6\x99\xE6\xA6\xAD\xE5\xB1\x8B\xE4\xBA\x8C\xE6\x89\x8B\xE5\x90\x8D\xE5\x93\x81",
+                 {121.5650251, 25.0416247}, {121.5620, 25.0414}, "\xE5\xBF\xA0\xE5\xAD\x9D\xE6\x9D\xB1\xE8\xB7\xAF\xE4\xBA\x94\xE6\xAE\xB5"},
+            };
+            for (const auto& tc : cases) {
+                const auto pois = ctx.searchPoi(tc.keyword, tc.center, 500.0, 5);
+                ASSERT_TRUE(!pois.empty(), "Test 20.2 searchPoi returned empty");
+                const auto& p = pois[0];
+                ASSERT_TRUE(p.addr_road_name == tc.expect_road && p.addr_alley_token.empty(),
+                            "Test 20.2 POI addr_road_name / addr_alley_token parse mismatch");
+                shiori::RouteOptions opts{};
+                opts.vehicle = shiori::VehicleType::Car;
+                opts.dest_road_name = p.addr_road_name;
+                opts.dest_alley_token = p.addr_alley_token;
+                opts.use_offline_traffic = false;
+                const auto r = ctx.calculateRoute(tc.orig, p.wgs84, opts);
+                ASSERT_TRUE(r.success && r.destination_road_matched, "Test 20.2 POI route failed or unmatched");
+                const auto& lnk = rg.link(r.destination_link_id);
+                const std::string nm = rg.roadName(lnk.name_str_off);
+                ASSERT_TRUE(!hasAlley(nm) && !lnk.isRestrictedLane() && nm.find(tc.expect_road) != std::string::npos,
+                            "Test 20.2 POI route snapped to alley/wrong road");
+                ASSERT_TRUE(trimErrorM(r) < 1.0, "Test 20.2 POI trim error >= 1.0m");
+                std::printf("[PASS] Test 20.2 POI '%s' (addr_road='%s') -> L%u '%s' side=%d lat=%.2fm\n",
+                            p.name.c_str(), p.addr_road_name.c_str(), r.destination_link_id, nm.c_str(),
+                            static_cast<int>(r.arrival_side), r.destination_lateral_offset_m);
+            }
+        }
+
+        // 20.3 Divided opposite-carriageway right-side arrival regression
+        {
+            struct DivCase {
+                const char* label;
+                shiori::Wgs84Coord orig;
+                shiori::Wgs84Coord dest;
+                const char* road;
+            };
+            const DivCase cases[] = {
+                {"板橋重慶路247之3號", {121.4610, 24.9980}, {121.4633730, 25.0005191}, "\xE9\x87\x8D\xE6\x85\xB6\xE8\xB7\xAF"},
+                {"新店中央二街27號",   {121.5260, 24.9720}, {121.5284344, 24.9737053}, "\xE4\xB8\xAD\xE5\xA4\xAE\xE4\xBA\x8C\xE8\xA1\x97"},
+                {"萬華艋舺大道224號", {121.4960, 25.0315}, {121.4991564, 25.0324804}, "\xE8\x89\x8B\xE8\x88\xBA\xE5\xA4\xA7\xE9\x81\x93"},
+            };
+            for (const auto& tc : cases) {
+                shiori::RouteOptions opts{};
+                opts.vehicle = shiori::VehicleType::Car;
+                opts.dest_road_name = tc.road;
+                opts.prefer_right_side_arrival = true;
+                opts.use_offline_traffic = false;
+                const auto r = ctx.calculateRoute(tc.orig, tc.dest, opts);
+                ASSERT_TRUE(r.success && r.destination_road_matched, "Test 20.3 route failed or unmatched");
+                ASSERT_TRUE(r.arrival_side == shiori::ArrivalSide::Right && r.destination_lateral_offset_m <= -2.0,
+                            "Test 20.3 divided carriageway must arrive on RIGHT side");
+                std::printf("[PASS] Test 20.3 %-20s -> L%u '%s' side=Right lat=%.2fm dist=%.0fm dur=%.1fs\n",
+                            tc.label, r.destination_link_id,
+                            rg.roadName(rg.link(r.destination_link_id).name_str_off).c_str(),
+                            r.destination_lateral_offset_m, r.total_distance_m, r.total_duration_sec);
+            }
+        }
+
+        // 20.4 One-way street both sides legal regression (信義路四段101號 odd/north side)
+        {
+            shiori::RouteOptions opts{};
+            opts.vehicle = shiori::VehicleType::Car;
+            opts.dest_road_name = "\xE4\xBF\xA1\xE7\xBE\xA9\xE8\xB7\xAF\xE5\x9B\x9B\xE6\xAE\xB5";
+            opts.prefer_right_side_arrival = true;
+            opts.use_offline_traffic = false;
+            const auto r = ctx.calculateRoute({121.5420, 25.0335}, {121.5473197, 25.0335025}, opts);
+            ASSERT_TRUE(r.success && r.destination_road_matched, "Test 20.4 Xinyi 4-101 route failed");
+            ASSERT_TRUE(r.arrival_side == shiori::ArrivalSide::Left && r.destination_lateral_offset_m >= 2.0,
+                        "Test 20.4 one-way Xinyi Rd Sec 4 #101 must stop on Left side directly");
+            ASSERT_TRUE(r.total_distance_m < 1200.0, "Test 20.4 one-way street must NOT force pointless detour");
+            std::printf("[PASS] Test 20.4 Xinyi4 #101 (one-way Left OK): L%u side=Left lat=%.2fm dist=%.0fm dur=%.1fs\n",
+                        r.destination_link_id, r.destination_lateral_offset_m, r.total_distance_m, r.total_duration_sec);
+        }
+
+        // 20.5 Two-way single road right-side approach & zero ETA penalty leak regression
+        {
+            const auto ctr = shiori::GeoProjection::wgs84ToTwd97(121.5440, 25.0300);
+            std::vector<uint32_t> nearby;
+            rg.collectLinksInTwd97Box({ctr.x - 400.0, ctr.y - 400.0, ctr.x + 400.0, ctr.y + 400.0}, nearby);
+            uint32_t tw_gl = UINT32_MAX;
+            for (uint32_t gl : nearby) {
+                const auto& l = rg.link(gl);
+                if (l.allowSE() && l.allowES() && !l.isElevated() && !l.isRamp() && !l.isRestrictedLane() &&
+                    l.frc >= 4u && l.frc <= 6u && l.length_m >= 80u && l.name_str_off != 0) {
+                    tw_gl = gl;
+                    break;
+                }
+            }
+            ASSERT_TRUE(tw_gl != UINT32_MAX, "Test 20.5 failed to locate a real two-way urban road link");
+            const auto poly = rg.linkPolyline(tw_gl);
+            const auto& lnk = rg.link(tw_gl);
+            const std::string nm = rg.roadName(lnk.name_str_off);
+            const double brg_se = shiori::GeoProjection::planarBearingDeg(poly.front().x, poly.front().y, poly.back().x, poly.back().y);
+            const double rad = brg_se * 3.14159265358979323846 / 180.0;
+            // Origin at 15% along link, destination at 70% along link and 8m LEFT of SE heading (-cos, +sin)
+            const double ox = poly.front().x + 0.15 * (poly.back().x - poly.front().x);
+            const double oy = poly.front().y + 0.15 * (poly.back().y - poly.front().y);
+            const double dx = poly.front().x + 0.70 * (poly.back().x - poly.front().x) - std::cos(rad) * 8.0;
+            const double dy = poly.front().y + 0.70 * (poly.back().y - poly.front().y) + std::sin(rad) * 8.0;
+            const auto orig_wgs = shiori::GeoProjection::twd97ToWgs84(ox, oy);
+            const auto dest_wgs = shiori::GeoProjection::twd97ToWgs84(dx, dy);
+
+            shiori::RouteOptions o_false{};
+            o_false.vehicle = shiori::VehicleType::Car;
+            o_false.has_pinned_origin_link = true;
+            o_false.pinned_origin_link_id = tw_gl;
+            o_false.dest_road_name = nm;
+            o_false.prefer_right_side_arrival = false;
+            o_false.use_offline_traffic = false;
+            const auto r_f = ctx.calculateRoute(orig_wgs, dest_wgs, o_false);
+
+            shiori::RouteOptions o_true = o_false;
+            o_true.prefer_right_side_arrival = true;
+            const auto r_t = ctx.calculateRoute(orig_wgs, dest_wgs, o_true);
+
+            ASSERT_TRUE(r_f.success && r_t.success, "Test 20.5 two-way route failed");
+            ASSERT_TRUE(r_f.arrival_side == shiori::ArrivalSide::Left, "Test 20.5 prefer_right=false should arrive Left directly");
+            // Regardless of whether looping beat +45s or stayed direct Left, ETA MUST NOT include +45s penalty!
+            if (r_t.arrival_side == shiori::ArrivalSide::Left) {
+                ASSERT_TRUE(std::abs(r_t.total_duration_sec - r_f.total_duration_sec) < 0.5,
+                            "Test 20.5 dest_state_penalty_sec (+45s) MUST NOT leak into ETA!");
+            }
+            ASSERT_TRUE(trimErrorM(r_t) < 1.0 && trimErrorM(r_f) < 1.0, "Test 20.5 trim error >= 1.0m");
+            std::printf("[PASS] Test 20.5 Two-Way Road L%u '%s': pref_false=(side=%d,%.0fm,%.1fs) vs pref_true=(side=%d,%.0fm,%.1fs)\n",
+                        tw_gl, nm.c_str(),
+                        static_cast<int>(r_f.arrival_side), r_f.total_distance_m, r_f.total_duration_sec,
+                        static_cast<int>(r_t.arrival_side), r_t.total_distance_m, r_t.total_duration_sec);
+        }
+
+        // 20.6 Short-hop (< 800m) ElevatedOnly origin must NOT leak onto surface destination
+        {
+            const shiori::Wgs84Coord jianguo_elev_orig{121.5371, 25.0445}; // Jianguo Viaduct elevated
+            const auto orig_t = shiori::GeoProjection::wgs84ToTwd97(jianguo_elev_orig.lon, jianguo_elev_orig.lat);
+            const auto esnap = rg.snapToRoad(orig_t.x, orig_t.y, shiori::VehicleType::Car, shiori::RoadLayerFilter::ElevatedOnly, 80.0);
+            ASSERT_TRUE(esnap.has_value() && rg.link(esnap->global_link_id).isElevated(), "Test 20.6 expected elevated origin snap");
+            const auto s_cands = rg.collectCandidateSnaps(orig_t.x, orig_t.y + 180.0, shiori::VehicleType::Car, shiori::RoadLayerFilter::SurfaceOnly, 80.0, false, 16);
+            uint32_t surf_gl = UINT32_MAX;
+            for (const auto& sc : s_cands) {
+                const auto& l = rg.link(sc.global_link_id);
+                if (!l.isElevated() && !l.isRamp() && !l.isTunnel() && l.frc >= 2u && !sc.road_name.empty()) {
+                    surf_gl = sc.global_link_id;
+                    break;
+                }
+            }
+            ASSERT_TRUE(surf_gl != UINT32_MAX, "Test 20.6 expected nearby surface road under viaduct");
+            const auto spoly = rg.linkPolyline(surf_gl);
+            const shiori::Wgs84Coord surf_dest = shiori::GeoProjection::twd97ToWgs84(
+                0.5 * (spoly.front().x + spoly.back().x), 0.5 * (spoly.front().y + spoly.back().y));
+            const std::string surf_name = rg.roadName(rg.link(surf_gl).name_str_off);
+
+            shiori::RouteOptions eopts{};
+            eopts.vehicle = shiori::VehicleType::Car;
+            eopts.start_layer = shiori::RoadLayerFilter::ElevatedOnly;
+            eopts.dest_road_name = surf_name;
+            eopts.use_offline_traffic = false;
+            const auto r_named = ctx.calculateRoute(jianguo_elev_orig, surf_dest, eopts);
+            ASSERT_TRUE(r_named.success && !rg.link(r_named.destination_link_id).isElevated(),
+                        "Test 20.6 short-hop ElevatedOnly leaked onto elevated destination (named surface)");
+
+            eopts.dest_road_name.clear();
+            const auto r_unnamed = ctx.calculateRoute(jianguo_elev_orig, surf_dest, eopts);
+            ASSERT_TRUE(r_unnamed.success && !rg.link(r_unnamed.destination_link_id).isElevated(),
+                        "Test 20.6 short-hop ElevatedOnly leaked onto elevated destination (unnamed surface)");
+            std::printf("[PASS] Test 20.6 Short-Hop Elevated Non-Leak: named->L%u('%s',elev=%d) unnamed->L%u(elev=%d)\n",
+                        r_named.destination_link_id, rg.roadName(rg.link(r_named.destination_link_id).name_str_off).c_str(),
+                        rg.link(r_named.destination_link_id).isElevated() ? 1 : 0,
+                        r_unnamed.destination_link_id, rg.link(r_unnamed.destination_link_id).isElevated() ? 1 : 0);
+        }
+
+        // 20.7 Corner doorplate (< 5m from corner) local tangent must NOT bend backward across turn
+        {
+            const auto ctr = shiori::GeoProjection::wgs84ToTwd97(121.5450, 25.0350);
+            std::vector<uint32_t> nearby;
+            rg.collectLinksInTwd97Box({ctr.x - 450.0, ctr.y - 450.0, ctr.x + 450.0, ctr.y + 450.0}, nearby);
+            uint32_t p_gl = UINT32_MAX, l_gl = UINT32_MAX;
+            bool p_se = true, l_se = true;
+            double l_tan = 0.0;
+            shiori::Twd97Coord corner_pt{};
+            const auto adj = rg.adjEdges();
+            for (uint32_t gl : nearby) {
+                const auto& pl = rg.link(gl);
+                if ((!pl.allowSE() && !pl.allowES()) || pl.length_m < 40u || pl.isElevated() || pl.isRamp() || pl.isRestrictedLane() || pl.frc > 7u) continue;
+                const bool pse = pl.allowSE();
+                const uint32_t mid_nd = pse ? pl.v_node : pl.u_node;
+                const auto& nd = rg.node(mid_nd);
+                auto ppoly = rg.linkPolyline(gl);
+                if (!pse) std::reverse(ppoly.begin(), ppoly.end());
+                if (ppoly.size() < 2) continue;
+                const double pb = shiori::GeoProjection::planarBearingDeg(
+                    ppoly[ppoly.size() - 2].x, ppoly[ppoly.size() - 2].y, ppoly.back().x, ppoly.back().y);
+                for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+                    const auto& ed = adj[ei];
+                    if (ed.link_id == gl) continue;
+                    const auto& ll = rg.link(ed.link_id);
+                    if (!(ed.forward_se ? ll.allowSE() : ll.allowES()) || ll.length_m < 40u || ll.isElevated() || ll.isRamp() || ll.isRestrictedLane() || ll.frc > 7u) continue;
+                    if (rg.isTurnProhibited(gl, ed.link_id)) continue;
+                    auto lpoly = rg.linkPolyline(ed.link_id);
+                    if (!ed.forward_se) std::reverse(lpoly.begin(), lpoly.end());
+                    if (lpoly.size() < 2) continue;
+                    const double lb = shiori::GeoProjection::planarBearingDeg(lpoly[0].x, lpoly[0].y, lpoly[1].x, lpoly[1].y);
+                    const double turn = angleDiff(pb, lb);
+                    if (turn >= 70.0 && turn <= 110.0) {
+                        p_gl = gl; p_se = pse;
+                        l_gl = ed.link_id; l_se = ed.forward_se;
+                        l_tan = lb;
+                        corner_pt = lpoly.front();
+                        break;
+                    }
+                }
+                if (l_gl != UINT32_MAX) break;
+            }
+            ASSERT_TRUE(p_gl != UINT32_MAX && l_gl != UINT32_MAX, "Test 20.7 failed to find orthogonal corner P->L");
+            auto ppoly = rg.linkPolyline(p_gl);
+            if (!p_se) std::reverse(ppoly.begin(), ppoly.end());
+            const auto orig_wgs = shiori::GeoProjection::twd97ToWgs84(
+                0.5 * (ppoly.front().x + ppoly.back().x), 0.5 * (ppoly.front().y + ppoly.back().y));
+            const double rad = l_tan * 3.14159265358979323846 / 180.0;
+            // 3.0m past corner along L, 6.0m to the RIGHT (+cos, -sin)
+            const double dest_x = corner_pt.x + std::sin(rad) * 3.0 + std::cos(rad) * 6.0;
+            const double dest_y = corner_pt.y + std::cos(rad) * 3.0 - std::sin(rad) * 6.0;
+            const auto dest_wgs = shiori::GeoProjection::twd97ToWgs84(dest_x, dest_y);
+
+            shiori::RouteOptions copts{};
+            copts.vehicle = shiori::VehicleType::Car;
+            copts.has_pinned_origin_link = true;
+            copts.pinned_origin_link_id = p_gl;
+            copts.has_pinned_dest_link = true;
+            copts.pinned_dest_link_id = l_gl;
+            copts.dest_road_name = rg.roadName(rg.link(l_gl).name_str_off);
+            copts.use_offline_traffic = false;
+            const auto r_corner = ctx.calculateRoute(orig_wgs, dest_wgs, copts);
+            ASSERT_TRUE(r_corner.success && r_corner.destination_link_id == l_gl,
+                        "Test 20.7 corner route must end on pinned link L");
+            ASSERT_TRUE(angleDiff(r_corner.destination_approach_heading_deg, l_tan) <= 15.0,
+                        "Test 20.7 corner approach heading must match L's tangent (no backward corner bleed!)");
+            ASSERT_TRUE(r_corner.arrival_side == shiori::ArrivalSide::Right && r_corner.destination_lateral_offset_m <= -2.0,
+                        "Test 20.7 corner doorplate 6m right of L must report ArrivalSide::Right");
+            std::printf("[PASS] Test 20.7 Corner Tangent (3m past turn): L%u hdg=%.1f (exp=%.1f, err=%.1fdeg) side=Right lat=%.2fm\n",
+                        l_gl, r_corner.destination_approach_heading_deg, l_tan,
+                        angleDiff(r_corner.destination_approach_heading_deg, l_tan), r_corner.destination_lateral_offset_m);
+            (void)l_se;
+        }
+
+        // 20.8 Fallback & single-link polyline trimming regression (geometry.back() vs snapped_destination < 1.0m)
+        {
+            const auto c101 = shiori::GeoProjection::wgs84ToTwd97(121.5648, 25.0337);
+            const auto sn1 = rg.snapToRoad(c101.x, c101.y, shiori::VehicleType::Car, shiori::RoadLayerFilter::SurfaceOnly, 120.0);
+            ASSERT_TRUE(sn1.has_value(), "Test 20.8 snap failed");
+            uint32_t long_gl = sn1->global_link_id;
+            if (rg.link(long_gl).length_m < 80u) {
+                std::vector<uint32_t> nbx;
+                rg.collectLinksInTwd97Box({c101.x - 300.0, c101.y - 300.0, c101.x + 300.0, c101.y + 300.0}, nbx);
+                for (uint32_t gl : nbx) {
+                    const auto& l = rg.link(gl);
+                    if (l.allowSE() && !l.isElevated() && !l.isRamp() && !l.isRestrictedLane() && l.length_m >= 80u && l.name_str_off != 0) {
+                        long_gl = gl;
+                        break;
+                    }
+                }
+            }
+            const auto lpoly = rg.linkPolyline(long_gl);
+            const auto orig_1l = shiori::GeoProjection::twd97ToWgs84(
+                lpoly.front().x + 0.25 * (lpoly.back().x - lpoly.front().x),
+                lpoly.front().y + 0.25 * (lpoly.back().y - lpoly.front().y));
+            const auto dest_1l = shiori::GeoProjection::twd97ToWgs84(
+                lpoly.front().x + 0.70 * (lpoly.back().x - lpoly.front().x),
+                lpoly.front().y + 0.70 * (lpoly.back().y - lpoly.front().y));
+            shiori::RouteOptions o1l{};
+            o1l.vehicle = shiori::VehicleType::Car;
+            o1l.has_pinned_origin_link = true;
+            o1l.pinned_origin_link_id = long_gl;
+            o1l.has_pinned_dest_link = true;
+            o1l.pinned_dest_link_id = long_gl;
+            o1l.dest_road_name = rg.roadName(rg.link(long_gl).name_str_off);
+            o1l.use_offline_traffic = false;
+            const auto r1l = ctx.calculateRoute(orig_1l, dest_1l, o1l);
+            ASSERT_TRUE(r1l.success && r1l.link_ids.size() == 1 && trimErrorM(r1l) < 1.0 && rawDestErrM(r1l, dest_1l) < 0.1,
+                        "Test 20.8 single-link route must trim geometry.back() within 1.0m of snapped_destination");
+
+            // Fallback / scooter daytime restriction trap near Taipei Main Station (121.5155, 25.0468)
+            shiori::RouteOptions ofb{};
+            ofb.vehicle = shiori::VehicleType::Scooter;
+            ofb.has_eval_time = true;
+            ofb.eval_mmdd = 1225;
+            ofb.eval_hhmm = 1200;
+            ofb.eval_weekday_bit = static_cast<uint8_t>(1u << 3);
+            const shiori::Wgs84Coord fb_dest{121.5155, 25.0468};
+            const auto rfb = ctx.calculateRoute({121.5200, 25.0420}, fb_dest, ofb);
+            ASSERT_TRUE(rfb.success && trimErrorM(rfb) < 1.0 && rawDestErrM(rfb, fb_dest) < 0.1,
+                        "Test 20.8 fallback route must trim geometry.back() within 1.0m of snapped_destination");
+            std::printf("[PASS] Test 20.8 Polyline Trim: single_link_err=%.3fm (links=%zu), fallback_err=%.3fm (L%u)\n",
+                        trimErrorM(r1l), r1l.link_ids.size(), trimErrorM(rfb), rfb.destination_link_id);
+        }
+
+        // 20.9 Curved polyline collectCandidateSnaps accuracy (> 20m chord deviation -> < 1.0m error)
+        {
+            uint32_t curved_gl = UINT32_MAX;
+            shiori::Twd97Coord max_dev_vtx{};
+            double max_dev_m = 0.0;
+            for (uint32_t gl = 0; gl < rg.linkCount(); ++gl) {
+                const auto& l = rg.link(gl);
+                if ((!l.allowSE() && !l.allowES()) || l.geom_pt_count < 4u) continue;
+                const auto poly = rg.linkPolyline(gl);
+                if (poly.size() < 4u) continue;
+                const double ax = poly.front().x, ay = poly.front().y;
+                const double vx = poly.back().x - ax, vy = poly.back().y - ay;
+                const double l2 = vx * vx + vy * vy;
+                for (size_t k = 1; k + 1 < poly.size(); ++k) {
+                    const double t = (l2 > 1e-6) ? std::clamp(((poly[k].x - ax) * vx + (poly[k].y - ay) * vy) / l2, 0.0, 1.0) : 0.0;
+                    const double d = std::hypot(poly[k].x - (ax + t * vx), poly[k].y - (ay + t * vy));
+                    if (d > max_dev_m && d > 20.0) {
+                        max_dev_m = d;
+                        max_dev_vtx = poly[k];
+                        curved_gl = gl;
+                        break;
+                    }
+                }
+                if (curved_gl != UINT32_MAX) break;
+            }
+            ASSERT_TRUE(curved_gl != UINT32_MAX, "Test 20.9 expected a curved link with > 20m chord deviation");
+            const shiori::Twd97Coord query_pt{max_dev_vtx.x + 2.0, max_dev_vtx.y + 1.5};
+            const auto cands = rg.collectCandidateSnaps(
+                query_pt.x, query_pt.y, shiori::VehicleType::Car, shiori::RoadLayerFilter::Auto, 110.0, false, 32);
+            bool found_curved = false;
+            double dist_err = 999.0, proj_err = 999.0;
+            const auto cpoly = rg.linkPolyline(curved_gl);
+            shiori::Twd97Coord true_proj{};
+            double true_dist = 0.0;
+            ASSERT_TRUE(projectPolyExact(cpoly, query_pt, true_proj, true_dist), "Test 20.9 exact projection failed");
+            for (const auto& c : cands) {
+                if (c.global_link_id == curved_gl) {
+                    found_curved = true;
+                    dist_err = std::abs(c.distance_m - true_dist);
+                    proj_err = shiori::GeoProjection::planarDistance(c.projected_pt.x, c.projected_pt.y, true_proj.x, true_proj.y);
+                    break;
+                }
+            }
+            ASSERT_TRUE(found_curved && dist_err < 1.0 && proj_err < 1.0,
+                        "Test 20.9 collectCandidateSnaps must project accurately onto full curved polyline (< 1.0m error)");
+            std::printf("[PASS] Test 20.9 Curved Polyline Snap: L%u (chord_dev=%.1fm) dist_err=%.3fm proj_err=%.3fm\n",
+                        curved_gl, max_dev_m, dist_err, proj_err);
+        }
     }
 
     ctx.close();

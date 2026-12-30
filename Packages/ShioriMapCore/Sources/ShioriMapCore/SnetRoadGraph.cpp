@@ -2346,7 +2346,9 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
             cand.snapped_forward_se = chosen_se;
             cand.road_heading_deg = chosen_hdg;
             cand.road_frc = cl.frc;
+            cand.is_elevated = cl.isElevated();
             cand.is_ramp = cl.isRamp();
+            cand.is_tunnel = cl.isTunnel() || cl.isUnderpass() || cl.isTrueTunnel();
             cand.is_wrong_way = is_wrong;
             if (!is_wrong) {
                 if (active_filter == RoadLayerFilter::SurfaceOnly &&
@@ -2465,22 +2467,50 @@ std::vector<RoadSnapResult> SnetRoadGraph::collectCandidateSnaps(
         if ((!cl.allowSE() && !cl.allowES()) || !isVehicleAllowed(cl, vt, unlock_bigbike_freeway)) continue;
         if (layer_filter == RoadLayerFilter::ElevatedOnly && !cl.isElevated()) continue;
         if (layer_filter == RoadLayerFilter::SurfaceOnly && cl.isElevated()) continue;
-        const auto& nu = nodes_[cl.u_node];
-        const auto& nv = nodes_[cl.v_node];
-        const double vx = nv.x - nu.x, vy = nv.y - nu.y, l2 = vx * vx + vy * vy;
-        const double t = (l2 > 1e-6) ? std::clamp(((x_m - nu.x) * vx + (y_m - nu.y) * vy) / l2, 0.0, 1.0) : 0.0;
-        const double px = nu.x + t * vx, py = nu.y + t * vy;
-        const double dist = std::hypot(x_m - px, y_m - py);
+        const auto poly = linkPolyline(gl_id);
+        if (poly.size() < 2) continue;
+        double total_len = 0.0;
+        double min_d2 = 1e18;
+        double best_arc = 0.0;
+        double best_brg_se = 0.0;
+        Twd97Coord best_pt{};
+        for (size_t k = 0; k + 1 < poly.size(); ++k) {
+            const double ax = poly[k].x, ay = poly[k].y;
+            const double bx = poly[k + 1].x, by = poly[k + 1].y;
+            const double vx = bx - ax, vy = by - ay;
+            const double l2 = vx * vx + vy * vy;
+            const double slen = std::sqrt(l2);
+            const double t = (l2 > 1e-6) ? std::clamp(((x_m - ax) * vx + (y_m - ay) * vy) / l2, 0.0, 1.0) : 0.0;
+            const double px = ax + t * vx;
+            const double py = ay + t * vy;
+            const double d2 = (x_m - px) * (x_m - px) + (y_m - py) * (y_m - py);
+            if (d2 < min_d2) {
+                min_d2 = d2;
+                best_pt = {px, py};
+                best_arc = total_len + t * slen;
+                best_brg_se = (slen > 1e-3) ? GeoProjection::planarBearingDeg(ax, ay, bx, by) : 0.0;
+            }
+            total_len += slen;
+        }
+        const double dist = std::sqrt(min_d2);
         if (dist > max_search_radius_m) continue;
+        const bool fwd_se = cl.allowSE();
         RoadSnapResult sr{};
         sr.global_link_id = gl_id;
         sr.link_length_m = cl.length_m;
-        sr.projected_pt = {px, py};
+        sr.projected_pt = best_pt;
+        sr.snapped_wgs84 = GeoProjection::twd97ToWgs84(best_pt.x, best_pt.y);
         sr.distance_m = dist;
-        sr.fraction_along_link = t;
-        sr.snapped_forward_se = cl.allowSE();
+        sr.match_score = dist;
+        sr.fraction_along_link = (total_len > 1e-3) ? std::clamp(best_arc / total_len, 0.0, 1.0) : 0.0;
+        sr.snapped_forward_se = fwd_se;
+        sr.road_heading_deg = fwd_se ? best_brg_se : std::fmod(best_brg_se + 180.0, 360.0);
+        sr.road_name = roadName(cl.name_str_off);
         sr.road_frc = cl.frc;
-        cands.push_back(sr);
+        sr.is_elevated = cl.isElevated();
+        sr.is_ramp = cl.isRamp();
+        sr.is_tunnel = cl.isTunnel() || cl.isUnderpass() || cl.isTrueTunnel();
+        cands.push_back(std::move(sr));
     }
     std::sort(cands.begin(), cands.end(), [](const auto& a, const auto& b) { return a.distance_m < b.distance_m; });
     if (cands.size() > max_candidates) cands.resize(max_candidates);

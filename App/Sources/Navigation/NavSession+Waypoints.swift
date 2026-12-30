@@ -19,7 +19,8 @@ extension NavSessionController {
         let finalStop = SHRouteWaypoint(
             name: destTitle,
             address: previewDestinationAddress,
-            coordinate: dest
+            coordinate: dest,
+            destinationHint: destinationHint
         )
         return waypoints + [finalStop]
     }
@@ -32,6 +33,7 @@ extension NavSessionController {
         destinationName = newFinal.name
         destinationCoordinate = newFinal.coordinate
         previewDestinationAddress = newFinal.address
+        destinationHint = newFinal.effectiveDestinationHint
         await recalculateCurrentModeRouteWithWaypoints()
         previewFocusCoordinate = nil
         previewFitBoundsTrigger &+= 1
@@ -40,23 +42,46 @@ extension NavSessionController {
         }
     }
 
-    public func addWaypoint(title: String, address: String = "", coordinate: CLLocationCoordinate2D) async {
+    public func addWaypoint(
+        title: String,
+        address: String = "",
+        coordinate: CLLocationCoordinate2D,
+        destinationHint: SHDestinationHint? = nil
+    ) async {
         guard canEditRouteStops else { return }
-        waypoints.append(SHRouteWaypoint(name: title, address: address, coordinate: coordinate))
+        let resolvedHint = destinationHint ?? SHDestinationHint.parse(fromAddress: address, preferRightSide: true)
+        waypoints.append(SHRouteWaypoint(
+            name: title,
+            address: address,
+            coordinate: coordinate,
+            destinationHint: resolvedHint
+        ))
         await recalculateCurrentModeRouteWithWaypoints()
     }
 
     /// Req #82 (v1.0.40): Google Maps-style Route Extension (`延長導航路線`):
     /// Demotes the current final destination into the last intermediate stop and sets the new point as the new final destination!
-    public func extendRoute(to title: String, address: String = "", coordinate: CLLocationCoordinate2D) async {
+    public func extendRoute(
+        to title: String,
+        address: String = "",
+        coordinate: CLLocationCoordinate2D,
+        destinationHint: SHDestinationHint? = nil
+    ) async {
         guard canEditRouteStops, let oldDest = destinationCoordinate else { return }
         let oldTitle = destinationName.isEmpty
             ? String(format: "%.4f, %.4f", oldDest.latitude, oldDest.longitude)
             : destinationName
-        waypoints.append(SHRouteWaypoint(name: oldTitle, address: previewDestinationAddress, coordinate: oldDest))
+        let oldHint = self.destinationHint ?? SHDestinationHint.parse(fromAddress: previewDestinationAddress, preferRightSide: true)
+        waypoints.append(SHRouteWaypoint(
+            name: oldTitle,
+            address: previewDestinationAddress,
+            coordinate: oldDest,
+            destinationHint: oldHint
+        ))
         destinationName = title
         destinationCoordinate = coordinate
         previewDestinationAddress = address
+        self.destinationHint = destinationHint ?? SHDestinationHint.parse(fromAddress: address, preferRightSide: true)
         await recalculateCurrentModeRouteWithWaypoints()
         if !isLiveStopsEditingActive {
             await refreshDestinationEtaWeather(for: coordinate)
@@ -68,7 +93,8 @@ extension NavSessionController {
         title: String,
         address: String = "",
         coordinate: CLLocationCoordinate2D,
-        clearWaypoints: Bool = false
+        clearWaypoints: Bool = false,
+        destinationHint: SHDestinationHint? = nil
     ) async {
         guard canEditRouteStops else { return }
         if clearWaypoints {
@@ -77,6 +103,7 @@ extension NavSessionController {
         destinationName = title
         destinationCoordinate = coordinate
         previewDestinationAddress = address
+        self.destinationHint = destinationHint ?? SHDestinationHint.parse(fromAddress: address, preferRightSide: true)
         await recalculateCurrentModeRouteWithWaypoints()
         if !isLiveStopsEditingActive {
             await refreshDestinationEtaWeather(for: coordinate)
@@ -89,10 +116,17 @@ extension NavSessionController {
         let oldTitle = destinationName.isEmpty
             ? String(format: "%.4f, %.4f", oldDest.latitude, oldDest.longitude)
             : destinationName
-        waypoints.append(SHRouteWaypoint(name: oldTitle, address: previewDestinationAddress, coordinate: oldDest))
+        let oldHint = self.destinationHint ?? SHDestinationHint.parse(fromAddress: previewDestinationAddress, preferRightSide: true)
+        waypoints.append(SHRouteWaypoint(
+            name: oldTitle,
+            address: previewDestinationAddress,
+            coordinate: oldDest,
+            destinationHint: oldHint
+        ))
         destinationName = lastWP.name
         destinationCoordinate = lastWP.coordinate
         previewDestinationAddress = lastWP.address
+        self.destinationHint = lastWP.effectiveDestinationHint
         await recalculateCurrentModeRouteWithWaypoints()
         if !isLiveStopsEditingActive {
             await refreshDestinationEtaWeather(for: lastWP.coordinate)
@@ -105,6 +139,7 @@ extension NavSessionController {
         destinationName = promoted.name
         destinationCoordinate = promoted.coordinate
         previewDestinationAddress = promoted.address
+        destinationHint = promoted.effectiveDestinationHint
         await recalculateCurrentModeRouteWithWaypoints()
         if !isLiveStopsEditingActive {
             await refreshDestinationEtaWeather(for: promoted.coordinate)
@@ -159,6 +194,7 @@ extension NavSessionController {
                 destinationCoordinate: destinationCoordinate,
                 destinationName: destinationName,
                 previewDestinationAddress: previewDestinationAddress,
+                destinationHint: destinationHint,
                 preferences: preferences,
                 wasSimulating: wasSim,
                 simMultiplier: simMul
@@ -189,7 +225,11 @@ extension NavSessionController {
         }
 
         let previousSelectedStrategy = previewRoutes.first(where: { $0.id == selectedPreviewRouteID })?.strategyLabel
-        let computed = await calculateMultiStopRouteAlternatives(waypoints: waypoints, to: dest)
+        let computed = await calculateMultiStopRouteAlternatives(
+            waypoints: waypoints,
+            to: dest,
+            destinationHint: destinationHint
+        )
         guard liveStopsRecalcGeneration == generation,
               (driveMode == .routePreview || driveMode == .activeNavigation),
               destinationCoordinate != nil else { return }
@@ -281,6 +321,7 @@ extension NavSessionController {
                 destinationCoordinate = snapshot.destinationCoordinate
                 destinationName = snapshot.destinationName
                 previewDestinationAddress = snapshot.previewDestinationAddress
+                destinationHint = snapshot.destinationHint
                 preferences = snapshot.preferences
                 if let originalRoute = snapshot.activeRoute {
                     applyNewActiveRoute(originalRoute)
@@ -333,8 +374,15 @@ extension NavSessionController {
     /// for BOTH Map Route Preview (`RoutePreviewOverlayView`) and Search Preview (`DualSearchSheetView`).
     public func calculateMultiStopRouteAlternatives(
         waypoints wps: [SHRouteWaypoint],
-        to destination: CLLocationCoordinate2D
+        to destination: CLLocationCoordinate2D,
+        destinationHint: SHDestinationHint? = nil
     ) async -> [SHCalculatedRoute] {
+        let matchesCurrentDest = destinationCoordinate.map {
+            Self.planarApproxDistanceMeters($0, destination) <= 5.0
+        } ?? false
+        let resolvedDestHint: SHDestinationHint? = destinationHint
+            ?? (matchesCurrentDest ? self.destinationHint : nil)
+            ?? (matchesCurrentDest ? SHDestinationHint.parse(fromAddress: previewDestinationAddress, preferRightSide: true) : nil)
         // v3.4.1 Task 2: Use unified start-route heading resolution (honors live orientation-corrected compass
         // even at 0 km/h) AND pin local `pinnedOriginLinkID` so preview routes strictly forward along current road!
         let hdgHint = Self.resolveStartRouteHeading(
@@ -390,7 +438,8 @@ extension NavSessionController {
                 preferences: pref,
                 strategyLabel: label,
                 isReroute: false,
-                rerouteBufferMeters: 0.0
+                rerouteBufferMeters: 0.0,
+                destinationHint: resolvedDestHint
             )
             if resolvedRoute == nil && pref.pinnedOriginLinkID != nil {
                 var unpinned = pref
@@ -403,7 +452,8 @@ extension NavSessionController {
                     preferences: unpinned,
                     strategyLabel: label,
                     isReroute: false,
-                    rerouteBufferMeters: 0.0
+                    rerouteBufferMeters: 0.0,
+                    destinationHint: resolvedDestHint
                 )
             }
             if let r = resolvedRoute {
@@ -440,7 +490,8 @@ extension NavSessionController {
             preferences: legPrefs,
             strategyLabel: waypoints.isEmpty ? "推薦路線" : "含中途點路線",
             isReroute: false,
-            rerouteBufferMeters: 0.0
+            rerouteBufferMeters: 0.0,
+            destinationHint: destinationHint
         ) {
             applyNewActiveRoute(merged)
             if wasSimulating {
@@ -460,7 +511,8 @@ extension NavSessionController {
         preferences legPrefs: SHRoutePreferences,
         strategyLabel: String,
         isReroute: Bool,
-        rerouteBufferMeters: Double
+        rerouteBufferMeters: Double,
+        destinationHint: SHDestinationHint? = nil
     ) async -> SHCalculatedRoute? {
         guard !wps.isEmpty else {
             return await routingClient.calculateRoute(
@@ -470,11 +522,13 @@ extension NavSessionController {
                 preferences: legPrefs,
                 strategyLabel: strategyLabel,
                 isReroute: isReroute,
-                rerouteBufferMeters: rerouteBufferMeters
+                rerouteBufferMeters: rerouteBufferMeters,
+                destinationHint: destinationHint
             )
         }
 
-        let stopCoords: [CLLocationCoordinate2D] = wps.map(\.coordinate) + [destination]
+        let stopTargets: [(coordinate: CLLocationCoordinate2D, hint: SHDestinationHint?)] =
+            wps.map { ($0.coordinate, $0.effectiveDestinationHint) } + [(destination, destinationHint)]
         var legOrigin = origin
         var legHeading = originHeadingDegrees
         var totalDist = 0.0
@@ -489,9 +543,11 @@ extension NavSessionController {
         var mergedUnsigLeftIndices: [Int] = []
         var mergedUnsigRightIndices: [Int] = []
         var mergedJunctionEvents: [SHRouteJunctionEvent] = []
+        var lastLeg: SHCalculatedRoute? = nil
         var nextEventID: UInt32 = 1
 
-        for (legIdx, stopCoord) in stopCoords.enumerated() {
+        for (legIdx, stopTarget) in stopTargets.enumerated() {
+            let stopCoord = stopTarget.coordinate
             var curPrefs = legPrefs
             if legIdx > 0 {
                 curPrefs.startLayer = .automatic
@@ -504,10 +560,12 @@ extension NavSessionController {
                 preferences: curPrefs,
                 strategyLabel: strategyLabel,
                 isReroute: (legIdx == 0) ? isReroute : false,
-                rerouteBufferMeters: (legIdx == 0) ? rerouteBufferMeters : 0.0
+                rerouteBufferMeters: (legIdx == 0) ? rerouteBufferMeters : 0.0,
+                destinationHint: stopTarget.hint
             ) else {
                 return nil
             }
+            lastLeg = leg
 
             let vtxOffset: Int
             if mergedCoords.isEmpty {
@@ -618,7 +676,10 @@ extension NavSessionController {
             totalHooks += leg.twoStageLeftTurnCount
             totalMs += leg.computeTimeMs
             legOrigin = stopCoord
-            if leg.coordinates.count >= 2 {
+            if let approachHeading = leg.destinationApproachHeadingDegrees,
+               approachHeading.isFinite, approachHeading >= 0.0 {
+                legHeading = approachHeading
+            } else if leg.coordinates.count >= 2 {
                 legHeading = Self.bearingDegrees(from: leg.coordinates[leg.coordinates.count - 2], to: leg.coordinates[leg.coordinates.count - 1])
             } else {
                 legHeading = nil
@@ -639,7 +700,12 @@ extension NavSessionController {
             trafficLightVertexIndices: mergedTLIndices,
             unsignalizedLeftTurnVertexIndices: mergedUnsigLeftIndices,
             unsignalizedRightTurnVertexIndices: mergedUnsigRightIndices,
-            junctionEvents: mergedJunctionEvents
+            junctionEvents: mergedJunctionEvents,
+            snappedDestinationCoordinate: lastLeg?.snappedDestinationCoordinate,
+            destinationArrivalSide: lastLeg?.destinationArrivalSide ?? .unknown,
+            destinationLateralOffsetMeters: lastLeg?.destinationLateralOffsetMeters ?? 0.0,
+            destinationApproachHeadingDegrees: lastLeg?.destinationApproachHeadingDegrees,
+            destinationRoadMatched: lastLeg?.destinationRoadMatched ?? true
         )
     }
 }

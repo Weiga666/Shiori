@@ -234,9 +234,9 @@ public struct LiveRouteStopsOverlayView: View {
                 theme: theme,
                 searchCenter: searchAnchorCoordinate(),
                 selectedDetent: $addStopSheetDetent,
-                onSelectStop: { title, address, coord in
+                onSelectStop: { title, address, coord, hint in
                     showingAddStopSheet = false
-                    insertNewStop(title: title, address: address, coordinate: coord)
+                    insertNewStop(title: title, address: address, coordinate: coord, destinationHint: hint)
                 }
             )
             .presentationDetents([.medium, .large], selection: $addStopSheetDetent)
@@ -794,8 +794,19 @@ public struct LiveRouteStopsOverlayView: View {
         commitEditableStopsToNav()
     }
 
-    private func insertNewStop(title: String, address: String, coordinate: CLLocationCoordinate2D) {
-        let newStop = SHRouteWaypoint(name: title, address: address, coordinate: coordinate)
+    private func insertNewStop(
+        title: String,
+        address: String,
+        coordinate: CLLocationCoordinate2D,
+        destinationHint: SHDestinationHint? = nil
+    ) {
+        let resolvedHint = destinationHint ?? SHDestinationHint.parse(fromAddress: address, preferRightSide: true)
+        let newStop = SHRouteWaypoint(
+            name: title,
+            address: address,
+            coordinate: coordinate,
+            destinationHint: resolvedHint
+        )
         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
             if editableStops.isEmpty {
                 editableStops.append(newStop)
@@ -851,7 +862,7 @@ public struct AddRouteStopPickerSheet: View {
     public let theme: ThemeManager
     public let searchCenter: CLLocationCoordinate2D
     public var selectedDetent: Binding<PresentationDetent>?
-    public var onSelectStop: (_ title: String, _ address: String, _ coordinate: CLLocationCoordinate2D) -> Void
+    public var onSelectStop: (_ title: String, _ address: String, _ coordinate: CLLocationCoordinate2D, _ destinationHint: SHDestinationHint?) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @Query(
@@ -898,7 +909,7 @@ public struct AddRouteStopPickerSheet: View {
         theme: ThemeManager,
         searchCenter: CLLocationCoordinate2D,
         selectedDetent: Binding<PresentationDetent>? = nil,
-        onSelectStop: @escaping (_ title: String, _ address: String, _ coordinate: CLLocationCoordinate2D) -> Void
+        onSelectStop: @escaping (_ title: String, _ address: String, _ coordinate: CLLocationCoordinate2D, _ destinationHint: SHDestinationHint?) -> Void
     ) {
         self.nav = nav
         self.theme = theme
@@ -925,7 +936,8 @@ public struct AddRouteStopPickerSheet: View {
                         confirmButtonTitle: theme.tr("加入停靠點", "Add Stop", "経由地に追加"),
                         onSelectDestination: { title, coord in
                             let addr = String(format: "%.5f, %.5f", coord.latitude, coord.longitude)
-                            onSelectStop(title, addr, coord)
+                            let hint = SHDestinationHint.parse(fromAddress: title, preferRightSide: true)
+                            onSelectStop(title, addr, coord, hint)
                         }
                     )
                     .padding(.horizontal, 12)
@@ -1056,7 +1068,8 @@ public struct AddRouteStopPickerSheet: View {
                                     title: displayTitle,
                                     subtitle: poi.address,
                                     distanceMeters: poi.distanceMeters,
-                                    coordinate: poi.coordinate
+                                    coordinate: poi.coordinate,
+                                    destinationHint: poi.destinationHint
                                 )
                             }
                         }
@@ -1071,7 +1084,8 @@ public struct AddRouteStopPickerSheet: View {
                                     title: addr.fullAddress,
                                     subtitle: "\(addr.county)\(addr.town) \(addr.road)",
                                     distanceMeters: nil,
-                                    coordinate: addr.coordinate
+                                    coordinate: addr.coordinate,
+                                    destinationHint: addr.destinationHint
                                 )
                             }
                         }
@@ -1112,7 +1126,8 @@ public struct AddRouteStopPickerSheet: View {
                                     title: fav.title,
                                     subtitle: fav.subtitle,
                                     distanceMeters: nil,
-                                    coordinate: CLLocationCoordinate2D(latitude: fav.latitude, longitude: fav.longitude)
+                                    coordinate: CLLocationCoordinate2D(latitude: fav.latitude, longitude: fav.longitude),
+                                    destinationHint: SHDestinationHint.parse(fromAddress: fav.subtitle, preferRightSide: true)
                                 )
                             }
                         }
@@ -1154,10 +1169,11 @@ public struct AddRouteStopPickerSheet: View {
         title: String,
         subtitle: String,
         distanceMeters: Double?,
-        coordinate: CLLocationCoordinate2D
+        coordinate: CLLocationCoordinate2D,
+        destinationHint: SHDestinationHint? = nil
     ) -> some View {
         Button {
-            onSelectStop(title, subtitle, coordinate)
+            onSelectStop(title, subtitle, coordinate, destinationHint)
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: icon)
@@ -1199,7 +1215,8 @@ public struct AddRouteStopPickerSheet: View {
         Task {
             if let res = await GoogleMapsLinkParser.resolveSharedInput(raw) {
                 let addr = String(format: "%.5f, %.5f", res.coordinate.latitude, res.coordinate.longitude)
-                onSelectStop(res.title, addr, res.coordinate)
+                let hint = SHDestinationHint.parse(fromAddress: res.title, preferRightSide: true)
+                onSelectStop(res.title, addr, res.coordinate, hint)
             } else {
                 linkResolveError = theme.tr(
                     "無法解析連結座標，請確認網路連線或貼上完整座標。",
@@ -1248,6 +1265,7 @@ public struct WaypointManagerSheetView: View {
         public let destinationTitle: Binding<String>
         public let destinationAddress: Binding<String>
         public let destinationCoordinate: Binding<CLLocationCoordinate2D>
+        public let destinationHint: Binding<SHDestinationHint?>?
         public let onRouteChanged: () async -> Void
 
         public init(
@@ -1255,12 +1273,14 @@ public struct WaypointManagerSheetView: View {
             destinationTitle: Binding<String>,
             destinationAddress: Binding<String>,
             destinationCoordinate: Binding<CLLocationCoordinate2D>,
+            destinationHint: Binding<SHDestinationHint?>? = nil,
             onRouteChanged: @escaping () async -> Void
         ) {
             self.waypoints = waypoints
             self.destinationTitle = destinationTitle
             self.destinationAddress = destinationAddress
             self.destinationCoordinate = destinationCoordinate
+            self.destinationHint = destinationHint
             self.onRouteChanged = onRouteChanged
         }
     }
@@ -1401,9 +1421,15 @@ public struct WaypointManagerSheetView: View {
                     theme: theme,
                     searchCenter: editableStops.last?.coordinate ?? nav.currentCoordinate,
                     selectedDetent: $addStopSheetDetent,
-                    onSelectStop: { title, address, coord in
+                    onSelectStop: { title, address, coord, hint in
                         showingAddStopSheet = false
-                        let wp = SHRouteWaypoint(name: title, address: address, coordinate: coord)
+                        let resolvedHint = hint ?? SHDestinationHint.parse(fromAddress: address, preferRightSide: true)
+                        let wp = SHRouteWaypoint(
+                            name: title,
+                            address: address,
+                            coordinate: coord,
+                            destinationHint: resolvedHint
+                        )
                         if editableStops.isEmpty {
                             editableStops.append(wp)
                         } else {
@@ -1423,7 +1449,8 @@ public struct WaypointManagerSheetView: View {
             let finalStop = SHRouteWaypoint(
                 name: d.destinationTitle.wrappedValue,
                 address: d.destinationAddress.wrappedValue,
-                coordinate: d.destinationCoordinate.wrappedValue
+                coordinate: d.destinationCoordinate.wrappedValue,
+                destinationHint: d.destinationHint?.wrappedValue
             )
             editableStops = d.waypoints.wrappedValue + [finalStop]
         } else {
@@ -1442,6 +1469,7 @@ public struct WaypointManagerSheetView: View {
                 d.destinationTitle.wrappedValue = last.name
                 d.destinationAddress.wrappedValue = last.address
                 d.destinationCoordinate.wrappedValue = last.coordinate
+                d.destinationHint?.wrappedValue = last.effectiveDestinationHint
                 await d.onRouteChanged()
             } else {
                 await nav.applyOrderedStops(snapshot)

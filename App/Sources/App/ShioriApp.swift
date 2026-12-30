@@ -214,6 +214,7 @@ private struct ShioriMapCanvasContainerView: View {
             activeRouteSegmentIndex: nav.activePolylineSegmentIndex,
             activeRouteSegmentFraction: nav.activePolylineSegmentFraction,
             destinationCoordinate: nav.destinationCoordinate,
+            snappedDestinationCoordinate: nav.activeRoute?.snappedDestinationCoordinate,
             destinationTitle: nav.destinationName,
             waypointCoordinates: nav.waypoints.map(\.coordinate),
             approachingCameras: nav.approachingCameras,
@@ -343,6 +344,19 @@ public struct RootNavigationShellView: View {
         let coordinate: CLLocationCoordinate2D
         let title: String
         let address: String
+        let destinationHint: SHDestinationHint?
+
+        init(
+            coordinate: CLLocationCoordinate2D,
+            title: String,
+            address: String,
+            destinationHint: SHDestinationHint? = nil
+        ) {
+            self.coordinate = coordinate
+            self.title = title
+            self.address = address
+            self.destinationHint = destinationHint
+        }
     }
 
     /// v3.4.5 Non-reactive reference box for HUD touch-down timestamps & auto-hide timer task so
@@ -460,7 +474,13 @@ public struct RootNavigationShellView: View {
                         onStartNavigation: {
                             let target = sharedDest
                             clipboardResolvedLink = nil
-                            Task { await nav.startNavigation(to: target.coordinate, title: target.title) }
+                            Task {
+                                await nav.startNavigation(
+                                    to: target.coordinate,
+                                    title: target.title,
+                                    destinationHint: SHDestinationHint.parse(fromAddress: target.title, preferRightSide: true)
+                                )
+                            }
                         },
                         onDismiss: {
                             clipboardResolvedLink = nil
@@ -695,14 +715,15 @@ public struct RootNavigationShellView: View {
                 onOpenLiveStopEditor: {
                     openLiveRouteStopsEditor()
                 },
-                onSelectPlaceDuringActiveNav: { title, address, coord in
+                onSelectPlaceDuringActiveNav: { title, address, coord, hint in
                     isFollowingMapCamera = false
                     nav.focusPreviewStep(coord)
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                         pendingLongPressPin = PendingLongPressPin(
                             coordinate: coord,
                             title: title,
-                            address: address
+                            address: address,
+                            destinationHint: hint
                         )
                     }
                 },
@@ -757,7 +778,8 @@ public struct RootNavigationShellView: View {
                 title: lot.name,
                 address: lot.displayAddress,
                 coordinate: lot.navigationCoordinate,
-                mode: .addWaypoint
+                mode: .addWaypoint,
+                destinationHint: lot.destinationHint
             )
         } : nil
         return ParkingSearchDrawerView(
@@ -793,7 +815,8 @@ public struct RootNavigationShellView: View {
                 nav.enterRoutePreview(
                     destination: lot.navigationCoordinate,
                     title: lot.name,
-                    address: lot.displayAddress
+                    address: lot.displayAddress,
+                    destinationHint: lot.destinationHint
                 )
             },
             onAddAsWaypoint: addWaypointClosure,
@@ -809,7 +832,8 @@ public struct RootNavigationShellView: View {
                 title: selected.name,
                 address: selected.displayAddress,
                 coordinate: selected.navigationCoordinate,
-                mode: .addWaypoint
+                mode: .addWaypoint,
+                destinationHint: selected.destinationHint
             )
         } : nil
         return ParkingDetailSheetView(
@@ -826,7 +850,8 @@ public struct RootNavigationShellView: View {
                 nav.enterRoutePreview(
                     destination: selected.navigationCoordinate,
                     title: selected.name,
-                    address: selected.displayAddress
+                    address: selected.displayAddress,
+                    destinationHint: selected.destinationHint
                 )
             },
             onAddAsWaypoint: addWaypointClosure
@@ -846,30 +871,48 @@ public struct RootNavigationShellView: View {
         title: String,
         address: String,
         coordinate: CLLocationCoordinate2D,
-        mode: StopModificationKind
+        mode: StopModificationKind,
+        destinationHint: SHDestinationHint? = nil
     ) {
         let wasActiveNav = (nav.driveMode == .activeNavigation)
+        let resolvedHint = destinationHint ?? SHDestinationHint.parse(fromAddress: address, preferRightSide: true)
         Task {
             if wasActiveNav && !nav.isLiveStopsEditingActive {
                 await nav.beginLiveStopsEditing(recalculateAlternatives: false)
             }
             switch mode {
             case .addWaypoint:
-                await nav.addWaypoint(title: title, address: address, coordinate: coordinate)
+                await nav.addWaypoint(
+                    title: title,
+                    address: address,
+                    coordinate: coordinate,
+                    destinationHint: resolvedHint
+                )
                 showTransientToast(theme.tr(
                     "已加入中途點「\(title)」• 可選擇偏好路線",
                     "Added stop \(title) · Pick preferred route",
                     "経由地「\(title)」を追加・ルート選択可"
                 ))
             case .extendDestination:
-                await nav.extendRoute(to: title, address: address, coordinate: coordinate)
+                await nav.extendRoute(
+                    to: title,
+                    address: address,
+                    coordinate: coordinate,
+                    destinationHint: resolvedHint
+                )
                 showTransientToast(theme.tr(
                     "已延長終點至「\(title)」• 可選擇偏好路線",
                     "Extended to \(title) · Pick preferred route",
                     "目的地を「\(title)」へ延長・ルート選択可"
                 ))
             case .replaceDestination:
-                await nav.replaceDestination(title: title, address: address, coordinate: coordinate, clearWaypoints: false)
+                await nav.replaceDestination(
+                    title: title,
+                    address: address,
+                    coordinate: coordinate,
+                    clearWaypoints: false,
+                    destinationHint: resolvedHint
+                )
                 showTransientToast(theme.tr(
                     "已取代目的地「\(title)」• 可選擇偏好路線",
                     "Replaced destination with \(title)",
@@ -905,13 +948,14 @@ public struct RootNavigationShellView: View {
                 onOpenLiveStopEditor: {
                     openLiveRouteStopsEditor()
                 },
-                onSelectPlaceDuringActiveNav: { title, address, coord in
+                onSelectPlaceDuringActiveNav: { title, address, coord, hint in
                     activeSheet = nil
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                         pendingLongPressPin = PendingLongPressPin(
                             coordinate: coord,
                             title: title,
-                            address: address
+                            address: address,
+                            destinationHint: hint
                         )
                     }
                 },
@@ -1401,7 +1445,8 @@ public struct RootNavigationShellView: View {
                         title: chosen.title,
                         address: chosen.address,
                         coordinate: chosen.coordinate,
-                        mode: .addWaypoint
+                        mode: .addWaypoint,
+                        destinationHint: chosen.destinationHint
                     )
                 } label: {
                     VStack(spacing: 5) {
@@ -1436,7 +1481,8 @@ public struct RootNavigationShellView: View {
                         title: chosen.title,
                         address: chosen.address,
                         coordinate: chosen.coordinate,
-                        mode: .extendDestination
+                        mode: .extendDestination,
+                        destinationHint: chosen.destinationHint
                     )
                 } label: {
                     VStack(spacing: 5) {
@@ -1471,7 +1517,8 @@ public struct RootNavigationShellView: View {
                         title: chosen.title,
                         address: chosen.address,
                         coordinate: chosen.coordinate,
-                        mode: .replaceDestination
+                        mode: .replaceDestination,
+                        destinationHint: chosen.destinationHint
                     )
                 } label: {
                     VStack(spacing: 5) {
@@ -2047,7 +2094,11 @@ public struct RootNavigationShellView: View {
             Task {
                 hasCompletedWelcomeIntro = true
                 if let resolved = await GoogleMapsLinkParser.resolveSharedInput(url.absoluteString) {
-                    await nav.startNavigation(to: resolved.coordinate, title: resolved.title)
+                    await nav.startNavigation(
+                        to: resolved.coordinate,
+                        title: resolved.title,
+                        destinationHint: SHDestinationHint.parse(fromAddress: resolved.title, preferRightSide: true)
+                    )
                 }
             }
         }

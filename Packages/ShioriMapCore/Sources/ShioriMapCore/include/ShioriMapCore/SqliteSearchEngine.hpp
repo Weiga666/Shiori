@@ -20,6 +20,10 @@ struct AddressResult {
     std::string full_address;
     Twd97Coord twd97{};
     Wgs84Coord wgs84{};
+    uint32_t target_link_id = UINT32_MAX;
+    bool has_target_link = false;
+    std::string alley_token;
+    uint8_t bind_quality = 255;
 };
 
 struct PoiResult {
@@ -32,6 +36,10 @@ struct PoiResult {
     double distance_m = 0.0;
     Twd97Coord twd97{};
     Wgs84Coord wgs84{};
+    std::string addr_road_name;
+    std::string addr_alley_token;
+    uint32_t target_link_id = UINT32_MAX;
+    bool has_target_link = false;
 };
 
 struct IntersectionResult {
@@ -97,6 +105,9 @@ private:
     std::vector<AdminItem> admins_;
     uint32_t doorplate_count_ = 0;
     uint32_t poi_count_ = 0;
+    bool dp_has_target_link_ = false;
+    bool dp_has_bind_quality_ = false;
+    bool poi_has_target_link_ = false;
 };
 
 } // namespace shiori

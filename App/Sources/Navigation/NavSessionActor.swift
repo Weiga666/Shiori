@@ -104,22 +104,29 @@ public struct SHRouteWaypoint: Identifiable, Sendable, Equatable, Codable {
     public let address: String
     public let latitude: Double
     public let longitude: Double
+    public let destinationHint: SHDestinationHint?
 
     public var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+
+    public var effectiveDestinationHint: SHDestinationHint? {
+        destinationHint ?? SHDestinationHint.parse(fromAddress: address, preferRightSide: true)
     }
 
     public init(
         id: UUID = UUID(),
         name: String,
         address: String = "",
-        coordinate: CLLocationCoordinate2D
+        coordinate: CLLocationCoordinate2D,
+        destinationHint: SHDestinationHint? = nil
     ) {
         self.id = id
         self.name = name
         self.address = address
         self.latitude = coordinate.latitude
         self.longitude = coordinate.longitude
+        self.destinationHint = destinationHint
     }
 }
 
@@ -254,6 +261,7 @@ public final class NavSessionController {
         let destinationCoordinate: CLLocationCoordinate2D?
         let destinationName: String
         let previewDestinationAddress: String
+        let destinationHint: SHDestinationHint?
         let preferences: SHRoutePreferences
         let wasSimulating: Bool
         let simMultiplier: Double
@@ -262,6 +270,7 @@ public final class NavSessionController {
     // Active Route & Turn-by-Turn Guidance
     public internal(set) var destinationName: String = ""
     public internal(set) var destinationCoordinate: CLLocationCoordinate2D?
+    public internal(set) var destinationHint: SHDestinationHint? = nil
     /// Req #50 (v1.0.24): Active ordered intermediate stops (`中途點`) visited before final destination.
     public internal(set) var waypoints: [SHRouteWaypoint] = []
     public internal(set) var activeRoute: SHCalculatedRoute?
@@ -644,7 +653,14 @@ public final class NavSessionController {
         if isLiveStopsEditingActive {
             Task { await recalculateLiveStopsRouteAlternatives() }
         } else if driveMode == .activeNavigation, let dest = destinationCoordinate {
-            Task { await startNavigation(to: dest, title: destinationName) }
+            Task {
+                await startNavigation(
+                    to: dest,
+                    title: destinationName,
+                    initialWaypoints: waypoints,
+                    destinationHint: destinationHint
+                )
+            }
         } else if driveMode == .routePreview {
             Task { await recalculatePreviewRoutes() }
         }
@@ -673,7 +689,8 @@ public final class NavSessionController {
         routes: [SHCalculatedRoute] = [],
         selectedRouteID: UUID? = nil,
         weather: SHDestinationWeatherSummary? = nil,
-        initialWaypoints: [SHRouteWaypoint] = []
+        initialWaypoints: [SHRouteWaypoint] = [],
+        destinationHint: SHDestinationHint? = nil
     ) {
         stopSimulation(restoreRealLocation: false, playEndPrompt: false)
         audioManager.stopAllPlayback()
@@ -684,6 +701,7 @@ public final class NavSessionController {
         destinationCoordinate = destination
         destinationName = title
         previewDestinationAddress = address
+        self.destinationHint = destinationHint ?? SHDestinationHint.parse(fromAddress: address, preferRightSide: true)
         destinationEtaWeather = weather
         focusedStepID = nil
         previewFocusCoordinate = nil
@@ -771,7 +789,11 @@ public final class NavSessionController {
         defer { isRecalculatingPreview = false }
 
         // Req #83 (v1.0.40): Route Preview now fully honors all intermediate stops & route extensions!
-        let computed = await calculateMultiStopRouteAlternatives(waypoints: waypoints, to: dest)
+        let computed = await calculateMultiStopRouteAlternatives(
+            waypoints: waypoints,
+            to: dest,
+            destinationHint: destinationHint
+        )
         guard driveMode == .routePreview else { return }
         previewRoutes = computed
         if let first = computed.first {
@@ -794,6 +816,7 @@ public final class NavSessionController {
         let selected = previewRoutes.first(where: { $0.id == selectedPreviewRouteID }) ?? activeRoute
         let title = destinationName
         let preservedWaypoints = waypoints
+        let preservedHint = destinationHint
         isLiveStopsEditingActive = false
         liveStopsEditSnapshot = nil
         previewRoutes = []
@@ -804,7 +827,8 @@ public final class NavSessionController {
             to: dest,
             title: title,
             precomputedRoute: selected,
-            initialWaypoints: preservedWaypoints
+            initialWaypoints: preservedWaypoints,
+            destinationHint: preservedHint
         )
     }
 
@@ -821,6 +845,7 @@ public final class NavSessionController {
         previewRoutes = []
         selectedPreviewRouteID = nil
         previewDestinationAddress = ""
+        destinationHint = nil
         focusedStepID = nil
         previewFocusCoordinate = nil
         waypoints = []
@@ -871,13 +896,21 @@ public final class NavSessionController {
         to destination: CLLocationCoordinate2D,
         title: String,
         precomputedRoute: SHCalculatedRoute? = nil,
-        initialWaypoints: [SHRouteWaypoint] = []
+        initialWaypoints: [SHRouteWaypoint] = [],
+        destinationHint: SHDestinationHint? = nil
     ) async {
         stopSimulation()
         resetSustainedParallelOffRouteState()
+        let matchesCurrentDest = destinationCoordinate.map {
+            Self.planarApproxDistanceMeters($0, destination) <= 5.0
+        } ?? false
+        let resolvedDestHint: SHDestinationHint? = destinationHint
+            ?? (matchesCurrentDest ? self.destinationHint : nil)
+            ?? (matchesCurrentDest ? SHDestinationHint.parse(fromAddress: previewDestinationAddress, preferRightSide: true) : nil)
         waypoints = initialWaypoints
         destinationName = title
         destinationCoordinate = destination
+        self.destinationHint = resolvedDestHint
 
         // Req #85 (v1.0.42) + v3.4.1 Task 2: Unified start-route heading resolution (movement -> recent reliable
         // travel heading -> live orientation-corrected compass -> snapped road heading) plus local `pinnedOriginLinkID`
@@ -923,7 +956,8 @@ public final class NavSessionController {
                 preferences: startPrefs,
                 strategyLabel: "推薦路線",
                 isReroute: false,
-                rerouteBufferMeters: 0.0
+                rerouteBufferMeters: 0.0,
+                destinationHint: resolvedDestHint
             ) {
                 route = lockedRoute
             } else if startPrefs.pinnedOriginLinkID != nil {
@@ -937,7 +971,8 @@ public final class NavSessionController {
                     preferences: unpinnedPrefs,
                     strategyLabel: "推薦路線",
                     isReroute: false,
-                    rerouteBufferMeters: 0.0
+                    rerouteBufferMeters: 0.0,
+                    destinationHint: resolvedDestHint
                 ) {
                     route = unpinnedRoute
                 } else if unpinnedPrefs.startLayer != preferences.startLayer {
@@ -949,7 +984,8 @@ public final class NavSessionController {
                         preferences: preferences,
                         strategyLabel: "推薦路線",
                         isReroute: false,
-                        rerouteBufferMeters: 0.0
+                        rerouteBufferMeters: 0.0,
+                        destinationHint: resolvedDestHint
                     )
                 } else {
                     route = nil
@@ -963,7 +999,8 @@ public final class NavSessionController {
                     preferences: preferences,
                     strategyLabel: "推薦路線",
                     isReroute: false,
-                    rerouteBufferMeters: 0.0
+                    rerouteBufferMeters: 0.0,
+                    destinationHint: resolvedDestHint
                 )
             } else {
                 route = nil
@@ -1017,10 +1054,12 @@ public final class NavSessionController {
                 combinedTokens.append(contentsOf: initialEmission.tokens)
             }
             if voiceGuidanceEngine.state == .arrived {
+                let destStep = voiceGuidanceEngine.steps.last(where: \.isDestination)
                 enqueueFinalArrivalVoiceOnce(
                     defaultTokens: combinedTokens.isEmpty ? nil : combinedTokens,
-                    fallbackSide: voiceGuidanceEngine.steps.last(where: \.isDestination)?.destinationSide ?? .ahead,
-                    includeSide: true
+                    fallbackSide: destStep?.destinationSide ?? .ahead,
+                    includeSide: true,
+                    isLowConfidence: destStep?.isLowConfidenceArrival ?? false
                 )
                 completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: false)
                 return
@@ -1181,12 +1220,13 @@ public final class NavSessionController {
     private func enqueueFinalArrivalVoiceOnce(
         defaultTokens: [SHVoiceToken]?,
         fallbackSide: SHDestinationSide,
-        includeSide: Bool
+        includeSide: Bool,
+        isLowConfidence: Bool = false
     ) {
         guard !hasCompletedArrivalForActiveRoute else { return }
         hasCompletedArrivalForActiveRoute = true
         guard themeManager.canSpeakTurnGuidance else { return }
-        if audioManager.canPlayEasterEggVoice(for: "egg_arrived") {
+        if !isLowConfidence && audioManager.canPlayEasterEggVoice(for: "egg_arrived") {
             let vLang = audioManager.voiceLanguage
             let eggTok = SHVoiceToken(
                 slotID: "egg_arrived",
@@ -1198,6 +1238,7 @@ public final class NavSessionController {
             let tokens = defaultTokens ?? NavVoiceGuidanceEngine.buildArrivalAnnouncement(
                 side: fallbackSide,
                 includeSide: includeSide,
+                isLowConfidence: isLowConfidence,
                 language: audioManager.voiceLanguage
             )
             audioManager.enqueueNavigationTokens(tokens, priority: .p1Arrival, allowSoftYield: false)
@@ -1208,14 +1249,17 @@ public final class NavSessionController {
     /// while preserving the queued P1 arrival speech so it plays STRICTLY ONCE and never loops!
     func completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: Bool = false) {
         guard driveMode == .activeNavigation else { return }
-        let destSide: SHDestinationSide = voiceGuidanceEngine.steps.last(where: \.isDestination)?.destinationSide ?? .ahead
-        let alreadySpokeApproachSide = voiceGuidanceEngine.steps.last(where: \.isDestination)?.preAnnounced ?? false
+        let destStep = voiceGuidanceEngine.steps.last(where: \.isDestination)
+        let destSide: SHDestinationSide = destStep?.destinationSide ?? .ahead
+        let alreadySpokeApproachSide = destStep?.preAnnounced ?? false
+        let isLowConfidence = destStep?.isLowConfidenceArrival ?? false
         let wasSimulating = isSimulating
         if emitFallbackVoiceIfNotSpoken {
             enqueueFinalArrivalVoiceOnce(
                 defaultTokens: nil,
                 fallbackSide: destSide,
-                includeSide: !alreadySpokeApproachSide
+                includeSide: !alreadySpokeApproachSide,
+                isLowConfidence: isLowConfidence
             )
         } else {
             hasCompletedArrivalForActiveRoute = true
@@ -1242,6 +1286,7 @@ public final class NavSessionController {
         waypoints = []
         destinationCoordinate = nil
         destinationName = ""
+        destinationHint = nil
         activePolylineSegmentIndex = 0
         activePolylineSegmentFraction = 0.0
         cumulativeRemainingMeters = []
@@ -1295,6 +1340,7 @@ public final class NavSessionController {
         waypoints = []
         destinationCoordinate = nil
         destinationName = ""
+        destinationHint = nil
         activePolylineSegmentIndex = 0
         activePolylineSegmentFraction = 0.0
         cumulativeRemainingMeters = []
@@ -2673,7 +2719,7 @@ public final class NavSessionController {
         // tighten the arrival zone so navigation never terminates prematurely 35–40m before the destination!
         // Small residential alleys/local streets (`roadFRC >= 7`) allow arriving from ANY heading without
         // forcing the driver to loop around the block just to align with the planned approach direction.
-        let roadSnappedDestCoord = route.coordinates.last ?? destinationCoordinate
+        let roadSnappedDestCoord = route.snappedDestinationCoordinate ?? route.coordinates.last ?? destinationCoordinate
         let distToRoadSnappedDest: Double = roadSnappedDestCoord.map {
             Self.planarApproxDistanceMeters(currentCoordinate, $0)
         } ?? .greatestFiniteMagnitude
@@ -2683,8 +2729,12 @@ public final class NavSessionController {
         let finalDestStep = route.steps.last
         let isSmallAlleyDest: Bool = (finalDestStep?.roadFRC ?? 5) >= 7
         let isSameSurfaceAsDest: Bool = !(finalDestStep?.isElevated ?? false) && !isOnElevatedRoad
-        let nearSmallAlleyDest = waypoints.isEmpty && isSmallAlleyDest && isSameSurfaceAsDest &&
-            (distToRoadSnappedDest <= 32.0 || distToRawDest <= 32.0)
+        // Only relax arrival threshold for small alleys when C++ confirmed the matched road AND
+        // the vehicle is genuinely within 22m of the original building doorplate (prevents back-alley early arrival).
+        let canRelaxSmallAlleyArrival = isSmallAlleyDest && isSameSurfaceAsDest &&
+            route.destinationRoadMatched && distToRawDest <= 22.0
+        let nearSmallAlleyDest = waypoints.isEmpty && canRelaxSmallAlleyArrival &&
+            (distToRoadSnappedDest <= 32.0 || distToRawDest <= 22.0)
         let nearFinalDestination = waypoints.isEmpty && (
             nearSmallAlleyDest ||
             (distToRoadSnappedDest <= 26.0 && remainingDistanceMeters <= 42.0) ||
@@ -2781,7 +2831,8 @@ public final class NavSessionController {
                     preferences: reroutePrefs,
                     strategyLabel: "偏航重算",
                     isReroute: true,
-                    rerouteBufferMeters: rerouteBufferM
+                    rerouteBufferMeters: rerouteBufferM,
+                    destinationHint: destinationHint
                 )
                 if rerouted == nil && reroutePrefs.pinnedOriginLinkID != nil {
                     var unpinnedPrefs = reroutePrefs
@@ -2794,7 +2845,8 @@ public final class NavSessionController {
                         preferences: unpinnedPrefs,
                         strategyLabel: "偏航重算",
                         isReroute: true,
-                        rerouteBufferMeters: rerouteBufferM
+                        rerouteBufferMeters: rerouteBufferM,
+                        destinationHint: destinationHint
                     )
                     if rerouted == nil && unpinnedPrefs.startLayer != preferences.startLayer {
                         rerouted = await computeMultiLegRoute(
@@ -2805,7 +2857,8 @@ public final class NavSessionController {
                             preferences: preferences,
                             strategyLabel: "偏航重算",
                             isReroute: true,
-                            rerouteBufferMeters: rerouteBufferM
+                            rerouteBufferMeters: rerouteBufferM,
+                            destinationHint: destinationHint
                         )
                     }
                 }
@@ -2949,13 +3002,16 @@ public final class NavSessionController {
             if themeManager.canSpeakTurnGuidance {
                 let isFinalArrivalEmission = (voiceEmission.priority == .p1Arrival && voiceGuidanceEngine.state == .arrived)
                 if isFinalArrivalEmission {
-                    let destSide = voiceGuidanceEngine.steps.last(where: \.isDestination)?.destinationSide ?? .ahead
-                    let alreadySpokeApproachSide = voiceGuidanceEngine.steps.last(where: \.isDestination)?.preAnnounced ?? false
+                    let destStep = voiceGuidanceEngine.steps.last(where: \.isDestination)
+                    let destSide = destStep?.destinationSide ?? .ahead
+                    let alreadySpokeApproachSide = destStep?.preAnnounced ?? false
+                    let isLowConfidence = destStep?.isLowConfidenceArrival ?? false
                     lastVoiceDebugSummary = "[P1] \(voiceEmission.renderedDefaultText)"
                     enqueueFinalArrivalVoiceOnce(
                         defaultTokens: voiceEmission.tokens,
                         fallbackSide: destSide,
-                        includeSide: !alreadySpokeApproachSide
+                        includeSide: !alreadySpokeApproachSide,
+                        isLowConfidence: isLowConfidence
                     )
                 } else {
                     let pTag: String
@@ -2988,7 +3044,7 @@ public final class NavSessionController {
             (distToRoadSnappedDest <= NavVoiceGuidanceEngine.arrivalTriggerRadiusMeters &&
              remainingDistanceMeters <= 24.0 &&
              currentStepIndex >= max(0, route.steps.count - 1)) ||
-            (isSmallAlleyDest && isSameSurfaceAsDest && !sample.isPredictedSubTick &&
+            (canRelaxSmallAlleyArrival && !sample.isPredictedSubTick &&
              (distToRoadSnappedDest <= 18.0 || distToRawDest <= 18.0))
         )
         if voiceGuidanceEngine.state == .arrived {

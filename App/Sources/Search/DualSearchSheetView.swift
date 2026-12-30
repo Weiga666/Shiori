@@ -66,7 +66,7 @@ public struct DualSearchSheetView: View {
     public let theme: ThemeManager
     public let backup: BackupManager
     public var onOpenLiveStopEditor: (() -> Void)?
-    public var onSelectPlaceDuringActiveNav: ((_ title: String, _ address: String, _ coordinate: CLLocationCoordinate2D) -> Void)?
+    public var onSelectPlaceDuringActiveNav: ((_ title: String, _ address: String, _ coordinate: CLLocationCoordinate2D, _ destinationHint: SHDestinationHint?) -> Void)?
     public var isParkingLayerVisible: Bool = false
     public var onOpenParking: (() -> Void)?
     public var onToggleParkingLayer: (() -> Void)?
@@ -133,6 +133,7 @@ public struct DualSearchSheetView: View {
     @State private var selectedTitle: String?
     @State private var selectedAddress: String = ""
     @State private var selectedCoord: CLLocationCoordinate2D?
+    @State private var selectedHint: SHDestinationHint?
     @State private var draftWaypoints: [SHRouteWaypoint] = []
     @State private var showingDraftStopsSheet: Bool = false
     @State private var routeAlternatives: [SHCalculatedRoute] = []
@@ -145,7 +146,7 @@ public struct DualSearchSheetView: View {
         theme: ThemeManager,
         backup: BackupManager,
         onOpenLiveStopEditor: (() -> Void)? = nil,
-        onSelectPlaceDuringActiveNav: ((_ title: String, _ address: String, _ coordinate: CLLocationCoordinate2D) -> Void)? = nil,
+        onSelectPlaceDuringActiveNav: ((_ title: String, _ address: String, _ coordinate: CLLocationCoordinate2D, _ destinationHint: SHDestinationHint?) -> Void)? = nil,
         isParkingLayerVisible: Bool = false,
         onOpenParking: (() -> Void)? = nil,
         onToggleParkingLayer: (() -> Void)? = nil,
@@ -267,7 +268,8 @@ public struct DualSearchSheetView: View {
                 await prepareRoutePreview(
                     title: res.title,
                     address: String(format: "%.5f, %.5f", res.coordinate.latitude, res.coordinate.longitude),
-                    coordinate: res.coordinate
+                    coordinate: res.coordinate,
+                    destinationHint: SHDestinationHint.parse(fromAddress: res.title, preferRightSide: true)
                 )
             } else {
                 linkErrorBanner = theme.tr(
@@ -344,7 +346,8 @@ public struct DualSearchSheetView: View {
                                             await prepareRoutePreview(
                                                 title: title,
                                                 address: String(format: "%.5f, %.5f", coord.latitude, coord.longitude),
-                                                coordinate: coord
+                                                coordinate: coord,
+                                                destinationHint: SHDestinationHint.parse(fromAddress: title, preferRightSide: true)
                                             )
                                         }
                                     }
@@ -369,6 +372,7 @@ public struct DualSearchSheetView: View {
                             selectedCoord = nil
                             selectedTitle = nil
                             selectedAddress = ""
+                            selectedHint = nil
                             draftWaypoints = []
                             routeAlternatives = []
                         }
@@ -387,7 +391,16 @@ public struct DualSearchSheetView: View {
                             Button {
                                 nav.setVehicleMode(mode)
                                 if let t = selectedTitle, let c = selectedCoord {
-                                    Task { await prepareRoutePreview(title: t, address: selectedAddress, coordinate: c, recordHistory: false, preserveDraftWaypoints: true) }
+                                    Task {
+                                        await prepareRoutePreview(
+                                            title: t,
+                                            address: selectedAddress,
+                                            coordinate: c,
+                                            recordHistory: false,
+                                            preserveDraftWaypoints: true,
+                                            destinationHint: selectedHint
+                                        )
+                                    }
                                 }
                             } label: {
                                 Label(
@@ -783,7 +796,8 @@ public struct DualSearchSheetView: View {
                                                     await prepareRoutePreview(
                                                         title: fav.title,
                                                         address: fav.subtitle,
-                                                        coordinate: fav.coordinate
+                                                        coordinate: fav.coordinate,
+                                                        destinationHint: SHDestinationHint.parse(fromAddress: fav.subtitle, preferRightSide: true)
                                                     )
                                                 }
                                             } label: {
@@ -871,7 +885,8 @@ public struct DualSearchSheetView: View {
                                             await prepareRoutePreview(
                                                 title: item.fullAddress,
                                                 address: item.fullAddress,
-                                                coordinate: item.coordinate
+                                                coordinate: item.coordinate,
+                                                destinationHint: item.destinationHint
                                             )
                                         }
                                     } label: {
@@ -955,7 +970,8 @@ public struct DualSearchSheetView: View {
                                     await prepareRoutePreview(
                                         title: inter.description,
                                         address: inter.description,
-                                        coordinate: inter.coordinate
+                                        coordinate: inter.coordinate,
+                                        destinationHint: inter.destinationHint
                                     )
                                 }
                             } label: {
@@ -991,7 +1007,8 @@ public struct DualSearchSheetView: View {
                                         await prepareRoutePreview(
                                             title: fav.title,
                                             address: fav.subtitle,
-                                            coordinate: fav.coordinate
+                                            coordinate: fav.coordinate,
+                                            destinationHint: SHDestinationHint.parse(fromAddress: fav.subtitle, preferRightSide: true)
                                         )
                                     }
                                 } label: {
@@ -1201,10 +1218,12 @@ public struct DualSearchSheetView: View {
                 ForEach(visibleRecents) { rec in
                     Button {
                         Task {
+                            let recAddr = rec.address.isEmpty ? rec.title : rec.address
                             await prepareRoutePreview(
                                 title: rec.title,
-                                address: rec.address.isEmpty ? rec.title : rec.address,
-                                coordinate: rec.coordinate
+                                address: recAddr,
+                                coordinate: rec.coordinate,
+                                destinationHint: SHDestinationHint.parse(fromAddress: recAddr, preferRightSide: true)
                             )
                         }
                     } label: {
@@ -1263,7 +1282,14 @@ public struct DualSearchSheetView: View {
         Button {
             let fullTitle = poi.branchName.isEmpty ? poi.name : "\(poi.name) (\(poi.branchName))"
             let addr = poi.address.isEmpty ? fullTitle : poi.address
-            Task { await prepareRoutePreview(title: fullTitle, address: addr, coordinate: poi.coordinate) }
+            Task {
+                await prepareRoutePreview(
+                    title: fullTitle,
+                    address: addr,
+                    coordinate: poi.coordinate,
+                    destinationHint: poi.destinationHint
+                )
+            }
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: "storefront.circle.fill")
@@ -1426,7 +1452,8 @@ public struct DualSearchSheetView: View {
                                 routes: routeAlternatives,
                                 selectedRouteID: routeAlternatives.first?.id,
                                 weather: previewWeather,
-                                initialWaypoints: draftWaypoints
+                                initialWaypoints: draftWaypoints,
+                                destinationHint: selectedHint
                             )
                             closeSheet()
                             openLive()
@@ -1512,7 +1539,16 @@ public struct DualSearchSheetView: View {
                         }
                     }
                     .onChange(of: nav.preferences) { _, _ in
-                        Task { await prepareRoutePreview(title: title, address: address, coordinate: destination, recordHistory: false, preserveDraftWaypoints: true) }
+                        Task {
+                            await prepareRoutePreview(
+                                title: title,
+                                address: address,
+                                coordinate: destination,
+                                recordHistory: false,
+                                preserveDraftWaypoints: true,
+                                destinationHint: selectedHint
+                            )
+                        }
                     }
                 }
                 .scrollIndicators(.hidden)
@@ -1572,7 +1608,8 @@ public struct DualSearchSheetView: View {
                                     address: address,
                                     coordinate: destination,
                                     recordHistory: false,
-                                    preserveDraftWaypoints: true
+                                    preserveDraftWaypoints: true,
+                                    destinationHint: selectedHint
                                 )
                             }
                         }
@@ -1625,7 +1662,8 @@ public struct DualSearchSheetView: View {
                                             to: destination,
                                             title: title,
                                             precomputedRoute: route,
-                                            initialWaypoints: draftWaypoints
+                                            initialWaypoints: draftWaypoints,
+                                            destinationHint: selectedHint
                                         )
                                         isStartingNavigation = false
                                         closeSheet()
@@ -1650,7 +1688,8 @@ public struct DualSearchSheetView: View {
                                         routes: routeAlternatives,
                                         selectedRouteID: route.id,
                                         weather: previewWeather,
-                                        initialWaypoints: draftWaypoints
+                                        initialWaypoints: draftWaypoints,
+                                        destinationHint: selectedHint
                                     )
                                     closeSheet()
                                 } label: {
@@ -1687,6 +1726,7 @@ public struct DualSearchSheetView: View {
                             get: { selectedCoord ?? coord },
                             set: { selectedCoord = $0 }
                         ),
+                        destinationHint: $selectedHint,
                         onRouteChanged: {
                             if let updatedCoord = selectedCoord {
                                 await prepareRoutePreview(
@@ -1694,7 +1734,8 @@ public struct DualSearchSheetView: View {
                                     address: selectedAddress,
                                     coordinate: updatedCoord,
                                     recordHistory: false,
-                                    preserveDraftWaypoints: true
+                                    preserveDraftWaypoints: true,
+                                    destinationHint: selectedHint
                                 )
                             }
                         }
@@ -1821,8 +1862,10 @@ public struct DualSearchSheetView: View {
         address: String,
         coordinate: CLLocationCoordinate2D,
         recordHistory: Bool = true,
-        preserveDraftWaypoints: Bool = false
+        preserveDraftWaypoints: Bool = false,
+        destinationHint: SHDestinationHint? = nil
     ) async {
+        let resolvedHint = destinationHint ?? SHDestinationHint.parse(fromAddress: address, preferRightSide: true)
         // Case 1: Active Navigation or Live Route Preview — dismiss Search and pin the place right on the
         // live map with the unified Place Action Card (Add Waypoint / Extend Destination / Replace / Parking).
         if (nav.driveMode == .activeNavigation || nav.driveMode == .routePreview),
@@ -1832,7 +1875,7 @@ public struct DualSearchSheetView: View {
             }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             closeSheet()
-            onSelectPlaceDuringActiveNav(title, address, coordinate)
+            onSelectPlaceDuringActiveNav(title, address, coordinate, resolvedHint)
             return
         }
 
@@ -1848,7 +1891,8 @@ public struct DualSearchSheetView: View {
             nav.enterRoutePreview(
                 destination: coordinate,
                 title: title,
-                address: address
+                address: address,
+                destinationHint: resolvedHint
             )
             return
         }
@@ -1856,6 +1900,7 @@ public struct DualSearchSheetView: View {
         selectedTitle = title
         selectedAddress = address
         selectedCoord = coordinate
+        selectedHint = resolvedHint
         if recordHistory {
             recordRecentSearch(title: title, address: address, coordinate: coordinate)
         }
@@ -1868,12 +1913,14 @@ public struct DualSearchSheetView: View {
                 from: nav.currentCoordinate,
                 to: coordinate,
                 originHeadingDegrees: nav.currentSpeedKmh > 5.0 ? nav.currentHeading : nil,
-                basePreferences: nav.preferences
+                basePreferences: nav.preferences,
+                destinationHint: resolvedHint
             )
         } else {
             alts = await nav.calculateMultiStopRouteAlternatives(
                 waypoints: draftWaypoints,
-                to: coordinate
+                to: coordinate,
+                destinationHint: resolvedHint
             )
         }
         routeAlternatives = alts

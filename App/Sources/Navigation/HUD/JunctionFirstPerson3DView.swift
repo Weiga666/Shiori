@@ -726,11 +726,20 @@ public enum SHJunction3DMath {
         skipResidual: Bool = false
     ) -> (points: [CGPoint], zValues: [Float]) {
         guard basePoints.count >= 2, baseZ.count == basePoints.count else {
-            return (basePoints, baseZ)
+            return (basePoints, basePoints.count == baseZ.count ? baseZ : Array(repeating: Float(0.0), count: basePoints.count))
         }
         let baseCum = cumulativeArcLengths(basePoints)
-        guard let branchLen = baseCum.last, branchLen >= 2.0 else {
-            return (basePoints, baseZ)
+        guard let branchLen = baseCum.last,
+              branchLen.isFinite,
+              branchLen >= 2.0,
+              forkZ.isFinite,
+              startLat.isFinite,
+              blendCap.isFinite,
+              forkPos.x.isFinite,
+              forkPos.y.isFinite,
+              rFork.rx.isFinite,
+              rFork.ry.isFinite else {
+            return (basePoints, baseZ.map { $0.isFinite ? $0 : 0.0 })
         }
 
         let rLen = max(Float(1e-4), hypot(rFork.rx, rFork.ry))
@@ -738,7 +747,8 @@ public enum SHJunction3DMath {
         let forkTy = rFork.rx / rLen
         let p0x = Float(forkPos.x) + rFork.rx * startLat
         let p0y = Float(forkPos.y) + rFork.ry * startLat
-        let dz0 = forkZ - baseZ[0]
+        let safeBaseZ0 = baseZ[0].isFinite ? baseZ[0] : 0.0
+        let dz0 = forkZ - safeBaseZ0
 
         let joinLen = min(blendCap, max(Float(6.0), branchLen * 0.65))
         let joinSmp = samplePolyline3D(
@@ -799,9 +809,11 @@ public enum SHJunction3DMath {
             }
             let uz = min(Float(1.0), max(Float(0.0), d / 16.0))
             let sz = uz * uz * (3.0 - 2.0 * uz)
-            let pz = baseZ[k] + dz0 * (1.0 - sz)
-            outPts.append(CGPoint(x: CGFloat(px), y: CGFloat(py)))
-            outZ.append(pz)
+            let safeZk = baseZ[k].isFinite ? baseZ[k] : 0.0
+            let pz = safeZk + dz0 * (1.0 - sz)
+            let outPt = (px.isFinite && py.isFinite) ? CGPoint(x: CGFloat(px), y: CGFloat(py)) : basePoints[k]
+            outPts.append(outPt)
+            outZ.append(pz.isFinite ? pz : safeZk)
         }
         return (outPts, outZ)
     }
@@ -855,26 +867,32 @@ public enum SHJunction3DMath {
                 let padZ = [ringZ[m - 1]] + ringZ + [ringZ[0], ringZ[1]]
                 let openFil = filletPolyline3D(points: padPts, zValues: padZ, minRadius: minRadius, maxAngleStepDeg: maxAngleStepDeg, adaptiveGentle: adaptiveGentle)
                 let oc = cumulativeArcLengths(openFil.points)
-                let headCount = min(openFil.points.count, 16)
-                let s0 = projectPointOntoPolyline(ringPts[0], polyline: Array(openFil.points.prefix(headCount))).arcMeters
-                let tailStart = max(0, openFil.points.count - 20)
-                let tailPts = Array(openFil.points[tailStart...])
-                let tailPr = projectPointOntoPolyline(ringPts[0], polyline: tailPts)
-                let s1 = oc[tailStart] + tailPr.arcMeters
-                if s1 > s0 + 5.0 {
-                    var slPts: [CGPoint] = []
-                    var slZ: [Float] = []
-                    let pStart = samplePolyline3D(points: openFil.points, zValues: openFil.zValues, cumulativeLengths: oc, atArcMeters: s0)
-                    slPts.append(CGPoint(x: CGFloat(pStart.x), y: CGFloat(pStart.y)))
-                    slZ.append(pStart.z)
-                    for idx in 0..<openFil.points.count where oc[idx] > s0 + 0.05 && oc[idx] < s1 - 0.05 {
-                        slPts.append(openFil.points[idx])
-                        slZ.append(openFil.zValues[idx])
-                    }
-                    slPts.append(slPts[0])
-                    slZ.append(slZ[0])
-                    if slPts.count >= 4 {
-                        return (slPts, slZ)
+                if openFil.points.count >= 2,
+                   openFil.zValues.count == openFil.points.count,
+                   oc.count == openFil.points.count {
+                    let headCount = min(openFil.points.count, 16)
+                    let s0 = projectPointOntoPolyline(ringPts[0], polyline: Array(openFil.points.prefix(headCount))).arcMeters
+                    let tailStart = max(0, openFil.points.count - 20)
+                    let tailPts = Array(openFil.points[tailStart...])
+                    let tailPr = projectPointOntoPolyline(ringPts[0], polyline: tailPts)
+                    let s1 = oc[tailStart] + tailPr.arcMeters
+                    if s0.isFinite && s1.isFinite && s1 > s0 + 5.0 {
+                        var slPts: [CGPoint] = []
+                        var slZ: [Float] = []
+                        let pStart = samplePolyline3D(points: openFil.points, zValues: openFil.zValues, cumulativeLengths: oc, atArcMeters: s0)
+                        slPts.append(CGPoint(x: CGFloat(pStart.x), y: CGFloat(pStart.y)))
+                        slZ.append(pStart.z)
+                        for idx in 0..<openFil.points.count where oc[idx] > s0 + 0.05 && oc[idx] < s1 - 0.05 {
+                            slPts.append(openFil.points[idx])
+                            slZ.append(openFil.zValues[idx])
+                        }
+                        if let firstPt = slPts.first, let firstZ = slZ.first {
+                            slPts.append(firstPt)
+                            slZ.append(firstZ)
+                        }
+                        if slPts.count >= 4 {
+                            return (slPts, slZ)
+                        }
                     }
                 }
             }
@@ -995,13 +1013,19 @@ public enum SHJunction3DMath {
             let by = Float(pCurr.y) + u1y * d
             let zb = zCurr + (zNext - zCurr) * (d / len1)
 
-            let steps = max(2, min(24, Int(ceil(turnRad / stepRad))))
+            let rawStepRatio = turnRad / stepRad
+            let steps = rawStepRatio.isFinite ? max(2, min(24, Int(ceil(rawStepRatio)))) : 2
             let cross = u0x * u1y - u0y * u1x
             let tanHalf = tan(turnRad * 0.5)
 
             if turnRad <= 170.0 * .pi / 180.0 && Swift.abs(cross) > 1e-4 && tanHalf > 1e-4 {
                 // Exact constant-curvature circular fillet
                 let rEff = d / tanHalf
+                guard rEff.isFinite else {
+                    outPts.append(pCurr)
+                    outZ.append(zCurr)
+                    continue
+                }
                 let turnSign: Float = cross >= 0.0 ? 1.0 : -1.0
                 let inNx = -u0y * turnSign
                 let inNy = u0x * turnSign
@@ -1016,6 +1040,7 @@ public enum SHJunction3DMath {
                     let px = cx + rEff * cos(angle)
                     let py = cy + rEff * sin(angle)
                     let pz = za + (zb - za) * t
+                    guard px.isFinite, py.isFinite, pz.isFinite else { continue }
                     let pt = CGPoint(x: CGFloat(px), y: CGFloat(py))
                     let last = outPts[outPts.count - 1]
                     if hypot(pt.x - last.x, pt.y - last.y) >= 0.02 {
@@ -1033,6 +1058,7 @@ public enum SHJunction3DMath {
                     let px = omt * omt * ax + 2.0 * omt * t * ctrlX + t * t * bx
                     let py = omt * omt * ay + 2.0 * omt * t * ctrlY + t * t * by
                     let pz = za + (zb - za) * t
+                    guard px.isFinite, py.isFinite, pz.isFinite else { continue }
                     let pt = CGPoint(x: CGFloat(px), y: CGFloat(py))
                     let last = outPts[outPts.count - 1]
                     if hypot(pt.x - last.x, pt.y - last.y) >= 0.02 {
@@ -1073,7 +1099,8 @@ public enum SHJunction3DMath {
         sFork: Float
     ) -> Float {
         guard points.count >= 2, cumulativeLengths.count == points.count,
-              let totalLen = cumulativeLengths.last, totalLen > 1.0 else {
+              let totalLen = cumulativeLengths.last, totalLen.isFinite, totalLen > 1.0,
+              sFork.isFinite else {
             return 0.0
         }
         let dummyZ = Array(repeating: Float(0.0), count: points.count)
@@ -1173,8 +1200,8 @@ public enum SHJunction3DMath {
             if lhs.count != rhs.count {
                 return lhs.count < rhs.count
             }
-            let lhsMean = Float(lhs.first! + lhs.last!) * 0.5
-            let rhsMean = Float(rhs.first! + rhs.last!) * 0.5
+            let lhsMean = Float((lhs.first ?? 0) + (lhs.last ?? 0)) * 0.5
+            let rhsMean = Float((rhs.first ?? 0) + (rhs.last ?? 0)) * 0.5
             if preferredSideSign > 0.1 {
                 return lhsMean < rhsMean
             } else if preferredSideSign < -0.1 {
@@ -1183,7 +1210,7 @@ public enum SHJunction3DMath {
             return lhsMean > rhsMean
         } ?? [recIndices[0]]
 
-        let avgIdx = Float(chosenRun.first! + chosenRun.last!) * 0.5
+        let avgIdx = Float((chosenRun.first ?? recIndices[0]) + (chosenRun.last ?? recIndices[0])) * 0.5
         return (avgIdx + 0.5) * laneW - safeRoadW * 0.5
     }
 
@@ -1376,7 +1403,10 @@ public enum SHJunction3DMath {
         for i in 1..<points.count {
             let dx = Float(points[i].x - points[i - 1].x)
             let dy = Float(points[i].y - points[i - 1].y)
-            acc += hypot(dx, dy)
+            let d = hypot(dx, dy)
+            if d.isFinite && d >= 0.0 && (acc + d).isFinite {
+                acc += d
+            }
             cum.append(acc)
         }
         return cum
@@ -1389,13 +1419,24 @@ public enum SHJunction3DMath {
     ) -> (arcMeters: Float, projectedPoint: CGPoint, distanceMeters: Float) {
         guard polyline.count >= 2 else {
             let p = polyline.first ?? .zero
-            let d = Float(hypot(target.x - p.x, target.y - p.y))
-            return (0.0, p, d)
+            let safeP = (p.x.isFinite && p.y.isFinite) ? p : .zero
+            let d = (target.x.isFinite && target.y.isFinite) ? Float(hypot(target.x - safeP.x, target.y - safeP.y)) : .greatestFiniteMagnitude
+            return (0.0, safeP, d.isFinite ? d : .greatestFiniteMagnitude)
         }
-        let cum = (cumulativeLengths?.count == polyline.count) ? cumulativeLengths! : cumulativeArcLengths(polyline)
+        guard target.x.isFinite && target.y.isFinite else {
+            let p = polyline.first ?? .zero
+            let safeP = (p.x.isFinite && p.y.isFinite) ? p : .zero
+            return (0.0, safeP, .greatestFiniteMagnitude)
+        }
+        let cum: [Float]
+        if let cumIn = cumulativeLengths, cumIn.count == polyline.count {
+            cum = cumIn
+        } else {
+            cum = cumulativeArcLengths(polyline)
+        }
         var bestD2: Float = .greatestFiniteMagnitude
         var bestS: Float = 0.0
-        var bestPt: CGPoint = polyline[0]
+        var bestPt: CGPoint = (polyline[0].x.isFinite && polyline[0].y.isFinite) ? polyline[0] : .zero
         let tx = Float(target.x)
         let ty = Float(target.y)
 
@@ -1404,20 +1445,31 @@ public enum SHJunction3DMath {
             let ay = Float(polyline[i].y)
             let bx = Float(polyline[i + 1].x)
             let by = Float(polyline[i + 1].y)
+            guard ax.isFinite && ay.isFinite && bx.isFinite && by.isFinite else { continue }
             let vx = bx - ax
             let vy = by - ay
             let len2 = vx * vx + vy * vy
-            let t: Float = len2 > 1e-6 ? min(max(((tx - ax) * vx + (ty - ay) * vy) / len2, 0.0), 1.0) : 0.0
+            guard len2.isFinite else { continue }
+            let t: Float
+            if len2 > 1e-6 {
+                let rawT = ((tx - ax) * vx + (ty - ay) * vy) / len2
+                t = rawT.isFinite ? min(max(rawT, 0.0), 1.0) : 0.0
+            } else {
+                t = 0.0
+            }
             let px = ax + vx * t
             let py = ay + vy * t
             let d2 = (tx - px) * (tx - px) + (ty - py) * (ty - py)
-            if d2 < bestD2 {
+            if d2.isFinite && d2 < bestD2 {
                 bestD2 = d2
-                bestS = cum[i] + sqrt(len2) * t
+                let baseS = cum[i].isFinite ? cum[i] : 0.0
+                let candS = baseS + sqrt(len2) * t
+                bestS = candS.isFinite ? candS : baseS
                 bestPt = CGPoint(x: CGFloat(px), y: CGFloat(py))
             }
         }
-        return (bestS, bestPt, sqrt(bestD2))
+        let bestDist = bestD2.isFinite ? sqrt(bestD2) : .greatestFiniteMagnitude
+        return (bestS, bestPt, bestDist.isFinite ? bestDist : .greatestFiniteMagnitude)
     }
 
     public static func samplePolyline3D(
@@ -1428,36 +1480,52 @@ public enum SHJunction3DMath {
     ) -> (x: Float, y: Float, z: Float, tx: Float, ty: Float) {
         guard points.count >= 2 else {
             let p = points.first ?? .zero
-            let z = zValues.first ?? 0.0
-            return (Float(p.x), Float(p.y), z, 0.0, 1.0)
+            let px = p.x.isFinite ? Float(p.x) : 0.0
+            let py = p.y.isFinite ? Float(p.y) : 0.0
+            let rawZ = zValues.first ?? 0.0
+            let z = rawZ.isFinite ? rawZ : 0.0
+            return (px, py, z, 0.0, 1.0)
         }
-        let safeZ = zValues.count == points.count ? zValues : Array(repeating: Float(0.0), count: points.count)
-        let total = cumulativeLengths.last ?? 0.0
-        let clampedS = min(max(s, 0.0), total)
+        let hasAlignedZ = (zValues.count == points.count)
+        let cum = (cumulativeLengths.count == points.count) ? cumulativeLengths : cumulativeArcLengths(points)
+        let total = cum.last ?? 0.0
+        let clampedS: Float = (s.isFinite && total.isFinite && total > 0.0) ? min(max(s, 0.0), total) : 0.0
 
         for i in 0..<(points.count - 1) {
-            let s0 = cumulativeLengths[i]
-            let s1 = cumulativeLengths[i + 1]
+            let s0 = cum[i].isFinite ? cum[i] : 0.0
+            let s1 = cum[i + 1].isFinite ? cum[i + 1] : s0
             let segLen = s1 - s0
             if clampedS <= s1 || i == points.count - 2 {
-                let t: Float = segLen > 1e-4 ? min(max((clampedS - s0) / segLen, 0.0), 1.0) : 0.0
-                let ax = Float(points[i].x)
-                let ay = Float(points[i].y)
-                let bx = Float(points[i + 1].x)
-                let by = Float(points[i + 1].y)
+                let t: Float
+                if segLen.isFinite && segLen > 1e-4 {
+                    let rawT = (clampedS - s0) / segLen
+                    t = rawT.isFinite ? min(max(rawT, 0.0), 1.0) : 0.0
+                } else {
+                    t = 0.0
+                }
+                let ax = points[i].x.isFinite ? Float(points[i].x) : 0.0
+                let ay = points[i].y.isFinite ? Float(points[i].y) : 0.0
+                let bx = points[i + 1].x.isFinite ? Float(points[i + 1].x) : ax
+                let by = points[i + 1].y.isFinite ? Float(points[i + 1].y) : ay
                 let x = ax + (bx - ax) * t
                 let y = ay + (by - ay) * t
-                let z = safeZ[i] + (safeZ[i + 1] - safeZ[i]) * t
+                let z0 = (hasAlignedZ && zValues[i].isFinite) ? zValues[i] : 0.0
+                let z1 = (hasAlignedZ && zValues[i + 1].isFinite) ? zValues[i + 1] : z0
+                let z = z0 + (z1 - z0) * t
                 let dx = bx - ax
                 let dy = by - ay
                 let invLen = hypot(dx, dy)
-                let tx: Float = invLen > 1e-4 ? dx / invLen : 0.0
-                let ty: Float = invLen > 1e-4 ? dy / invLen : 1.0
-                return (x, y, z, tx, ty)
+                let tx: Float = (invLen.isFinite && invLen > 1e-4) ? dx / invLen : 0.0
+                let ty: Float = (invLen.isFinite && invLen > 1e-4) ? dy / invLen : 1.0
+                return (x.isFinite ? x : ax, y.isFinite ? y : ay, z.isFinite ? z : z0, tx.isFinite ? tx : 0.0, ty.isFinite ? ty : 1.0)
             }
         }
         let last = points.last ?? .zero
-        return (Float(last.x), Float(last.y), safeZ.last ?? 0.0, 0.0, 1.0)
+        let lastX = last.x.isFinite ? Float(last.x) : 0.0
+        let lastY = last.y.isFinite ? Float(last.y) : 0.0
+        let rawLastZ = (hasAlignedZ ? zValues.last : nil) ?? 0.0
+        let lastZ = rawLastZ.isFinite ? rawLastZ : 0.0
+        return (lastX, lastY, lastZ, 0.0, 1.0)
     }
 
     /// Collapses gentle micro-zigzag stub vertices (`min(len0, len1) < 10.0m`, `turn < 18°`, `|Δz| < 0.25m`)
@@ -1466,39 +1534,51 @@ public enum SHJunction3DMath {
         points: [CGPoint],
         zValues: [Float]
     ) -> (points: [CGPoint], zValues: [Float]) {
-        guard points.count >= 3, zValues.count == points.count else {
-            return (points, zValues)
+        guard !points.isEmpty else { return ([], []) }
+        let safeZ: [Float]
+        if zValues.count == points.count {
+            safeZ = zValues.allSatisfy(\.isFinite) ? zValues : zValues.map { $0.isFinite ? $0 : 0.0 }
+        } else {
+            safeZ = Array(repeating: Float(0.0), count: points.count)
+        }
+        guard points.count >= 3 else {
+            return (points, safeZ)
         }
         var outPts: [CGPoint] = [points[0]]
-        var outZ: [Float] = [zValues[0]]
+        var outZ: [Float] = [safeZ[0]]
         outPts.reserveCapacity(points.count)
-        outZ.reserveCapacity(zValues.count)
+        outZ.reserveCapacity(safeZ.count)
         let maxMicroTurnRad: Float = 18.0 * .pi / 180.0
         for i in 1..<(points.count - 1) {
             let prev = outPts[outPts.count - 1]
             let prevZ = outZ[outZ.count - 1]
             let curr = points[i]
             let next = points[i + 1]
-            let v0x = Float(curr.x - prev.x)
-            let v0y = Float(curr.y - prev.y)
-            let v1x = Float(next.x - curr.x)
-            let v1y = Float(next.y - curr.y)
-            let l0 = hypot(v0x, v0y)
-            let l1 = hypot(v1x, v1y)
-            if l0.isFinite && l1.isFinite && l0 > 1e-4 && l1 > 1e-4 && min(l0, l1) < 10.0 {
-                let dot = min(1.0, max(-1.0, (v0x * v1x + v0y * v1y) / (l0 * l1)))
-                let turn = acos(dot)
-                let t = l0 / (l0 + l1)
-                let lerpZ = prevZ + (zValues[i + 1] - prevZ) * t
-                if turn < maxMicroTurnRad && Swift.abs(zValues[i] - lerpZ) < 0.25 {
-                    continue
+            if prev.x.isFinite && prev.y.isFinite && curr.x.isFinite && curr.y.isFinite && next.x.isFinite && next.y.isFinite {
+                let v0x = Float(curr.x - prev.x)
+                let v0y = Float(curr.y - prev.y)
+                let v1x = Float(next.x - curr.x)
+                let v1y = Float(next.y - curr.y)
+                let l0 = hypot(v0x, v0y)
+                let l1 = hypot(v1x, v1y)
+                if l0.isFinite && l1.isFinite && l0 > 1e-4 && l1 > 1e-4 && min(l0, l1) < 10.0 {
+                    let rawDot = (v0x * v1x + v0y * v1y) / (l0 * l1)
+                    if rawDot.isFinite {
+                        let dot = min(1.0, max(-1.0, rawDot))
+                        let turn = acos(dot)
+                        let t = l0 / (l0 + l1)
+                        let lerpZ = prevZ + (safeZ[i + 1] - prevZ) * t
+                        if turn.isFinite && lerpZ.isFinite && turn < maxMicroTurnRad && Swift.abs(safeZ[i] - lerpZ) < 0.25 {
+                            continue
+                        }
+                    }
                 }
             }
             outPts.append(curr)
-            outZ.append(zValues[i])
+            outZ.append(safeZ[i])
         }
         outPts.append(points[points.count - 1])
-        outZ.append(zValues[zValues.count - 1])
+        outZ.append(safeZ[safeZ.count - 1])
         return (outPts, outZ)
     }
 
@@ -1993,9 +2073,13 @@ public enum SHJunction3DMath {
     }
 
     public static func minDistanceToPolyline2D(_ target: CGPoint, polyline: [CGPoint]) -> Float {
+        guard target.x.isFinite && target.y.isFinite else {
+            return .greatestFiniteMagnitude
+        }
         guard polyline.count >= 2 else {
-            if let first = polyline.first {
-                return Float(hypot(target.x - first.x, target.y - first.y))
+            if let first = polyline.first, first.x.isFinite && first.y.isFinite {
+                let d = Float(hypot(target.x - first.x, target.y - first.y))
+                return d.isFinite ? d : .greatestFiniteMagnitude
             }
             return .greatestFiniteMagnitude
         }
@@ -2007,16 +2091,25 @@ public enum SHJunction3DMath {
             let ay = Float(polyline[i].y)
             let bx = Float(polyline[i + 1].x)
             let by = Float(polyline[i + 1].y)
+            guard ax.isFinite && ay.isFinite && bx.isFinite && by.isFinite else { continue }
             let vx = bx - ax
             let vy = by - ay
             let len2 = vx * vx + vy * vy
-            let t: Float = len2 > 1e-6 ? min(max(((tx - ax) * vx + (ty - ay) * vy) / len2, 0.0), 1.0) : 0.0
+            guard len2.isFinite else { continue }
+            let t: Float
+            if len2 > 1e-6 {
+                let rawT = ((tx - ax) * vx + (ty - ay) * vy) / len2
+                t = rawT.isFinite ? min(max(rawT, 0.0), 1.0) : 0.0
+            } else {
+                t = 0.0
+            }
             let px = ax + vx * t
             let py = ay + vy * t
             let d2 = (tx - px) * (tx - px) + (ty - py) * (ty - py)
-            if d2 < bestD2 { bestD2 = d2 }
+            if d2.isFinite && d2 < bestD2 { bestD2 = d2 }
         }
-        return sqrt(bestD2)
+        let d = bestD2.isFinite ? sqrt(bestD2) : .greatestFiniteMagnitude
+        return d.isFinite ? d : .greatestFiniteMagnitude
     }
 
     private static func nearestZWithinRadius(
@@ -2025,7 +2118,10 @@ public enum SHJunction3DMath {
         polyline: [CGPoint],
         zValues: [Float]
     ) -> Float? {
-        guard polyline.count >= 2, zValues.count == polyline.count else { return nil }
+        guard polyline.count >= 2, zValues.count == polyline.count,
+              point.x.isFinite && point.y.isFinite && radius.isFinite && radius >= 0.0 else {
+            return nil
+        }
         let r2 = radius * radius
         let tx = Float(point.x)
         let ty = Float(point.y)
@@ -2037,16 +2133,29 @@ public enum SHJunction3DMath {
             let ay = Float(polyline[i].y)
             let bx = Float(polyline[i + 1].x)
             let by = Float(polyline[i + 1].y)
+            guard ax.isFinite && ay.isFinite && bx.isFinite && by.isFinite else { continue }
             let vx = bx - ax
             let vy = by - ay
             let len2 = vx * vx + vy * vy
-            let t: Float = len2 > 1e-6 ? min(max(((tx - ax) * vx + (ty - ay) * vy) / len2, 0.0), 1.0) : 0.0
+            guard len2.isFinite else { continue }
+            let t: Float
+            if len2 > 1e-6 {
+                let rawT = ((tx - ax) * vx + (ty - ay) * vy) / len2
+                t = rawT.isFinite ? min(max(rawT, 0.0), 1.0) : 0.0
+            } else {
+                t = 0.0
+            }
             let px = ax + vx * t
             let py = ay + vy * t
             let d2 = (tx - px) * (tx - px) + (ty - py) * (ty - py)
-            if d2 <= bestD2 {
-                bestD2 = d2
-                bestZ = zValues[i] + (zValues[i + 1] - zValues[i]) * t
+            if d2.isFinite && d2 <= bestD2 {
+                let z0 = zValues[i].isFinite ? zValues[i] : 0.0
+                let z1 = zValues[i + 1].isFinite ? zValues[i + 1] : z0
+                let candZ = z0 + (z1 - z0) * t
+                if candZ.isFinite {
+                    bestD2 = d2
+                    bestZ = candZ
+                }
             }
         }
         return bestZ
@@ -2082,29 +2191,44 @@ public enum SHJunction3DMath {
         polyline: [CGPoint],
         zValues: [Float]
     ) -> Float {
-        guard polyline.count >= 2, zValues.count == polyline.count else {
-            return zValues.first ?? 0.0
+        guard polyline.count >= 2, zValues.count == polyline.count,
+              point.x.isFinite && point.y.isFinite else {
+            let z = zValues.first ?? 0.0
+            return z.isFinite ? z : 0.0
         }
         let tx = Float(point.x)
         let ty = Float(point.y)
         var bestD2: Float = .greatestFiniteMagnitude
-        var bestZ: Float = zValues[0]
+        var bestZ: Float = zValues[0].isFinite ? zValues[0] : 0.0
 
         for i in 0..<(polyline.count - 1) {
             let ax = Float(polyline[i].x)
             let ay = Float(polyline[i].y)
             let bx = Float(polyline[i + 1].x)
             let by = Float(polyline[i + 1].y)
+            guard ax.isFinite && ay.isFinite && bx.isFinite && by.isFinite else { continue }
             let vx = bx - ax
             let vy = by - ay
             let len2 = vx * vx + vy * vy
-            let t: Float = len2 > 1e-6 ? min(max(((tx - ax) * vx + (ty - ay) * vy) / len2, 0.0), 1.0) : 0.0
+            guard len2.isFinite else { continue }
+            let t: Float
+            if len2 > 1e-6 {
+                let rawT = ((tx - ax) * vx + (ty - ay) * vy) / len2
+                t = rawT.isFinite ? min(max(rawT, 0.0), 1.0) : 0.0
+            } else {
+                t = 0.0
+            }
             let px = ax + vx * t
             let py = ay + vy * t
             let d2 = (tx - px) * (tx - px) + (ty - py) * (ty - py)
-            if d2 < bestD2 {
-                bestD2 = d2
-                bestZ = zValues[i] + (zValues[i + 1] - zValues[i]) * t
+            if d2.isFinite && d2 < bestD2 {
+                let z0 = zValues[i].isFinite ? zValues[i] : 0.0
+                let z1 = zValues[i + 1].isFinite ? zValues[i + 1] : z0
+                let candZ = z0 + (z1 - z0) * t
+                if candZ.isFinite {
+                    bestD2 = d2
+                    bestZ = candZ
+                }
             }
         }
         return bestZ
@@ -2275,8 +2399,9 @@ public enum SHJunction3DMath {
                     roadForm: seg.roadForm
                 )
             fallbackMaxActiveLanes = max(fallbackMaxActiveLanes, segLanes)
-            let s0 = projectPointOntoPolyline(seg.points.first!, polyline: routePts, cumulativeLengths: routeCum).arcMeters
-            let s1 = projectPointOntoPolyline(seg.points.last!, polyline: routePts, cumulativeLengths: routeCum).arcMeters
+            guard let pFirst = seg.points.first, let pLast = seg.points.last else { continue }
+            let s0 = projectPointOntoPolyline(pFirst, polyline: routePts, cumulativeLengths: routeCum).arcMeters
+            let s1 = projectPointOntoPolyline(pLast, polyline: routePts, cumulativeLengths: routeCum).arcMeters
             let minS = min(s0, s1)
             let maxS = max(s0, s1)
             let preOverlap = max(Float(0.0), min(maxS, sFork) - max(minS, sFork - 55.0))
@@ -2685,9 +2810,10 @@ public enum SHJunction3DMath {
                 for seg in geometry.segments where seg.isOnActiveRoute && seg.roadForm != 1 && seg.points.count >= 2 {
                     guard let cleaned = cleanRoadLabelName(seg.roadName) else { continue }
                     let normKey = normalizedRoadLabelKey(cleaned)
-                    guard !normKey.isEmpty, !roundaboutNormNames.contains(normKey) else { continue }
-                    let s0 = projectPointOntoPolyline(seg.points.first!, polyline: routePts, cumulativeLengths: routeCum).arcMeters
-                    let s1 = projectPointOntoPolyline(seg.points.last!, polyline: routePts, cumulativeLengths: routeCum).arcMeters
+                    guard !normKey.isEmpty, !roundaboutNormNames.contains(normKey),
+                          let pFirst = seg.points.first, let pLast = seg.points.last else { continue }
+                    let s0 = projectPointOntoPolyline(pFirst, polyline: routePts, cumulativeLengths: routeCum).arcMeters
+                    let s1 = projectPointOntoPolyline(pLast, polyline: routePts, cumulativeLengths: routeCum).arcMeters
                     let maxS = max(s0, s1)
                     let minS = min(s0, s1)
                     if maxS > sFork + 2.0 && minS <= sFork + 40.0 {
@@ -2712,9 +2838,10 @@ public enum SHJunction3DMath {
             var bestPostForkName: String? = nil
             var bestPostForkS: Float = .greatestFiniteMagnitude
             for seg in geometry.segments where seg.isOnActiveRoute && seg.points.count >= 2 {
-                guard let cleaned = cleanRoadLabelName(seg.roadName) else { continue }
-                let s0 = projectPointOntoPolyline(seg.points.first!, polyline: routePts, cumulativeLengths: routeCum).arcMeters
-                let s1 = projectPointOntoPolyline(seg.points.last!, polyline: routePts, cumulativeLengths: routeCum).arcMeters
+                guard let cleaned = cleanRoadLabelName(seg.roadName),
+                      let pFirst = seg.points.first, let pLast = seg.points.last else { continue }
+                let s0 = projectPointOntoPolyline(pFirst, polyline: routePts, cumulativeLengths: routeCum).arcMeters
+                let s1 = projectPointOntoPolyline(pLast, polyline: routePts, cumulativeLengths: routeCum).arcMeters
                 let maxS = max(s0, s1)
                 let minS = min(s0, s1)
                 if maxS > sFork + 2.0 {
@@ -4848,11 +4975,17 @@ extension SHJunction3DMath {
         zValues: [Float],
         onewayFlags: UInt8
     ) -> (points: [CGPoint], zValues: [Float], normalizedOneway: UInt8) {
+        let safeZ: [Float]
+        if zValues.count == points.count {
+            safeZ = zValues.allSatisfy(\.isFinite) ? zValues : zValues.map { $0.isFinite ? $0 : 0.0 }
+        } else {
+            safeZ = Array(repeating: Float(0.0), count: points.count)
+        }
         let ow = onewayFlags & 3
         if ow == 2 {
-            return (Array(points.reversed()), Array(zValues.reversed()), 1)
+            return (Array(points.reversed()), Array(safeZ.reversed()), 1)
         }
-        return (points, zValues, ow)
+        return (points, safeZ, ow)
     }
 
     // MARK: - Module 1: Local Maneuver Window Extraction
@@ -4871,32 +5004,69 @@ extension SHJunction3DMath {
         forkAnchor: CGPoint,
         hasNearbyRoundabout: Bool
     ) -> LocalManeuverWindow {
-        guard rawPts.count >= 2 else {
-            return LocalManeuverWindow(points: rawPts, zValues: rawZ, winStartS: 0, winEndS: 0, allCum: cumulativeArcLengths(rawPts))
+        let alignedZ: [Float]
+        if rawZ.count == rawPts.count {
+            alignedZ = rawZ.allSatisfy(\.isFinite) ? rawZ : rawZ.map { $0.isFinite ? $0 : 0.0 }
+        } else {
+            alignedZ = Array(repeating: Float(0.0), count: rawPts.count)
         }
-        let cum = cumulativeArcLengths(rawPts)
+        let pts: [CGPoint]
+        let zs: [Float]
+        if rawPts.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) {
+            pts = rawPts
+            zs = alignedZ
+        } else {
+            var fPts: [CGPoint] = []
+            var fZ: [Float] = []
+            fPts.reserveCapacity(rawPts.count)
+            fZ.reserveCapacity(rawPts.count)
+            for i in 0..<rawPts.count where rawPts[i].x.isFinite && rawPts[i].y.isFinite {
+                fPts.append(rawPts[i])
+                fZ.append(alignedZ[i])
+            }
+            pts = fPts
+            zs = fZ
+        }
+        guard pts.count >= 2 else {
+            return LocalManeuverWindow(points: pts, zValues: zs, winStartS: 0, winEndS: 0, allCum: cumulativeArcLengths(pts))
+        }
+        let cum = cumulativeArcLengths(pts)
         let tot = cum.last ?? 0.0
+        guard tot.isFinite else {
+            return LocalManeuverWindow(points: pts, zValues: zs, winStartS: 0, winEndS: 0, allCum: cum)
+        }
         let postSpan: Float = hasNearbyRoundabout ? 240.0 : 155.0
         let preSpan: Float = 95.0
         if tot <= preSpan + postSpan + 20.0 {
-            return LocalManeuverWindow(points: rawPts, zValues: rawZ, winStartS: 0, winEndS: tot, allCum: cum)
+            return LocalManeuverWindow(points: pts, zValues: zs, winStartS: 0, winEndS: tot, allCum: cum)
         }
+        let safeAnchor = (forkAnchor.x.isFinite && forkAnchor.y.isFinite) ? forkAnchor : .zero
         var rawHits: [(s: Float, d: Float)] = []
-        for i in 0..<(rawPts.count - 1) {
-            let ax = Float(rawPts[i].x), ay = Float(rawPts[i].y)
-            let bx = Float(rawPts[i + 1].x), by = Float(rawPts[i + 1].y)
+        for i in 0..<(pts.count - 1) {
+            let ax = Float(pts[i].x), ay = Float(pts[i].y)
+            let bx = Float(pts[i + 1].x), by = Float(pts[i + 1].y)
             let vx = bx - ax, vy = by - ay
             let len2 = vx * vx + vy * vy
-            let t: Float = len2 > 1e-6 ? min(1.0, max(0.0, ((Float(forkAnchor.x) - ax) * vx + (Float(forkAnchor.y) - ay) * vy) / len2)) : 0.0
+            guard len2.isFinite else { continue }
+            let t: Float
+            if len2 > 1e-6 {
+                let rawT = ((Float(safeAnchor.x) - ax) * vx + (Float(safeAnchor.y) - ay) * vy) / len2
+                t = rawT.isFinite ? min(1.0, max(0.0, rawT)) : 0.0
+            } else {
+                t = 0.0
+            }
             let px = ax + vx * t, py = ay + vy * t
-            let d = hypot(Float(forkAnchor.x) - px, Float(forkAnchor.y) - py)
-            if d <= 24.0 {
-                rawHits.append((cum[i] + sqrt(len2) * t, d))
+            let d = hypot(Float(safeAnchor.x) - px, Float(safeAnchor.y) - py)
+            let sHit = cum[i] + sqrt(len2) * t
+            if d.isFinite && sHit.isFinite && d <= 24.0 {
+                rawHits.append((sHit, d))
             }
         }
         if rawHits.isEmpty {
-            let pr = projectPointOntoPolyline(forkAnchor, polyline: rawPts, cumulativeLengths: cum)
-            rawHits.append((pr.arcMeters, pr.distanceMeters))
+            let pr = projectPointOntoPolyline(safeAnchor, polyline: pts, cumulativeLengths: cum)
+            let prS = pr.arcMeters.isFinite ? pr.arcMeters : 0.0
+            let prD = pr.distanceMeters.isFinite ? pr.distanceMeters : 0.0
+            rawHits.append((prS, prD))
         }
         rawHits.sort { $0.s < $1.s }
         var clusters: [(bestS: Float, bestD: Float, maxS: Float)] = []
@@ -4912,34 +5082,43 @@ extension SHJunction3DMath {
                 }
             }
         }
-        var chosenS = clusters[0].bestS
+        guard let firstCluster = clusters.first else {
+            return LocalManeuverWindow(points: pts, zValues: zs, winStartS: 0, winEndS: tot, allCum: cum)
+        }
+        var chosenS = firstCluster.bestS
         var bestScore: Float = -1e9
         for cl in clusters {
-            let p0 = samplePolyline3D(points: rawPts, zValues: rawZ, cumulativeLengths: cum, atArcMeters: max(0.0, cl.bestS - 22.0))
-            let p1 = samplePolyline3D(points: rawPts, zValues: rawZ, cumulativeLengths: cum, atArcMeters: max(0.0, cl.bestS - 2.0))
+            let p0 = samplePolyline3D(points: pts, zValues: zs, cumulativeLengths: cum, atArcMeters: max(0.0, cl.bestS - 22.0))
+            let p1 = samplePolyline3D(points: pts, zValues: zs, cumulativeLengths: cum, atArcMeters: max(0.0, cl.bestS - 2.0))
             let dl = hypot(p1.x - p0.x, p1.y - p0.y)
-            let alignY: Float = dl > 0.4 ? ((p1.y - p0.y) / dl) : p1.ty
+            let alignY: Float = (dl.isFinite && dl > 0.4) ? ((p1.y - p0.y) / dl) : p1.ty
             let score = alignY * 2.5 - cl.bestD * 0.06
-            if score > bestScore { bestScore = score; chosenS = cl.bestS }
+            if score.isFinite && score > bestScore { bestScore = score; chosenS = cl.bestS }
+        }
+        guard chosenS.isFinite else {
+            return LocalManeuverWindow(points: pts, zValues: zs, winStartS: 0, winEndS: tot, allCum: cum)
         }
         let winStartS = max(Float(0.0), chosenS - preSpan)
         let winEndS = min(tot, chosenS + postSpan)
+        guard winStartS.isFinite && winEndS.isFinite && winEndS > winStartS + 0.1 else {
+            return LocalManeuverWindow(points: pts, zValues: zs, winStartS: 0, winEndS: tot, allCum: cum)
+        }
         var slPts: [CGPoint] = []
         var slZ: [Float] = []
-        let pS = samplePolyline3D(points: rawPts, zValues: rawZ, cumulativeLengths: cum, atArcMeters: winStartS)
+        let pS = samplePolyline3D(points: pts, zValues: zs, cumulativeLengths: cum, atArcMeters: winStartS)
         slPts.append(CGPoint(x: CGFloat(pS.x), y: CGFloat(pS.y)))
         slZ.append(pS.z)
-        for i in 0..<rawPts.count where cum[i] > winStartS + 0.05 && cum[i] < winEndS - 0.05 {
-            slPts.append(rawPts[i])
-            slZ.append(rawZ[i])
+        for i in 0..<pts.count where cum[i] > winStartS + 0.05 && cum[i] < winEndS - 0.05 {
+            slPts.append(pts[i])
+            slZ.append(zs[i])
         }
-        let pE = samplePolyline3D(points: rawPts, zValues: rawZ, cumulativeLengths: cum, atArcMeters: winEndS)
+        let pE = samplePolyline3D(points: pts, zValues: zs, cumulativeLengths: cum, atArcMeters: winEndS)
         slPts.append(CGPoint(x: CGFloat(pE.x), y: CGFloat(pE.y)))
         slZ.append(pE.z)
-        if slPts.count >= 2 {
+        if slPts.count >= 2 && slPts.count == slZ.count {
             return LocalManeuverWindow(points: slPts, zValues: slZ, winStartS: winStartS, winEndS: winEndS, allCum: cum)
         }
-        return LocalManeuverWindow(points: rawPts, zValues: rawZ, winStartS: 0, winEndS: tot, allCum: cum)
+        return LocalManeuverWindow(points: pts, zValues: zs, winStartS: 0, winEndS: tot, allCum: cum)
     }
 
     // MARK: - Module 2: Roundabout System Analysis
@@ -5087,8 +5266,9 @@ extension SHJunction3DMath {
         cumulativeLengths: [Float],
         sFork: Float
     ) -> Float {
-        let total = cumulativeLengths.last ?? 0.0
-        guard points.count >= 2, total > 1.0 else { return 0.0 }
+        guard points.count >= 2, cumulativeLengths.count == points.count,
+              let total = cumulativeLengths.last, total.isFinite, total > 1.0,
+              sFork.isFinite else { return 0.0 }
         let dz = Array(repeating: Float(0.0), count: points.count)
         let a = samplePolyline3D(points: points, zValues: dz, cumulativeLengths: cumulativeLengths, atArcMeters: max(0.0, sFork - 12.0))
         var bestAbs: Float = 0.0
@@ -5250,12 +5430,13 @@ extension SHJunction3DMath {
         isConnectedChain: Bool
     ) -> Bool {
         let tot = cumulativeLengths.last ?? 0.0
-        guard points.count >= 2, zValues.count == points.count, cumulativeLengths.count == points.count, tot >= 2.0 else {
+        guard points.count >= 2, zValues.count == points.count, cumulativeLengths.count == points.count,
+              tot.isFinite, tot >= 2.0 else {
             return false
         }
         var startJoined = false
         var endJoined = false
-        for pd in primaryDecks where pd.points.count >= 2 {
+        for pd in primaryDecks where pd.points.count >= 2 && pd.cum.count == pd.points.count && pd.zValues.count == pd.points.count {
             let p0 = projectPointOntoPolyline(points[0], polyline: pd.points, cumulativeLengths: pd.cum)
             if p0.distanceMeters <= 3.5 {
                 let rz0 = samplePolyline3D(points: pd.points, zValues: pd.zValues, cumulativeLengths: pd.cum, atArcMeters: p0.arcMeters).z
@@ -5282,7 +5463,7 @@ extension SHJunction3DMath {
             let ty: Float = dl > 1e-3 ? Float(pNext.y - pPrev.y) / dl : 1.0
             let hwS = interpWidthAtCum(widths, cum: cumulativeLengths, atArc: s, fallback: maxWidth) * 0.5
 
-            for pd in primaryDecks where pd.points.count >= 2 {
+            for pd in primaryDecks where pd.points.count >= 2 && pd.cum.count == pd.points.count && pd.zValues.count == pd.points.count {
                 let pr = projectPointOntoPolyline(points[k], polyline: pd.points, cumulativeLengths: pd.cum)
                 let hwP = interpWidthAtCum(pd.widths, cum: pd.cum, atArc: pr.arcMeters, fallback: pd.maxW) * 0.5
                 if pr.distanceMeters > hwP + hwS + 2.4 { continue }
@@ -5312,7 +5493,9 @@ extension SHJunction3DMath {
                 let u = min(Float(1.0), max(Float(0.0), (tot - cumulativeLengths[k]) / 24.0))
                 lift *= u * u * (3.0 - 2.0 * u)
             }
-            zValues[k] += lift
+            if lift.isFinite {
+                zValues[k] += lift
+            }
         }
         return true
     }
@@ -5418,9 +5601,12 @@ extension SHJunction3DMath {
             return LocalFrame(cx: cen.x, cy: cen.y, s: cs, tx: tx, ty: ty, rx: rx, ry: ry)
         }
 
-        let guideCum: [Float]? = (guidanceBandPts != nil && guidanceBandPts!.count >= 2)
-            ? cumulativeArcLengths(guidanceBandPts!)
-            : nil
+        let guideCum: [Float]?
+        if let gPts = guidanceBandPts, gPts.count >= 2 {
+            guideCum = cumulativeArcLengths(gPts)
+        } else {
+            guideCum = nil
+        }
         let cos28: Float = cos(28.0 * .pi / 180.0)
         func isExcluded(_ pt: CGPoint, tx: Float, ty: Float) -> Bool {
             if let quad = exclusionQuad, pointInOrNearConvexQuad(pt, quad: quad, margin: exclusionQuadMargin) {
@@ -5708,7 +5894,14 @@ extension SHJunction3DMath {
         if (maneuver == .enterRamp || maneuver == .enterRampLeft) && rawTurnDeg < 35.0 {
             return nil
         }
-        guard rawRoutePts.count >= 2, renderRoutePts.count >= 2 else { return nil }
+        guard rawRoutePts.count >= 2,
+              rawRouteZ.count == rawRoutePts.count,
+              rawRouteCum.count == rawRoutePts.count,
+              rawSFork.isFinite,
+              renderRoutePts.count >= 2,
+              renderRouteZ.count == renderRoutePts.count,
+              renderRouteCum.count == renderRoutePts.count,
+              renderSFork.isFinite else { return nil }
 
         let nearForkNodes = forkPoints.filter {
             $0.x.isFinite && $0.y.isFinite && Float(hypot($0.x - forkAnchor.x, $0.y - forkAnchor.y)) <= 32.0
@@ -6019,7 +6212,7 @@ extension SHJunction3DMath {
         zValues: inout [Float],
         plaza: CompoundSolidPlazaSpec
     ) {
-        guard points.count == zValues.count else { return }
+        guard points.count == zValues.count, plaza.quad.count == 4 else { return }
         let feather: Float = 5.0
         let loop = [plaza.quad[0], plaza.quad[1], plaza.quad[2], plaza.quad[3], plaza.quad[0]]
         for i in 0..<points.count {
@@ -7493,8 +7686,10 @@ private enum SHJunction3DSceneBuilder {
             guard let q = SHJunction3DMath.insetConvexCCWQuad(plaza.quad, inset: insetPerp) else { return nil }
             let span0 = max(Float(hypot(q[1].x - q[0].x, q[1].y - q[0].y)), Float(hypot(q[2].x - q[3].x, q[2].y - q[3].y)))
             let span1 = max(Float(hypot(q[3].x - q[0].x, q[3].y - q[0].y)), Float(hypot(q[2].x - q[1].x, q[2].y - q[1].y)))
-            let nU = max(2, min(18, Int(ceil(span0 / 3.0))))
-            let nV = max(2, min(18, Int(ceil(span1 / 3.0))))
+            let rU = min(span0 / 3.0, Float(18.0))
+            let rV = min(span1 / 3.0, Float(18.0))
+            let nU = rU.isFinite ? max(2, min(18, Int(ceil(rU)))) : 2
+            let nV = rV.isFinite ? max(2, min(18, Int(ceil(rV)))) : 2
             let nearLin = useFade ? hexToLinearRGB(nearHex) : (r: Float(1), g: Float(1), b: Float(1))
             let farLin = useFade ? hexToLinearRGB(farHex) : (r: Float(1), g: Float(1), b: Float(1))
             var verts: [PreparedVec3] = []
@@ -7872,7 +8067,8 @@ private enum SHJunction3DSceneBuilder {
             while dCursor < sEnd - 0.35 {
                 let dEnd = min(sEnd, dCursor + dashLen)
                 if dEnd - dCursor >= 0.45 {
-                    let segSteps = max(1, min(6, Int(ceil((dEnd - dCursor) / 1.2))))
+                    let rawSegSteps = min((dEnd - dCursor) / 1.2, Float(6.0))
+                    let segSteps = rawSegSteps.isFinite ? max(1, min(6, Int(ceil(rawSegSteps)))) : 1
                     var strip: [(x: Float, y: Float, z: Float, rx: Float, ry: Float)] = []
                     strip.reserveCapacity(segSteps + 1)
                     for step in 0...segSteps {
@@ -8060,11 +8256,12 @@ private enum SHJunction3DSceneBuilder {
         }
 
         func sampleEdge(_ pts: [(x: Float, y: Float, z: Float)], atD targetD: Float) -> (x: Float, y: Float, z: Float) {
-            if targetD <= 0.0 { return pts[0] }
+            guard !pts.isEmpty, pts.count == dists.count else { return (0, 0, 0) }
+            if !targetD.isFinite || targetD <= 0.0 { return pts[0] }
             for i in 0..<(dists.count - 1) {
                 if targetD <= dists[i + 1] || i == dists.count - 2 {
                     let span = dists[i + 1] - dists[i]
-                    let t: Float = span > 1e-4 ? min(1.0, max(0.0, (targetD - dists[i]) / span)) : 0.0
+                    let t: Float = (span.isFinite && span > 1e-4) ? min(1.0, max(0.0, (targetD - dists[i]) / span)) : 0.0
                     return (
                         x: pts[i].x + (pts[i + 1].x - pts[i].x) * t,
                         y: pts[i].y + (pts[i + 1].y - pts[i].y) * t,
@@ -8630,7 +8827,7 @@ private enum SHJunction3DSceneBuilder {
             // use Fork-First Split (keeping approach strictly straight into sFork with an orthogonal seam).
             let rawTurnAngleDeg: Float = hasActiveRoute
                 ? SHJunction3DMath.turnAngleDegreesAtFork(
-                    points: geometry.activeRoutePoints,
+                    points: activeRoutePts,
                     cumulativeLengths: rawRouteCum,
                     sFork: rawSFork
                 )
@@ -8644,7 +8841,7 @@ private enum SHJunction3DSceneBuilder {
             var hasRawCompetingCandidate = false
             if hasActiveRoute && !isSharpTurn {
                 let rawAppSample = SHJunction3DMath.samplePolyline3D(
-                    points: geometry.activeRoutePoints,
+                    points: activeRoutePts,
                     zValues: rawRouteZ,
                     cumulativeLengths: rawRouteCum,
                     atArcMeters: max(0.0, rawSFork - 4.0)
@@ -8676,7 +8873,7 @@ private enum SHJunction3DSceneBuilder {
                         }
                         let s = SHJunction3DMath.projectPointOntoPolyline(
                             pt,
-                            polyline: geometry.activeRoutePoints,
+                            polyline: activeRoutePts,
                             cumulativeLengths: rawRouteCum
                         ).arcMeters
                         if s > maxProjS { maxProjS = s }
@@ -8714,7 +8911,7 @@ private enum SHJunction3DSceneBuilder {
 
             let buildWholeRouteFilletSplit: () -> (points: [CGPoint], zValues: [Float], cumulativeLengths: [Float], splitIndex: Int, sFork: Float) = {
                 let simplifiedRoute = SHJunction3DMath.simplifyMicroZigzag(
-                    points: geometry.activeRoutePoints,
+                    points: activeRoutePts,
                     zValues: rawRouteZ
                 )
                 let filletedRoute = SHJunction3DMath.filletPolyline3D(
@@ -8760,13 +8957,13 @@ private enum SHJunction3DSceneBuilder {
                 // Fork-First Split: split raw route at rawSFork first, fillet approach & exit independently,
                 // preserving unwarped `rawPostForkPts` for C¹ Cubic Hermite lane-aligned branch launch (zero double-shift!).
                 let rawSplit = Self.buildForkSplitPolyline3D(
-                    points: geometry.activeRoutePoints,
+                    points: activeRoutePts,
                     zValues: rawRouteZ,
                     splitArcMeters: rawSFork,
                     maxStepMeters: 2.0
                 )
                 let spIdx = rawSplit.splitIndex
-                if spIdx > 0 && spIdx < (rawSplit.points.count - 1) {
+                if spIdx > 0 && spIdx < (rawSplit.points.count - 1) && rawSplit.zValues.count == rawSplit.points.count {
                     let rawAppPts = Array(rawSplit.points[0...spIdx])
                     let rawAppZ = Array(rawSplit.zValues[0...spIdx])
                     let rawExPts = Array(rawSplit.points[spIdx..<rawSplit.points.count])
@@ -8949,10 +9146,10 @@ private enum SHJunction3DSceneBuilder {
                         let proj = SHJunction3DMath.projectPointOntoPolyline(pt, polyline: fullPts, cumulativeLengths: fullCum)
                         if proj.arcMeters > maxProjS { maxProjS = proj.arcMeters }
                         // Measure physical side against UNWARPED raw active route over [rawSFork + 6 .. rawSFork + 85m]
-                        let rsProj = SHJunction3DMath.projectPointOntoPolyline(pt, polyline: geometry.activeRoutePoints, cumulativeLengths: rawRouteCum).arcMeters
+                        let rsProj = SHJunction3DMath.projectPointOntoPolyline(pt, polyline: activeRoutePts, cumulativeLengths: rawRouteCum).arcMeters
                         if rsProj >= rawSFork + 6.0 && rsProj <= min(rawTotalRouteLen, rawSFork + 85.0) {
                             let actSample = SHJunction3DMath.samplePolyline3D(
-                                points: geometry.activeRoutePoints,
+                                points: activeRoutePts,
                                 zValues: rawRouteZ,
                                 cumulativeLengths: rawRouteCum,
                                 atArcMeters: rsProj
@@ -9144,7 +9341,7 @@ private enum SHJunction3DSceneBuilder {
             let unconsumedCtx = rawContextSegments.filter { !consumedCtxIds.contains($0.segIdx) }
 
             let primaryCompeting = forwardCompetingCandidates.first
-            let canSplitDeck = splitIdx > 0 && splitIdx < (fullPts.count - 1)
+            let canSplitDeck = splitIdx > 0 && splitIdx < (fullPts.count - 1) && fullZ.count == fullPts.count && fullNormals.count == fullPts.count
 
             // 2. Resolve strict lane-conserving Y-fork layout (with explicitExitLanes for 6->3+3 etc.)
             let hasKnownLaneData = SHJunction3DMath.shouldDrawLaneDividers(payloadLaneCount: payload.laneCount)
@@ -9223,7 +9420,7 @@ private enum SHJunction3DSceneBuilder {
             // Determine whether the junction ITSELF (within ±26m of forkAnchor) is grade-separated/elevated/tunnel
             var isForkLocallyElevated = Swift.abs(forkZ) >= 1.25
             if !isForkLocallyElevated {
-                for i in 0..<min(fullPts.count, fullCum.count) {
+                for i in 0..<min(fullPts.count, min(fullCum.count, fullZ.count)) {
                     if fullCum[i] >= sFork - 26.0 && fullCum[i] <= sFork + 26.0 && Swift.abs(fullZ[i]) >= 1.35 {
                         isForkLocallyElevated = true
                         break
@@ -9383,7 +9580,7 @@ private enum SHJunction3DSceneBuilder {
                     var bestRev = false
                     var bestScore: Float = -1e9
                     for cand in seeds {
-                        if used.contains(cand.segIdx) || cand.isElevated != isElev || (cand.roadForm == 1) != isRbMode || cand.isTwoWay != isTwoWayMode || cand.points.count < 2 { continue }
+                        if used.contains(cand.segIdx) || cand.isElevated != isElev || (cand.roadForm == 1) != isRbMode || cand.isTwoWay != isTwoWayMode || cand.points.count < 2 || cand.zValues.count != cand.points.count { continue }
                         let p0 = cand.points[0], p1 = cand.points[cand.points.count - 1]
                         let d0 = Float(hypot(p0.x - endPt.x, p0.y - endPt.y))
                         let d1 = Float(hypot(p1.x - endPt.x, p1.y - endPt.y))
@@ -9418,6 +9615,7 @@ private enum SHJunction3DSceneBuilder {
                     while guardFwd < 24 {
                         guardFwd += 1
                         let cur = links[links.count - 1]
+                        guard cur.pts.count >= 2, cur.zs.count == cur.pts.count else { break }
                         let pLast = cur.pts[cur.pts.count - 1], pPrev = cur.pts[cur.pts.count - 2]
                         if isRbMode && links.count >= 3 && Float(hypot(pLast.x - links[0].pts[0].x, pLast.y - links[0].pts[0].y)) <= 0.6 {
                             break
@@ -9444,6 +9642,7 @@ private enum SHJunction3DSceneBuilder {
                     while !fwdClosed && guardBwd < 24 {
                         guardBwd += 1
                         let cur = links[0]
+                        guard cur.pts.count >= 2, cur.zs.count == cur.pts.count else { break }
                         let pFirst = cur.pts[0], pNext = cur.pts[1]
                         let dl = Float(hypot(pFirst.x - pNext.x, pFirst.y - pNext.y))
                         guard dl > 1e-3 else { break }
@@ -9493,16 +9692,19 @@ private enum SHJunction3DSceneBuilder {
                     for (idx, lk) in links.enumerated() {
                         let startS = accLen
                         let startK = idx == 0 ? 0 : 1
-                        for k in startK..<lk.pts.count {
-                            if let prevPt = cPts.last {
-                                accLen += Float(hypot(lk.pts[k].x - prevPt.x, lk.pts[k].y - prevPt.y))
+                        let nLk = min(lk.pts.count, lk.zs.count)
+                        if startK < nLk {
+                            for k in startK..<nLk {
+                                if let prevPt = cPts.last {
+                                    accLen += Float(hypot(lk.pts[k].x - prevPt.x, lk.pts[k].y - prevPt.y))
+                                }
+                                cPts.append(lk.pts[k])
+                                cZ.append(lk.zs[k])
                             }
-                            cPts.append(lk.pts[k])
-                            cZ.append(lk.zs[k])
                         }
                         intervals.append(ChainInterval(s0: startS, s1: accLen, lanes: lk.lanes, frc: lk.seg.frc, roadForm: lk.seg.roadForm))
                     }
-                    guard cPts.count >= 2 else { continue }
+                    guard cPts.count >= 2, cPts.count == cZ.count else { continue }
 
                     let isClosedLoop = isRbMode && cPts.count >= 4 && Float(hypot(cPts[cPts.count - 1].x - cPts[0].x, cPts[cPts.count - 1].y - cPts[0].y)) <= 0.85
                     if isClosedLoop {
@@ -9845,7 +10047,7 @@ private enum SHJunction3DSceneBuilder {
                     forkPos: fPos,
                     forkZ: fZ,
                     rFork: rF,
-                    rawRoutePts: geometry.activeRoutePoints,
+                    rawRoutePts: activeRoutePts,
                     rawRouteCum: rawRouteCum,
                     rawSFork: rawSFork,
                     compSide: cand.sideSign,
@@ -9906,8 +10108,8 @@ private enum SHJunction3DSceneBuilder {
             var uTurnAppLeg: (pts: [CGPoint], zs: [Float], cum: [Float], normals: [(rx: Float, ry: Float)])? = nil
             var uTurnOppLeg: (pts: [CGPoint], zs: [Float], cum: [Float], normals: [(rx: Float, ry: Float)], shiftM: Float, sideSign: Float)? = nil
             if hasActiveRoute && rbSys == nil && !isTrueSplitDeck && appTwoWaySpec == nil && (approachLaneCount >= 2 || trueExitLanes >= 2) && rawTotalRouteLen > rawSFork + 6.0 {
-                let uAppRef = SHJunction3DMath.samplePolyline3D(points: geometry.activeRoutePoints, zValues: rawRouteZ, cumulativeLengths: rawRouteCum, atArcMeters: max(0.0, rawSFork - 14.0))
-                let uForkRef = SHJunction3DMath.samplePolyline3D(points: geometry.activeRoutePoints, zValues: rawRouteZ, cumulativeLengths: rawRouteCum, atArcMeters: rawSFork)
+                let uAppRef = SHJunction3DMath.samplePolyline3D(points: activeRoutePts, zValues: rawRouteZ, cumulativeLengths: rawRouteCum, atArcMeters: max(0.0, rawSFork - 14.0))
+                let uForkRef = SHJunction3DMath.samplePolyline3D(points: activeRoutePts, zValues: rawRouteZ, cumulativeLengths: rawRouteCum, atArcMeters: rawSFork)
                 let uNax = uAppRef.ty
                 let uNay = -uAppRef.tx
                 var sOppUt: Float? = nil
@@ -9915,7 +10117,7 @@ private enum SHJunction3DSceneBuilder {
                 var sp = rawSFork + 3.0
                 let spMax = min(rawTotalRouteLen, rawSFork + 24.0)
                 while sp <= spMax {
-                    let sm = SHJunction3DMath.samplePolyline3D(points: geometry.activeRoutePoints, zValues: rawRouteZ, cumulativeLengths: rawRouteCum, atArcMeters: sp)
+                    let sm = SHJunction3DMath.samplePolyline3D(points: activeRoutePts, zValues: rawRouteZ, cumulativeLengths: rawRouteCum, atArcMeters: sp)
                     let dot = uAppRef.tx * sm.tx + uAppRef.ty * sm.ty
                     let dx = sm.x - uForkRef.x
                     let dy = sm.y - uForkRef.y
@@ -9981,11 +10183,11 @@ private enum SHJunction3DSceneBuilder {
                                         CGPoint(x: $0.x + CGFloat(uNax * sideSign * uShift), y: $0.y + CGFloat(uNay * sideSign * uShift))
                                     }
                                 }
-                                if d1Head <= 2.8 && oPts.count >= 2 {
+                                if d1Head <= 2.8 && oPts.count >= 2 && !oBaseZ.isEmpty {
                                     stitchedChains[chIdx].points.append(CGPoint(x: oPts[0].x - CGFloat(uAppRef.tx * 1.6), y: oPts[0].y - CGFloat(uAppRef.ty * 1.6)))
                                     stitchedChains[chIdx].zValues.append(oBaseZ[0])
                                     stitchedChains[chIdx].widths.append(trueExitWidth)
-                                } else if d0Head <= 2.8 && oPts.count >= 2 {
+                                } else if d0Head <= 2.8 && oPts.count >= 2 && !oBaseZ.isEmpty {
                                     stitchedChains[chIdx].points.insert(CGPoint(x: oPts[0].x - CGFloat(uAppRef.tx * 1.6), y: oPts[0].y - CGFloat(uAppRef.ty * 1.6)), at: 0)
                                     stitchedChains[chIdx].zValues.insert(oBaseZ[0], at: 0)
                                     stitchedChains[chIdx].widths.insert(trueExitWidth, at: 0)
@@ -10046,12 +10248,12 @@ private enum SHJunction3DSceneBuilder {
 
                 // Lock collinear mainline continuations & topologically-joined merging ramps at forkAnchor (pinRank = 3)
                 if hasActiveRoute && rbSys == nil && !(uTurnAppLeg != nil && uTurnOppLeg != nil) && rawTotalRouteLen > 4.0 {
-                    let rawForkSample = SHJunction3DMath.samplePolyline3D(points: geometry.activeRoutePoints, zValues: rawRouteZ, cumulativeLengths: rawRouteCum, atArcMeters: rawSFork)
-                    let rawAppSample = SHJunction3DMath.samplePolyline3D(points: geometry.activeRoutePoints, zValues: rawRouteZ, cumulativeLengths: rawRouteCum, atArcMeters: max(0.0, rawSFork - 6.0))
-                    let rawExSample = SHJunction3DMath.samplePolyline3D(points: geometry.activeRoutePoints, zValues: rawRouteZ, cumulativeLengths: rawRouteCum, atArcMeters: min(rawTotalRouteLen, rawSFork + 10.0))
+                    let rawForkSample = SHJunction3DMath.samplePolyline3D(points: activeRoutePts, zValues: rawRouteZ, cumulativeLengths: rawRouteCum, atArcMeters: rawSFork)
+                    let rawAppSample = SHJunction3DMath.samplePolyline3D(points: activeRoutePts, zValues: rawRouteZ, cumulativeLengths: rawRouteCum, atArcMeters: max(0.0, rawSFork - 6.0))
+                    let rawExSample = SHJunction3DMath.samplePolyline3D(points: activeRoutePts, zValues: rawRouteZ, cumulativeLengths: rawRouteCum, atArcMeters: min(rawTotalRouteLen, rawSFork + 10.0))
                     let cosCol: Float = cos(22.0 * .pi / 180.0)
                     for chIdx in 0..<stitchedChains.count {
-                        if stitchedChains[chIdx].isRoundabout || stitchedChains[chIdx].isClosedLoop || stitchedChains[chIdx].pinnedSide != 0.0 || stitchedChains[chIdx].points.count < 2 { continue }
+                        if stitchedChains[chIdx].isRoundabout || stitchedChains[chIdx].isClosedLoop || stitchedChains[chIdx].pinnedSide != 0.0 || stitchedChains[chIdx].points.count < 2 || stitchedChains[chIdx].zValues.count != stitchedChains[chIdx].points.count { continue }
                         let p0 = stitchedChains[chIdx].points[0]
                         let p1 = stitchedChains[chIdx].points[stitchedChains[chIdx].points.count - 1]
                         let d0 = Float(hypot(p0.x - CGFloat(rawForkSample.x), p0.y - CGFloat(rawForkSample.y)))
@@ -10142,15 +10344,17 @@ private enum SHJunction3DSceneBuilder {
                                     let rx = ma.ty
                                     let ry = -ma.tx
                                     let sLat = (mb.x - ma.x) * rx + (mb.y - ma.y) * ry
-                                    allLats.append(sLat)
-                                    if Float(hypot(CGFloat(mb.x) - forkAnchor.x, CGFloat(mb.y) - forkAnchor.y)) <= 92.0 {
-                                        nearLats.append(sLat)
+                                    if sLat.isFinite {
+                                        allLats.append(sLat)
+                                        if Float(hypot(CGFloat(mb.x) - forkAnchor.x, CGFloat(mb.y) - forkAnchor.y)) <= 92.0 {
+                                            nearLats.append(sLat)
+                                        }
+                                        dotSum += dot
+                                        rxSum += rx
+                                        rySum += ry
+                                        sMinA = min(sMinA, pr.arcMeters)
+                                        sMaxA = max(sMaxA, pr.arcMeters)
                                     }
-                                    dotSum += dot
-                                    rxSum += rx
-                                    rySum += ry
-                                    sMinA = min(sMinA, pr.arcMeters)
-                                    sMaxA = max(sMaxA, pr.arcMeters)
                                 }
                             }
                         }
@@ -10372,7 +10576,7 @@ private enum SHJunction3DSceneBuilder {
                     let curbEntryDist: Float = Swift.abs(stepN) > 0.20
                         ? max(Float(0.0), (Swift.abs(dTip) - max(Float(0.4), hP - borderW - 0.35)) / Swift.abs(stepN))
                         : 0.0
-                    if isStart {
+                    if isStart && !stitchedChains[chIdx].zValues.isEmpty {
                         stitchedChains[chIdx].zValues[0] = ps.z
                         if extW < tipW - 0.08 && curbEntryDist > 0.25 && curbEntryDist < extDist - 0.25 {
                             let midPt = CGPoint(x: tip.x + CGFloat(outTx * curbEntryDist), y: tip.y + CGFloat(outTy * curbEntryDist))
@@ -10383,7 +10587,7 @@ private enum SHJunction3DSceneBuilder {
                         stitchedChains[chIdx].points.insert(extPt, at: 0)
                         stitchedChains[chIdx].zValues.insert(ps.z, at: 0)
                         stitchedChains[chIdx].widths.insert(extW, at: 0)
-                    } else {
+                    } else if !isStart && !stitchedChains[chIdx].zValues.isEmpty {
                         stitchedChains[chIdx].zValues[stitchedChains[chIdx].zValues.count - 1] = ps.z
                         if extW < tipW - 0.08 && curbEntryDist > 0.25 && curbEntryDist < extDist - 0.25 {
                             let midPt = CGPoint(x: tip.x + CGFloat(outTx * curbEntryDist), y: tip.y + CGFloat(outTy * curbEntryDist))
@@ -10447,10 +10651,14 @@ private enum SHJunction3DSceneBuilder {
             let sortedWeldIndices = (0..<stitchedChains.count).sorted { a, b in
                 let ca = stitchedChains[a], cb = stitchedChains[b]
                 if ca.minFrc != cb.minFrc { return ca.minFrc < cb.minFrc }
-                return ca.maxWidth > cb.maxWidth
+                let wa = ca.maxWidth.isFinite ? ca.maxWidth : 0.0
+                let wb = cb.maxWidth.isFinite ? cb.maxWidth : 0.0
+                return wa > wb
             }
             for chIdx in sortedWeldIndices {
                 if liftedChainIds.contains(stitchedChains[chIdx].id) { continue }
+                guard stitchedChains[chIdx].widths.count == stitchedChains[chIdx].points.count,
+                      stitchedChains[chIdx].zValues.count == stitchedChains[chIdx].points.count else { continue }
                 for k in 0..<stitchedChains[chIdx].points.count {
                     for wt in weldTargets {
                         let pr = SHJunction3DMath.projectPointOntoPolyline(stitchedChains[chIdx].points[k], polyline: wt.points, cumulativeLengths: wt.cum)
@@ -10508,7 +10716,7 @@ private enum SHJunction3DSceneBuilder {
                     let segZ = SHJunction3DMath.resolvedZ(for: seg)
                     let nz = SHJunction3DMath.samplePolyline3D(points: seg.points, zValues: segZ, cumulativeLengths: sc, atArcMeters: pr.arcMeters).z
                     if Swift.abs(nz - forkZ) > 1.35 { continue }
-                    let sMid = SHJunction3DMath.projectPointOntoPolyline(seg.points[seg.points.count / 2], polyline: geometry.activeRoutePoints, cumulativeLengths: rawRouteCum).arcMeters
+                    let sMid = SHJunction3DMath.projectPointOntoPolyline(seg.points[seg.points.count / 2], polyline: activeRoutePts, cumulativeLengths: rawRouteCum).arcMeters
                     let sl = Float(Self.resolvedSegmentLaneCount(seg)) * SHJunction3DMath.standardLaneWidthMeters
                     let w: Float = sMid < rawSFork - 1.0 ? layout.approachWidth : (sMid > rawSFork + 6.0 && rawTurnAngleDeg >= 25.0 ? max(sl, trueExitWidth) : sl)
                     plazaRibbons.append(
@@ -10551,7 +10759,7 @@ private enum SHJunction3DSceneBuilder {
                     isRoundaboutManeuver: isRoundaboutManeuver,
                     rawTurnDeg: rawTurnAngleDeg,
                     maneuver: payload.maneuver,
-                    rawRoutePts: geometry.activeRoutePoints,
+                    rawRoutePts: activeRoutePts,
                     rawRouteZ: rawRouteZ,
                     rawRouteCum: rawRouteCum,
                     rawSFork: rawSFork,
@@ -10572,7 +10780,7 @@ private enum SHJunction3DSceneBuilder {
             var plazaDeckNormals = fullNormals
             var plazaDeckSFork = sFork
             if let plaza = solidPlaza {
-                let simTight = SHJunction3DMath.simplifyMicroZigzag(points: geometry.activeRoutePoints, zValues: rawRouteZ)
+                let simTight = SHJunction3DMath.simplifyMicroZigzag(points: activeRoutePts, zValues: rawRouteZ)
                 let filTight = SHJunction3DMath.filletPolyline3D(points: simTight.points, zValues: simTight.zValues, minRadius: 3.6, maxAngleStepDeg: 9.0)
                 let tc = SHJunction3DMath.cumulativeArcLengths(filTight.points)
                 let tsf = SHJunction3DMath.projectPointOntoPolyline(forkAnchor, polyline: filTight.points, cumulativeLengths: tc).arcMeters
@@ -10676,7 +10884,7 @@ private enum SHJunction3DSceneBuilder {
                             let aw = interpArray(renderActiveWidths, cum: renderRouteCum, atArc: prA.arcMeters, fallback: layout.approachWidth)
                             if zk > az + 2.0 && prA.distanceMeters <= aw * 0.5 + 32.0 { blocks = true; break }
                         }
-                        for bc in builtCompList {
+                        for bc in builtCompList where bc.points.count >= 2 && bc.zValues.count == bc.points.count {
                             let bcCum = SHJunction3DMath.cumulativeArcLengths(bc.points)
                             let prC = SHJunction3DMath.projectPointOntoPolyline(pt, polyline: bc.points, cumulativeLengths: bcCum)
                             if prC.arcMeters <= min(bcCum.last ?? 0.0, 52.0) {
@@ -11275,7 +11483,10 @@ private enum SHJunction3DSceneBuilder {
                             arrowTip: splitGuideTraj.bandPts.last
                         )
                     }
-                    if let compBuilt = primaryCompetingBuilt, !splitExPts.isEmpty, let fNorm = splitAppNorms.last {
+                    if let compBuilt = primaryCompetingBuilt,
+                       let exFirstPt = splitExPts.first,
+                       let exFirstZ = splitExZ.first,
+                       let fNorm = splitAppNorms.last {
                         Self.addGoreZoneItems(
                             to: &renderItems,
                             materials: &materials,
@@ -11290,8 +11501,8 @@ private enum SHJunction3DSceneBuilder {
                             compNominalWidth: compBuilt.nominalWidth,
                             compNormals: compBuilt.normals,
                             compSide: compBuilt.compSide,
-                            forkPos: splitExPts[0],
-                            forkZ: splitExZ[0],
+                            forkPos: exFirstPt,
+                            forkZ: exFirstZ,
                             forkNormal: fNorm,
                             isDark: isDark
                         )
@@ -11348,7 +11559,7 @@ private enum SHJunction3DSceneBuilder {
                     gPts.reserveCapacity(splitAppPts.count + splitExPts.count)
                     gZ.reserveCapacity(splitAppPts.count + splitExPts.count)
                     gWidths.reserveCapacity(splitAppPts.count + splitExPts.count)
-                    for i in 0..<splitAppPts.count {
+                    for i in 0..<splitAppPts.count where i < gAppCum.count && i < splitAppNorms.count && i < splitAppZ.count {
                         let s = gAppCum[i]
                         let ts = max(Float(0.0), gAppLen - 16.0)
                         let u: Float = s <= ts ? 0.0 : min(1.0, max(0.0, (s - ts) / max(1.0, gAppLen - ts)))
@@ -11358,7 +11569,7 @@ private enum SHJunction3DSceneBuilder {
                         gZ.append(splitAppZ[i])
                         gWidths.append(layout.exitWidth)
                     }
-                    for i in 1..<splitExPts.count {
+                    for i in 1..<splitExPts.count where i < splitExZ.count && i < splitExWArr.count {
                         gPts.append(splitExPts[i])
                         gZ.append(splitExZ[i])
                         gWidths.append(splitExWArr[i])
@@ -11411,13 +11622,18 @@ private enum SHJunction3DSceneBuilder {
 
                     // Helper to slice a 3D polyline over [startS, endS] (used for hollow roundabout center island)
                     func slicePolyline3D(points: [CGPoint], zValues: [Float], cum: [Float], startS: Float, endS: Float) -> (pts: [CGPoint], zs: [Float]) {
-                        guard points.count >= 2, endS > startS + 0.5 else { return ([], []) }
+                        guard points.count >= 2,
+                              zValues.count == points.count,
+                              cum.count == points.count,
+                              startS.isFinite,
+                              endS.isFinite,
+                              endS > startS + 0.5 else { return ([], []) }
                         var outPts: [CGPoint] = []
                         var outZ: [Float] = []
                         let pS = SHJunction3DMath.samplePolyline3D(points: points, zValues: zValues, cumulativeLengths: cum, atArcMeters: startS)
                         outPts.append(CGPoint(x: CGFloat(pS.x), y: CGFloat(pS.y)))
                         outZ.append(pS.z)
-                        for i in 0..<points.count where i < cum.count && cum[i] > startS + 0.05 && cum[i] < endS - 0.05 {
+                        for i in 0..<points.count where cum[i].isFinite && cum[i] > startS + 0.05 && cum[i] < endS - 0.05 {
                             outPts.append(points[i])
                             outZ.append(zValues[i])
                         }
@@ -11440,7 +11656,7 @@ private enum SHJunction3DSceneBuilder {
                             maxStepMeters: 2.0
                         )
                         let sp = rawCut.splitIndex
-                        if sp > 0 && sp < rawCut.points.count - 1 {
+                        if sp > 0 && sp < rawCut.points.count - 1 && rawCut.zValues.count == rawCut.points.count {
                             let appSim = SHJunction3DMath.simplifyMicroZigzag(points: Array(rawCut.points[0...sp]), zValues: Array(rawCut.zValues[0...sp]))
                             let appFil = SHJunction3DMath.filletPolyline3D(points: appSim.points, zValues: appSim.zValues, minRadius: filletMinRadius, maxAngleStepDeg: 9.0)
                             let appRs = Self.resamplePolyline3D(points: appFil.points, zValues: appFil.zValues, maxStepMeters: 2.0)
@@ -11940,7 +12156,8 @@ private enum SHJunction3DSceneBuilder {
             isRoundaboutBranch: Bool = false
         ) -> (points: [CGPoint], zValues: [Float], widths: [Float], nominalWidth: Float)? {
             guard rawPoints.count >= 2, rawZ.count == rawPoints.count,
-                  activeExitPts.count >= 2, rawRoutePts.count >= 2, rawRouteCum.count == rawRoutePts.count else {
+                  activeExitPts.count >= 2, rawRoutePts.count >= 2, rawRouteCum.count == rawRoutePts.count,
+                  rawSFork.isFinite else {
                 return nil
             }
 
@@ -12248,8 +12465,10 @@ private enum SHJunction3DSceneBuilder {
                     let exLaneW = layout.exitWidth / Float(exLanes)
                     guard exLaneW > 0.1 else { return 0 }
                     let relLat = appLat - layout.exitCenterOffset
-                    let nearest = Int(round(relLat / exLaneW + Float(exLanes) * 0.5 - 0.5))
-                    return max(0, min(exLanes - 1, nearest))
+                    let ratio = relLat / exLaneW + Float(exLanes) * 0.5 - 0.5
+                    guard ratio.isFinite else { return 0 }
+                    let clampedRatio = max(Float(0.0), min(Float(exLanes - 1), ratio))
+                    return Int(round(clampedRatio))
                 }()
                 let exLat = SHJunction3DMath.singlePhysicalLaneOffset(
                     laneCount: exLanes,
@@ -12261,7 +12480,7 @@ private enum SHJunction3DSceneBuilder {
                 var pts: [CGPoint] = []
                 var zs: [Float] = []
                 let targetAppEndLat = layout.exitCenterOffset + exLat
-                for i in 0..<splitAppPts.count {
+                for i in 0..<splitAppPts.count where i < appCum.count && i < splitAppZ.count {
                     let s = appCum[i]
                     let ts = max(Float(0.0), appLen - 16.0)
                     let u: Float = s <= ts ? 0.0 : min(1.0, max(0.0, (s - ts) / max(1.0, appLen - ts)))
@@ -12273,7 +12492,7 @@ private enum SHJunction3DSceneBuilder {
                 let exNorms = Self.computeMiteredNormals(splitExPts)
                 let exCum = SHJunction3DMath.cumulativeArcLengths(splitExPts)
                 let maxExS = min(exCum.last ?? 0.0, 28.0)
-                for i in 1..<splitExPts.count {
+                for i in 1..<splitExPts.count where i < splitExZ.count {
                     if i < exCum.count && exCum[i] > maxExS { break }
                     let n = i < exNorms.count ? exNorms[i] : (rx: Float(1.0), ry: Float(0.0))
                     pts.append(CGPoint(x: splitExPts[i].x + CGFloat(n.rx * exLat), y: splitExPts[i].y + CGFloat(n.ry * exLat)))
@@ -12334,8 +12553,11 @@ private enum SHJunction3DSceneBuilder {
                     }
                     let laneW = trueExitWidth / Float(exN)
                     if laneW > 0.1 {
-                        let nearest = Int(round(appLat / laneW + Float(exN) * 0.5 - 0.5))
-                        return max(0, min(exN - 1, nearest))
+                        let ratio = appLat / laneW + Float(exN) * 0.5 - 0.5
+                        if ratio.isFinite {
+                            let clampedRatio = max(Float(0.0), min(Float(exN - 1), ratio))
+                            return Int(round(clampedRatio))
+                        }
                     }
                 }
                 return SHJunction3DMath.pickSinglePhysicalLaneIndex(
@@ -12440,7 +12662,8 @@ private enum SHJunction3DSceneBuilder {
 
             // 3. Concentric corner turn along turnAppLeg + appLat -> corner -> turnExLeg + exLat locked to innerCurbFillet
             if let appLeg = turnAppLeg, let exLeg = turnExLeg, rbSys == nil,
-               let aTot = appLeg.cum.last, let eTot = exLeg.cum.last, aTot >= 4.0, eTot >= 4.0 {
+               appLeg.cum.count == appLeg.pts.count, exLeg.cum.count == exLeg.pts.count,
+               let aTot = appLeg.cum.last, let eTot = exLeg.cum.last, aTot.isFinite, eTot.isFinite, aTot >= 4.0, eTot >= 4.0 {
                 let sA = SHJunction3DMath.samplePolyline3D(points: appLeg.pts, zValues: appLeg.zs, cumulativeLengths: appLeg.cum, atArcMeters: max(0.0, aTot - 2.0))
                 let sE = SHJunction3DMath.samplePolyline3D(points: exLeg.pts, zValues: exLeg.zs, cumulativeLengths: exLeg.cum, atArcMeters: min(eTot, 2.0))
                 let pAx = sA.x + sA.ty * appLat, pAy = sA.y - sA.tx * appLat
@@ -12504,7 +12727,8 @@ private enum SHJunction3DSceneBuilder {
             let bandEndS = max(Float(4.0), min(totalRouteLen, min(sArrowMax, max(min(sArrowMax, sFork + 8.0), sFork + desiredAfterFork))))
             let fullNorms = Self.computeMiteredNormals(fullPts)
             let rbRingLat: Float = rbSys.map { rb in
-                let rbLanes = max(1, min(6, Int(round(rb.innerRingWidth / SHJunction3DMath.standardLaneWidthMeters))))
+                let ratio = rb.innerRingWidth / SHJunction3DMath.standardLaneWidthMeters
+                let rbLanes = ratio.isFinite ? Int(round(max(Float(1.0), min(Float(6.0), ratio)))) : 1
                 return SHJunction3DMath.singlePhysicalLaneOffset(laneCount: rbLanes, laneIdx: max(0, rbLanes - 2), roadWidth: Float(rbLanes) * SHJunction3DMath.standardLaneWidthMeters)
             } ?? 0.0
             var pts: [CGPoint] = []
@@ -13089,16 +13313,40 @@ private enum SHJunction3DSceneBuilder {
             zValues: [Float],
             maxStepMeters: Float
         ) -> (points: [CGPoint], zValues: [Float]) {
-            guard points.count >= 2, zValues.count == points.count, maxStepMeters > 0.5 else {
-                return (points, zValues)
+            guard !points.isEmpty else { return ([], []) }
+            let alignedZ: [Float]
+            if zValues.count == points.count {
+                alignedZ = zValues.allSatisfy(\.isFinite) ? zValues : zValues.map { $0.isFinite ? $0 : 0.0 }
+            } else {
+                alignedZ = Array(repeating: Float(0.0), count: points.count)
             }
-            var outPts: [CGPoint] = [points[0]]
-            var outZ: [Float] = [zValues[0]]
-            for i in 0..<(points.count - 1) {
-                let a = points[i]
-                let b = points[i + 1]
-                let z0 = zValues[i]
-                let z1 = zValues[i + 1]
+            let safePts: [CGPoint]
+            let safeZ: [Float]
+            if points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) {
+                safePts = points
+                safeZ = alignedZ
+            } else {
+                var fPts: [CGPoint] = []
+                var fZ: [Float] = []
+                fPts.reserveCapacity(points.count)
+                fZ.reserveCapacity(points.count)
+                for i in 0..<points.count where points[i].x.isFinite && points[i].y.isFinite {
+                    fPts.append(points[i])
+                    fZ.append(alignedZ[i])
+                }
+                safePts = fPts
+                safeZ = fZ
+            }
+            guard safePts.count >= 2, maxStepMeters.isFinite, maxStepMeters > 0.5 else {
+                return (safePts, safeZ)
+            }
+            var outPts: [CGPoint] = [safePts[0]]
+            var outZ: [Float] = [safeZ[0]]
+            for i in 0..<(safePts.count - 1) {
+                let a = safePts[i]
+                let b = safePts[i + 1]
+                let z0 = safeZ[i]
+                let z1 = safeZ[i + 1]
                 let segLen = Float(hypot(b.x - a.x, b.y - a.y))
                 let steps: Int
                 if segLen.isFinite && segLen > 0.0 {
@@ -13109,11 +13357,14 @@ private enum SHJunction3DSceneBuilder {
                 }
                 for step in 1...steps {
                     let t = Float(step) / Float(steps)
+                    let px = a.x + (b.x - a.x) * CGFloat(t)
+                    let py = a.y + (b.y - a.y) * CGFloat(t)
+                    let pz = z0 + (z1 - z0) * t
                     outPts.append(CGPoint(
-                        x: a.x + (b.x - a.x) * CGFloat(t),
-                        y: a.y + (b.y - a.y) * CGFloat(t)
+                        x: px.isFinite ? px : b.x,
+                        y: py.isFinite ? py : b.y
                     ))
-                    outZ.append(z0 + (z1 - z0) * t)
+                    outZ.append(pz.isFinite ? pz : z1)
                 }
             }
             return (outPts, outZ)
@@ -13127,9 +13378,13 @@ private enum SHJunction3DSceneBuilder {
             for i in 0..<(n - 1) {
                 let dx = Float(points[i + 1].x - points[i].x)
                 let dy = Float(points[i + 1].y - points[i].y)
-                let len = max(1e-4, hypot(dx, dy))
-                // Right perpendicular in local (+X right, +Y forward) is (dy/len, -dx/len)
-                segNormals.append((dy / len, -dx / len))
+                let len = hypot(dx, dy)
+                if len.isFinite && len > 1e-4 {
+                    // Right perpendicular in local (+X right, +Y forward) is (dy/len, -dx/len)
+                    segNormals.append((dy / len, -dx / len))
+                } else {
+                    segNormals.append((1.0, 0.0))
+                }
             }
 
             var out: [(rx: Float, ry: Float)] = []
@@ -13145,14 +13400,17 @@ private enum SHJunction3DSceneBuilder {
                     let mx = n0.0 + n1.0
                     let my = n0.1 + n1.1
                     let mLen = hypot(mx, my)
-                    if mLen < 1e-3 {
+                    if !mLen.isFinite || mLen < 1e-3 {
                         out.append(n1)
                     } else {
                         let ux = mx / mLen
                         let uy = my / mLen
-                        let dot = max(0.85, ux * n1.0 + uy * n1.1)
+                        let rawDot = ux * n1.0 + uy * n1.1
+                        let dot = rawDot.isFinite ? max(0.85, rawDot) : 1.0
                         let miter = min(1.18, 1.0 / dot)
-                        out.append((ux * miter, uy * miter))
+                        let rx = ux * miter
+                        let ry = uy * miter
+                        out.append((rx.isFinite && ry.isFinite) ? (rx, ry) : n1)
                     }
                 }
             }
@@ -13166,24 +13424,29 @@ private enum SHJunction3DSceneBuilder {
             maxStepMeters: Float
         ) -> (points: [CGPoint], zValues: [Float], cumulativeLengths: [Float], splitIndex: Int) {
             let resampled = resamplePolyline3D(points: points, zValues: zValues, maxStepMeters: maxStepMeters)
-            let pts = resampled.points
-            let zs = resampled.zValues
-            guard pts.count >= 2 else {
+            let alignedCount = min(resampled.points.count, resampled.zValues.count)
+            guard alignedCount >= 2 else {
+                let pts = Array(resampled.points.prefix(alignedCount))
+                let zs = Array(resampled.zValues.prefix(alignedCount))
                 return (pts, zs, SHJunction3DMath.cumulativeArcLengths(pts), 0)
             }
+            let pts = (resampled.points.count == alignedCount) ? resampled.points : Array(resampled.points.prefix(alignedCount))
+            let zs = (resampled.zValues.count == alignedCount) ? resampled.zValues : Array(resampled.zValues.prefix(alignedCount))
             let cum = SHJunction3DMath.cumulativeArcLengths(pts)
             let total = cum.last ?? 0.0
-            let clampedSplit = min(max(splitArcMeters, 0.0), total)
+            let clampedSplit: Float = (splitArcMeters.isFinite && total.isFinite && total > 0.0)
+                ? min(max(splitArcMeters, 0.0), total)
+                : 0.0
 
             // If split is near an existing vertex, snap to it; otherwise insert exact vertex at clampedSplit
             var outPts: [CGPoint] = []
             var outZ: [Float] = []
-            outPts.reserveCapacity(pts.count + 1)
-            outZ.reserveCapacity(pts.count + 1)
+            outPts.reserveCapacity(alignedCount + 1)
+            outZ.reserveCapacity(alignedCount + 1)
 
             var splitIdx = 0
             var inserted = false
-            for i in 0..<pts.count {
+            for i in 0..<alignedCount {
                 if !inserted && cum[i] >= clampedSplit - 0.15 {
                     if Swift.abs(cum[i] - clampedSplit) <= 0.15 || i == 0 {
                         splitIdx = outPts.count
@@ -13211,7 +13474,8 @@ private enum SHJunction3DSceneBuilder {
                 splitIdx = max(0, outPts.count - 1)
             }
             let outCum = SHJunction3DMath.cumulativeArcLengths(outPts)
-            return (outPts, outZ, outCum, splitIdx)
+            let safeSplitIdx = outPts.isEmpty ? 0 : max(0, min(splitIdx, outPts.count - 1))
+            return (outPts, outZ, outCum, safeSplitIdx)
         }
 
         private static func interpolatedScalar(
@@ -13219,20 +13483,32 @@ private enum SHJunction3DSceneBuilder {
             cumulativeLengths: [Float],
             atArcMeters s: Float
         ) -> Float {
-            guard !values.isEmpty, values.count == cumulativeLengths.count else { return values.first ?? 0.0 }
-            if values.count == 1 { return values[0] }
+            guard !values.isEmpty else { return 0.0 }
+            let firstSafe = values[0].isFinite ? values[0] : 0.0
+            guard values.count == cumulativeLengths.count else { return firstSafe }
+            if values.count == 1 { return firstSafe }
             let total = cumulativeLengths.last ?? 0.0
-            let clampedS = min(max(s, 0.0), total)
+            let clampedS: Float = (s.isFinite && total.isFinite && total > 0.0) ? min(max(s, 0.0), total) : 0.0
             for i in 0..<(values.count - 1) {
-                let s0 = cumulativeLengths[i]
-                let s1 = cumulativeLengths[i + 1]
+                let s0 = cumulativeLengths[i].isFinite ? cumulativeLengths[i] : 0.0
+                let s1 = cumulativeLengths[i + 1].isFinite ? cumulativeLengths[i + 1] : s0
                 if clampedS <= s1 || i == values.count - 2 {
                     let segLen = s1 - s0
-                    let t: Float = segLen > 1e-4 ? min(max((clampedS - s0) / segLen, 0.0), 1.0) : 0.0
-                    return values[i] + (values[i + 1] - values[i]) * t
+                    let t: Float
+                    if segLen.isFinite && segLen > 1e-4 {
+                        let rawT = (clampedS - s0) / segLen
+                        t = rawT.isFinite ? min(max(rawT, 0.0), 1.0) : 0.0
+                    } else {
+                        t = 0.0
+                    }
+                    let v0 = values[i].isFinite ? values[i] : 0.0
+                    let v1 = values[i + 1].isFinite ? values[i + 1] : v0
+                    let out = v0 + (v1 - v0) * t
+                    return out.isFinite ? out : v0
                 }
             }
-            return values.last ?? 0.0
+            let lastVal = values.last ?? 0.0
+            return lastVal.isFinite ? lastVal : 0.0
         }
 
         private static func appendUpwardCCWTriangle(
@@ -13273,7 +13549,10 @@ private enum SHJunction3DSceneBuilder {
             guard points.count >= 2,
                   zValues.count == points.count,
                   cumulativeLengths.count == points.count,
+                  startS.isFinite,
+                  endS.isFinite,
                   let totalLen = cumulativeLengths.last,
+                  totalLen.isFinite,
                   totalLen > 0.1 else {
                 return ([], [])
             }
@@ -13756,7 +14035,7 @@ private enum SHJunction3DSceneBuilder {
                 let pt = CGPoint(x: CGFloat(mx), y: CGFloat(my))
                 for dk in otherElevatedDecks {
                     if let sid = selfDeckId, dk.id == sid { continue }
-                    guard dk.points.count >= 2, dk.cumLen.count == dk.points.count else { continue }
+                    guard dk.points.count >= 2, dk.cumLen.count == dk.points.count, dk.zValues.count == dk.points.count else { continue }
                     let dkTot = dk.cumLen.last ?? 0.0
                     let pr = SHJunction3DMath.projectPointOntoPolyline(pt, polyline: dk.points, cumulativeLengths: dk.cumLen)
                     if pr.arcMeters <= 0.05 {
@@ -13916,7 +14195,7 @@ private enum SHJunction3DSceneBuilder {
                 let pt = CGPoint(x: CGFloat(mx), y: CGFloat(my))
                 for dk in otherElevatedDecks {
                     if let sid = selfDeckId, dk.id == sid { continue }
-                    guard dk.points.count >= 2, dk.cumLen.count == dk.points.count else { continue }
+                    guard dk.points.count >= 2, dk.cumLen.count == dk.points.count, dk.zValues.count == dk.points.count else { continue }
                     let dkTot = dk.cumLen.last ?? 0.0
                     let pr = SHJunction3DMath.projectPointOntoPolyline(pt, polyline: dk.points, cumulativeLengths: dk.cumLen)
                     // Exclude longitudinal end-to-end continuation beyond dk's start/end cap so fork outer rails stay 100% continuous
@@ -14074,7 +14353,7 @@ private enum SHJunction3DSceneBuilder {
             terminalStemLength: Float,
             zOffset: Float
         ) -> SCNGeometry? {
-            guard points.count >= 2, cumulativeLengths.count == points.count, let totalLen = cumulativeLengths.last, totalLen >= 4.0 else {
+            guard points.count >= 2, cumulativeLengths.count == points.count, let totalLen = cumulativeLengths.last, totalLen.isFinite, totalLen >= 4.0 else {
                 return nil
             }
 
