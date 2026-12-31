@@ -41,6 +41,8 @@ public struct ParkingSearchDrawerView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.shRequestGlassDrawerDetent) private var requestGlassDrawerDetent
+    @FocusState private var isSearchFieldFocused: Bool
 
     public let userCoordinate: CLLocationCoordinate2D
     public let destinationCoordinate: CLLocationCoordinate2D?
@@ -176,16 +178,42 @@ public struct ParkingSearchDrawerView: View {
         ))
     }
 
+    @MainActor
+    private static var activeWindowViewportSize: CGSize {
+        #if canImport(UIKit)
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        if let windowSize = activeScene?.windows.first(where: { $0.isKeyWindow })?.bounds.size
+            ?? activeScene?.windows.first?.bounds.size,
+           windowSize.width > 0, windowSize.height > 0 {
+            return windowSize
+        }
+        return activeScene?.screen.bounds.size ?? CGSize(width: 393, height: 852)
+        #else
+        return CGSize(width: 393, height: 852)
+        #endif
+    }
+
+    private func dismissKeyboard() {
+        isSearchFieldFocused = false
+        #if canImport(UIKit)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
+    }
+
     public var body: some View {
         NavigationStack {
             GeometryReader { geo in
-                // Use verticalSizeClass only (keyboard-height invariant) so portrait keyboard presentation
-                // never flips the structural layout branch and destroys focused TextField responders.
-                let isCompactHeight = (verticalSizeClass == .compact) || (geo.size.height < 360)
+                // Structural branch depends ONLY on keyboard-invariant metrics (`verticalSizeClass` and
+                // window viewport bounds) so presenting the portrait keyboard NEVER unmounts a focused TextField.
+                let isLandscapeCompact = (verticalSizeClass == .compact)
+                let isUltraShortPortrait = !isLandscapeCompact && SHLayout.isUltraShortPortrait(viewport: Self.activeWindowViewportSize)
+                let foldHeaderIntoScroll = isLandscapeCompact || isUltraShortPortrait
+                let compactChrome = foldHeaderIntoScroll || (geo.size.height < 480)
 
                 Group {
-                    if isCompactHeight {
-                        // Compact-height / landscape side drawer / medium-detent ultra-short Duo:
+                    if foldHeaderIntoScroll {
+                        // Landscape side drawer or ultra-short outer display:
                         // fold all top filter controls into the unified ScrollView so cards stay generously visible!
                         ScrollViewReader { proxy in
                             ScrollView {
@@ -209,8 +237,8 @@ public struct ParkingSearchDrawerView: View {
                             }
                         }
                     } else {
-                        VStack(spacing: 8) {
-                            topFilterControls(compact: false)
+                        VStack(spacing: compactChrome ? 6 : 8) {
+                            topFilterControls(compact: compactChrome)
 
                             resultsContent
                         }
@@ -225,6 +253,7 @@ public struct ParkingSearchDrawerView: View {
                 ToolbarItemGroup(placement: .topBarLeading) {
                     sortMenuButton
                     Button {
+                        dismissKeyboard()
                         #if canImport(UIKit)
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         #endif
@@ -240,10 +269,16 @@ public struct ParkingSearchDrawerView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(theme.tr("關閉", "Close", "閉じる")) {
+                        dismissKeyboard()
                         closeDrawer()
                     }
                     .bold()
                 }
+            }
+        }
+        .onChange(of: isSearchFieldFocused) { _, focused in
+            if focused {
+                requestGlassDrawerDetent(.large)
             }
         }
         .sheet(item: $selectedLotForDetail, onDismiss: {
@@ -414,13 +449,15 @@ public struct ParkingSearchDrawerView: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Image(systemName: mode.sfSymbolName)
                             .font(.caption.bold())
                         Text(localizedVehicleLabel(mode))
                             .font(.caption.bold())
                             .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
+                    .padding(.horizontal, 6)
                     .foregroundStyle(isSelected ? .white : .primary)
                     .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
                     .background(
@@ -445,10 +482,14 @@ public struct ParkingSearchDrawerView: View {
                     theme.tr("搜尋停車場、地標或地址…", "Search parking, landmark, or address…", "駐車場・施設・住所を検索…"),
                     text: $keyword
                 )
+                .focused($isSearchFieldFocused)
                 .textFieldStyle(.plain)
                 .autocorrectionDisabled()
                 .writingToolsBehavior(.disabled)
                 .submitLabel(.search)
+                .onSubmit {
+                    dismissKeyboard()
+                }
                 if !keyword.isEmpty {
                     Button {
                         keyword = ""
@@ -465,46 +506,82 @@ public struct ParkingSearchDrawerView: View {
             .padding(.trailing, keyword.isEmpty ? 12 : 2)
             .frame(minHeight: SHLayout.minTouchTarget)
             .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        isSearchFieldFocused ? Color.blue.opacity(0.55) : Color.primary.opacity(0.08),
+                        lineWidth: isSearchFieldFocused ? 1.2 : 0.6
+                    )
+            )
 
-            Menu {
-                ForEach([500.0, 1000.0, 1500.0, 3000.0, 5000.0], id: \.self) { radius in
-                    Button {
-                        filter.radiusMeters = radius
-                    } label: {
-                        HStack {
-                            Text(radius >= 1000
-                                 ? (radius.truncatingRemainder(dividingBy: 1000) == 0 ? "\(Int(radius / 1000)) km" : String(format: "%.1f km", radius / 1000.0))
-                                 : "\(Int(radius)) m")
-                            if filter.radiusMeters == radius {
-                                Image(systemName: "checkmark")
+            if isSearchFieldFocused {
+                Button {
+                    dismissKeyboard()
+                } label: {
+                    Text(theme.tr("取消", "Cancel", "完了"))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color.blue)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(minHeight: SHLayout.minTouchTarget)
+                        .padding(.horizontal, 4)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+                .accessibilityLabel(theme.tr("收起鍵盤", "Dismiss Keyboard", "キーボードを閉じる"))
+            } else {
+                Menu {
+                    ForEach([500.0, 1000.0, 1500.0, 3000.0, 5000.0], id: \.self) { radius in
+                        Button {
+                            filter.radiusMeters = radius
+                        } label: {
+                            HStack {
+                                Text(radius >= 1000
+                                     ? (radius.truncatingRemainder(dividingBy: 1000) == 0 ? "\(Int(radius / 1000)) km" : String(format: "%.1f km", radius / 1000.0))
+                                     : "\(Int(radius)) m")
+                                if filter.radiusMeters == radius {
+                                    Image(systemName: "checkmark")
+                                }
                             }
                         }
                     }
-                }
-            } label: {
-                Text(filter.radiusMeters >= 1000
-                     ? String(format: "%.1fkm", filter.radiusMeters / 1000.0)
-                     : "\(Int(filter.radiusMeters))m")
-                    .font(.caption.bold().monospacedDigit())
-                    .padding(.horizontal, 12)
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(filter.radiusMeters >= 1000
+                             ? String(format: "%.1fkm", filter.radiusMeters / 1000.0)
+                             : "\(Int(filter.radiusMeters))m")
+                            .font(.caption.bold().monospacedDigit())
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 10)
                     .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                     .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6)
+                    )
                     .contentShape(Rectangle())
+                }
+                .accessibilityLabel(
+                    filter.radiusMeters >= 1000
+                        ? theme.tr(
+                            "搜尋半徑：\(String(format: "%.1f", filter.radiusMeters / 1000.0)) 公里",
+                            "Search radius: \(String(format: "%.1f", filter.radiusMeters / 1000.0)) km",
+                            "検索半径：\(String(format: "%.1f", filter.radiusMeters / 1000.0)) km"
+                        )
+                        : theme.tr(
+                            "搜尋半徑：\(Int(filter.radiusMeters)) 公尺",
+                            "Search radius: \(Int(filter.radiusMeters)) m",
+                            "検索半径：\(Int(filter.radiusMeters)) m"
+                        )
+                )
             }
-            .accessibilityLabel(
-                filter.radiusMeters >= 1000
-                    ? theme.tr(
-                        "搜尋半徑：\(String(format: "%.1f", filter.radiusMeters / 1000.0)) 公里",
-                        "Search radius: \(String(format: "%.1f", filter.radiusMeters / 1000.0)) km",
-                        "検索半径：\(String(format: "%.1f", filter.radiusMeters / 1000.0)) km"
-                    )
-                    : theme.tr(
-                        "搜尋半徑：\(Int(filter.radiusMeters)) 公尺",
-                        "Search radius: \(Int(filter.radiusMeters)) m",
-                        "検索半径：\(Int(filter.radiusMeters)) m"
-                    )
-            )
         }
+        .animation(.easeInOut(duration: 0.2), value: isSearchFieldFocused)
         .padding(.horizontal, horizontalPadding)
     }
 
@@ -634,6 +711,8 @@ public struct ParkingSearchDrawerView: View {
                             Text(theme.tr("找附近停車", "Nearby P", "周辺駐車"))
                                 .font(.caption2.weight(.bold))
                                 .foregroundStyle(Color.blue)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 5)
                                 .background(Color.blue.opacity(0.14), in: Capsule())
@@ -708,6 +787,7 @@ public struct ParkingSearchDrawerView: View {
                     isFocusedOnMap: isFocused,
                     theme: theme,
                     onTapCard: {
+                        dismissKeyboard()
                         #if canImport(UIKit)
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         #endif
@@ -722,6 +802,7 @@ public struct ParkingSearchDrawerView: View {
                         }
                     },
                     onOpenDetail: {
+                        dismissKeyboard()
                         focusedLotID = lot.id
                         emitExploreState()
                         selectedLotForDetail = lot
@@ -756,29 +837,36 @@ public struct ParkingSearchDrawerView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if displayedLots.isEmpty && landmarkSuggestions.isEmpty {
-            ContentUnavailableView {
-                Label(
-                    theme.tr("附近查無符合條件的停車場", "No Matching Parking Found", "条件に合う駐車場がありません"),
-                    systemImage: "parkingsign.circle"
-                )
-            } description: {
-                Text(theme.tr(
-                    "試著放寬篩選條件、擴大搜尋半徑、切換其他車種，或直接輸入地標名稱查詢附近停車場。",
-                    "Try clearing filters, expanding search radius, switching vehicle mode, or searching a landmark.",
-                    "条件を緩めるか、施設名を入力して周辺の駐車場を検索してみてください。"
-                ))
-            } actions: {
-                if hasActiveFilters {
-                    Button(theme.tr("重設篩選條件", "Reset Filters", "条件をリセット")) {
-                        filter.onlyWithLiveAvailability = false
-                        filter.onlyFree = false
-                        filter.onlyEVCharging = false
-                        filter.onlyHeavyMotoFriendlyOrDedicated = false
-                        filter.excludeMechanical = false
-                        filter.minHeightMeters = nil
+            ScrollView {
+                ContentUnavailableView {
+                    Label(
+                        theme.tr("附近查無符合條件的停車場", "No Matching Parking Found", "条件に合う駐車場がありません"),
+                        systemImage: "parkingsign.circle"
+                    )
+                } description: {
+                    Text(theme.tr(
+                        "試著放寬篩選條件、擴大搜尋半徑、切換其他車種，或直接輸入地標名稱查詢附近停車場。",
+                        "Try clearing filters, expanding search radius, switching vehicle mode, or searching a landmark.",
+                        "条件を緩めるか、施設名を入力して周辺の駐車場を検索してみてください。"
+                    ))
+                } actions: {
+                    if hasActiveFilters {
+                        Button(theme.tr("重設篩選條件", "Reset Filters", "条件をリセット")) {
+                            filter.onlyWithLiveAvailability = false
+                            filter.onlyFree = false
+                            filter.onlyEVCharging = false
+                            filter.onlyHeavyMotoFriendlyOrDedicated = false
+                            filter.excludeMechanical = false
+                            filter.minHeightMeters = nil
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
-                    .buttonStyle(.borderedProminent)
                 }
+                .padding(.vertical, 16)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .refreshable {
+                await performQuery(forceLiveRefresh: true)
             }
         } else {
             ScrollViewReader { proxy in
@@ -1269,7 +1357,7 @@ private struct ParkingLotRowCard: View {
             .accessibilityLabel(detailAccessibilityLabel)
 
             if onQuickNavigate != nil || onQuickWaypoint != nil {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     if let onQuickNavigate {
                         Button(action: onQuickNavigate) {
                             Label(
@@ -1279,8 +1367,10 @@ private struct ParkingLotRowCard: View {
                                 systemImage: "arrow.triangle.turn.up.right.diamond.fill"
                             )
                             .font(.caption.bold())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.78)
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 11)
                             .frame(minHeight: 38)
                             .background(Color.blue.gradient, in: Capsule())
                             .shMinimumTouchTarget(minHeight: SHLayout.minTouchTarget)
@@ -1297,7 +1387,10 @@ private struct ParkingLotRowCard: View {
                         Button(action: onQuickWaypoint) {
                             Label(theme.tr("中途點", "Add Stop", "経由地"), systemImage: "plus.circle")
                                 .font(.caption.bold())
-                                .padding(.horizontal, 11)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.78)
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 10)
                                 .frame(minHeight: 38)
                                 .background(Color.primary.opacity(0.08), in: Capsule())
                                 .shMinimumTouchTarget(minHeight: SHLayout.minTouchTarget)
@@ -1306,12 +1399,14 @@ private struct ParkingLotRowCard: View {
                         .accessibilityLabel(theme.tr("將 \(lot.name) 加入中途點", "Add \(lot.name) as stop", "\(lot.name) を経由地に追加"))
                     }
 
-                    Spacer()
+                    Spacer(minLength: 4)
 
                     Button(action: onOpenDetail) {
                         Text(theme.tr("詳情 ›", "Details ›", "詳細 ›"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .frame(minHeight: SHLayout.minTouchTarget)
                             .contentShape(Rectangle())
                     }

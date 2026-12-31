@@ -1,12 +1,29 @@
 import SwiftUI
 import UIKit
 
+/// Environment action allowing any child view inside `SHAppleMapsGlassDrawerContainer`
+/// (e.g. search fields, filter bars) to request a detent transition such as expanding to `.large`
+/// when keyboard input begins, without coupling through `ShioriApp`.
+public struct SHGlassDrawerDetentRequestAction: @unchecked Sendable {
+    private let handler: @MainActor (SHGlassDrawerDetent) -> Void
+
+    public init(_ handler: @escaping @MainActor (SHGlassDrawerDetent) -> Void) {
+        self.handler = handler
+    }
+
+    @MainActor
+    public func callAsFunction(_ detent: SHGlassDrawerDetent) {
+        handler(detent)
+    }
+}
+
 /// Shared environment key & unified navigation surface modifier so every page inside
 /// `SHAppleMapsGlassDrawerContainer` stays pixel-matched with the top grabber bar in both stages:
 /// - Stage 1 (霧面透明): transparent navigation container over the unified frosted glass backdrop.
 /// - Stage 2 (不透): 100% solid `UIColor.systemGroupedBackground` matching the grabber bar with zero seam.
 extension EnvironmentValues {
     @Entry public var shDrawerIsOpaque: Bool = true
+    @Entry public var shRequestGlassDrawerDetent: SHGlassDrawerDetentRequestAction = SHGlassDrawerDetentRequestAction { _ in }
 }
 
 public enum SHAppleMapsGlassDrawerStyle {
@@ -74,6 +91,7 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
     @State private var isPresented: Bool = false
     @State private var liveDragTranslation: CGFloat = 0
     @State private var liveHorizontalDragTranslation: CGFloat = 0
+    @State private var keyboardHeight: CGFloat = 0
     @State private var isClosing: Bool = false
     @State private var lastReportedPortraitOcclusion: CGFloat = -1
     @State private var lastReportedLandscapeOcclusion: CGFloat = -1
@@ -116,6 +134,74 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
+    private func requestDetentTransition(to detent: Detent, animated: Bool = true) {
+        guard !isClosing else { return }
+        let resolved: Detent = (!allowsMapInteraction && detent == .compact) ? .medium : detent
+        guard resolved != currentDetent || liveDragTranslation != 0 else { return }
+        let anim: Animation = reduceMotion
+            ? .easeOut(duration: 0.16)
+            : .spring(response: 0.34, dampingFraction: 0.88)
+        if animated {
+            withAnimation(anim) {
+                currentDetent = resolved
+                liveDragTranslation = 0
+            }
+        } else {
+            currentDetent = resolved
+            liveDragTranslation = 0
+        }
+        onDetentChanged?(resolved)
+    }
+
+    private func resolvedKeyboardOverlapHeight(from notification: Notification) -> CGFloat {
+        guard let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else {
+            return 0
+        }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        let windowBounds = activeScene?.windows.first(where: { $0.isKeyWindow })?.bounds
+            ?? activeScene?.windows.first?.bounds
+            ?? activeScene?.screen.bounds
+            ?? CGRect(x: 0, y: 0, width: 393, height: 852)
+        // Floating iPad keyboard does not dock to the bottom edge — avoid creating a phantom inset.
+        if endFrame.width < windowBounds.width * 0.75 && endFrame.maxY < windowBounds.maxY - 20 {
+            return 0
+        }
+        let overlap = max(0, windowBounds.maxY - endFrame.minY)
+        return min(overlap, windowBounds.height * 0.65)
+    }
+
+    private func handleKeyboardWillShowOrChange(_ notification: Notification, isLandscape: Bool) {
+        guard !isClosing else { return }
+        let overlap = resolvedKeyboardOverlapHeight(from: notification)
+        let duration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+        let anim: Animation = reduceMotion
+            ? .easeOut(duration: 0.14)
+            : .spring(response: max(0.24, min(0.36, duration)), dampingFraction: 0.88)
+        let shouldExpandToLarge = (overlap > 40 && !isLandscape && currentDetent != .large)
+
+        withAnimation(anim) {
+            keyboardHeight = overlap
+            if shouldExpandToLarge {
+                currentDetent = .large
+                liveDragTranslation = 0
+            }
+        }
+        if shouldExpandToLarge {
+            onDetentChanged?(.large)
+        }
+    }
+
+    private func handleKeyboardWillHide(_ notification: Notification) {
+        let duration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.22
+        let anim: Animation = reduceMotion
+            ? .easeOut(duration: 0.14)
+            : .easeOut(duration: max(0.16, min(0.30, duration)))
+        withAnimation(anim) {
+            keyboardHeight = 0
+        }
+    }
+
     private func performAnimatedDismiss() {
         guard !isClosing else { return }
         resignKeyboard()
@@ -128,6 +214,7 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
             isPresented = false
             liveDragTranslation = 0
             liveHorizontalDragTranslation = 0
+            keyboardHeight = 0
         }
         let dismissDelayMs = reduceMotion ? 160 : 320
         reportOcclusion(portrait: 0, landscape: 0)
@@ -158,17 +245,24 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                 liveHorizontalDragTranslation = 0
             }
             .onChange(of: requestedDetentTrigger) { _, _ in
-                guard let req = requestedDetent, req != currentDetent, !isClosing else { return }
-                withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.34, dampingFraction: 0.88)) {
-                    currentDetent = req
-                    liveDragTranslation = 0
-                }
-                onDetentChanged?(req)
+                guard let req = requestedDetent else { return }
+                requestDetentTransition(to: req)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+                handleKeyboardWillShowOrChange(note, isLandscape: isLandscape)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+                handleKeyboardWillShowOrChange(note, isLandscape: isLandscape)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
+                handleKeyboardWillHide(note)
             }
             .onDisappear {
+                keyboardHeight = 0
                 onOcclusionChanged?(0, 0)
             }
         }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 
     /// Apple Maps iPad / Landscape Floating Left Panel:
@@ -225,7 +319,11 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                         performAnimatedDismiss()
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.bottom, max(0, keyboardHeight - geo.safeAreaInsets.bottom - 4))
                     .environment(\.shDrawerIsOpaque, isOpaqueStage)
+                    .environment(\.shRequestGlassDrawerDetent, SHGlassDrawerDetentRequestAction { detent in
+                        requestDetentTransition(to: detent)
+                    })
 
                     // Narrow centered drag strip over navigation title bar only (clear of leading/trailing buttons & List rows)
                     Color.clear
@@ -276,7 +374,7 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
 
     @ViewBuilder
     private func twoStageSidePanelBackdrop(isDark: Bool, isOpaqueStage: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: SHLayout.drawerSideRadius, style: .continuous)
         let solidColor = SHAppleMapsGlassDrawerStyle.opaqueSurfaceColor
         let frostedTintOpacity = isDark ? 0.28 : 0.34
 
@@ -370,12 +468,9 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                         .ignoresSafeArea()
                         .contentShape(Rectangle())
                         .onTapGesture {
+                            resignKeyboard()
                             if allowsMapInteraction && currentDetent == .large {
-                                withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.34, dampingFraction: 0.88)) {
-                                    currentDetent = .medium
-                                    liveDragTranslation = 0
-                                }
-                                onDetentChanged?(.medium)
+                                requestDetentTransition(to: .medium)
                             } else {
                                 performAnimatedDismiss()
                             }
@@ -394,10 +489,11 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                             .padding(.top, isUltraShort ? 7 : 10)
                             .padding(.bottom, isUltraShort ? 7 : 10)
                     }
-                    .frame(maxWidth: .infinity, minHeight: isUltraShort ? 22 : 28)
+                    .frame(maxWidth: .infinity, minHeight: isUltraShort ? 24 : 32)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         guard allowsMapInteraction else { return }
+                        resignKeyboard()
                         let nextDetent: Detent = {
                             switch currentDetent {
                             case .compact: return .medium
@@ -406,13 +502,12 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                             }
                         }()
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.34, dampingFraction: 0.88)) {
-                            currentDetent = nextDetent
-                            liveDragTranslation = 0
-                        }
-                        onDetentChanged?(nextDetent)
+                        requestDetentTransition(to: nextDetent)
                     }
                     .gesture(drawerDragGesture(largeH: largeH, mediumH: mediumH, compactH: compactH))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(theme.tr("調整面板高度", "Resize panel", "パネルの高さを調整"))
+                    .accessibilityAddTraits(allowsMapInteraction ? .isButton : [])
 
                     // Sheet content synchronized to the exact same 2-stage glass/opaque state
                     ZStack(alignment: .top) {
@@ -420,7 +515,11 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                             performAnimatedDismiss()
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .safeAreaPadding(.bottom, keyboardHeight > 0 ? 0 : bottomSafe)
                         .environment(\.shDrawerIsOpaque, isOpaqueStage)
+                        .environment(\.shRequestGlassDrawerDetent, SHGlassDrawerDetentRequestAction { detent in
+                            requestDetentTransition(to: detent)
+                        })
 
                         // Narrow centered drag strip over navigation title only (guaranteed clear of leading/trailing toolbar buttons on 375pt iPhones)
                         let safeDragWidth = max(84, min(132, sheetWidth - 230))
@@ -432,7 +531,7 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                     .opacity(isClosing ? 0.55 : 1.0)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: isClosing)
                 }
-                .padding(.bottom, 36 + offscreenTailPad)
+                .padding(.bottom, 36 + max(offscreenTailPad, keyboardHeight))
                 .frame(width: sheetWidth, height: largeH + 36, alignment: .top)
                 .background {
                     twoStageGlassBackdrop(
@@ -441,18 +540,18 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                     )
                 }
                 .clipShape(UnevenRoundedRectangle(
-                    topLeadingRadius: 34,
+                    topLeadingRadius: SHLayout.drawerTopRadius,
                     bottomLeadingRadius: 0,
                     bottomTrailingRadius: 0,
-                    topTrailingRadius: 34,
+                    topTrailingRadius: SHLayout.drawerTopRadius,
                     style: .continuous
                 ))
                 .overlay(alignment: .top) {
                     UnevenRoundedRectangle(
-                        topLeadingRadius: 34,
+                        topLeadingRadius: SHLayout.drawerTopRadius,
                         bottomLeadingRadius: 0,
                         bottomTrailingRadius: 0,
-                        topTrailingRadius: 34,
+                        topTrailingRadius: SHLayout.drawerTopRadius,
                         style: .continuous
                     )
                     .strokeBorder(
@@ -510,10 +609,10 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
         isOpaqueStage: Bool
     ) -> some View {
         let shape = UnevenRoundedRectangle(
-            topLeadingRadius: 34,
+            topLeadingRadius: SHLayout.drawerTopRadius,
             bottomLeadingRadius: 0,
             bottomTrailingRadius: 0,
-            topTrailingRadius: 34,
+            topTrailingRadius: SHLayout.drawerTopRadius,
             style: .continuous
         )
         let solidColor = SHAppleMapsGlassDrawerStyle.opaqueSurfaceColor
@@ -536,12 +635,16 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
     private func drawerDragGesture(largeH: CGFloat, mediumH: CGFloat, compactH: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 6, coordinateSpace: .global)
             .onChanged { value in
-                if liveDragTranslation == 0 && Swift.abs(value.translation.height) > 8 {
-                    resignKeyboard()
+                if liveDragTranslation == 0 {
+                    guard Swift.abs(value.translation.height) >= Swift.abs(value.translation.width) * 0.75 else { return }
+                    if Swift.abs(value.translation.height) > 8 {
+                        resignKeyboard()
+                    }
                 }
                 liveDragTranslation = value.translation.height
             }
             .onEnded { value in
+                guard liveDragTranslation != 0 || Swift.abs(value.translation.height) >= 6 else { return }
                 let targetH: CGFloat = {
                     switch currentDetent {
                     case .large: return largeH
@@ -554,12 +657,17 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                 let velocityDown = value.predictedEndTranslation.height - value.translation.height
 
                 if allowsMapInteraction {
-                    // 3-Detent map-visible mode: dismiss only when pulled below `.compact` or flicked strongly down from `.compact`/`.medium`
+                    // 3-Detent map-visible mode: never accidentally dismiss from `.large` on a quick pull down;
+                    // dismiss only when pulled below `.compact` or flicked down from `.compact`/`.medium`.
                     let dismissBelowProjected = compactH * 0.68
                     let dismissBelowActual = compactH * 0.58
-                    if (currentDetent == .compact && velocityDown > 180) ||
+                    let shouldDismissFromLarge = (currentDetent == .large && actualVisible < mediumH * 0.62)
+                    let shouldDismissFromLower = (currentDetent != .large) && (
+                        (currentDetent == .compact && velocityDown > 180) ||
                         projectedVisible < dismissBelowProjected ||
-                        actualVisible < dismissBelowActual {
+                        actualVisible < dismissBelowActual
+                    )
+                    if shouldDismissFromLarge || shouldDismissFromLower {
                         performAnimatedDismiss()
                         return
                     }
@@ -569,28 +677,30 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                         (.medium, mediumH),
                         (.large, largeH)
                     ]
-                    let nextDetent = candidates.min(by: {
+                    var nextDetent = candidates.min(by: {
                         Swift.abs($0.1 - projectedVisible) < Swift.abs($1.1 - projectedVisible)
                     })?.0 ?? .medium
-                    withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.34, dampingFraction: 0.88)) {
-                        currentDetent = nextDetent
-                        liveDragTranslation = 0
+                    // Stepping down from `.large` via a quick flick stops at `.medium` unless dragged deeply past midpoint.
+                    if currentDetent == .large && nextDetent == .compact && actualVisible > mediumH * 0.90 {
+                        nextDetent = .medium
                     }
-                    onDetentChanged?(nextDetent)
+                    requestDetentTransition(to: nextDetent)
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 } else {
-                    // Classic 2-Detent modal drawer (Settings / CCTV)
-                    if velocityDown > 200 || projectedVisible < mediumH * 0.68 || actualVisible < mediumH * 0.55 {
+                    // Classic 2-Detent modal drawer (Settings / CCTV): quick downward flick from `.large` steps to `.medium` first.
+                    let shouldDismiss: Bool = {
+                        if currentDetent == .large {
+                            return actualVisible < mediumH * 0.72 || (velocityDown > 420 && actualVisible < largeH * 0.66)
+                        }
+                        return velocityDown > 200 || projectedVisible < mediumH * 0.68 || actualVisible < mediumH * 0.55
+                    }()
+                    if shouldDismiss {
                         performAnimatedDismiss()
                         return
                     }
                     let midpoint = (largeH + mediumH) * 0.5
                     let nextDetent: Detent = (projectedVisible >= midpoint) ? .large : .medium
-                    withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.34, dampingFraction: 0.88)) {
-                        currentDetent = nextDetent
-                        liveDragTranslation = 0
-                    }
-                    onDetentChanged?(nextDetent)
+                    requestDetentTransition(to: nextDetent)
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 }
             }

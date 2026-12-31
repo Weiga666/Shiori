@@ -34,6 +34,7 @@ public struct VoicePackStudioView: View {
     @State private var exportedVoicePackURL: URL?
     @State private var statusBanner: String?
     @State private var statusBannerIsError: Bool = false
+    @FocusState private var isSearchFocused: Bool
 
     @MainActor
     public init(
@@ -107,13 +108,22 @@ public struct VoicePackStudioView: View {
             }
             slotList
         }
+        .shDrawerNavigationBackground()
         .navigationTitle(theme.tr("台詞與錄音工坊", "Voice Script Studio", "台本・音声スタジオ"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !embeddedInNavigationStack {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(theme.tr("完成", "Done")) { dismiss() }
+                    Button(theme.tr("完成", "Done", "完了")) { dismiss() }
+                        .fontWeight(.semibold)
                 }
+            }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button(theme.tr("完成", "Done", "完了")) {
+                    isSearchFocused = false
+                }
+                .fontWeight(.semibold)
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
@@ -343,11 +353,13 @@ public struct VoicePackStudioView: View {
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.vertical, 7)
             .background(
                 (isEditingVoicevox ? Color.green : theme.routeGlowColor).opacity(0.14),
                 in: Capsule()
             )
+            .frame(minHeight: SHLayout.minTouchTarget)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
 
@@ -391,8 +403,10 @@ public struct VoicePackStudioView: View {
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.vertical, 7)
             .background(Color.secondary.opacity(0.12), in: Capsule())
+            .frame(minHeight: SHLayout.minTouchTarget)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
 
@@ -476,6 +490,11 @@ public struct VoicePackStudioView: View {
                 )
                 .autocorrectionDisabled()
                 .writingToolsBehavior(.disabled)
+                .focused($isSearchFocused)
+                .submitLabel(.search)
+                .onSubmit {
+                    isSearchFocused = false
+                }
                 if !searchText.isEmpty {
                     Button {
                         searchText = ""
@@ -502,6 +521,8 @@ public struct VoicePackStudioView: View {
                         .font(.caption.bold())
                     Text(theme.tr("已自訂", "Edited", "変更済"))
                         .font(.caption.bold())
+                        .lineLimit(1)
+                        .fixedSize()
                 }
                 .padding(.horizontal, 10)
                 .frame(minHeight: SHLayout.minTouchTarget)
@@ -539,6 +560,8 @@ public struct VoicePackStudioView: View {
                             in: Capsule()
                         )
                         .foregroundStyle(isSelected ? theme.routeGlowForegroundColor : Color.primary)
+                        .frame(minHeight: SHLayout.minTouchTarget)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -566,17 +589,28 @@ public struct VoicePackStudioView: View {
             }
 
             if filteredSlots.isEmpty {
-                ContentUnavailableView(
-                    showOnlyCustomized
-                        ? theme.tr("目前沒有已自訂的語音項目", "No Customized Phrases Yet", "カスタム済みのフレーズはありません")
-                        : theme.tr("找不到相符的語音項目", "No Matching Voice Slots", "一致するフレーズがありません"),
-                    systemImage: "waveform.slash",
-                    description: Text(theme.tr(
+                ContentUnavailableView {
+                    Label(
+                        showOnlyCustomized
+                            ? theme.tr("目前沒有已自訂的語音項目", "No Customized Phrases Yet", "カスタム済みのフレーズはありません")
+                            : theme.tr("找不到相符的語音項目", "No Matching Voice Slots", "一致するフレーズがありません"),
+                        systemImage: "waveform.slash"
+                    )
+                } description: {
+                    Text(theme.tr(
                         "點擊任意語音項目即可修改台詞內容，或匯入／錄製專屬音檔。",
                         "Tap any phrase to edit its script or import/record a custom audio clip.",
                         "任意の項目をタップすると台本編集や音声ファイルの読込ができます。"
                     ))
-                )
+                } actions: {
+                    if showOnlyCustomized || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button(theme.tr("清除篩選", "Clear Filters", "絞り込みを解除")) {
+                            showOnlyCustomized = false
+                            searchText = ""
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
             } else {
                 ForEach(filteredSlots) { slot in
                     let source = audioManager.playbackSource(for: slot.id, target: scriptTarget)
@@ -647,6 +681,8 @@ public struct VoicePackStudioView: View {
             }
         }
         .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .contentMargins(.bottom, 24, for: .scrollContent)
         .scrollDismissesKeyboard(.interactively)
     }
 
@@ -667,6 +703,8 @@ public struct VoicePackStudioView: View {
         case .customAudio:
             Text(theme.tr("音檔優先", "Audio", "音声優先"))
                 .font(.caption2.bold())
+                .lineLimit(1)
+                .fixedSize()
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Color.green.opacity(0.20), in: Capsule())
@@ -674,6 +712,8 @@ public struct VoicePackStudioView: View {
         case .voicevoxCustomScript:
             Text(theme.tr("角色自訂", "Custom VV", "キャラ編集"))
                 .font(.caption2.bold())
+                .lineLimit(1)
+                .fixedSize()
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Color.purple.opacity(0.20), in: Capsule())
@@ -683,6 +723,8 @@ public struct VoicePackStudioView: View {
         case .customText:
             Text(theme.tr("TTS 自訂", "Custom TTS", "TTS編集"))
                 .font(.caption2.bold())
+                .lineLimit(1)
+                .fixedSize()
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Color.orange.opacity(0.20), in: Capsule())
@@ -692,6 +734,8 @@ public struct VoicePackStudioView: View {
         case .disabledOnSystemTTS:
             Text(theme.tr("TTS 不播報", "Off on TTS", "TTS無効"))
                 .font(.caption2.bold())
+                .lineLimit(1)
+                .fixedSize()
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Color.gray.opacity(0.22), in: Capsule())
@@ -718,8 +762,10 @@ private struct VoiceSlotEditorSheet: View {
     @State private var recorder: AVAudioRecorder?
     @State private var activeRecordingURL: URL? = nil
     @State private var showingAudioImporter: Bool = false
+    @State private var showingRemoveClipConfirm: Bool = false
     @State private var feedbackMessage: String?
     @State private var feedbackIsError: Bool = false
+    @FocusState private var isScriptEditorFocused: Bool
 
     private var activePack: SHCustomVoicePackManifest? {
         audioManager.installedPacks.first { $0.id == audioManager.activePackID }
@@ -776,7 +822,7 @@ private struct VoiceSlotEditorSheet: View {
             Form {
                 // 1. Live Effective Mode & 1-Tap Road Preview
                 Section {
-                    HStack(spacing: 12) {
+                    let headerMeta = HStack(spacing: 12) {
                         Image(systemName: effectiveIcon)
                             .font(.title2.bold())
                             .foregroundStyle(effectiveColor)
@@ -787,22 +833,36 @@ private struct VoiceSlotEditorSheet: View {
                             Text(effectiveModeTitle)
                                 .font(.subheadline.bold())
                                 .foregroundStyle(effectiveColor)
+                                .lineLimit(2)
                             Text(targetSubtitle)
                                 .font(.caption2)
                                 .foregroundStyle(isVoicevoxTarget ? Color.green : Color.secondary)
+                                .lineLimit(2)
                         }
+                    }
+                    let previewBtn = Button {
+                        Task { await audioManager.previewEffectiveSlot(slot.id, target: scriptTarget) }
+                    } label: {
+                        Label(theme.tr("試聽目前效果", "Play Active", "現在の設定を試聴"), systemImage: "play.fill")
+                            .font(.caption.bold())
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(effectiveColor == .secondary ? theme.routeGlowColor : effectiveColor)
+                    .disabled(currentSource == .disabledOnSystemTTS)
 
-                        Spacer()
-
-                        Button {
-                            Task { await audioManager.previewEffectiveSlot(slot.id, target: scriptTarget) }
-                        } label: {
-                            Label(theme.tr("試聽目前效果", "Play Active", "現在の設定を試聴"), systemImage: "play.fill")
-                                .font(.caption.bold())
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) {
+                            headerMeta
+                            Spacer(minLength: 4)
+                            previewBtn
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(effectiveColor == .secondary ? theme.routeGlowColor : effectiveColor)
-                        .disabled(currentSource == .disabledOnSystemTTS)
+                        VStack(alignment: .leading, spacing: 10) {
+                            headerMeta
+                            previewBtn
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
 
                     if let msg = feedbackMessage {
@@ -871,48 +931,71 @@ private struct VoiceSlotEditorSheet: View {
                         .lineLimit(2...5)
                         .font(.body.weight(.semibold))
                         .writingToolsBehavior(.disabled)
+                        .focused($isScriptEditorFocused)
 
-                        HStack(spacing: 8) {
-                            Button {
-                                audioManager.setCustomScript(draftText, for: slot.id, target: scriptTarget)
-                                feedbackIsError = false
-                                feedbackMessage = isVoicevoxTarget
-                                    ? theme.tr("已儲存角色專屬台詞！", "Saved character script!", "キャラ専用台本を保存しました！")
-                                    : theme.tr("已儲存系統 TTS 自訂文字！", "Saved System TTS text!", "標準TTSカスタム文字を保存しました！")
-                            } label: {
-                                Label(theme.tr("儲存台詞", "Save Script", "台本保存"), systemImage: "checkmark.circle.fill")
-                                    .font(.caption.bold())
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(isVoicevoxTarget ? Color.green : theme.routeGlowColor)
+                        let saveBtn = Button {
+                            isScriptEditorFocused = false
+                            audioManager.setCustomScript(draftText, for: slot.id, target: scriptTarget)
+                            feedbackIsError = false
+                            feedbackMessage = isVoicevoxTarget
+                                ? theme.tr("已儲存角色專屬台詞！", "Saved character script!", "キャラ専用台本を保存しました！")
+                                : theme.tr("已儲存系統 TTS 自訂文字！", "Saved System TTS text!", "標準TTSカスタム文字を保存しました！")
+                        } label: {
+                            Label(theme.tr("儲存台詞", "Save Script", "台本保存"), systemImage: "checkmark.circle.fill")
+                                .font(.caption.bold())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .frame(minHeight: 34)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(isVoicevoxTarget ? Color.green : theme.routeGlowColor)
 
-                            Button {
-                                let toSpeak = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                Task { await audioManager.previewScriptText(toSpeak.isEmpty ? defaultTextForTarget : toSpeak, target: scriptTarget) }
-                            } label: {
-                                Label(theme.tr("試聽台詞", "Test Script", "台本を試聴"), systemImage: "speaker.wave.2.fill")
-                                    .font(.caption.bold())
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(isVoicevoxTarget && !audioManager.voicevox.isActive)
+                        let testBtn = Button {
+                            isScriptEditorFocused = false
+                            let toSpeak = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            Task { await audioManager.previewScriptText(toSpeak.isEmpty ? defaultTextForTarget : toSpeak, target: scriptTarget) }
+                        } label: {
+                            Label(theme.tr("試聽台詞", "Test Script", "台本を試聴"), systemImage: "speaker.wave.2.fill")
+                                .font(.caption.bold())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .frame(minHeight: 34)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(isVoicevoxTarget && !audioManager.voicevox.isActive)
 
-                            Button {
-                                #if canImport(UIKit)
-                                let textToCopy = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                UIPasteboard.general.string = textToCopy.isEmpty ? defaultTextForTarget : textToCopy
-                                #endif
-                                feedbackIsError = false
-                                feedbackMessage = theme.tr(
-                                    "已複製台詞到剪貼簿！",
-                                    "Script copied to clipboard!",
-                                    "台本をコピーしました！"
-                                )
-                            } label: {
-                                Image(systemName: "doc.on.doc")
-                                    .font(.caption.bold())
+                        let copyBtn = Button {
+                            #if canImport(UIKit)
+                            let textToCopy = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            UIPasteboard.general.string = textToCopy.isEmpty ? defaultTextForTarget : textToCopy
+                            #endif
+                            feedbackIsError = false
+                            feedbackMessage = theme.tr(
+                                "已複製台詞到剪貼簿！",
+                                "Script copied to clipboard!",
+                                "台本をコピーしました！"
+                            )
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                                .font(.caption.bold())
+                                .frame(minWidth: 34, minHeight: 34)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel(theme.tr("複製台詞", "Copy Script", "台本をコピー"))
+
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                saveBtn
+                                testBtn
+                                copyBtn
                             }
-                            .buttonStyle(.bordered)
-                            .accessibilityLabel(theme.tr("複製台詞", "Copy Script", "台本をコピー"))
+                            VStack(alignment: .leading, spacing: 8) {
+                                saveBtn
+                                HStack(spacing: 8) {
+                                    testBtn
+                                    copyBtn
+                                }
+                            }
                         }
 
                         if isTextEdited || draftText.trimmingCharacters(in: .whitespacesAndNewlines) != defaultTextForTarget {
@@ -963,28 +1046,26 @@ private struct VoiceSlotEditorSheet: View {
                 // 3. Section B — Custom Imported / Recorded Audio Override (Highest Priority)
                 Section {
                     if hasAudioClip, let pack = activePack {
-                        HStack {
+                        HStack(spacing: 8) {
                             Label(theme.tr("已綁定自訂音檔 (-13 LUFS)", "Custom Audio Bound (-13 LUFS)", "カスタム音声設定済 (-13 LUFS)"), systemImage: "checkmark.seal.fill")
                                 .font(.subheadline.bold())
                                 .foregroundStyle(.green)
-                            Spacer()
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.85)
+                            Spacer(minLength: 4)
                             Button {
                                 audioManager.previewCustomSlot(slot.id, in: pack.id)
                             } label: {
                                 Label(theme.tr("試聽音檔", "Play Clip", "音声試聴"), systemImage: "play.circle.fill")
                                     .font(.caption.bold())
+                                    .lineLimit(1)
+                                    .fixedSize()
                             }
                             .buttonStyle(.bordered)
                         }
 
                         Button(role: .destructive) {
-                            audioManager.removeSlotOverride(slotID: slot.id, in: pack.id)
-                            feedbackIsError = false
-                            feedbackMessage = theme.tr(
-                                "已移除匯入音檔，改回使用 TTS 文字播報。",
-                                "Removed audio clip; reverted to TTS text.",
-                                "音声ファイルを削除し、TTSテキスト再生に戻しました。"
-                            )
+                            showingRemoveClipConfirm = true
                         } label: {
                             Label(theme.tr("移除此句匯入音檔（改回 TTS 文字）", "Remove Audio Clip (Revert to TTS)", "この音声を削除（TTSテキストに戻す）"), systemImage: "trash")
                                 .font(.subheadline)
@@ -1024,6 +1105,8 @@ private struct VoiceSlotEditorSheet: View {
                                 if isRecordingMic {
                                     Text(String(format: "%02d:%02d", recordingElapsedSeconds / 60, recordingElapsedSeconds % 60))
                                         .font(.caption.monospacedDigit().bold())
+                                        .lineLimit(1)
+                                        .fixedSize()
                                         .foregroundStyle(.red)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
@@ -1056,11 +1139,15 @@ private struct VoiceSlotEditorSheet: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, 24, for: .scrollContent)
+            .shDrawerNavigationBackground()
             .navigationTitle(theme.tr("編輯語音項目", "Edit Voice Slot", "音声フレーズ編集"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(theme.tr("完成", "Done", "完了")) {
+                        isScriptEditorFocused = false
                         // Auto-save text changes when dismissing if editable and modified
                         if !isBlockedEasterEggOnSystemTTS {
                             let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1071,7 +1158,38 @@ private struct VoiceSlotEditorSheet: View {
                         }
                         dismiss()
                     }
+                    .fontWeight(.semibold)
                 }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button(theme.tr("完成", "Done", "完了")) {
+                        isScriptEditorFocused = false
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+            .alert(
+                theme.tr("移除此句自訂音檔？", "Remove this custom audio clip?", "このカスタム音声を削除しますか？"),
+                isPresented: $showingRemoveClipConfirm
+            ) {
+                Button(theme.tr("取消", "Cancel", "キャンセル"), role: .cancel) {}
+                Button(theme.tr("移除", "Remove", "削除"), role: .destructive) {
+                    if let pack = activePack {
+                        audioManager.removeSlotOverride(slotID: slot.id, in: pack.id)
+                        feedbackIsError = false
+                        feedbackMessage = theme.tr(
+                            "已移除匯入音檔，改回使用 TTS 文字播報。",
+                            "Removed audio clip; reverted to TTS text.",
+                            "音声ファイルを削除し、TTSテキスト再生に戻しました。"
+                        )
+                    }
+                }
+            } message: {
+                Text(theme.tr(
+                    "移除後將改回使用目前設定的 TTS 台詞文字播報。",
+                    "Playback will revert to the active TTS script text.",
+                    "削除後は設定中のTTSテキストで再生されます。"
+                ))
             }
             .onAppear {
                 draftText = audioManager.effectiveScript(for: slot.id, target: scriptTarget)

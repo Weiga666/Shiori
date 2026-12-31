@@ -107,6 +107,8 @@ struct CurrentRoadFooterStripView: View {
                         .foregroundStyle(.yellow)
                     Text(theme.tr("此路段無平行高架或快慢車道可切換", "No parallel elevated or fast/slow lanes here"))
                         .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)

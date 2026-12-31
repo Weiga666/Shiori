@@ -1268,9 +1268,9 @@ public struct RootNavigationShellView: View {
                     music: music,
                     isFollowingMapCamera: $isFollowingMapCamera,
                     isNorthUpCamera: $isNorthUpCamera,
-                    isHudControlsVisible: isHudControlsVisible,
+                    isHudControlsVisible: isHudControlsVisible && activeGlassDrawer == nil,
                     isBottomControlsExpanded: $isBottomControlsExpanded,
-                    suppressBottomBar: pendingLongPressPin != nil,
+                    suppressBottomBar: pendingLongPressPin != nil || activeGlassDrawer != nil,
                     onHudInteraction: {
                         wakeHudControls()
                     },
@@ -1811,6 +1811,11 @@ public struct RootNavigationShellView: View {
             let portraitMusicExtra: CGFloat = (!isLandscape && music.isExpanded)
                 ? (music.isControllingAppleMusic ? 104.0 : 62.0)
                 : 0.0
+            let placeCardClearance: CGFloat = (!isLandscape && pendingLongPressPin != nil) ? 168.0 : 0.0
+            let drawerClearance: CGFloat = (!isLandscape && activeGlassDrawer != nil && drawerPortraitOcclusion > 0)
+                ? (drawerPortraitOcclusion + 12.0)
+                : 0.0
+            let resolvedPortraitBottom = max(bottomClearance + wheelExtra + portraitMusicExtra, max(placeCardClearance, drawerClearance))
             VStack {
                 Spacer(minLength: 0)
                 HStack {
@@ -1823,7 +1828,7 @@ public struct RootNavigationShellView: View {
                     Spacer(minLength: isLandscape ? 12 : 0)
                 }
                 .padding(.horizontal, isLandscape ? 0 : hMargin)
-                .padding(.bottom, (isLandscape ? (!isFollowingMapCamera ? 64 : 18) : (bottomClearance + wheelExtra + portraitMusicExtra)) + extraBottomOffset)
+                .padding(.bottom, (isLandscape ? (!isFollowingMapCamera ? 64 : 18) : resolvedPortraitBottom) + extraBottomOffset)
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }

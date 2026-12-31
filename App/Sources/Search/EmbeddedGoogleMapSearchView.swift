@@ -120,6 +120,7 @@ private struct EmbeddedGoogleMapSearchContentView: View {
     @Binding var lastSubmittedURL: URL?
     var onSelectDestination: @MainActor (String, CLLocationCoordinate2D) -> Void
 
+    @Environment(\.shRequestGlassDrawerDetent) private var requestGlassDrawerDetent
     @State private var currentWebTitle: String = ""
     @State private var detectedPinCoordinate: CLLocationCoordinate2D?
     @State private var isAwaitingPinSelection: Bool = false
@@ -216,12 +217,21 @@ private struct EmbeddedGoogleMapSearchContentView: View {
                 .padding(.trailing, searchInput.isEmpty ? 10 : 2)
                 .frame(minHeight: SHLayout.minTouchTarget)
                 .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(
+                            isSearchFocused ? Color.blue.opacity(0.55) : Color.primary.opacity(0.08),
+                            lineWidth: isSearchFocused ? 1.2 : 0.6
+                        )
+                )
 
                 Button {
                     submitEmbeddedSearch(isManualSubmit: true)
                 } label: {
                     Text(theme.tr("搜尋", "Search", "検索"))
                         .font(.subheadline.bold())
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 14)
                         .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                         .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -363,6 +373,8 @@ private struct EmbeddedGoogleMapSearchContentView: View {
                             )
                             .font(.subheadline.bold())
                             .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                            .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 12)
                             .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                             .background(theme.routeGlowColor, in: Capsule())
@@ -391,6 +403,8 @@ private struct EmbeddedGoogleMapSearchContentView: View {
                         ))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 14)
@@ -398,6 +412,11 @@ private struct EmbeddedGoogleMapSearchContentView: View {
                     .shLiquidGlass(theme, cornerRadius: 18, prominent: true)
                     .padding(10)
                 }
+            }
+        }
+        .onChange(of: isSearchFocused) { _, focused in
+            if focused {
+                requestGlassDrawerDetent(.large)
             }
         }
         .onAppear {

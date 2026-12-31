@@ -131,6 +131,7 @@ struct BottomNavigationControlBarView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                         if !nav.waypoints.isEmpty {
                             Text(theme.tr(
                                 "含 \(nav.waypoints.count) 中途點",
@@ -203,8 +204,10 @@ struct BottomNavigationControlBarView: View {
                             } label: {
                                 Text(theme.tr("停止模擬", "Stop Sim"))
                                     .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                                     .foregroundStyle(.primary)
-                                    .padding(.horizontal, 10)
+                                    .padding(.horizontal, compact ? 8 : 10)
                                     .padding(.vertical, 7)
                                     .background(Color.primary.opacity(0.10), in: Capsule())
                                     .shMinimumTouchTarget(minWidth: 44, minHeight: SHLayout.minTouchTarget)
@@ -216,8 +219,10 @@ struct BottomNavigationControlBarView: View {
                             } label: {
                                 Text(theme.tr("模擬 1x", "Sim 1x"))
                                     .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                                     .foregroundStyle(.primary)
-                                    .padding(.horizontal, 10)
+                                    .padding(.horizontal, compact ? 8 : 10)
                                     .padding(.vertical, 7)
                                     .background(Color.primary.opacity(0.10), in: Capsule())
                                     .shMinimumTouchTarget(minWidth: 44, minHeight: SHLayout.minTouchTarget)
@@ -234,10 +239,12 @@ struct BottomNavigationControlBarView: View {
                                 Text(nav.waypoints.isEmpty
                                      ? theme.tr("停靠點", "Stops", "経由地")
                                      : theme.tr("停靠點 (\(nav.waypoints.count))", "Stops (\(nav.waypoints.count))", "経由 (\(nav.waypoints.count))"))
-                                    .font(.system(size: (compact ? 13 : 14) * btnScale, weight: .semibold))
+                                    .font(.system(size: (compact ? 12.5 : 14) * btnScale, weight: .semibold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
                             .foregroundStyle(.primary)
-                            .padding(.horizontal, 14)
+                            .padding(.horizontal, compact ? 10 : 14)
                             .frame(minHeight: max(SHLayout.minTouchTarget, 44 * btnScale))
                             .background(Color.primary.opacity(0.10), in: Capsule())
                         }
@@ -250,10 +257,12 @@ struct BottomNavigationControlBarView: View {
                         nav.stopSession()
                     } label: {
                         Text(theme.tr("結束", "End", "終了"))
-                            .font(.system(size: (compact ? 15 : 16.5) * endScale, weight: .bold))
+                            .font(.system(size: (compact ? 14.5 : 16.5) * endScale, weight: .bold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .foregroundStyle(.white)
-                            .frame(minWidth: (compact ? 76 : 88) * endScale, minHeight: max(SHLayout.minTouchTarget, 44 * endScale))
-                            .padding(.horizontal, 14)
+                            .frame(minWidth: (compact ? 64 : 88) * endScale, minHeight: max(SHLayout.minTouchTarget, 44 * endScale))
+                            .padding(.horizontal, compact ? 10 : 14)
                             .background(Color.red.opacity(0.90), in: Capsule())
                     }
                     .buttonStyle(.plain)

@@ -19,6 +19,8 @@ public struct TripHistoryView: View {
         animation: .default
     )
     private var tripRecords: [SHTripRecordModel]
+    @State private var pendingDeleteRecord: SHTripRecordModel? = nil
+    @State private var deleteErrorMessage: String? = nil
 
     public init(recorder: TripRecorder, theme: ThemeManager, embeddedInNavigationStack: Bool = false) {
         self.recorder = recorder
@@ -38,15 +40,67 @@ public struct TripHistoryView: View {
 
     private var historyContent: some View {
         tripList
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, 24, for: .scrollContent)
             .shDrawerNavigationBackground()
             .navigationTitle(theme.tr("路線紀錄與黑盒子", "Trip History & BlackBox", "走行履歴・ブラックボックス"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if !embeddedInNavigationStack {
-                    ToolbarItem(placement: .cancellationAction) {
+                    ToolbarItem(placement: .confirmationAction) {
                         Button(theme.tr("關閉", "Close", "閉じる")) { dismiss() }
+                            .fontWeight(.semibold)
                     }
                 }
+            }
+            .alert(
+                theme.tr("確定要刪除此行車紀錄？", "Delete this trip record?", "この走行履歴を削除しますか？"),
+                isPresented: Binding(
+                    get: { pendingDeleteRecord != nil },
+                    set: { if !$0 { pendingDeleteRecord = nil } }
+                ),
+                presenting: pendingDeleteRecord
+            ) { rec in
+                Button(theme.tr("取消", "Cancel", "キャンセル"), role: .cancel) {
+                    pendingDeleteRecord = nil
+                }
+                Button(theme.tr("刪除", "Delete", "削除"), role: .destructive) {
+                    pendingDeleteRecord = nil
+                    let tid = rec.tripID
+                    modelContext.delete(rec)
+                    do {
+                        try modelContext.save()
+                        Task {
+                            await recorder.trackStore.deleteTrackPoints(forTrip: tid)
+                        }
+                    } catch {
+                        modelContext.rollback()
+                        deleteErrorMessage = theme.tr(
+                            "刪除行程失敗：\(error.localizedDescription)",
+                            "Failed to delete trip: \(error.localizedDescription)",
+                            "走行履歴の削除に失敗しました：\(error.localizedDescription)"
+                        )
+                    }
+                }
+            } message: { rec in
+                Text(theme.tr(
+                    "刪除「\(rec.destinationTitle ?? theme.tr("純巡航電子狗守護行程", "Cruise Camera Guard Trip", "クルーズ・オービス監視走行"))」將永久移除軌跡與測速紀錄。",
+                    "Deleting this trip permanently removes its 1 Hz track and camera logs.",
+                    "この走行の軌跡・オービス記録が完全に削除されます。"
+                ))
+            }
+            .alert(
+                theme.tr("操作失敗", "Action Failed", "操作エラー"),
+                isPresented: Binding(
+                    get: { deleteErrorMessage != nil },
+                    set: { if !$0 { deleteErrorMessage = nil } }
+                )
+            ) {
+                Button(theme.tr("確定", "OK", "OK"), role: .cancel) {
+                    deleteErrorMessage = nil
+                }
+            } message: {
+                Text(deleteErrorMessage ?? "")
             }
     }
 
@@ -77,48 +131,68 @@ public struct TripHistoryView: View {
                         )
                     } label: {
                         VStack(alignment: .leading, spacing: 6) {
-                            HStack {
+                            HStack(spacing: 6) {
                                 Label(summary.modeLabel, systemImage: summary.vehicle.sfSymbolName)
                                     .font(.caption.bold())
                                     .foregroundStyle(theme.routeGlowColor)
-                                Spacer()
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                Spacer(minLength: 4)
                                 Text(summary.startTime, style: .date)
-                                    .font(.caption2).foregroundStyle(.secondary)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .fixedSize()
                             }
                             Text(summary.destinationTitle ?? theme.tr("純巡航電子狗守護行程", "Cruise Camera Guard Trip", "クルーズ・オービス監視走行"))
                                 .font(.headline)
-                                .lineLimit(1)
-                            HStack(spacing: 10) {
-                                Text(String(format: "%.1f km", summary.totalDistanceMeters / 1000.0))
-                                    .lineLimit(1)
-                                Text(String(format: theme.tr("極速 %.0f km/h", "Max %.0f km/h", "最高 %.0f km/h"), summary.maxSpeedKmh))
-                                    .lineLimit(1)
-                                Text(theme.tr("經過測速 \(summary.cameraPassCount) 支", "\(summary.cameraPassCount) cams", "オービス \(summary.cameraPassCount)件"))
-                                    .lineLimit(1)
-                                if summary.overspeedCount > 0 {
-                                    Text(theme.tr("超速 \(summary.overspeedCount) 次", "\(summary.overspeedCount) over", "超過 \(summary.overspeedCount)回"))
-                                        .foregroundStyle(.red)
-                                        .bold()
-                                        .lineLimit(1)
+                                .lineLimit(2)
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 10) {
+                                    Text(String(format: "%.1f km", summary.totalDistanceMeters / 1000.0))
+                                        .lineLimit(1).fixedSize()
+                                    Text(String(format: theme.tr("極速 %.0f km/h", "Max %.0f km/h", "最高 %.0f km/h"), summary.maxSpeedKmh))
+                                        .lineLimit(1).fixedSize()
+                                    Text(theme.tr("經過測速 \(summary.cameraPassCount) 支", "\(summary.cameraPassCount) cams", "オービス \(summary.cameraPassCount)件"))
+                                        .lineLimit(1).fixedSize()
+                                    if summary.overspeedCount > 0 {
+                                        Text(theme.tr("超速 \(summary.overspeedCount) 次", "\(summary.overspeedCount) over", "超過 \(summary.overspeedCount)回"))
+                                            .foregroundStyle(.red)
+                                            .bold()
+                                            .lineLimit(1).fixedSize()
+                                    }
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 10) {
+                                        Text(String(format: "%.1f km", summary.totalDistanceMeters / 1000.0))
+                                            .lineLimit(1)
+                                        Text(String(format: theme.tr("極速 %.0f km/h", "Max %.0f km/h", "最高 %.0f km/h"), summary.maxSpeedKmh))
+                                            .lineLimit(1)
+                                    }
+                                    HStack(spacing: 10) {
+                                        Text(theme.tr("經過測速 \(summary.cameraPassCount) 支", "\(summary.cameraPassCount) cams", "オービス \(summary.cameraPassCount)件"))
+                                            .lineLimit(1)
+                                        if summary.overspeedCount > 0 {
+                                            Text(theme.tr("超速 \(summary.overspeedCount) 次", "\(summary.overspeedCount) over", "超過 \(summary.overspeedCount)回"))
+                                                .foregroundStyle(.red)
+                                                .bold()
+                                                .lineLimit(1)
+                                        }
+                                    }
                                 }
                             }
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
-                            .minimumScaleFactor(0.8)
                         }
                         .padding(.vertical, 4)
                     }
-                }
-                .onDelete { offsets in
-                    for idx in offsets {
-                        let rec = tripRecords[idx]
-                        let tid = rec.tripID
-                        modelContext.delete(rec)
-                        Task {
-                            await recorder.trackStore.deleteTrackPoints(forTrip: tid)
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button(role: .destructive) {
+                            pendingDeleteRecord = record
+                        } label: {
+                            Label(theme.tr("刪除", "Delete", "削除"), systemImage: "trash")
                         }
                     }
-                    try? modelContext.save()
                 }
             }
         }
@@ -153,21 +227,41 @@ private struct TripDetailReportView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 }
 
-                HStack {
-                    StatTile(title: theme.tr("總里程", "Distance", "総距離"), value: String(format: "%.2f km", trip.totalDistanceMeters / 1000.0))
-                    StatTile(title: theme.tr("最高時速", "Max Speed", "最高速度"), value: String(format: "%.1f km/h", trip.maxSpeedKmh))
-                    StatTile(title: theme.tr("測速通過", "Cameras", "取締通過"), value: theme.tr("\(selectedCameraPasses.count) 處", "\(selectedCameraPasses.count)", "\(selectedCameraPasses.count)件"))
+                let distTile = StatTile(title: theme.tr("總里程", "Distance", "総距離"), value: String(format: "%.2f km", trip.totalDistanceMeters / 1000.0))
+                let maxTile = StatTile(title: theme.tr("最高時速", "Max Speed", "最高速度"), value: String(format: "%.1f km/h", trip.maxSpeedKmh))
+                let camTile = StatTile(title: theme.tr("測速通過", "Cameras", "取締通過"), value: theme.tr("\(selectedCameraPasses.count) 處", "\(selectedCameraPasses.count)", "\(selectedCameraPasses.count)件"))
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        distTile
+                        maxTile
+                        camTile
+                    }
+                    VStack(spacing: 8) {
+                        HStack(spacing: 8) {
+                            distTile
+                            maxTile
+                        }
+                        camTile
+                    }
                 }
 
                 if let gpxURL = exportedGpxURL {
                     ShareLink(item: gpxURL) {
                         Label(theme.tr("匯出標準 .gpx 軌跡與測速點檔", "Export .gpx Track & Cameras", ".gpx 軌跡・オービス記録を書き出し"), systemImage: "square.and.arrow.up")
                             .font(.subheadline.bold())
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 14))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                            .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
+                            .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .foregroundStyle(theme.routeGlowForegroundColor)
                     }
+                } else if !isLoadingTripDetails && !selectedPoints.isEmpty {
+                    Label(
+                        theme.tr("暫時無法產生 .gpx 檔案", "GPX export unavailable for this trip", "GPXファイルを生成できませんでした"),
+                        systemImage: "exclamationmark.circle"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
 
                 Text(theme.tr("經過測速桿瞬間時速明細（Virtual Gate 線性內插）", "Speed Camera Pass Log (Virtual Gate)", "オービス通過時の瞬間速度ログ（Virtual Gate）"))
@@ -181,38 +275,53 @@ private struct TripDetailReportView: View {
                     LazyVStack(spacing: 10) {
                         ForEach(selectedCameraPasses) { pass in
                             let isOver = pass.speedDeltaKmh > 0
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(pass.isSectionAverage
-                                        ? theme.tr("區間測速終點 #\(pass.cameraID)", "Avg Speed End #\(pass.cameraID)", "区間取締り終点 #\(pass.cameraID)")
-                                        : theme.tr("測速桿 #\(pass.cameraID)", "Camera #\(pass.cameraID)", "オービス #\(pass.cameraID)"))
-                                        .font(.subheadline.bold())
-                                    Text(pass.timestamp, style: .time)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                VStack(alignment: .trailing, spacing: 2) {
-                                    Text(String(format: theme.tr("通過 %.1f km/h", "%.1f km/h", "通過 %.1f km/h"), pass.passSpeedKmh))
-                                        .font(.headline.monospacedDigit())
-                                        .foregroundStyle(isOver ? .red : .green)
-                                    Text(
-                                        isOver
-                                        ? String(
-                                            format: theme.tr("限速 %d (超速 +%.1f)", "Limit %d (Over +%.1f)", "制限 %d (超過 +%.1f)"),
-                                            pass.speedLimitKmh,
-                                            pass.speedDeltaKmh
-                                        )
-                                        : theme.tr("限速 \(pass.speedLimitKmh) km/h (安全)", "Limit \(pass.speedLimitKmh) km/h (OK)", "制限 \(pass.speedLimitKmh) km/h (安全)")
+                            let leftInfo = VStack(alignment: .leading, spacing: 3) {
+                                Text(pass.isSectionAverage
+                                    ? theme.tr("區間測速終點 #\(pass.cameraID)", "Avg Speed End #\(pass.cameraID)", "区間取締り終点 #\(pass.cameraID)")
+                                    : theme.tr("測速桿 #\(pass.cameraID)", "Camera #\(pass.cameraID)", "オービス #\(pass.cameraID)"))
+                                    .font(.subheadline.bold())
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                Text(pass.timestamp, style: .time)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            let rightSpeed = VStack(alignment: .trailing, spacing: 2) {
+                                Text(String(format: theme.tr("通過 %.1f km/h", "%.1f km/h", "通過 %.1f km/h"), pass.passSpeedKmh))
+                                    .font(.headline.monospacedDigit())
+                                    .foregroundStyle(isOver ? .red : .green)
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                Text(
+                                    isOver
+                                    ? String(
+                                        format: theme.tr("限速 %d (超速 +%.1f)", "Limit %d (Over +%.1f)", "制限 %d (超過 +%.1f)"),
+                                        pass.speedLimitKmh,
+                                        pass.speedDeltaKmh
                                     )
-                                    .font(.caption2.bold())
-                                    .foregroundStyle(isOver ? .red : .secondary)
+                                    : theme.tr("限速 \(pass.speedLimitKmh) km/h (安全)", "Limit \(pass.speedLimitKmh) km/h (OK)", "制限 \(pass.speedLimitKmh) km/h (安全)")
+                                )
+                                .font(.caption2.bold())
+                                .foregroundStyle(isOver ? .red : .secondary)
+                                .lineLimit(1)
+                                .fixedSize()
+                            }
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 8) {
+                                    leftInfo
+                                    Spacer(minLength: 4)
+                                    rightSpeed
+                                }
+                                VStack(alignment: .leading, spacing: 6) {
+                                    leftInfo
+                                    rightSpeed
                                 }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(12)
                             .background(
                                 (isOver ? Color.red : Color.green).opacity(0.10),
-                                in: RoundedRectangle(cornerRadius: 14)
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                             )
                         }
                     }
@@ -220,6 +329,7 @@ private struct TripDetailReportView: View {
             }
             .padding()
         }
+        .contentMargins(.bottom, 24, for: .scrollContent)
         .shDrawerNavigationBackground()
         .navigationTitle(theme.tr("行程測速戰報", "Trip Speed Report", "走行・オービスレポート"))
         .navigationBarTitleDisplayMode(.inline)
@@ -260,6 +370,7 @@ private struct StatTile: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.75)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 10)
@@ -337,6 +448,8 @@ private struct SpeedGradientTrajectoryCanvas: View {
                 legendDot(color: .red, label: "95+ km/h")
             }
             .font(.caption2.monospacedDigit().weight(.semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.78)
             .foregroundStyle(Color.white.opacity(0.85))
             .padding(.horizontal, 10)
             .padding(.vertical, 4)

@@ -1956,6 +1956,41 @@ int main(int argc, char** argv) {
         }
     }
 
+    // 21. Jianguo Expressway NB Tunnel Exit -> KeepRight (N424789) then KeepLeft (lane_mask=0x3) Regression
+    if (ctx.networkEpoch().find("osm") != std::string::npos) {
+        shiori::RouteOptions opts{};
+        opts.vehicle = shiori::VehicleType::Car;
+        opts.has_origin_heading = true;
+        opts.origin_heading_deg = 150.0;
+        auto r_jg = ctx.calculateRoute({121.52625, 25.01995}, {121.59200, 25.07500}, opts);
+        ASSERT_TRUE(r_jg.success, "Test 21 Jianguo NB tunnel exit route failed");
+        int idx_tunnel = -1, idx_keep_right = -1, idx_keep_left_lane = -1;
+        for (int i = 0; i < static_cast<int>(r_jg.steps.size()); ++i) {
+            const auto& st = r_jg.steps[i];
+            if (idx_tunnel < 0 && st.maneuver == shiori::ManeuverType::EnterTunnel) {
+                idx_tunnel = i;
+            } else if (idx_tunnel >= 0 && idx_keep_right < 0 &&
+                       st.maneuver == shiori::ManeuverType::SlightRight &&
+                       st.voice_key == "keep_right") {
+                idx_keep_right = i;
+            } else if (idx_keep_right >= 0 && idx_keep_left_lane < 0 &&
+                       st.maneuver == shiori::ManeuverType::Continue &&
+                       st.lane_count == 3 && st.recommended_lane_mask == 0x3) {
+                idx_keep_left_lane = i;
+                break;
+            }
+        }
+        ASSERT_TRUE(idx_tunnel >= 0, "Test 21 must include EnterTunnel on Jianguo Expressway NB");
+        ASSERT_TRUE(idx_keep_right == idx_tunnel + 1,
+                    "Test 21 must emit SlightRight (keep_right) immediately after Jianguo NB tunnel exit (N424789)");
+        ASSERT_TRUE(idx_keep_left_lane == idx_keep_right + 1,
+                    "Test 21 must follow KeepRight with KeepLeft lane guidance (lanes=3, rec=0x3)");
+        std::printf("[PASS] Test 21 Jianguo NB Tunnel Exit: EnterTunnel[%d] -> KeepRight[%d] (dist=%.0fm) -> KeepLeftLane[%d] (lanes=%u, rec=0x%x)\n",
+                    idx_tunnel, idx_keep_right, r_jg.steps[idx_keep_right].distance_m,
+                    idx_keep_left_lane, r_jg.steps[idx_keep_left_lane].lane_count,
+                    r_jg.steps[idx_keep_left_lane].recommended_lane_mask);
+    }
+
     ctx.close();
     std::printf("=== ALL SHIORIMAPCORE V2 TESTS PASSED ===\n");
     return 0;

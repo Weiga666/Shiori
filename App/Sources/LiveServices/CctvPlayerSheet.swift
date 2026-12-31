@@ -25,6 +25,7 @@ public struct CctvPlayerSheet: View {
     @State private var catalogErrorMessage: String?
     @State private var searchFilter: String = ""
     @State private var streamController = LiveMjpegStreamController()
+    @FocusState private var isSearchFocused: Bool
 
     public init(
         centerCoordinate: CLLocationCoordinate2D,
@@ -109,12 +110,14 @@ public struct CctvPlayerSheet: View {
 
                             VStack(spacing: 8) {
                                 stationSearchField
+                                refreshErrorBanner
                                 stationListContent
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                         .padding(.horizontal, 12)
                         .padding(.top, 4)
+                        .padding(.bottom, 8)
                     } else if verticalSizeClass == .compact || (isLandscape && geo.size.width < 540) {
                         // Compact-height / narrow landscape side drawer (~340-390pt):
                         // Unified ScrollViewReader + ScrollView + LazyVStack so the entire drawer scrolls smoothly
@@ -133,6 +136,8 @@ public struct CctvPlayerSheet: View {
                                     }
 
                                     stationSearchField
+
+                                    refreshErrorBanner
 
                                     if filteredStations.isEmpty {
                                         emptyFilteredStationsView
@@ -172,6 +177,9 @@ public struct CctvPlayerSheet: View {
                             stationSearchField
                                 .padding(.horizontal)
 
+                            refreshErrorBanner
+                                .padding(.horizontal)
+
                             stationListContent
                         }
                         .padding(.top, 4)
@@ -187,16 +195,28 @@ public struct CctvPlayerSheet: View {
                     Button {
                         Task { await loadNearbyStations(forceRefresh: true) }
                     } label: {
-                        Image(systemName: "arrow.triangle.2.circlepath")
+                        if isLoadingCatalog {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                        }
                     }
                     .disabled(isLoadingCatalog)
                     .accessibilityLabel(theme.tr("重新整理監視器清單", "Refresh Camera List", "カメラ一覧を更新"))
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(theme.tr("關閉", "Done", "閉じる")) {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(theme.tr("關閉", "Close", "閉じる")) {
                         closeSheet()
                     }
-                    .bold()
+                    .fontWeight(.semibold)
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button(theme.tr("完成", "Done", "完了")) {
+                        isSearchFocused = false
+                    }
+                    .fontWeight(.semibold)
                 }
             }
             .task {
@@ -226,6 +246,7 @@ public struct CctvPlayerSheet: View {
                     Text(st.displayTitle)
                         .font(compactTitle ? .subheadline.bold() : .headline)
                         .lineLimit(compactTitle ? 1 : 2)
+                        .minimumScaleFactor(0.85)
                     Text(String(
                         format: theme.tr("距目前位置 %.1f km • %@", "%.1f km away • %@", "現在地から %.1f km • %@"),
                         st.distanceMeters / 1000.0,
@@ -305,6 +326,8 @@ public struct CctvPlayerSheet: View {
                                     Text(theme.tr("串流中斷（點此重連）", "Stream Lost · Tap to Retry", "切断・タップで再接続"))
                                         .font(.caption2.weight(.black))
                                         .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
                                 }
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 5)
@@ -350,6 +373,8 @@ public struct CctvPlayerSheet: View {
                                 Spacer(minLength: 4)
                                 Text(theme.tr("重連", "Retry", "再接続"))
                                     .font(.caption2.bold())
+                                    .lineLimit(1)
+                                    .fixedSize()
                                     .foregroundStyle(.orange)
                             }
                             .padding(.horizontal, 10)
@@ -369,6 +394,35 @@ public struct CctvPlayerSheet: View {
         }
     }
 
+    @ViewBuilder
+    private var refreshErrorBanner: some View {
+        if let err = catalogErrorMessage, !stations.isEmpty {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                Text(err)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button {
+                    catalogErrorMessage = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .shMinimumTouchTarget()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(theme.tr("關閉錯誤提示", "Dismiss Error", "エラーを閉じる"))
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, 2)
+            .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+    }
+
     private var stationSearchField: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
@@ -379,7 +433,11 @@ public struct CctvPlayerSheet: View {
             )
             .autocorrectionDisabled()
             .writingToolsBehavior(.disabled)
+            .focused($isSearchFocused)
             .submitLabel(.search)
+            .onSubmit {
+                isSearchFocused = false
+            }
 
             if !searchFilter.isEmpty {
                 Button {
@@ -434,6 +492,7 @@ public struct CctvPlayerSheet: View {
                         .font(.subheadline.bold())
                         .foregroundStyle(.primary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.88)
                     Text(String(
                         format: theme.tr("距 %.1f km • %@", "%.1f km • %@", "約 %.1f km • %@"),
                         st.distanceMeters / 1000.0,
@@ -441,11 +500,15 @@ public struct CctvPlayerSheet: View {
                     ))
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 }
-                Spacer()
+                Spacer(minLength: 6)
                 if isPlaying {
                     Text(theme.tr("播放中", "Live", "再生中"))
                         .font(.caption2.bold())
+                        .lineLimit(1)
+                        .fixedSize()
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(Color.orange.opacity(0.22), in: Capsule())
@@ -476,6 +539,7 @@ public struct CctvPlayerSheet: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, 16, for: .scrollContent)
             .scrollDismissesKeyboard(.interactively)
         }
     }

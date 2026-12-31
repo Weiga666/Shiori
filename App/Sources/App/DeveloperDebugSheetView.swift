@@ -78,6 +78,9 @@ public struct DeveloperDebugSheetView: View {
     @State private var poiResults: [SHPoiItem] = []
     @State private var coordOrLinkInput: String = ""
     @State private var statusBanner: String?
+    @State private var statusIsError: Bool = false
+    @State private var isSearchingPlaces: Bool = false
+    @FocusState private var isInputFocused: Bool
 
     public init(
         nav: NavSessionController,
@@ -99,15 +102,18 @@ public struct DeveloperDebugSheetView: View {
                 // 1. Virtual Origin Control
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack {
+                        HStack(spacing: 8) {
                             Label(theme.tr("目前虛擬起點", "Virtual Origin"), systemImage: "location.viewfinder")
                                 .font(.subheadline.bold())
                                 .foregroundStyle(.orange)
-                            Spacer()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                            Spacer(minLength: 4)
                             Text(nav.developerVirtualOriginLabel.isEmpty ? theme.tr("目前位置", "Current Location") : nav.developerVirtualOriginLabel)
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                         }
                         Text(String(format: "%.6f, %.6f  •  %@ %@", nav.currentCoordinate.latitude, nav.currentCoordinate.longitude, snap.roadName, SHAppLocalizer.laneLabel(snap.laneLabel, lang: theme.appLanguage)))
                             .font(.caption.monospacedDigit())
@@ -126,10 +132,19 @@ public struct DeveloperDebugSheetView: View {
                         TextField(theme.tr("輸入 lat, lon 或貼上 Google Maps 連結", "Enter lat, lon or Google Maps link"), text: $coordOrLinkInput)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                            .submitLabel(.go)
+                            .focused($isInputFocused)
                             .font(.caption)
+                            .onSubmit {
+                                isInputFocused = false
+                                Task { await applyCoordinateOrLinkInput() }
+                            }
                         Button(theme.tr("傳送", "Jump")) {
+                            isInputFocused = false
                             Task { await applyCoordinateOrLinkInput() }
                         }
+                        .lineLimit(1)
+                        .fixedSize()
                         .buttonStyle(.borderedProminent)
                         .tint(.orange)
                         .font(.caption.bold())
@@ -137,9 +152,26 @@ public struct DeveloperDebugSheetView: View {
                     }
 
                     if let msg = statusBanner {
-                        Text(msg)
-                            .font(.caption.bold())
-                            .foregroundStyle(.green)
+                        HStack(spacing: 8) {
+                            Image(systemName: statusIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(statusIsError ? Color.red : Color.green)
+                            Text(msg)
+                                .font(.caption.bold())
+                                .foregroundStyle(statusIsError ? Color.red : Color.green)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button {
+                                statusBanner = nil
+                                statusIsError = false
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .shMinimumTouchTarget()
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(theme.tr("關閉提示", "Dismiss", "閉じる"))
+                        }
                     }
                 } header: {
                     Text(theme.tr("自由起點定位（所有導航／巡航／搜尋功能皆以起點執行）", "Virtual Origin (used for all nav/cruise/search)"))
@@ -157,6 +189,11 @@ public struct DeveloperDebugSheetView: View {
                             .foregroundStyle(.secondary)
                         TextField(theme.tr("輸入地址或地標（如：台北車站、信義路五段7號）", "Search Taiwan address or landmark"), text: $searchQuery)
                             .autocorrectionDisabled()
+                            .submitLabel(.search)
+                            .focused($isInputFocused)
+                            .onSubmit {
+                                isInputFocused = false
+                            }
                         if !searchQuery.isEmpty {
                             Button {
                                 searchQuery = ""
@@ -173,10 +210,24 @@ public struct DeveloperDebugSheetView: View {
                         }
                     }
 
+                    if isSearchingPlaces && addressResults.isEmpty && poiResults.isEmpty {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text(theme.tr("離線搜尋中...", "Searching offline...", "オフライン検索中..."))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && addressResults.isEmpty && poiResults.isEmpty {
+                        Text(theme.tr("找不到符合的地址或地標", "No matching address or place found", "一致する住所や場所がありません"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
                     ForEach(addressResults.prefix(5)) { item in
                         Button {
                             Task {
                                 await nav.setDeveloperVirtualOrigin(item.coordinate, label: item.fullAddress)
+                                statusIsError = false
                                 statusBanner = theme.tr(
                                     "起點已設為：\(item.fullAddress)",
                                     "Origin set to: \(item.fullAddress)",
@@ -185,6 +236,7 @@ public struct DeveloperDebugSheetView: View {
                                 searchQuery = ""
                                 addressResults = []
                                 poiResults = []
+                                isInputFocused = false
                             }
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
@@ -202,6 +254,7 @@ public struct DeveloperDebugSheetView: View {
                         Button {
                             Task {
                                 await nav.setDeveloperVirtualOrigin(poi.coordinate, label: poi.name)
+                                statusIsError = false
                                 statusBanner = theme.tr(
                                     "起點已設為：\(poi.name)",
                                     "Origin set to: \(poi.name)",
@@ -210,6 +263,7 @@ public struct DeveloperDebugSheetView: View {
                                 searchQuery = ""
                                 addressResults = []
                                 poiResults = []
+                                isInputFocused = false
                             }
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
@@ -238,6 +292,7 @@ public struct DeveloperDebugSheetView: View {
                                     label: presetTitle,
                                     headingDegrees: preset.headingDeg
                                 )
+                                statusIsError = false
                                 statusBanner = theme.tr(
                                     "已傳送至：\(presetTitle)",
                                     "Jumped to: \(presetTitle)",
@@ -288,6 +343,9 @@ public struct DeveloperDebugSheetView: View {
                                 }
                                 .buttonStyle(.bordered)
                                 .font(.caption2.bold())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .frame(maxWidth: .infinity)
                             }
                         }
                     }
@@ -315,6 +373,9 @@ public struct DeveloperDebugSheetView: View {
                                 }
                                 .buttonStyle(.bordered)
                                 .font(.caption2.bold())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .frame(maxWidth: .infinity)
                             }
                         }
                     }
@@ -402,18 +463,25 @@ public struct DeveloperDebugSheetView: View {
                     LabeledContent(theme.tr("道路與圖層", "Road & Layer")) {
                         Text("\(snap.roadName.isEmpty ? "-" : snap.roadName) • \(snap.isElevated ? theme.tr("高架", "Elev") : theme.tr("平面", "Surf")) • \(theme.tr("限速", "Lim")) \(snap.speedLimitKmh)")
                             .font(.caption)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.trailing)
                     }
                     LabeledContent(theme.tr("語音狀態機", "Voice FSM")) {
                         Text("\(snap.stateLabel) (\(snap.activeStepIndex)/\(snap.totalEffectiveSteps))")
                             .font(.caption.monospacedDigit())
                     }
-                    LabeledContent(theme.tr(
-                        "動態門檻 (EMA \(Int(snap.smoothedSpeedKmh.rounded())) km/h)",
-                        "Thresholds (EMA \(Int(snap.smoothedSpeedKmh.rounded())) km/h)",
-                        "動的閾値 (EMA \(Int(snap.smoothedSpeedKmh.rounded())) km/h)"
-                    )) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(theme.tr(
+                            "動態門檻 (EMA \(Int(snap.smoothedSpeedKmh.rounded())) km/h)",
+                            "Thresholds (EMA \(Int(snap.smoothedSpeedKmh.rounded())) km/h)",
+                            "動的閾値 (EMA \(Int(snap.smoothedSpeedKmh.rounded())) km/h)"
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                         Text("C \(Int(snap.dCloseMeters))m / P2 \(Int(snap.dPreMeters))m / P4 \(Int(snap.dPostP4MinMeters))m / P3 \(Int(snap.dPreviewMeters))m")
                             .font(.caption.monospacedDigit())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         Text(theme.tr("最後播報紀錄", "Last Spoken Prompt"))
@@ -452,25 +520,39 @@ public struct DeveloperDebugSheetView: View {
                     } label: {
                         Label(theme.tr("退出開發者調試並回到真實 GPS 定位點", "Exit Debug Mode & Restore Real GPS"), systemImage: "location.fill")
                             .font(.subheadline.bold())
-                            .frame(maxWidth: .infinity, alignment: .center)
+                            .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget, alignment: .center)
                     }
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, 24, for: .scrollContent)
+            .shDrawerNavigationBackground()
             .navigationTitle(theme.tr("開發者調試模式", "Developer Debug"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(theme.tr("收合面板", "Done")) { dismiss() }
+                    Button(theme.tr("完成", "Done", "完了")) { dismiss() }
+                        .fontWeight(.semibold)
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button(theme.tr("完成", "Done", "完了")) {
+                        isInputFocused = false
+                    }
+                    .fontWeight(.semibold)
                 }
             }
             .task(id: searchQuery) {
                 let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !q.isEmpty else {
+                    isSearchingPlaces = false
                     addressResults = []
                     poiResults = []
                     return
                 }
+                isSearchingPlaces = true
+                defer { isSearchingPlaces = false }
                 try? await Task.sleep(for: .milliseconds(160))
                 guard !Task.isCancelled else { return }
                 let addrs = await ShioriMapEngine.shared.searchAddress(q, limit: 8)
@@ -507,6 +589,7 @@ public struct DeveloperDebugSheetView: View {
                 String(format: "座標 (%.4f, %.4f)", lat, lon)
             )
             await nav.setDeveloperVirtualOrigin(coord, label: coordLabel)
+            statusIsError = false
             statusBanner = theme.tr(
                 "已傳送至座標 (\(lat), \(lon))",
                 "Jumped to (\(lat), \(lon))",
@@ -519,6 +602,7 @@ public struct DeveloperDebugSheetView: View {
         // 2. Google Maps shared link fallback
         if let resolved = await GoogleMapsLinkParser.resolveSharedInput(raw) {
             await nav.setDeveloperVirtualOrigin(resolved.coordinate, label: resolved.title)
+            statusIsError = false
             statusBanner = theme.tr(
                 "已解析連結並設為起點：\(resolved.title)",
                 "Link resolved as origin: \(resolved.title)",
@@ -528,6 +612,7 @@ public struct DeveloperDebugSheetView: View {
             return
         }
 
+        statusIsError = true
         statusBanner = theme.tr(
             "無法解析座標或連結，請輸入如 25.0339, 121.5644",
             "Unable to parse coordinates or link (e.g. 25.0339, 121.5644)"

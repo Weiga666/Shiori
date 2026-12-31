@@ -13,7 +13,9 @@ public struct VoicevoxPackManagerView: View {
 
     @State private var showingVvmImporter: Bool = false
     @State private var isPreviewingVoice: Bool = false
+    @State private var isReloadingPacks: Bool = false
     @State private var pendingDeletePack: SHVoicevoxVvmPack? = nil
+    @State private var showingClearCacheConfirm: Bool = false
     @State private var previewTask: Task<Void, Never>? = nil
     @State private var previewRequestID: UInt64 = 0
 
@@ -37,28 +39,54 @@ public struct VoicevoxPackManagerView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("\(vv.activeCharacterName)（\(vv.activeStyleName)）")
                                     .font(.headline)
-                                HStack(spacing: 6) {
-                                    Text(vv.activeVvmFileName ?? "")
-                                        .font(.caption2.monospacedDigit())
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.green.opacity(0.18), in: Capsule())
-                                    if let credit = vv.activeCreditText {
-                                        Text(credit)
-                                            .font(.caption2.bold())
-                                            .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                    .minimumScaleFactor(0.85)
+                                ViewThatFits(in: .horizontal) {
+                                    HStack(spacing: 6) {
+                                        Text(vv.activeVvmFileName ?? "")
+                                            .font(.caption2.monospacedDigit())
+                                            .lineLimit(1)
+                                            .fixedSize()
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.green.opacity(0.18), in: Capsule())
+                                        if let credit = vv.activeCreditText {
+                                            Text(credit)
+                                                .font(.caption2.bold())
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                                .minimumScaleFactor(0.8)
+                                        }
+                                    }
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(vv.activeVvmFileName ?? "")
+                                            .font(.caption2.monospacedDigit())
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.green.opacity(0.18), in: Capsule())
+                                        if let credit = vv.activeCreditText {
+                                            Text(credit)
+                                                .font(.caption2.bold())
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
                                     }
                                 }
                             }
-                            Spacer()
+                            Spacer(minLength: 4)
                             Button {
                                 previewActiveVoice()
                             } label: {
                                 if isPreviewingVoice {
-                                    ProgressView().scaleEffect(0.8)
+                                    ProgressView()
+                                        .controlSize(.small)
+                                        .frame(minWidth: 44)
                                 } else {
                                     Label(theme.tr("試聽", "Test", "試聴"), systemImage: "play.circle.fill")
                                         .font(.caption.bold())
+                                        .lineLimit(1)
+                                        .fixedSize()
                                 }
                             }
                             .buttonStyle(.borderedProminent)
@@ -112,12 +140,12 @@ public struct VoicevoxPackManagerView: View {
                     }
 
                     if let msg = vv.statusMessage {
-                        Text(msg)
+                        Label(msg, systemImage: "checkmark.circle.fill")
                             .font(.caption.bold())
                             .foregroundStyle(.green)
                     }
                     if let err = vv.lastErrorMessage {
-                        Text(err)
+                        Label(err, systemImage: "exclamationmark.triangle.fill")
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
@@ -163,11 +191,14 @@ public struct VoicevoxPackManagerView: View {
                                     )
                                     Text("\(vv.precacheCompletedCount)/\(vv.precacheTotalCount)")
                                         .font(.caption.monospacedDigit().bold())
+                                        .lineLimit(1)
+                                        .fixedSize()
                                 }
                                 Button(theme.tr("停止預先合成", "Cancel Pre-Cache", "事前生成を中止"), role: .destructive) {
                                     vv.cancelPrecaching()
                                 }
                                 .font(.caption.bold())
+                                .frame(minHeight: 36)
                             }
                         } else {
                             Button {
@@ -192,7 +223,7 @@ public struct VoicevoxPackManagerView: View {
                         }
 
                         Button(role: .destructive) {
-                            vv.clearWavCache()
+                            showingClearCacheConfirm = true
                         } label: {
                             Label(
                                 theme.tr("清除合成語音快取", "Clear Synthesis Cache", "合成音声キャッシュを消去"),
@@ -216,15 +247,35 @@ public struct VoicevoxPackManagerView: View {
                         .foregroundStyle(theme.routeGlowColor)
                     }
 
+                    if isReloadingPacks && vv.installedPacks.isEmpty {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text(theme.tr("掃描已安裝模型包中...", "Scanning installed packs...", "導入済みパック確認中..."))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if vv.installedPacks.isEmpty {
+                        Text(theme.tr(
+                            "尚未安裝任何 .vvm 模型包。可從上方匯入本機檔案，或在下方一鍵下載官方模型。",
+                            "No .vvm packs installed yet. Import a local file above or download an official pack below.",
+                            ".vvm パックが未導入です。上から読み込むか、下の公式パックをダウンロードしてください。"
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+
                     ForEach(vv.installedPacks) { pack in
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(pack.fileName)
                                         .font(.subheadline.bold())
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
                                     Text("\(pack.characterSummary) • \(pack.sizeLabel)")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
+                                        .lineLimit(2)
                                 }
                                 Spacer()
                                 Button(role: .destructive) {
@@ -270,6 +321,8 @@ public struct VoicevoxPackManagerView: View {
                                                             }
                                                             Text(style.name)
                                                                 .font(.caption2.bold())
+                                                                .lineLimit(1)
+                                                                .fixedSize()
                                                         }
                                                         .padding(.horizontal, 10)
                                                         .padding(.vertical, 6)
@@ -316,6 +369,7 @@ public struct VoicevoxPackManagerView: View {
                                 Text(theme.tr(entry.zhTitle, entry.enTitle, entry.jaTitle))
                                     .font(.caption.bold())
                                     .foregroundStyle(.primary)
+                                    .lineLimit(2)
                                 Text("VOICEVOX 0.17.1 • \(entry.sizeHint)")
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.secondary)
@@ -332,6 +386,8 @@ public struct VoicevoxPackManagerView: View {
                                 HStack(spacing: 4) {
                                     Text("\(Int(vv.downloadProgress * 100))%")
                                         .font(.caption2.monospacedDigit().bold())
+                                        .lineLimit(1)
+                                        .fixedSize()
                                         .foregroundStyle(theme.routeGlowColor)
                                     Button(role: .destructive) {
                                         vv.cancelDownload()
@@ -351,6 +407,8 @@ public struct VoicevoxPackManagerView: View {
                                 } label: {
                                     Label(theme.tr("下載", "Get", "取得"), systemImage: "arrow.down.circle.fill")
                                         .font(.caption.bold())
+                                        .lineLimit(1)
+                                        .fixedSize()
                                 }
                                 .buttonStyle(.bordered)
                                 .disabled(vv.isDownloadingPack != nil)
@@ -368,12 +426,31 @@ public struct VoicevoxPackManagerView: View {
                     ))
                 }
             }
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, 24, for: .scrollContent)
+            .shDrawerNavigationBackground()
             .navigationTitle("VOICEVOX (.vvm)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button(theme.tr("完成", "Done", "完了")) { dismiss() }
+                        .fontWeight(.semibold)
                 }
+            }
+            .alert(
+                theme.tr("確定要清除合成語音快取？", "Clear synthesis WAV cache?", "合成音声キャッシュを消去しますか？"),
+                isPresented: $showingClearCacheConfirm
+            ) {
+                Button(theme.tr("取消", "Cancel", "キャンセル"), role: .cancel) {}
+                Button(theme.tr("清除快取", "Clear Cache", "消去"), role: .destructive) {
+                    vv.clearWavCache()
+                }
+            } message: {
+                Text(theme.tr(
+                    "清除後已預先生成的零延遲語音檔會被刪除，需要時將重新合成。",
+                    "Pre-rendered zero-latency clips will be removed and regenerated on demand.",
+                    "事前生成した音声キャッシュが削除され、必要時に再生成されます。"
+                ))
             }
             .alert(
                 theme.tr("確定要刪除此 .vvm 模型包？", "Delete this .vvm pack?", "この .vvm パックを削除しますか？"),
@@ -409,7 +486,9 @@ public struct VoicevoxPackManagerView: View {
                 #endif
             }
             .task {
+                isReloadingPacks = true
                 await vv.reloadInstalledPacks()
+                isReloadingPacks = false
             }
             .onDisappear {
                 previewTask?.cancel()

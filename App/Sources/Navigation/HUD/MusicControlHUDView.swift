@@ -251,7 +251,7 @@ struct HUDMusicExpandedMiniPlayerCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            collapseButton(layoutHeight: compact ? 30 : 36)
+            collapseButton(layoutHeight: SHLayout.minTouchTarget)
         }
     }
 
@@ -275,8 +275,8 @@ struct HUDMusicExpandedMiniPlayerCard: View {
 
     private var appleMusicTransportRow: some View {
         let visualOrb: CGFloat = compact ? 36 : 38
-        let btnWidth: CGFloat = compact ? 40 : SHLayout.minTouchTarget
-        return HStack(spacing: compact ? 4 : 6) {
+        let btnWidth: CGFloat = SHLayout.minTouchTarget
+        return HStack(spacing: compact ? 2 : 6) {
             transportButton(
                 symbol: "backward.fill",
                 label: theme.tr("上一首", "Previous", "前の曲"),

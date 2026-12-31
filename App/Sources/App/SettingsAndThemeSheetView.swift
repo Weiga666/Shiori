@@ -181,16 +181,19 @@ public struct SettingsAndThemeSheetView: View {
                             nav: nav
                         )
                     } label: {
-                        HStack {
+                        HStack(spacing: 8) {
                             settingsCategoryRow(
                                 icon: "map.fill",
                                 tint: .blue,
                                 title: theme.tr("離線圖資與備份", "Offline Map & Backup"),
                                 subtitle: mapStatusSubtitle
                             )
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             if mapManager.hasAvailableOnlineUpdate {
                                 Text(theme.tr("有新圖資", "Update", "更新あり"))
                                     .font(.caption2.bold())
+                                    .lineLimit(1)
+                                    .fixedSize()
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 3)
                                     .background(Color.blue.opacity(0.18), in: Capsule())
@@ -205,7 +208,7 @@ public struct SettingsAndThemeSheetView: View {
                         NavigationLink {
                             AppUpdateSettingsSubView(appUpdate: appUpdate, mapManager: mapManager, theme: theme)
                         } label: {
-                            HStack {
+                            HStack(spacing: 8) {
                                 settingsCategoryRow(
                                     icon: "arrow.down.app.fill",
                                     tint: .green,
@@ -214,9 +217,12 @@ public struct SettingsAndThemeSheetView: View {
                                         theme.tr("發現新版 \($0.versionBadge)", "New \($0.versionBadge)", "新版 \($0.versionBadge)")
                                     } ?? "v\(appUpdate.currentVersion) (Build \(appUpdate.currentBuild))"
                                 )
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 if appUpdate.shouldShowUpdateBadge {
                                     Text(theme.tr("有新版本", "New", "更新あり"))
                                         .font(.caption2.bold())
+                                        .lineLimit(1)
+                                        .fixedSize()
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
                                         .background(Color.green.opacity(0.18), in: Capsule())
@@ -242,6 +248,8 @@ public struct SettingsAndThemeSheetView: View {
                                 title: theme.tr("實用快捷功能", "Utilities & Shortcuts"),
                                 subtitle: theme.tr("抬頭投影、找車雷達、救援字卡", "HUD mirror, parked radar & SOS")
                             )
+                            .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -257,38 +265,55 @@ public struct SettingsAndThemeSheetView: View {
                             }
                         }
                     } label: {
-                        HStack {
-                            Text(theme.tr("Shiori 離線導航", "Shiori Offline Navigation"))
-                                .font(.caption.bold())
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.4.0"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "46"
-                            Text(versionTapCount > 0
-                                 ? theme.tr(
-                                     "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
-                                     "v\(ver) (\(bld)) • \(5 - versionTapCount) more taps",
-                                     "v\(ver) (\(bld)) • あと \(5 - versionTapCount) 回タップ"
-                                 )
-                                 : "v\(ver) (Build \(bld))")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.4.0"
+                        let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "46"
+                        let versionText = versionTapCount > 0
+                            ? theme.tr(
+                                "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
+                                "v\(ver) (\(bld)) • \(5 - versionTapCount) more taps",
+                                "v\(ver) (\(bld)) • あと \(5 - versionTapCount) 回タップ"
+                            )
+                            : "v\(ver) (Build \(bld))"
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                Text(theme.tr("Shiori 離線導航", "Shiori Offline Navigation", "Shiori オフラインナビ"))
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text(versionText)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .fixedSize()
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(theme.tr("Shiori 離線導航", "Shiori Offline Navigation", "Shiori オフラインナビ"))
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.secondary)
+                                Text(versionText)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
                         }
+                        .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, 24, for: .scrollContent)
             .shDrawerNavigationBackground()
-            .navigationTitle(theme.tr("設定中心", "Settings"))
+            .navigationTitle(theme.tr("設定中心", "Settings", "設定"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(theme.tr("完成", "Done")) {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(theme.tr("完成", "Done", "完了")) {
                         closeSheet()
                     }
-                    .font(.subheadline.weight(.semibold))
+                    .fontWeight(.semibold)
                 }
             }
         }
@@ -329,10 +354,13 @@ public struct SettingsAndThemeSheetView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.body.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
         }
         .padding(.vertical, 3)
@@ -363,9 +391,11 @@ private struct LanguageSettingsSubView: View {
                                     .foregroundStyle(theme.routeGlowColor)
                             }
                         }
+                        .frame(minHeight: SHLayout.minTouchTarget)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(theme.appLanguage == item ? .isSelected : [])
                 }
             }
 
@@ -385,9 +415,11 @@ private struct LanguageSettingsSubView: View {
                                     .foregroundStyle(theme.routeGlowColor)
                             }
                         }
+                        .frame(minHeight: SHLayout.minTouchTarget)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(audio.voiceLanguage == item ? .isSelected : [])
                 }
             }
 
@@ -550,16 +582,34 @@ private struct VoiceSettingsContainerView: View {
                         .background(Color.blue.gradient, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(deviceTitle)
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                            Text(theme.tr("已自動記憶", "Auto-Saved", "自動保存"))
-                                .font(.caption2.bold())
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.green.opacity(0.16), in: Capsule())
-                                .foregroundStyle(Color.green)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                Text(deviceTitle)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                Text(theme.tr("已自動記憶", "Auto-Saved", "自動保存"))
+                                    .font(.caption2.bold())
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.green.opacity(0.16), in: Capsule())
+                                    .foregroundStyle(Color.green)
+                            }
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(deviceTitle)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(2)
+                                Text(theme.tr("已自動記憶", "Auto-Saved", "自動保存"))
+                                    .font(.caption2.bold())
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.green.opacity(0.16), in: Capsule())
+                                    .foregroundStyle(Color.green)
+                            }
                         }
                         Text(theme.tr(
                             "切換耳機或手機喇叭時自動還原此裝置語音設定",
@@ -627,6 +677,8 @@ private struct VoiceSettingsContainerView: View {
                             Spacer(minLength: 4)
                             Text(theme.enableEnforcementVoiceGroup ? "\(enforcementVoiceActiveCount)/5" : theme.tr("已關", "Off", "オフ"))
                                 .font(.caption2.weight(.semibold).monospacedDigit())
+                                .lineLimit(1)
+                                .fixedSize()
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .background(
@@ -730,6 +782,8 @@ private struct VoiceSettingsContainerView: View {
                             Spacer(minLength: 4)
                             Text(theme.enableNavigationVoiceGroup ? "\(navigationVoiceActiveCount)/4" : theme.tr("已關", "Off", "オフ"))
                                 .font(.caption2.weight(.semibold).monospacedDigit())
+                                .lineLimit(1)
+                                .fixedSize()
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .background(
@@ -904,12 +958,17 @@ private struct VoiceSettingsContainerView: View {
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
+                                    .truncationMode(.middle)
                             }
-                            Spacer()
+                            Spacer(minLength: 6)
                             Text(theme.tr("匯入", "Import", "読込"))
                                 .font(.caption.bold())
+                                .lineLimit(1)
+                                .fixedSize()
                                 .foregroundStyle(.green)
                         }
+                        .frame(minHeight: SHLayout.minTouchTarget)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -1026,6 +1085,8 @@ private struct VoiceSettingsContainerView: View {
                         Spacer()
                         Text("\(audio.bluetoothLeadInSilenceMs) ms")
                             .font(.caption.monospacedDigit())
+                            .lineLimit(1)
+                            .fixedSize()
                             .foregroundStyle(.secondary)
                     }
                     Slider(
@@ -1137,6 +1198,8 @@ private struct VoiceSettingsContainerView: View {
                      ? theme.tr("靜音", "Muted", "ミュート")
                      : "\(Int((value.wrappedValue * 100).rounded()))%")
                     .font(.caption.monospacedDigit())
+                    .lineLimit(1)
+                    .fixedSize()
                     .foregroundStyle(isMutedValue ? Color.orange : Color.secondary)
             }
             Slider(
@@ -1253,9 +1316,12 @@ private struct SavedAudioDeviceProfilesSubView: View {
                                 Text(title)
                                     .font(.subheadline.weight(.semibold))
                                     .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
                                 if isCurrent {
                                     Text(theme.tr("使用中", "Active", "使用中"))
                                         .font(.caption2.bold())
+                                        .lineLimit(1)
+                                        .fixedSize()
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
                                         .background(Color.green.opacity(0.16), in: Capsule())
@@ -1268,7 +1334,8 @@ private struct SavedAudioDeviceProfilesSubView: View {
                                 .lineLimit(2)
                         }
                     }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    .frame(minHeight: SHLayout.minTouchTarget)
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         if !isCurrent {
                             Button(role: .destructive) {
                                 audio.deleteSavedAudioDeviceProfile(forKey: profile.profileKey)
@@ -1386,12 +1453,16 @@ private struct ThemeAppearanceSubView: View {
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
-                        Path { p in
-                            p.move(to: CGPoint(x: 16, y: 58))
-                            p.addLine(to: CGPoint(x: 140, y: 22))
-                            p.addLine(to: CGPoint(x: 290, y: 44))
+                        GeometryReader { geo in
+                            Path { p in
+                                let w = geo.size.width
+                                let h = geo.size.height
+                                p.move(to: CGPoint(x: w * 0.05, y: h * 0.88))
+                                p.addLine(to: CGPoint(x: w * 0.48, y: h * 0.34))
+                                p.addLine(to: CGPoint(x: w * 0.95, y: h * 0.68))
+                            }
+                            .stroke(theme.routeGlowColor, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
                         }
-                        .stroke(theme.routeGlowColor, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
 
                         let bannerPreviewInk: Color = theme.effectiveDarkMapMode ? .white : Color(hex: "#0F172A")
                         HStack(spacing: 10) {
@@ -1433,9 +1504,13 @@ private struct ThemeAppearanceSubView: View {
                             systemImage: "textformat.size"
                         )
                         .font(.subheadline)
-                        Spacer()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        Spacer(minLength: 6)
                         Text(theme.fontSizeScale.localizedName(theme.appLanguage))
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize()
                             .foregroundStyle(theme.routeGlowColor)
                     }
                     Picker(theme.tr("字體大小", "Text Size", "文字サイズ"), selection: $theme.fontSizeScale) {
@@ -1454,9 +1529,13 @@ private struct ThemeAppearanceSubView: View {
                             systemImage: "arrow.up.left.and.arrow.down.right"
                         )
                         .font(.subheadline)
-                        Spacer()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        Spacer(minLength: 6)
                         Text(theme.interfaceSizeScale.localizedName(theme.appLanguage))
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize()
                             .foregroundStyle(theme.routeGlowColor)
                     }
                     Picker(theme.tr("介面與按鈕大小", "Interface & Button Size", "UI・ボタンサイズ"), selection: $theme.interfaceSizeScale) {
@@ -1693,8 +1772,9 @@ private struct PerformanceSettingsSubView: View {
                         } label: {
                             Text(preset.localizedName(theme.appLanguage))
                                 .font(.caption.bold())
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget - 8)
                         }
                         .buttonStyle(.bordered)
                         .tint(theme.performanceSettings == preset.presetSettings ? theme.routeGlowColor : Color.secondary)
@@ -1743,6 +1823,8 @@ private struct AppUpdateSettingsSubView: View {
                             if appUpdate.isCurrentUpdateSkipped {
                                 Text(theme.tr("已略過", "Skipped", "スキップ済"))
                                     .font(.caption2.bold())
+                                    .lineLimit(1)
+                                    .fixedSize()
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
                                     .background(Color.secondary.opacity(0.16), in: Capsule())
@@ -1777,12 +1859,14 @@ private struct AppUpdateSettingsSubView: View {
                                 appUpdate.clearSkippedVersion()
                             }
                             .font(.caption.bold())
+                            .frame(minHeight: SHLayout.minTouchTarget)
                         } else {
                             Button(theme.tr("略過此版本提醒", "Skip This Version", "このバージョンをスキップ")) {
                                 appUpdate.skipCurrentAvailableUpdate()
                             }
                             .font(.caption.bold())
                             .foregroundStyle(.secondary)
+                            .frame(minHeight: SHLayout.minTouchTarget)
                         }
                     }
                     .padding(.vertical, 4)
@@ -1842,6 +1926,7 @@ private struct MapAndBackupSubView: View {
     @State private var showingMapZipImporter: Bool = false
     @State private var showingBackupRestoreImporter: Bool = false
     @State private var exportedBackupURL: URL?
+    @State private var backupErrorMessage: String?
 
     var body: some View {
         Form {
@@ -1889,6 +1974,8 @@ private struct MapAndBackupSubView: View {
                                 ))
                                 .font(.subheadline.bold())
                                 .foregroundStyle(.blue)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                                 Text(ByteCountFormatter.string(fromByteCount: Int64(plan.totalDownloadBytes), countStyle: .file))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
@@ -1900,16 +1987,23 @@ private struct MapAndBackupSubView: View {
                         ProgressView(value: progress) {
                             Text("\(Int((progress * 100).rounded()))% • \(mod)")
                                 .font(.caption)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
-                        HStack {
+                        HStack(spacing: 8) {
                             Text("\(ByteCountFormatter.string(fromByteCount: dl, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: tot, countStyle: .file))")
                                 .font(.caption2.monospacedDigit())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                                 .foregroundStyle(.secondary)
-                            Spacer()
+                            Spacer(minLength: 4)
                             Button(theme.tr("取消", "Cancel", "キャンセル"), role: .destructive) {
                                 mapManager.cancelOnlineUpdate()
                             }
                             .font(.caption.bold())
+                            .lineLimit(1)
+                            .fixedSize()
+                            .buttonStyle(.borderless)
                         }
                     }
                 case .installing(let step):
@@ -1924,6 +2018,10 @@ private struct MapAndBackupSubView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                case .failed(let msg):
+                    Label(msg, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
                 default:
                     EmptyView()
                 }
@@ -1956,14 +2054,24 @@ private struct MapAndBackupSubView: View {
                     ProgressView(theme.tr("處理備份中...", "Processing backup..."))
                 } else {
                     Button {
+                        backupErrorMessage = nil
                         Task {
-                            exportedBackupURL = try? await backup.exportBackupArchive()
+                            do {
+                                exportedBackupURL = try await backup.exportBackupArchive()
+                            } catch {
+                                backupErrorMessage = theme.tr(
+                                    "匯出備份失敗：\(error.localizedDescription)",
+                                    "Backup export failed: \(error.localizedDescription)",
+                                    "バックアップ書き出し失敗：\(error.localizedDescription)"
+                                )
+                            }
                         }
                     } label: {
                         Label(theme.tr("匯出備份檔 (.sbak)", "Export Backup (.sbak)"), systemImage: "externaldrive.badge.timemachine")
                     }
 
                     Button {
+                        backupErrorMessage = nil
                         showingBackupRestoreImporter = true
                     } label: {
                         Label(theme.tr("還原備份檔 (.sbak)", "Restore Backup (.sbak)"), systemImage: "arrow.clockwise.icloud")
@@ -1977,11 +2085,35 @@ private struct MapAndBackupSubView: View {
                             "Share / Save \(url.lastPathComponent)",
                             "\(url.lastPathComponent) を共有・保存"
                         ), systemImage: "square.and.arrow.up")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                     }
                 }
 
-                if let msg = backup.lastBackupMessage {
-                    Text(msg).font(.caption).foregroundStyle(.green)
+                if let err = backupErrorMessage {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button {
+                            backupErrorMessage = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .shMinimumTouchTarget()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(theme.tr("關閉錯誤提示", "Dismiss Error", "エラーを閉じる"))
+                    }
+                } else if let msg = backup.lastBackupMessage {
+                    Label(msg, systemImage: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.green)
                 }
             }
         }
@@ -2003,8 +2135,10 @@ private struct MapAndBackupSubView: View {
             #if canImport(UIKit)
             SHDocumentPickerSheet(contentTypes: [.item]) { url in
                 showingBackupRestoreImporter = false
+                backupErrorMessage = nil
                 Task {
-                    if (try? await backup.restoreBackupArchive(from: url)) != nil {
+                    do {
+                        try await backup.restoreBackupArchive(from: url)
                         // Audit #12 & Bug #137 (v1.0.65) + v3.4.0 sync: Hot-reload all restored theme, voice, music, trips & route preferences!
                         theme.reloadFromUserDefaults()
                         audio.reloadFromUserDefaults()
@@ -2017,6 +2151,12 @@ private struct MapAndBackupSubView: View {
                         nav.reloadPreferencesFromUserDefaults()
                         nav.refreshIdleTimerAndPerformanceMode()
                         await recorder.refreshTrips()
+                    } catch {
+                        backupErrorMessage = theme.tr(
+                            "還原備份失敗：\(error.localizedDescription)",
+                            "Backup restore failed: \(error.localizedDescription)",
+                            "バックアップ復元失敗：\(error.localizedDescription)"
+                        )
                     }
                 }
             } onCancel: {

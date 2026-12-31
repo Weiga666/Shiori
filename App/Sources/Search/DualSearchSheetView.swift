@@ -74,9 +74,17 @@ public struct DualSearchSheetView: View {
     public var onOpenParkingNearPlace: ((_ title: String, _ coordinate: CLLocationCoordinate2D) -> Void)?
     public var onExpandDrawer: (() -> Void)?
 
+    private enum SearchFieldFocus: Hashable {
+        case mainQuery
+        case crossRoadA
+        case crossRoadB
+    }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.shRequestGlassDrawerDetent) private var requestGlassDrawerDetent
+    @FocusState private var focusedField: SearchFieldFocus?
 
     @Query(
         sort: [SortDescriptor(\SHFavoritePlaceModel.createdAt, order: .reverse)],
@@ -180,6 +188,7 @@ public struct DualSearchSheetView: View {
     }
 
     private func dismissKeyboard() {
+        focusedField = nil
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
@@ -427,19 +436,39 @@ public struct DualSearchSheetView: View {
                     ))
                 }
             }
+            .onChange(of: focusedField) { _, newFocus in
+                if newFocus != nil {
+                    requestGlassDrawerDetent(.large)
+                    onExpandDrawer?()
+                }
+            }
+            .onChange(of: subMode) { _, newMode in
+                if newMode == .favorites {
+                    dismissKeyboard()
+                }
+            }
             .onChange(of: activeTab) { _, newTab in
                 if newTab == .embeddedGoogle {
                     prepareSwitchToEmbeddedGoogle()
+                    requestGlassDrawerDetent(.large)
                     onExpandDrawer?()
                 }
             }
             .onChange(of: queryText) { oldVal, newVal in
                 if oldVal.isEmpty && !newVal.isEmpty {
+                    requestGlassDrawerDetent(.large)
                     onExpandDrawer?()
                 }
             }
             .onChange(of: crossRoadA) { oldVal, newVal in
                 if oldVal.isEmpty && !newVal.isEmpty {
+                    requestGlassDrawerDetent(.large)
+                    onExpandDrawer?()
+                }
+            }
+            .onChange(of: crossRoadB) { oldVal, newVal in
+                if oldVal.isEmpty && !newVal.isEmpty {
+                    requestGlassDrawerDetent(.large)
                     onExpandDrawer?()
                 }
             }
@@ -520,6 +549,7 @@ public struct DualSearchSheetView: View {
             }
             .sheet(isPresented: $showingSaveFavoriteSheet) {
                 saveFavoriteSheet
+                    .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
@@ -549,54 +579,87 @@ public struct DualSearchSheetView: View {
 
             if subMode == .all {
                 HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField(
-                        theme.tr("搜尋地址、地標或貼上 Google 地圖連結", "Search address, place or map link", "住所・スポット検索またはリンク貼付"),
-                        text: $queryText
-                    )
-                    .autocorrectionDisabled()
-                    .writingToolsBehavior(.disabled)
-                    .submitLabel(.search)
-                    .onSubmit {
-                        let trimmed = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if GoogleMapsLinkParser.containsGoogleMapsLink(trimmed) ||
-                           GoogleMapsLinkParser.looksLikeCoordinatePair(trimmed) {
-                            resolvePastedLinkAndPreview(trimmed)
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(.secondary)
+                        TextField(
+                            theme.tr("搜尋地址、地標或貼上 Google 地圖連結", "Search address, place or map link", "住所・スポット検索またはリンク貼付"),
+                            text: $queryText
+                        )
+                        .focused($focusedField, equals: .mainQuery)
+                        .autocorrectionDisabled()
+                        .writingToolsBehavior(.disabled)
+                        .submitLabel(.search)
+                        .onSubmit {
+                            let trimmed = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if GoogleMapsLinkParser.containsGoogleMapsLink(trimmed) ||
+                               GoogleMapsLinkParser.looksLikeCoordinatePair(trimmed) {
+                                dismissKeyboard()
+                                resolvePastedLinkAndPreview(trimmed)
+                            } else {
+                                dismissKeyboard()
+                            }
+                        }
+                        if !queryText.isEmpty {
+                            Button {
+                                queryText = ""
+                                lastGoogleSubmittedQuery = ""
+                                lastGoogleSubmittedURL = nil
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                                    .shMinimumTouchTarget()
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(theme.tr("清除搜尋字詞", "Clear Search", "クリア"))
+                        } else {
+                            Button {
+                                dismissKeyboard()
+                                if let pb = UIPasteboard.general.string, GoogleMapsLinkParser.containsGoogleMapsLink(pb) {
+                                    sharedLinkInput = pb
+                                }
+                                showingLinkPasteAlert = true
+                            } label: {
+                                Image(systemName: "link")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.blue)
+                                    .shMinimumTouchTarget()
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(theme.tr("貼上地圖連結搜尋", "Paste Map Link", "マップリンクを貼り付け"))
                         }
                     }
-                    if !queryText.isEmpty {
+                    .padding(.leading, 12)
+                    .padding(.trailing, 2)
+                    .frame(minHeight: SHLayout.minTouchTarget)
+                    .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(
+                                focusedField == .mainQuery ? Color.blue.opacity(0.55) : Color.primary.opacity(0.08),
+                                lineWidth: focusedField == .mainQuery ? 1.2 : 0.6
+                            )
+                    )
+
+                    if focusedField == .mainQuery {
                         Button {
-                            queryText = ""
-                            lastGoogleSubmittedQuery = ""
-                            lastGoogleSubmittedURL = nil
+                            dismissKeyboard()
                         } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                                .shMinimumTouchTarget()
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(theme.tr("清除搜尋字詞", "Clear Search", "クリア"))
-                    } else {
-                        Button {
-                            if let pb = UIPasteboard.general.string, GoogleMapsLinkParser.containsGoogleMapsLink(pb) {
-                                sharedLinkInput = pb
-                            }
-                            showingLinkPasteAlert = true
-                        } label: {
-                            Image(systemName: "link")
-                                .font(.subheadline.weight(.semibold))
+                            Text(theme.tr("取消", "Cancel", "完了"))
+                                .font(.subheadline.weight(.medium))
                                 .foregroundStyle(Color.blue)
-                                .shMinimumTouchTarget()
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .frame(minHeight: SHLayout.minTouchTarget)
+                                .padding(.horizontal, 4)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(theme.tr("貼上地圖連結搜尋", "Paste Map Link", "マップリンクを貼り付け"))
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                        .accessibilityLabel(theme.tr("收起鍵盤", "Dismiss Keyboard", "キーボードを閉じる"))
                     }
                 }
-                .padding(.leading, 12)
-                .padding(.trailing, 2)
-                .frame(minHeight: SHLayout.minTouchTarget)
-                .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .animation(.easeInOut(duration: 0.2), value: focusedField == .mainQuery)
                 .padding(.horizontal, hPad)
 
                 if GoogleMapsLinkParser.containsGoogleMapsLink(queryText) ||
@@ -657,6 +720,7 @@ public struct DualSearchSheetView: View {
                             Text(m.localizedTitle(theme.appLanguage))
                                 .font(.caption.weight(.semibold))
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.78)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, compact ? 6 : 7)
@@ -744,19 +808,43 @@ public struct DualSearchSheetView: View {
 
             case .intersection:
                 HStack(spacing: 8) {
-                    TextField(theme.tr("道路 A (如：信義路五段)", "Road A (e.g. Xinyi Rd Sec 5)"), text: $crossRoadA)
+                    TextField(theme.tr("道路 A (如：信義路五段)", "Road A (e.g. Xinyi Rd Sec 5)", "道路A（例：信義路五段）"), text: $crossRoadA)
+                        .focused($focusedField, equals: .crossRoadA)
                         .autocorrectionDisabled()
                         .writingToolsBehavior(.disabled)
+                        .submitLabel(.next)
+                        .onSubmit {
+                            focusedField = .crossRoadB
+                        }
                         .padding(compact ? 8 : 10)
                         .frame(minHeight: SHLayout.minTouchTarget)
-                        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(
+                                    focusedField == .crossRoadA ? Color.blue.opacity(0.55) : Color.primary.opacity(0.08),
+                                    lineWidth: focusedField == .crossRoadA ? 1.2 : 0.6
+                                )
+                        )
                     Text("×").font(.headline).foregroundStyle(.secondary)
-                    TextField(theme.tr("道路 B (如：松仁路)", "Road B (e.g. Songren Rd)"), text: $crossRoadB)
+                    TextField(theme.tr("道路 B (如：松仁路)", "Road B (e.g. Songren Rd)", "道路B（例：松仁路）"), text: $crossRoadB)
+                        .focused($focusedField, equals: .crossRoadB)
                         .autocorrectionDisabled()
                         .writingToolsBehavior(.disabled)
+                        .submitLabel(.search)
+                        .onSubmit {
+                            dismissKeyboard()
+                        }
                         .padding(compact ? 8 : 10)
                         .frame(minHeight: SHLayout.minTouchTarget)
-                        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(
+                                    focusedField == .crossRoadB ? Color.blue.opacity(0.55) : Color.primary.opacity(0.08),
+                                    lineWidth: focusedField == .crossRoadB ? 1.2 : 0.6
+                                )
+                        )
                 }
                 .padding(.horizontal, hPad)
 
@@ -980,8 +1068,13 @@ public struct DualSearchSheetView: View {
                                         .foregroundStyle(.blue)
                                     Text(inter.description)
                                         .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Spacer(minLength: 0)
                                 }
+                                .frame(minHeight: SHLayout.minTouchTarget)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
                             .listRowBackground(Color.clear)
                         }
                     }
@@ -990,15 +1083,21 @@ public struct DualSearchSheetView: View {
                     if filteredFavorites.isEmpty {
                         ContentUnavailableView(
                             selectedFolderFilter == "全部"
-                                ? theme.tr("尚無常用收藏地點", "No Saved Places Yet")
+                                ? theme.tr("尚無常用收藏地點", "No Saved Places Yet", "保存済みの場所がありません")
                                 : theme.tr(
                                     "「\(selectedFolderFilter)」資料夾尚無地點",
                                     "No places in \"\(selectedFolderFilter == "預設收藏" ? "Default" : selectedFolderFilter)\"",
                                     "「\(selectedFolderFilter == "預設收藏" ? "デフォルト" : selectedFolderFilter)」フォルダは空です"
                                 ),
                             systemImage: "folder.badge.questionmark",
-                            description: Text(theme.tr("搜尋目的地並點選「收藏」，即可歸類至自訂資料夾並重新命名。", "Search a place and tap Save to organize and rename your favorites."))
+                            description: Text(theme.tr(
+                                "搜尋目的地並點選「收藏」，即可歸類至自訂資料夾並重新命名。",
+                                "Search a place and tap Save to organize and rename your favorites.",
+                                "目的地を検索して「保存」を押すと、フォルダ整理や名前変更ができます。"
+                            ))
                         )
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                     } else {
                         ForEach(filteredFavorites) { fav in
                             HStack(spacing: 10) {
@@ -1208,10 +1307,16 @@ public struct DualSearchSheetView: View {
     private var recentSearchHistorySection: some View {
         if recentSearches.isEmpty {
             ContentUnavailableView(
-                theme.tr("輸入門牌地址開始搜尋", "Search Taiwan Addresses & Places"),
+                theme.tr("輸入門牌地址開始搜尋", "Search Taiwan Addresses & Places", "住所やスポットを入力して検索"),
                 systemImage: "clock.arrow.circlepath",
-                description: Text(theme.tr("搜尋並選取過的地點會自動儲存在「最近搜尋紀錄」中。", "Places you search and select will appear here automatically."))
+                description: Text(theme.tr(
+                    "搜尋並選取過的地點會自動儲存在「最近搜尋紀錄」中。",
+                    "Places you search and select will appear here automatically.",
+                    "検索して選択した場所は履歴に自動保存されます。"
+                ))
             )
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
         } else {
             Section {
                 let visibleRecents = Array(recentSearches.prefix(20))
@@ -1233,6 +1338,7 @@ public struct DualSearchSheetView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(rec.title)
                                     .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
                                     .lineLimit(1)
                                 if !rec.address.isEmpty && rec.address != rec.title {
                                     Text(rec.address)
@@ -1241,8 +1347,12 @@ public struct DualSearchSheetView: View {
                                         .lineLimit(1)
                                 }
                             }
+                            Spacer(minLength: 0)
                         }
+                        .frame(minHeight: SHLayout.minTouchTarget)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                     .contextMenu {
                         if let onOpenParkingNearPlace {
                             Button {
@@ -1264,15 +1374,17 @@ public struct DualSearchSheetView: View {
                 }
             } header: {
                 HStack {
-                    Text(theme.tr("最近搜尋紀錄", "Recent Searches"))
+                    Text(theme.tr("最近搜尋紀錄", "Recent Searches", "最近の検索履歴"))
                     Spacer()
-                    Button(theme.tr("清除全部", "Clear All")) {
+                    Button(theme.tr("清除全部", "Clear All", "すべて消去")) {
                         for rec in recentSearches {
                             modelContext.delete(rec)
                         }
                         try? modelContext.save()
                     }
                     .font(.caption.bold())
+                    .frame(minHeight: 36)
+                    .contentShape(Rectangle())
                 }
             }
         }
@@ -1365,8 +1477,10 @@ public struct DualSearchSheetView: View {
                                     saveFavCustomName = preset
                                 }
                                 .buttonStyle(.bordered)
+                                .controlSize(.small)
                                 .tint(saveFavCustomName == preset ? theme.routeGlowColor : .secondary)
                                 .font(.caption2.bold())
+                                .frame(minHeight: 34)
                             }
                         }
                     }
@@ -1426,63 +1540,74 @@ public struct DualSearchSheetView: View {
     ) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: isCompactHeight ? 10 : 14) {
-                HStack {
+                VStack(alignment: .leading, spacing: 8) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(title).font(.title3.bold())
+                        Text(title)
+                            .font(.title3.bold())
+                            .fixedSize(horizontal: false, vertical: true)
                         if !address.isEmpty && address != title {
                             Text(address)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         Text(theme.tr(
                             "目前車種：\(nav.preferences.vehicle.displayName)",
                             "Vehicle: \(nav.preferences.vehicle.localizedName(.english))",
                             "車種：\(nav.preferences.vehicle.localizedName(.japanese))"
                         ))
-                            .font(.caption.bold())
-                            .foregroundStyle(theme.routeGlowColor)
-                    }
-                    Spacer()
-                    Button {
-                        if let openLive = onOpenLiveStopEditor {
-                            nav.enterRoutePreview(
-                                destination: destination,
-                                title: title,
-                                address: address,
-                                routes: routeAlternatives,
-                                selectedRouteID: routeAlternatives.first?.id,
-                                weather: previewWeather,
-                                initialWaypoints: draftWaypoints,
-                                destinationHint: selectedHint
-                            )
-                            closeSheet()
-                            openLive()
-                        } else {
-                            showingDraftStopsSheet = true
-                        }
-                    } label: {
-                        Label(
-                            draftWaypoints.isEmpty
-                                ? theme.tr("停靠點", "Stops", "経由地")
-                                : theme.tr("停靠點 (\(draftWaypoints.count))", "Stops (\(draftWaypoints.count))", "経由 (\(draftWaypoints.count))"),
-                            systemImage: "plus.circle.fill"
-                        )
                         .font(.caption.bold())
+                        .foregroundStyle(theme.routeGlowColor)
                     }
-                    .buttonStyle(.bordered)
-                    .tint(.blue)
 
-                    Button {
-                        saveFavCustomName = title
-                        saveFavTargetAddress = address.isEmpty ? title : address
-                        saveFavTargetCoord = destination
-                        saveFavFolder = (selectedFolderFilter != "全部") ? selectedFolderFilter : "預設收藏"
-                        showingSaveFavoriteSheet = true
-                    } label: {
-                        Label(theme.tr("收藏", "Save"), systemImage: "star.fill")
+                    HStack(spacing: 8) {
+                        Button {
+                            if let openLive = onOpenLiveStopEditor {
+                                nav.enterRoutePreview(
+                                    destination: destination,
+                                    title: title,
+                                    address: address,
+                                    routes: routeAlternatives,
+                                    selectedRouteID: routeAlternatives.first?.id,
+                                    weather: previewWeather,
+                                    initialWaypoints: draftWaypoints,
+                                    destinationHint: selectedHint
+                                )
+                                closeSheet()
+                                openLive()
+                            } else {
+                                showingDraftStopsSheet = true
+                            }
+                        } label: {
+                            Label(
+                                draftWaypoints.isEmpty
+                                    ? theme.tr("停靠點", "Stops", "経由地")
+                                    : theme.tr("停靠點 (\(draftWaypoints.count))", "Stops (\(draftWaypoints.count))", "経由 (\(draftWaypoints.count))"),
+                                systemImage: "plus.circle.fill"
+                            )
                             .font(.caption.bold())
+                            .lineLimit(1)
+                            .frame(minHeight: 34)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.blue)
+
+                        Button {
+                            saveFavCustomName = title
+                            saveFavTargetAddress = address.isEmpty ? title : address
+                            saveFavTargetCoord = destination
+                            saveFavFolder = (selectedFolderFilter != "全部") ? selectedFolderFilter : "預設收藏"
+                            showingSaveFavoriteSheet = true
+                        } label: {
+                            Label(theme.tr("收藏", "Save", "保存"), systemImage: "star.fill")
+                                .font(.caption.bold())
+                                .lineLimit(1)
+                                .frame(minHeight: 34)
+                        }
+                        .buttonStyle(.bordered)
+
+                        Spacer(minLength: 0)
                     }
-                    .buttonStyle(.bordered)
                 }
 
                 // Req #83 (v1.0.40): Live multi-stop chain summary inside Search Route Preview
@@ -1514,6 +1639,8 @@ public struct DualSearchSheetView: View {
                             }
                             .font(.caption2.bold())
                             .foregroundStyle(.orange)
+                            .frame(minHeight: 36)
+                            .contentShape(Rectangle())
                         }
                     }
                     .padding(10)
@@ -1524,16 +1651,16 @@ public struct DualSearchSheetView: View {
                     HStack(spacing: 8) {
                         Toggle(theme.tr("離線路況", "Offline Traffic", "オフライン渋滞"), isOn: $nav.preferences.useOfflineTraffic)
                             .toggleStyle(.button)
-                        Toggle(theme.tr("少紅綠燈優先", "Fewer Lights"), isOn: $nav.preferences.fewerTrafficLights)
+                        Toggle(theme.tr("少紅綠燈優先", "Fewer Lights", "信号少なめ"), isOn: $nav.preferences.fewerTrafficLights)
                             .toggleStyle(.button)
-                        Toggle(theme.tr("避開極窄小巷", "Avoid Alleys"), isOn: $nav.preferences.avoidNarrowAlleys)
+                        Toggle(theme.tr("避開極窄小巷", "Avoid Alleys", "細道回避"), isOn: $nav.preferences.avoidNarrowAlleys)
                             .toggleStyle(.button)
                         if nav.preferences.vehicle == .car {
-                            Toggle(theme.tr("避開收費國道", "Avoid Tolls"), isOn: $nav.preferences.avoidTolls)
+                            Toggle(theme.tr("避開收費國道", "Avoid Tolls", "有料回避"), isOn: $nav.preferences.avoidTolls)
                                 .toggleStyle(.button)
                         }
                         if nav.preferences.vehicle == .bigBike {
-                            Toggle(theme.tr("重機國道解鎖", "Freeway Unlock"), isOn: $nav.preferences.unlockBigBikeFreeway)
+                            Toggle(theme.tr("重機國道解鎖", "Freeway Unlock", "高速解禁"), isOn: $nav.preferences.unlockBigBikeFreeway)
                                 .toggleStyle(.button)
                                 .tint(.orange)
                         }
@@ -1672,6 +1799,7 @@ public struct DualSearchSheetView: View {
                                     Text(theme.tr("開始導航", "Start", "ナビ開始"))
                                         .font(.subheadline.bold())
                                         .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
                                         .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
                                         .foregroundStyle(Color.green)
                                         .background(Color.green.opacity(0.08), in: Capsule())
@@ -1696,6 +1824,7 @@ public struct DualSearchSheetView: View {
                                     Text(theme.tr("預覽路線", "Preview", "プレビュー"))
                                         .font(.subheadline.bold())
                                         .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
                                         .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
                                         .background(theme.routeGlowColor, in: Capsule())
                                         .foregroundStyle(theme.routeGlowForegroundColor)

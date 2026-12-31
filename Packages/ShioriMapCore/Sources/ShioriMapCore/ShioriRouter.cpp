@@ -860,7 +860,8 @@ bool hasCompetingStraightBranch(const SnetRoadGraph& net, uint32_t node_id,
 int detectDivergingForkSide(const SnetRoadGraph& net, uint32_t node_id,
                             uint32_t prev_gl, uint32_t cur_gl,
                             double prev_bearing, double cur_bearing,
-                            VehicleType vt, bool unlock_bigbike) {
+                            VehicleType vt, bool unlock_bigbike,
+                            bool recently_exited_tunnel = false) {
     if (prev_bearing < 0.0 || cur_bearing < 0.0 || node_id >= net.nodeCount()) return 0;
     const auto& cur_cl = net.link(cur_gl);
     const auto& prev_cl = net.link(prev_gl);
@@ -910,8 +911,9 @@ int detectDivergingForkSide(const SnetRoadGraph& net, uint32_t node_id,
             break;
         }
     }
-    const double min_edge_sep = cur_cl.isRamp() ? 3.5 : 6.0;
-    const double min_final_sep = cur_cl.isRamp() ? 3.5 : 6.5;
+    const bool allow_shallow_tunnel_exit_fork = recently_exited_tunnel && cur_cl.frc <= 1 && !cur_cl.isRamp();
+    const double min_edge_sep = (cur_cl.isRamp() || allow_shallow_tunnel_exit_fork) ? 3.5 : 6.0;
+    const double min_final_sep = (cur_cl.isRamp() || allow_shallow_tunnel_exit_fork) ? 3.5 : 6.5;
 
     for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
         const auto& e = edges[ei];
@@ -939,7 +941,10 @@ int detectDivergingForkSide(const SnetRoadGraph& net, uint32_t node_id,
         }
         // Driving straight on a main highway/expressway (!isRamp) past an off-ramp or lower-class exit
         // on the same road name with tiny deflection (< 10 deg) is NOT a Y-fork — do not nag at every passed exit!
+        // Exception: right after exiting a tunnel/underpass (<= 200m), an immediate expressway off-ramp split
+        // (e.g. Jianguo Expressway NB tunnel exit -> Xinsheng S. left off-ramp at N424789) MUST announce Keep Right/Left!
         if (!cur_cl.isRamp() && (alt.isRamp() || alt.frc > cur_cl.frc) &&
+            !(allow_shallow_tunnel_exit_fork && alt.isRamp()) &&
             std::abs(chosen_delta) < 10.0 && !cur_base.empty() && cur_base == prev_base) {
             continue;
         }
@@ -2905,10 +2910,22 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         const bool name_changed = !skip_dup_turn && base_name_changed &&
                                   (std::abs(delta) > 30.0 ||
                                    (cl.frc != prev_cl.frc && (cl.frc <= 1 || prev_cl.frc <= 1)));
+        bool recently_exited_tunnel = false;
+        if (prev_exists && !cl.isTunnel() && cl.frc <= 1) {
+            double back_dist = 0.0;
+            for (size_t k = i; k > 0 && back_dist <= 200.0; --k) {
+                const auto& bk_cl = net_.link(state_seq[k - 1] >> 1);
+                if (bk_cl.isTunnel()) {
+                    recently_exited_tunnel = true;
+                    break;
+                }
+                back_dist += link_seg_dist[k - 1];
+            }
+        }
         const int fork_side = (prev_exists && !skip_dup_turn && !inside_roundabout && !entered_roundabout && !exited_roundabout &&
                                !entered_tunnel && !switched_fast_slow)
             ? detectDivergingForkSide(net_, transition_node, prev_gl, gl_id, prev_bearing, cur_bearing,
-                                      opts.vehicle, opts.unlock_bigbike_freeway)
+                                      opts.vehicle, opts.unlock_bigbike_freeway, recently_exited_tunnel)
             : 0;
 
         // Bug #56 + Item #7 (v1.0.20) + Bug #89 (v1.0.24) Fix: Determine whether this maneuver intersection is signalized.

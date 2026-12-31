@@ -660,6 +660,7 @@ public struct NavigationHUDView: View {
                 )
                 .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 .frame(maxWidth: .infinity, alignment: .bottom)
+                .padding(.leading, leftColumnWidth + 10)
             }
         }
         .animation(.spring(response: 0.34, dampingFraction: 0.85), value: showControls)

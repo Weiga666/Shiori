@@ -283,7 +283,8 @@ public struct LiveRouteStopsOverlayView: View {
                     .font(isUltraShort ? .subheadline.weight(.bold) : .headline)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.80)
+                    .minimumScaleFactor(0.78)
+                    .layoutPriority(1)
 
                 Spacer(minLength: 4)
 
@@ -295,6 +296,7 @@ public struct LiveRouteStopsOverlayView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.red)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.78)
                             .frame(minHeight: SHLayout.minTouchTarget)
                             .padding(.horizontal, 4)
                             .contentShape(Rectangle())
@@ -350,7 +352,7 @@ public struct LiveRouteStopsOverlayView: View {
 
             // 1b. Expandable Route Preferences Chip Strip
             if showPreferenceStrip {
-                ScrollView(.horizontal, showsIndicators: false) {
+                ScrollView(.horizontal) {
                     HStack(spacing: isUltraShort ? 5 : 7) {
                         preferenceChip(
                             theme.tr("離線路況", "Offline Traffic", "渋滞考慮"),
@@ -384,6 +386,7 @@ public struct LiveRouteStopsOverlayView: View {
                     }
                     .padding(.vertical, 1)
                 }
+                .scrollIndicators(.hidden)
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
@@ -450,7 +453,7 @@ public struct LiveRouteStopsOverlayView: View {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.system(size: isUltraShort ? 16 : 18))
                                     .foregroundStyle(.secondary)
-                                    .frame(minWidth: isUltraShort ? 36 : SHLayout.minTouchTarget, minHeight: isUltraShort ? 36 : SHLayout.minTouchTarget)
+                                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: isUltraShort ? 40 : SHLayout.minTouchTarget)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -495,7 +498,7 @@ public struct LiveRouteStopsOverlayView: View {
                         .lineLimit(1)
                 }
                 .padding(.horizontal, isUltraShort ? 10 : 12)
-                .frame(minHeight: isUltraShort ? 38 : SHLayout.minTouchTarget)
+                .frame(minHeight: SHLayout.minTouchTarget)
                 .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: innerRadius, style: .continuous))
             }
             .buttonStyle(.plain)
@@ -521,7 +524,7 @@ public struct LiveRouteStopsOverlayView: View {
                         }
                     }
 
-                    ScrollView(.horizontal, showsIndicators: false) {
+                    ScrollView(.horizontal) {
                         HStack(spacing: isUltraShort ? 6 : 8) {
                             ForEach(nav.previewRoutes) { route in
                                 let isSelected = (route.id == nav.selectedPreviewRouteID)
@@ -536,6 +539,7 @@ public struct LiveRouteStopsOverlayView: View {
                         }
                         .padding(.vertical, 1)
                     }
+                    .scrollIndicators(.hidden)
                 }
             } else if !isUpdatingRoute && !nav.isRecalculatingPreview && nav.isLiveStopsEditingActive {
                 Text(theme.tr(
@@ -573,7 +577,7 @@ public struct LiveRouteStopsOverlayView: View {
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .padding(.horizontal, isUltraShort ? 14 : 18)
-                        .frame(minHeight: isUltraShort ? 38 : SHLayout.minTouchTarget)
+                        .frame(minHeight: SHLayout.minTouchTarget)
                         .background(
                             (isUpdatingRoute || nav.isRecalculatingPreview || (isActiveNav && selectedRoute == nil))
                                 ? Color.blue.opacity(0.45)
@@ -610,8 +614,7 @@ public struct LiveRouteStopsOverlayView: View {
                     Capsule().strokeBorder(isOn.wrappedValue ? Color.blue.opacity(0.70) : Color.clear, lineWidth: 1.0)
                 )
                 .foregroundStyle(isOn.wrappedValue ? Color.blue : Color.primary)
-                .frame(minHeight: compact ? 32 : 36)
-                .contentShape(Rectangle())
+                .shMinimumTouchTarget(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isOn.wrappedValue ? .isSelected : [])
@@ -940,49 +943,84 @@ public struct AddRouteStopPickerSheet: View {
                             onSelectStop(title, addr, coord, hint)
                         }
                     )
+                    .environment(\.shRequestGlassDrawerDetent, SHGlassDrawerDetentRequestAction { detent in
+                        if detent == .large {
+                            selectedDetent?.wrappedValue = .large
+                        }
+                    })
                     .padding(.horizontal, 12)
                 } else {
                 // Clean Apple Maps search field
                 HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField(
-                        theme.tr("搜尋地址、地標或貼上 Google 地圖連結", "Search address, place or paste map link", "住所・スポット検索またはリンク貼付"),
-                        text: $queryText
-                    )
-                    .focused($isSearchFieldFocused)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .writingToolsBehavior(.disabled)
-                    .submitLabel(.search)
-                    .onSubmit {
-                        let trimmed = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if GoogleMapsLinkParser.containsGoogleMapsLink(trimmed) ||
-                           GoogleMapsLinkParser.looksLikeCoordinatePair(trimmed) {
-                            resolveLink(trimmed)
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(.secondary)
+                        TextField(
+                            theme.tr("搜尋地址、地標或貼上 Google 地圖連結", "Search address, place or paste map link", "住所・スポット検索またはリンク貼付"),
+                            text: $queryText
+                        )
+                        .focused($isSearchFieldFocused)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .writingToolsBehavior(.disabled)
+                        .submitLabel(.search)
+                        .onSubmit {
+                            let trimmed = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            isSearchFieldFocused = false
+                            if GoogleMapsLinkParser.containsGoogleMapsLink(trimmed) ||
+                               GoogleMapsLinkParser.looksLikeCoordinatePair(trimmed) {
+                                resolveLink(trimmed)
+                            }
+                        }
+
+                        if !queryText.isEmpty {
+                            Button {
+                                queryText = ""
+                                selectedQuickCategory = nil
+                                addressResults = []
+                                poiResults = []
+                                linkResolveError = nil
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                                    .shMinimumTouchTarget()
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(theme.tr("清除搜尋字詞", "Clear Search", "クリア"))
                         }
                     }
+                    .padding(.leading, 12)
+                    .padding(.trailing, queryText.isEmpty ? 12 : 2)
+                    .frame(minHeight: SHLayout.minTouchTarget)
+                    .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(
+                                isSearchFieldFocused ? Color.blue.opacity(0.55) : Color.primary.opacity(0.08),
+                                lineWidth: isSearchFieldFocused ? 1.2 : 0.6
+                            )
+                    )
 
-                    if !queryText.isEmpty {
+                    if isSearchFieldFocused {
                         Button {
-                            queryText = ""
-                            selectedQuickCategory = nil
-                            addressResults = []
-                            poiResults = []
-                            linkResolveError = nil
+                            isSearchFieldFocused = false
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                         } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                                .shMinimumTouchTarget()
+                            Text(theme.tr("取消", "Cancel", "完了"))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Color.blue)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .frame(minHeight: SHLayout.minTouchTarget)
+                                .padding(.horizontal, 4)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(theme.tr("清除搜尋字詞", "Clear Search", "クリア"))
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                        .accessibilityLabel(theme.tr("收起鍵盤", "Dismiss Keyboard", "キーボードを閉じる"))
                     }
                 }
-                .padding(.leading, 12)
-                .padding(.trailing, queryText.isEmpty ? 12 : 2)
-                .frame(minHeight: SHLayout.minTouchTarget)
-                .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .animation(.easeInOut(duration: 0.2), value: isSearchFieldFocused)
                 .padding(.horizontal)
 
                 if GoogleMapsLinkParser.containsGoogleMapsLink(queryText) ||
@@ -1015,11 +1053,12 @@ public struct AddRouteStopPickerSheet: View {
                 }
 
                 // 1-Tap Quick Category Chips
-                ScrollView(.horizontal, showsIndicators: false) {
+                ScrollView(.horizontal) {
                     HStack(spacing: 8) {
                         ForEach(quickCategories, id: \.zhTitle) { cat in
                             let isSelected = (selectedQuickCategory == cat.zhTitle)
                             Button {
+                                isSearchFieldFocused = false
                                 selectedQuickCategory = cat.zhTitle
                                 queryText = cat.keyword
                                 selectedDetent?.wrappedValue = .large
@@ -1047,6 +1086,7 @@ public struct AddRouteStopPickerSheet: View {
                     }
                     .padding(.horizontal)
                 }
+                .scrollIndicators(.hidden)
 
                 List {
                     if isSearching {
@@ -1131,6 +1171,18 @@ public struct AddRouteStopPickerSheet: View {
                                 )
                             }
                         }
+                    } else if trimmedQuery.isEmpty && favoriteModels.isEmpty {
+                        ContentUnavailableView(
+                            theme.tr("搜尋或挑選沿途停靠點", "Search or Pick a Stop", "経由地を検索または選択"),
+                            systemImage: "plus.circle.dashed",
+                            description: Text(theme.tr(
+                                "輸入地址、店名、貼上 Google 地圖連結，或直接點選上方快捷分類。",
+                                "Enter an address, place, map link, or tap a quick category above.",
+                                "住所・スポット・リンクを入力するか、上のカテゴリを選択してください。"
+                            ))
+                        )
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                     }
                 }
                 .listStyle(.plain)
@@ -1156,10 +1208,14 @@ public struct AddRouteStopPickerSheet: View {
                     selectedDetent?.wrappedValue = .large
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                selectedDetent?.wrappedValue = .large
+            }
             .task(id: queryText) {
                 await performDebouncedSearch(queryText)
             }
         }
+        .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
     }
 
     @ViewBuilder
@@ -1442,6 +1498,7 @@ public struct WaypointManagerSheetView: View {
                 .presentationDragIndicator(.visible)
             }
         }
+        .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
     }
 
     private func loadInitialStops() {

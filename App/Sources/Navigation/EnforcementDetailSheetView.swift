@@ -251,9 +251,13 @@ public struct EnforcementDetailSheetView: View {
             Text(label)
                 .font(.caption2.bold())
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.80)
             Text(value)
                 .font(.subheadline.weight(.heavy).monospacedDigit())
                 .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)

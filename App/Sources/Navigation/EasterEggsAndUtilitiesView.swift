@@ -217,6 +217,8 @@ public struct WindshieldHudMirrorView: View {
                                     Text("\(limit)")
                                         .font(.system(size: landscapeLimitFont, weight: .black, design: .rounded))
                                         .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
                                         .frame(width: landscapeLimitSize, height: landscapeLimitSize)
                                         .overlay(Circle().strokeBorder(Color.red, lineWidth: 7))
                                 }
@@ -265,6 +267,8 @@ public struct WindshieldHudMirrorView: View {
                                     Text("\(limit)")
                                         .font(.system(size: 36 * hudFontScale, weight: .black, design: .rounded))
                                         .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
                                         .frame(width: 82 * hudFontScale, height: 82 * hudFontScale)
                                         .overlay(Circle().strokeBorder(Color.red, lineWidth: 7))
                                 }
@@ -278,6 +282,8 @@ public struct WindshieldHudMirrorView: View {
                                     Text("\(cam.localizedTypeLabel(theme.appLanguage))  \(max(10, Int((cam.distanceMeters / 10.0).rounded() * 10)))m")
                                         .font(.title2.weight(.heavy).monospacedDigit())
                                         .foregroundStyle(.yellow)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
                                 }
                                 .padding(.horizontal, 18)
                                 .padding(.vertical, 10)
@@ -319,73 +325,86 @@ public struct WindshieldHudMirrorView: View {
 
                         Spacer()
 
-                        HStack(spacing: 8) {
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.25)) {
-                                    isMirrored.toggle()
-                                }
-                                scheduleHideControls()
-                            } label: {
-                                Label(
-                                    isMirrored
-                                        ? theme.tr("切換正向", "Unmirror", "通常表示")
-                                        : theme.tr("切換鏡像", "Mirror", "鏡像表示"),
-                                    systemImage: "arrow.up.and.down.righttriangle.up.righttriangle.down.fill"
-                                )
-                                    .font(.subheadline.bold())
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
-                                    .padding(.horizontal, isLandscape ? 14 : 11)
-                                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
-                                    .background(Color.white.opacity(0.18), in: Capsule())
-                                    .foregroundStyle(.white)
-                                    .contentShape(Rectangle())
+                        let mirrorBtn = Button {
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                isMirrored.toggle()
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(isMirrored
-                                ? theme.tr("切換為正向顯示", "Switch to unmirrored display", "通常表示に切り替え")
-                                : theme.tr("切換為擋風玻璃鏡像顯示", "Switch to windshield mirror display", "鏡像表示に切り替え"))
+                            scheduleHideControls()
+                        } label: {
+                            Label(
+                                isMirrored
+                                    ? theme.tr("切換正向", "Unmirror", "通常表示")
+                                    : theme.tr("切換鏡像", "Mirror", "鏡像表示"),
+                                systemImage: "arrow.up.and.down.righttriangle.up.righttriangle.down.fill"
+                            )
+                                .font(.subheadline.bold())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .padding(.horizontal, isLandscape ? 14 : 11)
+                                .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                                .background(Color.white.opacity(0.18), in: Capsule())
+                                .foregroundStyle(.white)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isMirrored
+                            ? theme.tr("切換為正向顯示", "Switch to unmirrored display", "通常表示に切り替え")
+                            : theme.tr("切換為擋風玻璃鏡像顯示", "Switch to windshield mirror display", "鏡像表示に切り替え"))
 
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.25)) {
-                                    isRotated180.toggle()
-                                }
-                                scheduleHideControls()
-                            } label: {
-                                Label(
-                                    theme.tr("翻轉 180°", "Flip 180°", "180°反転"),
-                                    systemImage: "arrow.trianglehead.2.clockwise.rotate.90"
-                                )
-                                    .font(.subheadline.bold())
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
-                                    .padding(.horizontal, isLandscape ? 14 : 11)
-                                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
-                                    .background(isRotated180 ? Color.cyan.opacity(0.35) : Color.white.opacity(0.18), in: Capsule())
-                                    .foregroundStyle(.white)
-                                    .contentShape(Rectangle())
+                        let flipBtn = Button {
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                isRotated180.toggle()
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(theme.tr("畫面翻轉 180 度", "Flip display 180 degrees", "画面を180度反転"))
+                            scheduleHideControls()
+                        } label: {
+                            Label(
+                                theme.tr("翻轉 180°", "Flip 180°", "180°反転"),
+                                systemImage: "arrow.trianglehead.2.clockwise.rotate.90"
+                            )
+                                .font(.subheadline.bold())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .padding(.horizontal, isLandscape ? 14 : 11)
+                                .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                                .background(isRotated180 ? Color.cyan.opacity(0.35) : Color.white.opacity(0.18), in: Capsule())
+                                .foregroundStyle(.white)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(theme.tr("畫面翻轉 180 度", "Flip display 180 degrees", "画面を180度反転"))
 
-                            Button {
-                                onDismiss()
-                            } label: {
-                                Label(theme.tr("結束抬頭投影", "Exit HUD", "HUD終了"), systemImage: "xmark.circle.fill")
-                                    .font(.subheadline.bold())
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
-                                    .padding(.horizontal, isLandscape ? 16 : 12)
-                                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
-                                    .background(Color.red.opacity(0.85), in: Capsule())
-                                    .foregroundStyle(.white)
-                                    .contentShape(Rectangle())
+                        let exitBtn = Button {
+                            onDismiss()
+                        } label: {
+                            Label(theme.tr("結束抬頭投影", "Exit HUD", "HUD終了"), systemImage: "xmark.circle.fill")
+                                .font(.subheadline.bold())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .padding(.horizontal, isLandscape ? 16 : 12)
+                                .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                                .background(Color.red.opacity(0.85), in: Capsule())
+                                .foregroundStyle(.white)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(theme.tr("結束抬頭投影模式", "Exit Windshield HUD", "ヘッドアップディスプレイを終了"))
+
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                mirrorBtn
+                                flipBtn
+                                exitBtn
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(theme.tr("結束抬頭投影模式", "Exit Windshield HUD", "ヘッドアップディスプレイを終了"))
+                            VStack(spacing: 8) {
+                                HStack(spacing: 8) {
+                                    mirrorBtn
+                                    flipBtn
+                                }
+                                exitBtn
+                            }
                         }
                         .padding(.horizontal, 12)
-                        .padding(.bottom, isLandscape ? 14 : 28)
+                        .padding(.bottom, isLandscape ? 10 : 12)
                     }
                     .transition(.opacity)
                 }
@@ -427,6 +446,8 @@ public struct ParkedVehicleFinderSheetView: View {
     @State private var noteDraft: String = ""
     @State private var copiedToast: Bool = false
     @State private var copyResetTask: Task<Void, Never>? = nil
+    @State private var showingClearConfirm: Bool = false
+    @FocusState private var isNoteFocused: Bool
 
     private var quickBayPresets: [String] {
         switch theme.appLanguage {
@@ -460,7 +481,10 @@ public struct ParkedVehicleFinderSheetView: View {
                     Section(theme.tr("停車位置備註（樓層／柱號）", "Parking Note (Floor / Pillar)", "駐車メモ（階・柱番号）")) {
                         TextField(theme.tr("例：B2 C區 18號柱", "e.g. B2 Zone C Pillar 18", "例：B2 C区画 18番柱"), text: $noteDraft)
                             .writingToolsBehavior(.disabled)
+                            .focused($isNoteFocused)
+                            .submitLabel(.done)
                             .onSubmit {
+                                isNoteFocused = false
                                 store.updateNote(noteDraft)
                                 resetCopiedState()
                             }
@@ -478,6 +502,8 @@ public struct ParkedVehicleFinderSheetView: View {
                                     } label: {
                                         Text(tag)
                                             .font(.caption2.bold())
+                                            .lineLimit(1)
+                                            .fixedSize()
                                             .padding(.horizontal, 10)
                                             .padding(.vertical, 6)
                                             .background(Color.primary.opacity(0.08), in: Capsule())
@@ -493,11 +519,13 @@ public struct ParkedVehicleFinderSheetView: View {
                         .scrollIndicators(.hidden)
                         if noteDraft != spot.note {
                             Button(theme.tr("儲存備註", "Save Note", "メモを保存")) {
+                                isNoteFocused = false
                                 store.updateNote(noteDraft)
                                 resetCopiedState()
                             }
                             .font(.subheadline.bold())
                             .foregroundStyle(theme.routeGlowColor)
+                            .frame(minHeight: SHLayout.minTouchTarget)
                         }
                     }
 
@@ -516,8 +544,10 @@ public struct ParkedVehicleFinderSheetView: View {
 
                         Button {
                             let txt = formatSpotShareText(spot)
+                            #if canImport(UIKit)
                             UIPasteboard.general.string = txt
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            #endif
                             triggerCopiedToast()
                         } label: {
                             Label(
@@ -537,9 +567,7 @@ public struct ParkedVehicleFinderSheetView: View {
                         }
 
                         Button(role: .destructive) {
-                            store.clear()
-                            noteDraft = ""
-                            resetCopiedState()
+                            showingClearConfirm = true
                         } label: {
                             Label(theme.tr("已取車・清除停車紀錄", "Clear Parked Spot", "出庫済・駐車記録を消去"), systemImage: "trash")
                         }
@@ -568,14 +596,25 @@ public struct ParkedVehicleFinderSheetView: View {
                     Section(theme.tr("停車備註（選填）", "Parking Note (Optional)", "駐車メモ（任意）")) {
                         TextField(theme.tr("例：B2 C區 18號柱", "e.g. B2 Zone C Pillar 18", "例：B2 C区画 18番柱"), text: $noteDraft)
                             .writingToolsBehavior(.disabled)
+                            .focused($isNoteFocused)
+                            .submitLabel(.done)
+                            .onSubmit {
+                                isNoteFocused = false
+                            }
                         ScrollView(.horizontal) {
                             HStack(spacing: 6) {
                                 ForEach(quickBayPresets, id: \.self) { tag in
                                     Button {
-                                        noteDraft = noteDraft.isEmpty ? tag : "\(noteDraft) \(tag)"
+                                        if noteDraft.isEmpty {
+                                            noteDraft = tag
+                                        } else if !noteDraft.contains(tag) {
+                                            noteDraft += " \(tag)"
+                                        }
                                     } label: {
                                         Text(tag)
                                             .font(.caption2.bold())
+                                            .lineLimit(1)
+                                            .fixedSize()
                                             .padding(.horizontal, 10)
                                             .padding(.vertical, 6)
                                             .background(Color.primary.opacity(0.08), in: Capsule())
@@ -604,13 +643,40 @@ public struct ParkedVehicleFinderSheetView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, 24, for: .scrollContent)
             .shDrawerNavigationBackground()
             .navigationTitle(theme.tr("找車雷達與停車定位", "Parked Vehicle Finder", "駐車位置・愛車レーダー"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button(theme.tr("完成", "Done", "完了")) { dismiss() }
+                        .fontWeight(.semibold)
                 }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button(theme.tr("完成", "Done", "完了")) {
+                        isNoteFocused = false
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+            .alert(
+                theme.tr("確定要清除停車紀錄？", "Clear saved parked spot?", "駐車記録を消去しますか？"),
+                isPresented: $showingClearConfirm
+            ) {
+                Button(theme.tr("取消", "Cancel", "キャンセル"), role: .cancel) {}
+                Button(theme.tr("清除紀錄", "Clear", "消去"), role: .destructive) {
+                    store.clear()
+                    noteDraft = ""
+                    resetCopiedState()
+                }
+            } message: {
+                Text(theme.tr(
+                    "清除後將無法使用雷達導回目前記錄的停車位置與柱號備註。",
+                    "Your saved location and pillar note will be removed.",
+                    "保存された駐車位置とメモが消去されます。"
+                ))
             }
             .onAppear {
                 noteDraft = store.record?.note ?? ""
@@ -662,19 +728,37 @@ public struct ParkedVehicleFinderSheetView: View {
                          ? String(format: theme.tr("距離愛車 %.2f km", "%.2f km to car", "愛車まで %.2f km"), distMeters / 1000.0)
                          : theme.tr("距離愛車 \(Int(distMeters.rounded())) 公尺", "\(Int(distMeters.rounded())) m to car", "愛車まで \(Int(distMeters.rounded())) m"))
                         .font(.title3.weight(.heavy).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                     Text(spot.detailAddress.isEmpty ? spot.roadName : spot.detailAddress)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
-                    HStack(spacing: 8) {
-                        Label(elapsedStr, systemImage: "clock.fill")
-                            .font(.caption2.bold())
-                            .foregroundStyle(.orange)
-                        if !spot.note.isEmpty {
-                            Text("• \(spot.note)")
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            Label(elapsedStr, systemImage: "clock.fill")
                                 .font(.caption2.bold())
-                                .foregroundStyle(theme.routeGlowColor)
+                                .foregroundStyle(.orange)
                                 .lineLimit(1)
+                                .fixedSize()
+                            if !spot.note.isEmpty {
+                                Text("• \(spot.note)")
+                                    .font(.caption2.bold())
+                                    .foregroundStyle(theme.routeGlowColor)
+                                    .lineLimit(1)
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label(elapsedStr, systemImage: "clock.fill")
+                                .font(.caption2.bold())
+                                .foregroundStyle(.orange)
+                                .lineLimit(1)
+                            if !spot.note.isEmpty {
+                                Text(spot.note)
+                                    .font(.caption2.bold())
+                                    .foregroundStyle(theme.routeGlowColor)
+                                    .lineLimit(2)
+                            }
                         }
                     }
                 }
@@ -713,7 +797,9 @@ public struct ParkedVehicleFinderSheetView: View {
             detailAddress: detail.isEmpty ? String(format: "%.5f, %.5f", nav.currentCoordinate.latitude, nav.currentCoordinate.longitude) : detail,
             note: noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         )
+        #if canImport(UIKit)
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        #endif
         // Req #76: Parked Spot Saved Easter Egg (slot egg_parking_saved)
         if theme.canSpeakEasterEgg {
             nav.audioManager.enqueueEasterEggPrompt(slotID: "egg_parking_saved", cooldownSeconds: 10.0, allowQueueIfBusy: false)
@@ -815,14 +901,18 @@ public struct EmergencyLocationCardSheetView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack {
+                        HStack(spacing: 8) {
                             Label(theme.tr("精準位置大字回報卡", "Emergency Location SOS Card", "緊急位置レスキューカード"), systemImage: "sos.circle.fill")
                                 .font(.caption.weight(.heavy))
                                 .foregroundStyle(.red)
-                            Spacer()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                            Spacer(minLength: 4)
                             if !nav.currentLaneLabel.isEmpty {
                                 Text(SHAppLocalizer.laneLabel(nav.currentLaneLabel, lang: theme.appLanguage))
                                     .font(.caption2.bold())
+                                    .lineLimit(1)
+                                    .fixedSize()
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 3)
                                     .background(Color.orange.opacity(0.22), in: Capsule())
@@ -843,15 +933,17 @@ public struct EmergencyLocationCardSheetView: View {
 
                         Divider()
 
-                        HStack {
+                        HStack(spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(theme.tr("WGS84 經緯度", "WGS84 Coordinates", "WGS84 緯度経度"))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                 Text(String(format: "%.6f, %.6f", nav.currentCoordinate.latitude, nav.currentCoordinate.longitude))
                                     .font(.callout.weight(.bold).monospacedDigit())
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                             }
-                            Spacer()
+                            Spacer(minLength: 6)
                             VStack(alignment: .trailing, spacing: 2) {
                                 Text(theme.tr("目前行進方位", "Heading", "進行方位"))
                                     .font(.caption2)
@@ -859,6 +951,7 @@ public struct EmergencyLocationCardSheetView: View {
                                 Text("\(Int(nav.currentHeading.rounded()))°")
                                     .font(.callout.weight(.bold).monospacedDigit())
                             }
+                            .fixedSize()
                         }
                     }
                     .padding(18)
@@ -868,80 +961,104 @@ public struct EmergencyLocationCardSheetView: View {
                             .strokeBorder(Color.red.opacity(0.45), lineWidth: 1.5)
                     )
 
-                    HStack(spacing: 10) {
-                        Button {
-                            UIPasteboard.general.string = copyableSummary
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            copied = true
-                            copyResetTask?.cancel()
-                            copyResetTask = Task { @MainActor in
-                                try? await Task.sleep(for: .seconds(2.5))
-                                guard !Task.isCancelled else { return }
-                                copied = false
-                            }
-                        } label: {
-                            Label(
-                                copied
-                                    ? theme.tr("已複製完整位置", "Location Copied", "位置情報をコピー済")
-                                    : theme.tr("一鍵複製位置", "Copy Location", "位置情報をコピー"),
-                                systemImage: copied ? "checkmark.circle.fill" : "doc.on.doc.fill"
-                            )
-                                .font(.subheadline.bold())
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                                .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
-                                .background(copied ? Color.green : theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .foregroundStyle(copied ? Color.white : theme.routeGlowForegroundColor)
-                                .contentShape(Rectangle())
+                    let copyBtn = Button {
+                        #if canImport(UIKit)
+                        UIPasteboard.general.string = copyableSummary
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        #endif
+                        copied = true
+                        copyResetTask?.cancel()
+                        copyResetTask = Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(2.5))
+                            guard !Task.isCancelled else { return }
+                            copied = false
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(theme.tr("一鍵複製目前精準位置與座標", "Copy current location and coordinates", "現在地と座標をコピー"))
+                    } label: {
+                        Label(
+                            copied
+                                ? theme.tr("已複製完整位置", "Location Copied", "位置情報をコピー済")
+                                : theme.tr("一鍵複製位置", "Copy Location", "位置情報をコピー"),
+                            systemImage: copied ? "checkmark.circle.fill" : "doc.on.doc.fill"
+                        )
+                            .font(.subheadline.bold())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
+                            .background(copied ? Color.green : theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .foregroundStyle(copied ? Color.white : theme.routeGlowForegroundColor)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(theme.tr("一鍵複製目前精準位置與座標", "Copy current location and coordinates", "現在地と座標をコピー"))
 
-                        Button {
-                            let spoken = nav.lastVoiceDebugSummary
-                            if !spoken.isEmpty && spoken != "尚未播報" {
-                                // Strip diagnostic bracket prefix "[P2 ...] " if present before replaying
-                                let cleaned: String = {
-                                    if let closeIdx = spoken.firstIndex(of: "]") {
-                                        return String(spoken[spoken.index(after: closeIdx)...]).trimmingCharacters(in: .whitespaces)
-                                    }
-                                    return spoken
-                                }()
-                                audio.enqueueGuidedTurnSpeech(cleaned, urgent: true)
-                            } else {
-                                let locSpeech: String = {
-                                    switch audio.voiceLanguage {
-                                    case .english: return "Current location: \(headlineLocation)"
-                                    case .japanese: return "現在地は \(headlineLocation) です"
-                                    case .traditionalChinese: return "目前位於 \(headlineLocation)"
-                                    }
-                                }()
-                                audio.enqueueSpokenText(locSpeech, urgent: true)
-                            }
-                        } label: {
-                            Label(theme.tr("重播語音", "Replay Voice", "音声再再生"), systemImage: "speaker.wave.2.fill")
-                                .font(.subheadline.bold())
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                                .padding(.horizontal, 16)
-                                .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
-                                .background(Color.secondary.opacity(0.16), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .foregroundStyle(.primary)
-                                .contentShape(Rectangle())
+                    let replayBtn = Button {
+                        let spoken = nav.lastVoiceDebugSummary
+                        if !spoken.isEmpty && spoken != "尚未播報" {
+                            // Strip diagnostic bracket prefix "[P2 ...] " if present before replaying
+                            let cleaned: String = {
+                                if let closeIdx = spoken.firstIndex(of: "]") {
+                                    return String(spoken[spoken.index(after: closeIdx)...]).trimmingCharacters(in: .whitespaces)
+                                }
+                                return spoken
+                            }()
+                            audio.enqueueGuidedTurnSpeech(cleaned, urgent: true)
+                        } else {
+                            let locSpeech: String = {
+                                switch audio.voiceLanguage {
+                                case .english: return "Current location: \(headlineLocation)"
+                                case .japanese: return "現在地は \(headlineLocation) です"
+                                case .traditionalChinese: return "目前位於 \(headlineLocation)"
+                                }
+                            }()
+                            audio.enqueueSpokenText(locSpeech, urgent: true)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(theme.tr("重播語音位置資訊", "Replay voice location guidance", "位置案内の音声を再再生"))
+                    } label: {
+                        Label(theme.tr("重播語音", "Replay Voice", "音声再再生"), systemImage: "speaker.wave.2.fill")
+                            .font(.subheadline.bold())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .padding(.horizontal, 16)
+                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                            .background(Color.secondary.opacity(0.16), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .foregroundStyle(.primary)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(theme.tr("重播語音位置資訊", "Replay voice location guidance", "位置案内の音声を再再生"))
+
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) {
+                            copyBtn.layoutPriority(1)
+                            replayBtn.fixedSize(horizontal: true, vertical: false)
+                        }
+                        VStack(spacing: 10) {
+                            copyBtn
+                            replayBtn
+                                .frame(maxWidth: .infinity)
+                        }
                     }
 
                     VStack(alignment: .leading, spacing: 10) {
                         Text(theme.tr("台灣常用救援專線（點擊直撥）", "Taiwan Emergency Numbers (Tap to Call)", "台湾の緊急連絡先（タップで発信）"))
                             .font(.caption.bold())
                             .foregroundStyle(.secondary)
-                        HStack(spacing: 8) {
-                            quickDialChip(number: "110", title: theme.tr("報案", "Police", "警察"), tint: .blue)
-                            quickDialChip(number: "119", title: theme.tr("救護", "Fire/EMS", "消防・救急"), tint: .red)
-                            quickDialChip(number: "1968", title: theme.tr("國道救援", "Freeway", "高速救援"), tint: .green)
-                            quickDialChip(number: "1999", title: theme.tr("市民熱線", "City", "市民窓口"), tint: .orange)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                quickDialChip(number: "110", title: theme.tr("報案", "Police", "警察"), tint: .blue)
+                                quickDialChip(number: "119", title: theme.tr("救護", "Fire/EMS", "消防・救急"), tint: .red)
+                                quickDialChip(number: "1968", title: theme.tr("國道救援", "Freeway", "高速救援"), tint: .green)
+                                quickDialChip(number: "1999", title: theme.tr("市民熱線", "City", "市民窓口"), tint: .orange)
+                            }
+                            VStack(spacing: 8) {
+                                HStack(spacing: 8) {
+                                    quickDialChip(number: "110", title: theme.tr("報案", "Police", "警察"), tint: .blue)
+                                    quickDialChip(number: "119", title: theme.tr("救護", "Fire/EMS", "消防・救急"), tint: .red)
+                                }
+                                HStack(spacing: 8) {
+                                    quickDialChip(number: "1968", title: theme.tr("國道救援", "Freeway", "高速救援"), tint: .green)
+                                    quickDialChip(number: "1999", title: theme.tr("市民熱線", "City", "市民窓口"), tint: .orange)
+                                }
+                            }
                         }
                     }
                     .padding(14)
@@ -950,12 +1067,14 @@ public struct EmergencyLocationCardSheetView: View {
                 .padding(16)
             }
             .scrollDismissesKeyboard(.interactively)
+            .contentMargins(.bottom, 20, for: .scrollContent)
             .shDrawerNavigationBackground()
             .navigationTitle(theme.tr("精準位置救援卡", "Roadside SOS Card", "緊急位置カード"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button(theme.tr("關閉", "Close", "閉じる")) { dismiss() }
+                        .fontWeight(.semibold)
                 }
             }
             .onChange(of: headlineLocation) { _, _ in
@@ -974,17 +1093,23 @@ public struct EmergencyLocationCardSheetView: View {
 
     private func quickDialChip(number: String, title: String, tint: Color) -> some View {
         Button {
+            #if canImport(UIKit)
             if let url = URL(string: "tel://\(number)") {
                 UIApplication.shared.open(url)
             }
+            #endif
         } label: {
             VStack(spacing: 2) {
                 Text(number)
                     .font(.subheadline.weight(.black).monospacedDigit())
                     .foregroundStyle(tint)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                 Text(title)
                     .font(.caption2.bold())
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             }
             .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
             .padding(.vertical, 10)
@@ -1136,12 +1261,15 @@ public struct EasterEggGuideSheetView: View {
                     ))
                 }
             }
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, 24, for: .scrollContent)
             .shDrawerNavigationBackground()
             .navigationTitle(theme.tr("隱藏彩蛋與實用快捷", "Hidden Shortcuts & Tips", "隠し機能・ショートカット"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button(theme.tr("完成", "Done", "完了")) { dismiss() }
+                        .fontWeight(.semibold)
                 }
             }
         }
@@ -1158,7 +1286,7 @@ public struct EasterEggGuideSheetView: View {
         action: (() -> Void)?
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
+            let headerInfo = HStack(spacing: 12) {
                 Image(systemName: icon)
                     .font(.title3.bold())
                     .foregroundStyle(.white)
@@ -1168,27 +1296,64 @@ public struct EasterEggGuideSheetView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.subheadline.bold())
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(theme.tr("觸發方式：\(trigger)", "Trigger: \(trigger)", "起動方法：\(trigger)"))
                         .font(.caption2.bold())
-                        .foregroundStyle(tint)
-                }
-                Spacer()
-                if let actionTitle, let action {
-                    Button(action: action) {
-                        Text(actionTitle)
-                            .font(.caption.bold())
-                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(tint)
-                    .accessibilityLabel("\(actionTitle) \(title)")
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Text(desc)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+
+            if let actionTitle, let action {
+                ViewThatFits(in: .horizontal) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) {
+                            headerInfo
+                            Spacer(minLength: 6)
+                            Button(action: action) {
+                                Text(actionTitle)
+                                    .font(.caption.bold())
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                    .padding(.horizontal, 12)
+                                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(tint)
+                            .accessibilityLabel("\(actionTitle) \(title)")
+                        }
+                        Text(desc)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        headerInfo
+                        Text(desc)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button(action: action) {
+                            Text(actionTitle)
+                                .font(.caption.bold())
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(tint)
+                        .accessibilityLabel("\(actionTitle) \(title)")
+                    }
+                }
+            } else {
+                headerInfo
+                Text(desc)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(.vertical, 4)
     }

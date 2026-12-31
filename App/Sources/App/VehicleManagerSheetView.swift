@@ -152,6 +152,7 @@ public struct VehicleManagerSheetView: View {
     @State private var profiles: [SHManagedVehicleProfile] = []
     @State private var activeProfileID: UUID? = nil
     @State private var editorDestination: VehicleEditorDestination? = nil
+    @State private var pendingDeleteProfile: SHManagedVehicleProfile? = nil
     #if canImport(SceneKit) && canImport(UIKit)
     @State private var showcaseScene: SCNScene? = nil
     @State private var showcaseCacheKey: String = ""
@@ -222,7 +223,15 @@ public struct VehicleManagerSheetView: View {
                                     interactionStyle: .horizontalOnly
                                 )
                             } else {
-                                ProgressView()
+                                ZStack {
+                                    (theme.effectiveDarkMapMode ? Color(hex: "#0F172A") : Color(hex: "#E2E8F0"))
+                                    VStack(spacing: 8) {
+                                        ProgressView()
+                                        Text(theme.tr("載入 3D 展台...", "Loading 3D showcase...", "3Dガレージを読み込み中..."))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
                             }
 
                             VStack {
@@ -308,6 +317,8 @@ public struct VehicleManagerSheetView: View {
                                             Text("\(curIdx + 1)/\(profiles.count)")
                                                 .font(.caption2.weight(.bold).monospacedDigit())
                                                 .foregroundStyle(.white.opacity(0.92))
+                                                .lineLimit(1)
+                                                .fixedSize()
                                                 .padding(.horizontal, 6)
                                                 .padding(.vertical, 4)
                                                 .background(.black.opacity(0.48), in: Capsule())
@@ -423,18 +434,34 @@ public struct VehicleManagerSheetView: View {
                 // Saved Garage Profiles
                 Section {
                     if profiles.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(spacing: 10) {
+                            Image(systemName: "car.2.fill")
+                                .font(.title)
+                                .foregroundStyle(theme.routeGlowColor)
                             Text(theme.tr("尚未新增自訂車輛", "No Saved Vehicles", "登録済みの車両がありません"))
                                 .font(.subheadline.weight(.semibold))
                             Text(theme.tr(
-                                "點選右上角「＋」新增常用車輛（汽車、大型重機或機車），即可快速切換並管理車輛資訊。",
-                                "Tap \"+\" to add your vehicles for quick switching and future vehicle tracking.",
-                                "右上の「＋」からよく使う車両を登録できます。"
+                                "新增常用車輛（汽車、大型重機或機車），即可快速切換並管理 3D 模型、保養與油耗。",
+                                "Add your vehicles to unlock quick switching, 3D showcase, maintenance, and fuel logs.",
+                                "よく使う車両を登録すると、3D表示や整備・燃費管理を利用できます。"
                             ))
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            Button {
+                                editorDestination = .add
+                            } label: {
+                                Label(theme.tr("新增第一輛愛車", "Add First Vehicle", "車両を追加"), systemImage: "plus.circle.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(theme.routeGlowColor)
+                            .foregroundStyle(theme.routeGlowForegroundColor)
+                            .padding(.top, 2)
                         }
-                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
                     } else {
                         ForEach(profiles) { profile in
                             let isSelected = (activeProfileID == profile.id && nav.preferences.vehicle == profile.vehicleMode)
@@ -473,17 +500,20 @@ public struct VehicleManagerSheetView: View {
                                         )
                                     #endif
 
-                                    VStack(alignment: .leading, spacing: 2) {
+                                    VStack(alignment: .leading, spacing: 3) {
                                         HStack(spacing: 6) {
                                             Text(profile.name)
                                                 .font(.subheadline.weight(.semibold))
                                                 .foregroundStyle(.primary)
                                                 .lineLimit(1)
+                                                .minimumScaleFactor(0.85)
                                             if profile.modelFileName != nil {
                                                 Text(profile.useTopDownModelAsMapPuck
                                                      ? theme.tr("3D 車標", "3D Puck", "3Dアイコン")
                                                      : "3D")
                                                     .font(.caption2.weight(.bold))
+                                                    .lineLimit(1)
+                                                    .fixedSize()
                                                     .foregroundStyle(profile.useTopDownModelAsMapPuck ? theme.routeGlowForegroundColor : theme.routeGlowColor)
                                                     .padding(.horizontal, 6)
                                                     .padding(.vertical, 2)
@@ -492,19 +522,23 @@ public struct VehicleManagerSheetView: View {
                                                         in: Capsule()
                                                     )
                                             }
+                                        }
+                                        HStack(spacing: 6) {
                                             if !profile.licensePlate.isEmpty {
                                                 Text(profile.licensePlate)
                                                     .font(.caption2.weight(.semibold).monospaced())
+                                                    .lineLimit(1)
+                                                    .fixedSize()
                                                     .foregroundStyle(.secondary)
                                                     .padding(.horizontal, 6)
-                                                    .padding(.vertical, 2)
+                                                    .padding(.vertical, 1.5)
                                                     .background(Color.secondary.opacity(0.14), in: Capsule())
                                             }
+                                            Text(profile.vehicleMode.localizedName(theme.appLanguage) + (profile.notes.isEmpty ? "" : " • \(profile.notes)"))
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
                                         }
-                                        Text(profile.vehicleMode.localizedName(theme.appLanguage) + (profile.notes.isEmpty ? "" : " • \(profile.notes)"))
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
                                     }
 
                                     Spacer()
@@ -532,9 +566,9 @@ public struct VehicleManagerSheetView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 Button(role: .destructive) {
-                                    deleteProfile(profile)
+                                    pendingDeleteProfile = profile
                                 } label: {
                                     Label(theme.tr("刪除", "Delete", "削除"), systemImage: "trash")
                                 }
@@ -585,6 +619,8 @@ public struct VehicleManagerSheetView: View {
                                     let tint: Color = current.highestMaintenanceUrgency == .overdue ? .red : .orange
                                     Text("\(current.dueMaintenanceCount)")
                                         .font(.caption2.weight(.bold).monospacedDigit())
+                                        .lineLimit(1)
+                                        .fixedSize()
                                         .foregroundStyle(.white)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
@@ -648,9 +684,33 @@ public struct VehicleManagerSheetView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, 24, for: .scrollContent)
             .shDrawerNavigationBackground()
             .navigationTitle(theme.tr("車輛管理", "Vehicle Manager", "車両管理"))
             .navigationBarTitleDisplayMode(.inline)
+            .alert(
+                theme.tr("確定要刪除此車輛？", "Delete this vehicle?", "この車両を削除しますか？"),
+                isPresented: Binding(
+                    get: { pendingDeleteProfile != nil },
+                    set: { if !$0 { pendingDeleteProfile = nil } }
+                ),
+                presenting: pendingDeleteProfile
+            ) { profile in
+                Button(theme.tr("取消", "Cancel", "キャンセル"), role: .cancel) {
+                    pendingDeleteProfile = nil
+                }
+                Button(theme.tr("刪除", "Delete", "削除"), role: .destructive) {
+                    pendingDeleteProfile = nil
+                    deleteProfile(profile)
+                }
+            } message: { profile in
+                Text(theme.tr(
+                    "刪除「\(profile.name)」後將一併移除該車輛的保養、油耗與 3D 模型資料。",
+                    "Deleting \"\(profile.name)\" removes all maintenance, fuel logs, and 3D model files.",
+                    "「\(profile.name)」の整備記録、燃費履歴、3Dモデルデータも削除されます。"
+                ))
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(theme.tr("關閉", "Close", "閉じる")) {
@@ -855,6 +915,7 @@ private struct VehicleProfileEditorSheet: View {
     @State private var isPickingModelFile: Bool = false
     @State private var isConfirmingDelete: Bool = false
     @State private var modelLoadError: String? = nil
+    @FocusState private var isEditorFieldFocused: Bool
     #if canImport(SceneKit) && canImport(UIKit)
     @State private var loadedScene: SCNScene? = nil
     @State private var modelLoadTask: Task<Void, Never>? = nil
@@ -939,24 +1000,34 @@ private struct VehicleProfileEditorSheet: View {
 
                     if displacementCC > 0 || batteryKwh > 0 || officialEfficiency > 0 || importedRoutingRules != nil {
                         VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 12) {
+                            let displacementChip = Group {
                                 if powertrain == .electric && batteryKwh > 0 {
                                     Label(String(format: "%.1f kWh", batteryKwh), systemImage: "bolt.batteryblock.fill")
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(.green)
+                                        .lineLimit(1)
+                                        .fixedSize()
                                 } else if displacementCC > 0 {
                                     Label("\(displacementCC) cc", systemImage: "engine.combustion.fill")
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(.orange)
+                                        .lineLimit(1)
+                                        .fixedSize()
                                 }
+                            }
+                            let tankChip = Group {
                                 if fuelTankLiters > 0 {
                                     Label(
                                         String(format: theme.tr("油箱 %.1f L", "Tank %.1f L", "タンク %.1f L"), fuelTankLiters),
                                         systemImage: "fuelpump.fill"
                                     )
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.blue)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.blue)
+                                    .lineLimit(1)
+                                    .fixedSize()
                                 }
+                            }
+                            let effChip = Group {
                                 if officialEfficiency > 0 {
                                     Label(
                                         String(format: "%.1f %@", officialEfficiency, powertrain.efficiencyUnit),
@@ -964,6 +1035,22 @@ private struct VehicleProfileEditorSheet: View {
                                     )
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.teal)
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                }
+                            }
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 12) {
+                                    displacementChip
+                                    tankChip
+                                    effChip
+                                }
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 12) {
+                                        displacementChip
+                                        tankChip
+                                    }
+                                    effChip
                                 }
                             }
                             if let rules = importedRoutingRules {
@@ -974,6 +1061,7 @@ private struct VehicleProfileEditorSheet: View {
                                     )
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
+                                        .lineLimit(1)
                                     let wtLabel = rules.vehicleWeightTons < 1.0
                                         ? theme.tr(
                                             "車重 \(Int((rules.vehicleWeightTons * 1000).rounded())) kg",
@@ -984,6 +1072,7 @@ private struct VehicleProfileEditorSheet: View {
                                     Label(wtLabel, systemImage: "scalemass")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
+                                        .lineLimit(1)
                                 }
                             }
                         }
@@ -995,6 +1084,7 @@ private struct VehicleProfileEditorSheet: View {
 
                 Section(theme.tr("基本資料", "Basic Info", "基本情報")) {
                     TextField(theme.tr("車輛名稱（例如：通勤白牌、假日重機）", "Vehicle Name", "車両名"), text: $name)
+                        .focused($isEditorFieldFocused)
                     Picker(theme.tr("車種", "Type", "車種"), selection: $vehicleMode) {
                         ForEach(SHVehicleMode.allCases) { mode in
                             Label(mode.localizedName(theme.appLanguage), systemImage: mode.sfSymbolName).tag(mode)
@@ -1007,14 +1097,20 @@ private struct VehicleProfileEditorSheet: View {
                     }
                     HStack {
                         Text(theme.tr("目前里程 (km)", "Odometer (km)", "走行距離 (km)"))
-                        Spacer()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer(minLength: 8)
                         TextField("0", text: $odometerText)
                             .keyboardType(.decimalPad)
+                            .focused($isEditorFieldFocused)
                             .multilineTextAlignment(.trailing)
+                            .frame(minWidth: 80)
                     }
                     TextField(theme.tr("車牌號碼（選填）", "License Plate (Optional)", "ナンバー（任意）"), text: $licensePlate)
                         .textInputAutocapitalization(.characters)
+                        .focused($isEditorFieldFocused)
                     TextField(theme.tr("備註（選填）", "Notes (Optional)", "メモ（任意）"), text: $notes)
+                        .focused($isEditorFieldFocused)
                 }
 
                 #if canImport(SceneKit) && canImport(UIKit)
@@ -1038,11 +1134,13 @@ private struct VehicleProfileEditorSheet: View {
                                     )
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
                                     .background(.black.opacity(0.55), in: Capsule())
 
-                                    Spacer()
+                                    Spacer(minLength: 4)
 
                                     Button {
                                         isPresentingFullScreen3D = true
@@ -1053,6 +1151,8 @@ private struct VehicleProfileEditorSheet: View {
                                         )
                                         .font(.caption2.weight(.bold))
                                         .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                        .fixedSize()
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 5)
                                         .background(.black.opacity(0.58), in: Capsule())
@@ -1070,7 +1170,9 @@ private struct VehicleProfileEditorSheet: View {
                                 } label: {
                                     Label(theme.tr("車頭轉 90°", "Rotate 90°", "正面を90°回転"), systemImage: "arrow.clockwise")
                                         .font(.caption.weight(.semibold))
-                                        .frame(maxWidth: .infinity)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
+                                        .frame(maxWidth: .infinity, minHeight: 36)
                                 }
                                 .buttonStyle(.bordered)
 
@@ -1079,7 +1181,9 @@ private struct VehicleProfileEditorSheet: View {
                                 } label: {
                                     Label(theme.tr("更換 .glb", "Replace .glb", ".glb変更"), systemImage: "cube.transparent")
                                         .font(.caption.weight(.semibold))
-                                        .frame(maxWidth: .infinity)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
+                                        .frame(maxWidth: .infinity, minHeight: 36)
                                 }
                                 .buttonStyle(.bordered)
 
@@ -1088,6 +1192,7 @@ private struct VehicleProfileEditorSheet: View {
                                 } label: {
                                     Image(systemName: "trash")
                                         .font(.caption.weight(.semibold))
+                                        .frame(minWidth: 36, minHeight: 36)
                                 }
                                 .buttonStyle(.bordered)
                                 .accessibilityLabel(theme.tr("移除 3D 模型", "Remove 3D Model", "3Dモデルを削除"))
@@ -1190,10 +1295,21 @@ private struct VehicleProfileEditorSheet: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, 24, for: .scrollContent)
             .shDrawerNavigationBackground()
             .navigationTitle(existing == nil
                              ? theme.tr("新增車輛", "Add Vehicle", "車両を追加")
                              : theme.tr("編輯車輛", "Edit Vehicle", "車両を編集"))
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button(theme.tr("完成", "Done", "完了")) {
+                        isEditorFieldFocused = false
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
             .alert(
                 theme.tr("確定要刪除此車輛？", "Delete this vehicle?", "この車両を削除しますか？"),
                 isPresented: $isConfirmingDelete
@@ -1467,10 +1583,13 @@ private struct SHVehicleFullScreen3DInspectorView: View {
                 )
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .background(.black.opacity(0.55), in: Capsule())
-                .padding(.bottom, 18)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
             }
         }
         .statusBarHidden(false)

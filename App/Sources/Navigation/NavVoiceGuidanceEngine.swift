@@ -952,12 +952,18 @@ public struct NavVoiceGuidanceEngine: Sendable {
     /// while reliably chaining consecutive turns from 5m up to `dCloseMeters` (>= 110m in city driving)!
     private static func canChainNextStep(from step: SHVoiceGuidanceStep, to next: SHVoiceGuidanceStep?, dCloseMeters: Double) -> Bool {
         guard let next else { return false }
-        if step.isStraightLaneKeep || next.isStraightLaneKeep { return false } // Bug #94: Never chain straight lane-keep advisories
+        let isKeepRight = (step.actionSlotID == "keep_right" || step.actionSlotID == "ramp_keep_right")
+        let isKeepLeft = (step.actionSlotID == "keep_left" || step.actionSlotID == "ramp_keep_left")
+        let isOppositeKeepLaneChain =
+            (isKeepRight && ((next.isStraightLaneKeep && next.laneSlotID == "lane_left") || next.actionSlotID == "keep_left" || next.actionSlotID == "ramp_keep_left")) ||
+            (isKeepLeft && ((next.isStraightLaneKeep && next.laneSlotID == "lane_right") || next.actionSlotID == "keep_right" || next.actionSlotID == "ramp_keep_right"))
+        if step.isStraightLaneKeep || (next.isStraightLaneKeep && !isOppositeKeepLaneChain) { return false } // Bug #94: Never chain straight lane-keep advisories (except opposite keep-right/keep-left expressway splits)
         if step.isTunnelOrUnderpassEntry || next.isTunnelOrUnderpassEntry { return false } // Tunnels use standalone P2 only
         if step.actionSlotID == "turn_u" { return false } // Never chain after U-turn (Bug #66)
         if step.actionSlotID == "roundabout_enter" || next.isRoundaboutExit { return false } // Roundabout speaks exit number directly (Bug #69)
         guard next.polylineVertexIndex > step.polylineVertexIndex else { return false }
-        return next.distanceFromPrevMeters >= 5.0 && next.distanceFromPrevMeters < dCloseMeters
+        let maxChainDist = isOppositeKeepLaneChain ? max(dCloseMeters, 260.0) : dCloseMeters
+        return next.distanceFromPrevMeters >= 5.0 && next.distanceFromPrevMeters < maxChainDist
     }
 
     private static func localizedText(slotID: String?, fallbackZh: String, language: SHVoiceLanguage) -> String {

@@ -131,6 +131,8 @@ public struct RoutePreviewOverlayView: View {
         )
     }
 
+    private static let collapsedPreviewStepLimit: Int = 2
+
     private var actionableSteps: [SHRouteStep] {
         NavSessionController.actionableSteps(for: selectedRoute)
     }
@@ -140,28 +142,41 @@ public struct RoutePreviewOverlayView: View {
         return actionableSteps.firstIndex(where: { $0.id == focusedID })
     }
 
+    private func compactPreviewStepsHeight(isUltraShort: Bool) -> CGFloat {
+        let visibleCount = min(Self.collapsedPreviewStepLimit, actionableSteps.count)
+        guard visibleCount > 0 else { return 0 }
+        let rowHeight: CGFloat = isUltraShort ? 44 : 48
+        let rowSpacing: CGFloat = isUltraShort ? 4 : 5
+        let rowsTotal = CGFloat(visibleCount) * rowHeight + CGFloat(max(0, visibleCount - 1)) * rowSpacing
+        let expandRowH: CGFloat = actionableSteps.count > Self.collapsedPreviewStepLimit ? (SHLayout.minTouchTarget + 4) : 0
+        return rowsTotal + expandRowH
+    }
+
     private func stepsViewportHeight(
         for detent: PreviewSheetDetent,
         viewportHeight: CGFloat,
         isUltraShort: Bool = false
     ) -> CGFloat {
+        if detent == .compact {
+            return compactPreviewStepsHeight(isUltraShort: isUltraShort)
+        }
         if isUltraShort {
             switch detent {
             case .compact:
-                return min(92, max(68, viewportHeight * 0.14))
+                return compactPreviewStepsHeight(isUltraShort: true)
             case .medium:
-                return min(156, max(112, viewportHeight * 0.27))
+                return min(136, max(96, viewportHeight * 0.23))
             case .expanded:
-                return min(236, max(160, viewportHeight * 0.41))
+                return min(196, max(128, viewportHeight * 0.34))
             }
         }
         switch detent {
         case .compact:
-            return min(150, max(132, viewportHeight * 0.165))
+            return compactPreviewStepsHeight(isUltraShort: false)
         case .medium:
-            return min(260, max(220, viewportHeight * 0.46 - 208))
+            return min(240, max(180, viewportHeight * 0.40 - 208))
         case .expanded:
-            return max(260, viewportHeight * 0.65 - 196)
+            return max(220, viewportHeight * 0.56 - 216)
         }
     }
 
@@ -172,12 +187,12 @@ public struct RoutePreviewOverlayView: View {
         isUltraShort: Bool = false
     ) -> CGFloat {
         let hasSteps = !actionableSteps.isEmpty && !nav.isRecalculatingPreview
-        let weatherH: CGFloat = nav.destinationEtaWeather != nil ? (isUltraShort ? 28 : 34) : 0
-        let fixedChrome: CGFloat = (isUltraShort ? 36 : 44) + weatherH + (isUltraShort ? 74 : 86) + (isUltraShort ? 52 : 62) + (isUltraShort ? 22 : 32) + bottomMargin
+        let weatherH: CGFloat = (nav.destinationEtaWeather != nil && detent != .expanded) ? (isUltraShort ? 28 : 34) : 0
+        let fixedChrome: CGFloat = (isUltraShort ? 40 : 44) + weatherH + (isUltraShort ? 74 : 86) + (isUltraShort ? 52 : 62) + (isUltraShort ? 20 : 28) + bottomMargin
         if !hasSteps {
             return min(viewportHeight * 0.45, fixedChrome)
         }
-        let stepsBlockH = stepsViewportHeight(for: detent, viewportHeight: viewportHeight, isUltraShort: isUltraShort) + (isUltraShort ? 26 : 34)
+        let stepsBlockH = stepsViewportHeight(for: detent, viewportHeight: viewportHeight, isUltraShort: isUltraShort) + (isUltraShort ? 12 : 16)
         return min(viewportHeight * (isUltraShort ? 0.62 : 0.68), fixedChrome + stepsBlockH)
     }
 
@@ -337,7 +352,8 @@ public struct RoutePreviewOverlayView: View {
         }
         .sheet(isPresented: $showSaveFavoriteSheet) {
             previewSaveFavoriteSheet
-                .presentationDetents([.height(380)])
+                .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
     }
@@ -397,7 +413,8 @@ public struct RoutePreviewOverlayView: View {
                 } else if nav.previewRoutes.isEmpty {
                     Text(theme.tr(
                         "找不到符合目前車種條件的路線，請切換車種或路線選項。",
-                        "No route found for this vehicle mode. Try switching vehicle or options."
+                        "No route found for this vehicle mode. Try switching vehicle or options.",
+                        "この車種条件に合うルートが見つかりません。車種やオプションを切り替えてください。"
                     ))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.orange)
@@ -416,12 +433,25 @@ public struct RoutePreviewOverlayView: View {
                     }
 
                     if !actionableSteps.isEmpty {
+                        let hasMoreSteps = actionableSteps.count > Self.collapsedPreviewStepLimit
+                        let visibleLandscapeSteps = isLandscapeFullSteps
+                            ? actionableSteps
+                            : Array(actionableSteps.prefix(Self.collapsedPreviewStepLimit))
+
                         HStack(spacing: 6) {
-                            Text(theme.tr(
-                                "共 \(actionableSteps.count) 個轉向 • 點擊可檢視路口",
-                                "\(actionableSteps.count) turns • Tap to inspect",
-                                "全\(actionableSteps.count)案内 • タップで確認"
-                            ))
+                            Text(
+                                (!isLandscapeFullSteps && hasMoreSteps)
+                                    ? theme.tr(
+                                        "前 \(Self.collapsedPreviewStepLimit) / \(actionableSteps.count) 個轉向 • 點擊檢視路口",
+                                        "First \(Self.collapsedPreviewStepLimit) of \(actionableSteps.count) turns • Tap to inspect",
+                                        "先頭\(Self.collapsedPreviewStepLimit)/\(actionableSteps.count)件 • タップで確認"
+                                    )
+                                    : theme.tr(
+                                        "共 \(actionableSteps.count) 個轉向 • 點擊可檢視路口",
+                                        "\(actionableSteps.count) turns • Tap to inspect",
+                                        "全\(actionableSteps.count)案内 • タップで確認"
+                                    )
+                            )
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -429,9 +459,9 @@ public struct RoutePreviewOverlayView: View {
                         }
 
                         ScrollViewReader { proxy in
-                            ScrollView(.vertical, showsIndicators: true) {
+                            ScrollView(.vertical) {
                                 LazyVStack(spacing: 5) {
-                                    ForEach(Array(actionableSteps.enumerated()), id: \.element.id) { idx, step in
+                                    ForEach(Array(visibleLandscapeSteps.enumerated()), id: \.element.id) { idx, step in
                                         previewStepRow(
                                             step: step,
                                             stepNumber: idx + 1,
@@ -443,12 +473,31 @@ public struct RoutePreviewOverlayView: View {
                                         }
                                         .id(step.id)
                                     }
+
+                                    if hasMoreSteps {
+                                        stepsExpandToggleButton(
+                                            isExpanded: isLandscapeFullSteps,
+                                            totalCount: actionableSteps.count,
+                                            cornerRadius: nestedRadius
+                                        ) {
+                                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                            withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                                                isLandscapeFullSteps.toggle()
+                                            }
+                                        }
+                                    }
                                 }
                                 .padding(.vertical, 2)
                             }
+                            .scrollIndicators(isLandscapeFullSteps ? .visible : .hidden)
                             .frame(maxHeight: .infinity)
                             .onChange(of: nav.focusedStepID) { _, newID in
                                 guard let newID else { return }
+                                if !isLandscapeFullSteps,
+                                   let focusedIdx = actionableSteps.firstIndex(where: { $0.id == newID }),
+                                   focusedIdx >= Self.collapsedPreviewStepLimit {
+                                    return
+                                }
                                 withAnimation(.easeInOut(duration: 0.25)) {
                                     proxy.scrollTo(newID, anchor: .center)
                                 }
@@ -460,19 +509,21 @@ public struct RoutePreviewOverlayView: View {
                 }
 
                 // 3. Pinned Bottom CTA Row (44pt Apple HIG touch targets)
-                HStack(spacing: 8) {
+                HStack(spacing: nav.isDeveloperDebugMode ? 6 : 8) {
                     Button {
                         onStartNavigation()
                     } label: {
                         Label(theme.tr("開始導航", "Go", "出発"), systemImage: "location.fill")
                             .font(.subheadline.weight(.bold))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                            .minimumScaleFactor(0.78)
+                            .padding(.horizontal, 10)
                             .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
                             .background(selectedRoute != nil ? theme.routeGlowColor : Color.gray.opacity(0.35), in: Capsule())
                             .foregroundStyle(selectedRoute != nil ? theme.routeGlowForegroundColor : Color.white)
                     }
                     .buttonStyle(.plain)
+                    .layoutPriority(1)
                     .disabled(selectedRoute == nil || nav.isRecalculatingPreview)
 
                     if let onOpenParking, nav.destinationCoordinate != nil {
@@ -494,11 +545,11 @@ public struct RoutePreviewOverlayView: View {
                         Button {
                             onStartSimulation()
                         } label: {
-                            Label(theme.tr("模擬", "Sim"), systemImage: "play.fill")
+                            Label(theme.tr("模擬", "Sim", "模擬"), systemImage: "play.fill")
                                 .font(.caption.weight(.semibold))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
-                                .padding(.horizontal, 12)
+                                .padding(.horizontal, 9)
                                 .frame(minHeight: SHLayout.minTouchTarget)
                                 .background(Color.primary.opacity(0.10), in: Capsule())
                                 .foregroundStyle(.primary)
@@ -518,7 +569,7 @@ public struct RoutePreviewOverlayView: View {
                         .font(.caption.weight(.semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, nav.isDeveloperDebugMode ? 9 : 12)
                         .frame(minHeight: SHLayout.minTouchTarget)
                         .background(
                             isLandscapeFullSteps ? Color.blue : Color.primary.opacity(0.10),
@@ -628,7 +679,7 @@ public struct RoutePreviewOverlayView: View {
                                 .background(Color.blue.opacity(0.12), in: Capsule())
                             }
 
-                            Text(nav.destinationName.isEmpty ? theme.tr("目的地", "Destination") : nav.destinationName)
+                            Text(nav.destinationName.isEmpty ? theme.tr("目的地", "Destination", "目的地") : nav.destinationName)
                                 .font(compact ? .caption.weight(.bold) : .subheadline.weight(.bold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
@@ -790,9 +841,10 @@ public struct RoutePreviewOverlayView: View {
                             .foregroundStyle(Color.blue.opacity(0.8))
                     }
                     .padding(.horizontal, 9)
-                    .padding(.vertical, compact ? 3 : 4)
+                    .padding(.vertical, compact ? 4 : 5)
                     .background(Color.blue.opacity(0.10), in: Capsule())
-                    .contentShape(Capsule())
+                    .frame(minHeight: compact ? 34 : 38)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .transition(.opacity)
@@ -899,6 +951,8 @@ public struct RoutePreviewOverlayView: View {
                 Text(theme.tr("全覽", "Overview", "全体"))
                     .font(.caption.weight(.bold))
                     .foregroundStyle(Color.blue)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 10)
                     .frame(minHeight: 32)
                     .background(Color.blue.opacity(0.14), in: Capsule())
@@ -962,7 +1016,10 @@ public struct RoutePreviewOverlayView: View {
         let expandedStepsH = stepsViewportHeight(for: .expanded, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
         let baseStepsH = stepsViewportHeight(for: sheetDetent, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
         let liveStepsH = min(expandedStepsH + 24, max(isUltraShort ? 64 : 96, baseStepsH - dragTranslationY))
-        let isExpanded = (sheetDetent == .expanded)
+        let isShowingAllSteps = (sheetDetent != .compact) || (isDraggingSheet && dragTranslationY < -14)
+        let isExpanded = (sheetDetent != .compact)
+        let hasMoreSteps = actionableSteps.count > Self.collapsedPreviewStepLimit
+        let stepCornerRadius: CGFloat = isUltraShort ? 10 : 12
 
         return VStack(alignment: .leading, spacing: isUltraShort ? 6 : 8) {
             // Dedicated 44pt HIG grabber header owns DragGesture so inner steps ScrollView NEVER fights gestures!
@@ -975,24 +1032,29 @@ public struct RoutePreviewOverlayView: View {
                         Image(systemName: isExpanded ? "chevron.down" : "chevron.up")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(.secondary)
-                        Text(isExpanded
-                             ? theme.tr("共 \(actionableSteps.count) 個轉向 • 下拉或點「收合」", "\(actionableSteps.count) turns • Pull down or tap Hide", "全\(actionableSteps.count)案内 • 下に引いて縮小")
-                             : theme.tr("共 \(actionableSteps.count) 個轉向 • 上拉或點「步驟」展開", "\(actionableSteps.count) turns • Pull up or tap Steps", "全\(actionableSteps.count)案内 • 上に引いて展開"))
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        Text(
+                            isExpanded
+                                ? theme.tr("共 \(actionableSteps.count) 個轉向 • 下拉或點「收合」", "\(actionableSteps.count) turns • Pull down or tap Hide", "全\(actionableSteps.count)案内 • 下に引いて縮小")
+                                : (hasMoreSteps
+                                    ? theme.tr("顯示前 \(Self.collapsedPreviewStepLimit) / \(actionableSteps.count) 個步驟 • 上拉或展開全部", "Showing \(Self.collapsedPreviewStepLimit) of \(actionableSteps.count) steps • Pull up to expand", "\(Self.collapsedPreviewStepLimit)/\(actionableSteps.count)件表示 • 上に引いて展開")
+                                    : theme.tr("共 \(actionableSteps.count) 個轉向", "\(actionableSteps.count) turns", "全\(actionableSteps.count)案内"))
+                        )
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                     }
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(minHeight: isUltraShort ? 36 : SHLayout.minTouchTarget)
+            .frame(minHeight: isUltraShort ? 40 : SHLayout.minTouchTarget)
             .contentShape(Rectangle())
             .onTapGesture {
                 guard !actionableSteps.isEmpty else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 let nextDetent: PreviewSheetDetent = {
                     switch sheetDetent {
-                    case .compact: return .medium
+                    case .compact: return .expanded
                     case .medium: return .expanded
                     case .expanded: return .compact
                     }
@@ -1009,7 +1071,7 @@ public struct RoutePreviewOverlayView: View {
                 : theme.tr("展開路線轉向步驟", "Expand route turn steps", "ルート案内手順を展開"))
 
             // Compact Weather Pill (hide in .expanded to give maximum vertical budget to steps list)
-            if let weather = nav.destinationEtaWeather, !isExpanded {
+            if let weather = nav.destinationEtaWeather, sheetDetent != .expanded {
                 let isRainy = weather.precipitationProbabilityPercent >= 50
                 HStack(spacing: 6) {
                     Image(systemName: weather.sfSymbolName)
@@ -1054,42 +1116,94 @@ public struct RoutePreviewOverlayView: View {
             } else {
                 Text(theme.tr(
                     "找不到符合目前車種條件的路線，請切換車種或路線選項。",
-                    "No route found for this vehicle mode. Try switching vehicle or options."
+                    "No route found for this vehicle mode. Try switching vehicle or options.",
+                    "この車種条件に合うルートが見つかりません。車種やオプションを切り替えてください。"
                 ))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.orange)
                 .padding(.vertical, 8)
             }
 
-            // Always-available vertically scrollable Turn-by-Turn Steps Preview (already scrollable in .compact!)
+            // Default collapsed mode shows only the first 2 steps to maximize live route visibility on the map;
+            // tapping Expand (or pulling up) reveals the full scrollable turn-by-turn list.
             if !nav.isRecalculatingPreview && !actionableSteps.isEmpty {
                 Rectangle()
                     .fill(Color.primary.opacity(0.10))
                     .frame(height: 0.5)
 
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical, showsIndicators: true) {
-                        LazyVStack(spacing: 6) {
-                            ForEach(Array(actionableSteps.enumerated()), id: \.element.id) { idx, step in
-                                previewStepRow(
-                                    step: step,
-                                    stepNumber: idx + 1,
-                                    isFocused: nav.focusedStepID == step.id,
-                                    compact: isUltraShort,
-                                    cornerRadius: isUltraShort ? 10 : 12
-                                ) {
-                                    handleSelectStep(step, isLandscape: false, viewportHeight: viewportHeight, bottomMargin: bottomMargin, isUltraShort: isUltraShort)
+                if isShowingAllSteps {
+                    ScrollViewReader { proxy in
+                        ScrollView(.vertical) {
+                            LazyVStack(spacing: 6) {
+                                ForEach(Array(actionableSteps.enumerated()), id: \.element.id) { idx, step in
+                                    previewStepRow(
+                                        step: step,
+                                        stepNumber: idx + 1,
+                                        isFocused: nav.focusedStepID == step.id,
+                                        compact: isUltraShort,
+                                        cornerRadius: stepCornerRadius
+                                    ) {
+                                        handleSelectStep(step, isLandscape: false, viewportHeight: viewportHeight, bottomMargin: bottomMargin, isUltraShort: isUltraShort)
+                                    }
+                                    .id(step.id)
                                 }
-                                .id(step.id)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .scrollIndicators(.visible)
+                        .frame(height: liveStepsH)
+                        .onAppear {
+                            if let focusedID = nav.focusedStepID {
+                                proxy.scrollTo(focusedID, anchor: .center)
                             }
                         }
-                        .padding(.vertical, 2)
+                        .onChange(of: nav.focusedStepID) { _, newID in
+                            guard let newID else { return }
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                proxy.scrollTo(newID, anchor: .center)
+                            }
+                        }
                     }
-                    .frame(height: liveStepsH)
-                    .onChange(of: nav.focusedStepID) { _, newID in
-                        guard let newID else { return }
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            proxy.scrollTo(newID, anchor: .center)
+
+                    if hasMoreSteps {
+                        stepsExpandToggleButton(
+                            isExpanded: true,
+                            totalCount: actionableSteps.count,
+                            cornerRadius: stepCornerRadius
+                        ) {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                                dragTranslationY = 0
+                                sheetDetent = .compact
+                            }
+                        }
+                    }
+                } else {
+                    VStack(spacing: isUltraShort ? 4 : 5) {
+                        ForEach(Array(actionableSteps.prefix(Self.collapsedPreviewStepLimit).enumerated()), id: \.element.id) { idx, step in
+                            previewStepRow(
+                                step: step,
+                                stepNumber: idx + 1,
+                                isFocused: nav.focusedStepID == step.id,
+                                compact: isUltraShort,
+                                cornerRadius: stepCornerRadius
+                            ) {
+                                handleSelectStep(step, isLandscape: false, viewportHeight: viewportHeight, bottomMargin: bottomMargin, isUltraShort: isUltraShort)
+                            }
+                        }
+
+                        if hasMoreSteps {
+                            stepsExpandToggleButton(
+                                isExpanded: false,
+                                totalCount: actionableSteps.count,
+                                cornerRadius: stepCornerRadius
+                            ) {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                                    dragTranslationY = 0
+                                    sheetDetent = .expanded
+                                }
+                            }
                         }
                     }
                 }
@@ -1104,12 +1218,14 @@ public struct RoutePreviewOverlayView: View {
                     Label(theme.tr("開始導航", "Go", "出発"), systemImage: "location.fill")
                         .font(.subheadline.weight(.bold))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .minimumScaleFactor(0.78)
+                        .padding(.horizontal, 10)
                         .frame(maxWidth: .infinity, minHeight: ctaHeight)
                         .background(selectedRoute != nil ? theme.routeGlowColor : Color.gray.opacity(0.35), in: Capsule())
                         .foregroundStyle(selectedRoute != nil ? theme.routeGlowForegroundColor : Color.white)
                 }
                 .buttonStyle(.plain)
+                .layoutPriority(1)
                 .disabled(selectedRoute == nil || nav.isRecalculatingPreview)
 
                 if let onOpenParking, nav.destinationCoordinate != nil {
@@ -1158,7 +1274,7 @@ public struct RoutePreviewOverlayView: View {
 
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    let target: PreviewSheetDetent = (sheetDetent == .expanded) ? .compact : .expanded
+                    let target: PreviewSheetDetent = (sheetDetent != .compact) ? .compact : .expanded
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
                         dragTranslationY = 0
                         sheetDetent = target
@@ -1198,6 +1314,38 @@ public struct RoutePreviewOverlayView: View {
             }
         )
         .shAppleMapsSheetGlass(theme, cornerRadius: SHLayout.primaryCardRadius(compact: isUltraShort))
+    }
+
+    private func stepsExpandToggleButton(
+        isExpanded: Bool,
+        totalCount: Int,
+        cornerRadius: CGFloat,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(
+                    isExpanded
+                        ? theme.tr("收合步驟", "Collapse Steps", "手順を折りたたむ")
+                        : theme.tr("展開全部 \(totalCount) 個步驟", "Show All \(totalCount) Steps", "全\(totalCount)件の手順を展開")
+                )
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    .font(.caption2.weight(.bold))
+            }
+            .foregroundStyle(Color.blue)
+            .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
+            .background(Color.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            isExpanded
+                ? theme.tr("收合路線轉向步驟", "Collapse route turn steps", "ルート案内手順を折りたたむ")
+                : theme.tr("展開全部 \(totalCount) 個轉向步驟", "Show all \(totalCount) route turn steps", "全\(totalCount)件のルート案内手順を展開")
+        )
     }
 
     private func previewStepRow(
@@ -1351,8 +1499,10 @@ public struct RoutePreviewOverlayView: View {
                                     favoriteDraftName = preset
                                 }
                                 .buttonStyle(.bordered)
+                                .controlSize(.small)
                                 .tint(favoriteDraftName == preset ? Color.blue : Color.secondary)
                                 .font(.caption2.bold())
+                                .frame(minHeight: 34)
                             }
                         }
                     }
@@ -1448,7 +1598,7 @@ public struct RoutePreviewOverlayView: View {
                                 .font(.caption2.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(delayMins >= 5 ? Color.red : Color.orange)
                         } else {
-                            Label(theme.tr("順暢", "Clear"), systemImage: "checkmark.circle.fill")
+                            Label(theme.tr("順暢", "Clear", "順調"), systemImage: "checkmark.circle.fill")
                                 .font(.caption2.weight(.medium))
                                 .foregroundStyle(.mint)
                         }
@@ -1485,21 +1635,21 @@ public struct RoutePreviewOverlayView: View {
             return catalog
         }
         switch step.maneuver {
-        case .depart: return theme.tr("出發", "Depart")
-        case .straight: return theme.tr("繼續行駛", "Continue straight")
-        case .slightRight: return theme.tr("靠右行駛", "Keep right")
-        case .turnRight: return theme.tr("右轉", "Turn right")
-        case .sharpRight: return theme.tr("轉右後方", "Sharp right")
-        case .slightLeft: return theme.tr("靠左行駛", "Keep left")
-        case .turnLeft: return theme.tr("左轉", "Turn left")
-        case .sharpLeft: return theme.tr("轉左後方", "Sharp left")
-        case .uTurn: return theme.tr("迴轉", "Make a U-turn")
-        case .twoStageLeftTurn: return theme.tr("兩段式左轉", "Two-stage left turn")
-        case .enterRamp: return theme.tr("靠右上匝道", "Keep right onto ramp")
-        case .enterRampLeft: return theme.tr("靠左上匝道", "Keep left onto ramp")
-        case .enterRoundabout: return theme.tr("進入圓環", "Enter roundabout")
-        case .enterTunnel: return theme.tr("進入隧道", "Enter tunnel")
-        case .arrive: return theme.tr("抵達目的地", "Arrive at destination")
+        case .depart: return theme.tr("出發", "Depart", "出発")
+        case .straight: return theme.tr("繼續行駛", "Continue straight", "直進")
+        case .slightRight: return theme.tr("靠右行駛", "Keep right", "右寄り")
+        case .turnRight: return theme.tr("右轉", "Turn right", "右折")
+        case .sharpRight: return theme.tr("轉右後方", "Sharp right", "右後方へ")
+        case .slightLeft: return theme.tr("靠左行駛", "Keep left", "左寄り")
+        case .turnLeft: return theme.tr("左轉", "Turn left", "左折")
+        case .sharpLeft: return theme.tr("轉左後方", "Sharp left", "左後方へ")
+        case .uTurn: return theme.tr("迴轉", "Make a U-turn", "Uターン")
+        case .twoStageLeftTurn: return theme.tr("兩段式左轉", "Two-stage left turn", "二段階左折")
+        case .enterRamp: return theme.tr("靠右上匝道", "Keep right onto ramp", "右ランプへ")
+        case .enterRampLeft: return theme.tr("靠左上匝道", "Keep left onto ramp", "左ランプへ")
+        case .enterRoundabout: return theme.tr("進入圓環", "Enter roundabout", "ロータリーへ")
+        case .enterTunnel: return theme.tr("進入隧道", "Enter tunnel", "トンネルへ")
+        case .arrive: return theme.tr("抵達目的地", "Arrive at destination", "目的地に到着")
         }
     }
 

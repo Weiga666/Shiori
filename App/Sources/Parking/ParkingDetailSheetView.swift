@@ -140,6 +140,8 @@ public struct ParkingDetailSheetView: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
         .task(id: lot.id) {
             await refreshLiveAvailability(force: false)
         }
@@ -224,9 +226,12 @@ public struct ParkingDetailSheetView: View {
                     Text(SHParkingLotItem.formatDistance(lot.distanceMeters, lang: theme.appLanguage))
                         .font(.subheadline.weight(.heavy).monospacedDigit())
                         .foregroundStyle(theme.routeGlowColor)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     Text(theme.tr("直線距離", "Away", "距離"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
         }
@@ -308,17 +313,24 @@ public struct ParkingDetailSheetView: View {
                     Button {
                         Task { await refreshLiveAvailability(force: true) }
                     } label: {
-                        if isLoadingLive {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Label(theme.tr("更新", "Refresh", "更新"), systemImage: "arrow.clockwise")
-                                .font(.caption.bold())
+                        Group {
+                            if isLoadingLive {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Label(theme.tr("更新", "Refresh", "更新"), systemImage: "arrow.clockwise")
+                                    .font(.caption.bold())
+                            }
                         }
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 32)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
+                        .foregroundStyle(.primary)
+                        .shMinimumTouchTarget(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
+                    .buttonStyle(.plain)
                     .disabled(isLoadingLive)
+                    .accessibilityLabel(theme.tr("重新整理即時空位", "Refresh Live Availability", "満空情報を更新"))
                 }
             }
 
@@ -449,6 +461,7 @@ public struct ParkingDetailSheetView: View {
                 .font(.subheadline.bold())
                 .foregroundStyle(.primary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
 
                 Spacer(minLength: 4)
 
@@ -462,6 +475,7 @@ public struct ParkingDetailSheetView: View {
                     ))
                     .font(.caption2.weight(.bold))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 }
                 .foregroundStyle(hero.tint)
                 .padding(.horizontal, 9)
@@ -653,6 +667,7 @@ public struct ParkingDetailSheetView: View {
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.75)
             Spacer(minLength: 2)
             Text(value)
                 .font(.caption.weight(.bold).monospacedDigit())
@@ -728,7 +743,7 @@ public struct ParkingDetailSheetView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
-                        .frame(minHeight: SHLayout.minTouchTarget - 8)
+                        .frame(minHeight: SHLayout.minTouchTarget)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -750,6 +765,8 @@ public struct ParkingDetailSheetView: View {
                     } label: {
                         Label(lot.phone, systemImage: "phone.fill")
                             .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .frame(minHeight: SHLayout.minTouchTarget)
+                            .contentShape(Rectangle())
                     }
                 }
             }
@@ -783,10 +800,13 @@ public struct ParkingDetailSheetView: View {
                         systemImage: "plus.circle.fill"
                     )
                     .font(.subheadline.bold())
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                     .padding(.horizontal, 14)
                     .frame(minHeight: btnHeight)
                     .shContentCardSurface(theme, cornerRadius: 15, prominent: true)
+                    .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
@@ -924,7 +944,7 @@ public struct ParkingDetailSheetView: View {
                         .font(.caption2.bold())
                         .foregroundStyle(.secondary)
                 }
-                .frame(minHeight: SHLayout.minTouchTarget - 12)
+                .frame(minHeight: SHLayout.minTouchTarget)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

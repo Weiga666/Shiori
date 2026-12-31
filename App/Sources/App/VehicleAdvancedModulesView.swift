@@ -274,6 +274,7 @@ struct VehicleMaintenanceView: View {
     @State private var odometerToastTask: Task<Void, Never>? = nil
     @State private var isAddingReminder: Bool = false
     @State private var completingItem: SHVehicleMaintenanceItem? = nil
+    @State private var pendingDeleteReminder: SHVehicleMaintenanceItem? = nil
     @FocusState private var isOdometerFocused: Bool
 
     var body: some View {
@@ -286,8 +287,11 @@ struct VehicleMaintenanceView: View {
                         .keyboardType(.decimalPad)
                         .focused($isOdometerFocused)
                         .font(.title3.weight(.bold).monospacedDigit())
+                        .frame(minWidth: 68)
                     Text("km")
                         .font(.subheadline)
+                        .lineLimit(1)
+                        .fixedSize()
                         .foregroundStyle(.secondary)
                     Button(odometerSavedToast
                            ? theme.tr("已更新", "Saved", "更新済")
@@ -308,6 +312,8 @@ struct VehicleMaintenanceView: View {
                             }
                         }
                     }
+                    .lineLimit(1)
+                    .fixedSize()
                     .buttonStyle(.borderedProminent)
                     .tint(odometerSavedToast ? .green : theme.routeGlowColor)
                     .controlSize(.small)
@@ -326,8 +332,10 @@ struct VehicleMaintenanceView: View {
                             #endif
                         }
                         .font(.caption.weight(.semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .buttonStyle(.bordered)
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, minHeight: 36)
                     }
                 }
             }
@@ -351,16 +359,19 @@ struct VehicleMaintenanceView: View {
                         let tint: Color = urgency == .overdue ? .red : (urgency == .dueSoon ? .orange : .green)
 
                         VStack(alignment: .leading, spacing: 8) {
-                            HStack {
+                            HStack(spacing: 8) {
                                 Text(item.title)
                                     .font(.subheadline.weight(.semibold))
-                                Spacer()
+                                    .lineLimit(2)
+                                Spacer(minLength: 4)
                                 Text(
                                     remKm <= 0
                                         ? theme.tr("已超期 \(Int(Swift.abs(remKm).rounded())) km", "Overdue \(Int(Swift.abs(remKm).rounded())) km", "\(Int(Swift.abs(remKm).rounded())) km超過")
                                         : theme.tr("剩餘 \(Int(remKm.rounded())) km", "\(Int(remKm.rounded())) km left", "残り \(Int(remKm.rounded())) km")
                                 )
                                 .font(.caption2.weight(.bold).monospacedDigit())
+                                .lineLimit(1)
+                                .fixedSize()
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
                                 .background(tint.opacity(0.16), in: Capsule())
@@ -370,37 +381,40 @@ struct VehicleMaintenanceView: View {
                             ProgressView(value: item.progress(currentOdometerKm: profile.odometerKm))
                                 .tint(tint)
 
-                            HStack {
+                            HStack(spacing: 6) {
                                 let driven = Int(item.kmDrivenSinceService(currentOdometerKm: profile.odometerKm).rounded())
+                                let daysSuffix: String = {
+                                    guard let days = item.daysRemaining() else { return "" }
+                                    return days <= 0
+                                        ? " • \(theme.tr("已逾天數", "Date due", "期限超過"))"
+                                        : " • \(days)\(theme.tr("天", "d", "日"))"
+                                }()
                                 Text(theme.tr(
                                     "已跑 \(driven.formatted()) / \(Int(item.intervalKm).formatted()) km",
                                     "\(driven.formatted()) / \(Int(item.intervalKm).formatted()) km",
                                     "\(driven.formatted()) / \(Int(item.intervalKm).formatted()) km"
-                                ))
+                                ) + daysSuffix)
                                 .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .foregroundStyle((item.daysRemaining() ?? 999) <= 14 ? tint : .secondary)
 
-                                if let days = item.daysRemaining() {
-                                    Text(days <= 0 ? "• \(theme.tr("已逾天數", "Date due", "期限超過"))" : "• \(days)\(theme.tr("天", "d", "日"))")
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(days <= 14 ? tint : .secondary)
-                                }
-
-                                Spacer()
+                                Spacer(minLength: 4)
 
                                 Button(theme.tr("完成保養", "Log Done", "完了記録")) {
                                     completingItem = item
                                 }
                                 .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .fixedSize()
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                             }
                         }
                         .padding(.vertical, 4)
-                        .swipeActions(edge: .trailing) {
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) {
-                                profile.maintenanceReminders.removeAll { $0.id == item.id }
-                                onCommit()
+                                pendingDeleteReminder = item
                             } label: {
                                 Label(theme.tr("刪除", "Delete", "削除"), systemImage: "trash")
                             }
@@ -408,18 +422,7 @@ struct VehicleMaintenanceView: View {
                     }
                 }
             } header: {
-                HStack {
-                    Text(theme.tr("保養週期與提醒", "Service Reminders", "整備リマインダー"))
-                    Spacer()
-                    Button {
-                        isAddingReminder = true
-                    } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget, alignment: .trailing)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel(theme.tr("新增保養提醒", "Add Maintenance Reminder", "リマインダーを追加"))
-                }
+                Text(theme.tr("保養週期與提醒", "Service Reminders", "整備リマインダー"))
             }
 
             Section {
@@ -451,9 +454,11 @@ struct VehicleMaintenanceView: View {
                             if log.costTWD > 0 {
                                 Text("NT$ \(log.costTWD.formatted())")
                                     .font(.caption.weight(.semibold).monospacedDigit())
+                                    .lineLimit(1)
+                                    .fixedSize()
                             }
                         }
-                        .swipeActions(edge: .trailing) {
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) {
                                 profile.maintenanceLogs.removeAll { $0.id == log.id }
                                 onCommit()
@@ -468,10 +473,48 @@ struct VehicleMaintenanceView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .contentMargins(.bottom, 24, for: .scrollContent)
         .scrollDismissesKeyboard(.interactively)
         .shDrawerNavigationBackground()
         .navigationTitle(theme.tr("保養里程與提醒", "Maintenance", "整備・リマインダー"))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    isAddingReminder = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel(theme.tr("新增保養提醒", "Add Maintenance Reminder", "リマインダーを追加"))
+            }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button(theme.tr("完成", "Done", "完了")) {
+                    isOdometerFocused = false
+                }
+                .fontWeight(.semibold)
+            }
+        }
+        .alert(
+            theme.tr("確定要刪除此保養提醒？", "Delete this service reminder?", "このリマインダーを削除しますか？"),
+            isPresented: Binding(
+                get: { pendingDeleteReminder != nil },
+                set: { if !$0 { pendingDeleteReminder = nil } }
+            ),
+            presenting: pendingDeleteReminder
+        ) { item in
+            Button(theme.tr("取消", "Cancel", "キャンセル"), role: .cancel) {
+                pendingDeleteReminder = nil
+            }
+            Button(theme.tr("刪除", "Delete", "削除"), role: .destructive) {
+                pendingDeleteReminder = nil
+                profile.maintenanceReminders.removeAll { $0.id == item.id }
+                onCommit()
+            }
+        } message: { item in
+            Text(item.title)
+        }
         .onAppear {
             odometerText = formatOdo(profile.odometerKm)
         }
@@ -525,37 +568,61 @@ private struct AddMaintenanceReminderSheet: View {
     @State private var intervalKmText: String = "5000"
     @State private var intervalDaysText: String = "180"
     @State private var lastOdoText: String = ""
+    @FocusState private var isFieldFocused: Bool
 
     var body: some View {
         NavigationStack {
             Form {
                 TextField(theme.tr("保養項目（例如：機油、火星塞）", "Service Item", "整備項目"), text: $title)
+                    .focused($isFieldFocused)
                 HStack {
                     Text(theme.tr("間隔里程 (km)", "Interval (km)", "間隔距離 (km)"))
-                    Spacer()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Spacer(minLength: 8)
                     TextField("5000", text: $intervalKmText)
                         .keyboardType(.numberPad)
+                        .focused($isFieldFocused)
                         .multilineTextAlignment(.trailing)
+                        .frame(minWidth: 72)
                 }
                 HStack {
                     Text(theme.tr("間隔天數（選填）", "Interval Days", "間隔日数（任意）"))
-                    Spacer()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Spacer(minLength: 8)
                     TextField("180", text: $intervalDaysText)
                         .keyboardType(.numberPad)
+                        .focused($isFieldFocused)
                         .multilineTextAlignment(.trailing)
+                        .frame(minWidth: 72)
                 }
                 HStack {
                     Text(theme.tr("上次保養里程 (km)", "Last Serviced (km)", "前回実施距離 (km)"))
-                    Spacer()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Spacer(minLength: 8)
                     TextField("0", text: $lastOdoText)
                         .keyboardType(.decimalPad)
+                        .focused($isFieldFocused)
                         .multilineTextAlignment(.trailing)
+                        .frame(minWidth: 72)
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, 24, for: .scrollContent)
+            .shDrawerNavigationBackground()
             .navigationTitle(theme.tr("新增保養提醒", "New Reminder", "リマインダー追加"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button(theme.tr("完成", "Done", "完了")) {
+                        isFieldFocused = false
+                    }
+                    .fontWeight(.semibold)
+                }
                 ToolbarItem(placement: .cancellationAction) {
                     Button(theme.tr("取消", "Cancel", "キャンセル")) { dismiss() }
                 }
@@ -595,6 +662,7 @@ private struct CompleteMaintenanceSheet: View {
     @State private var costText: String = ""
     @State private var shopName: String = ""
     @State private var notes: String = ""
+    @FocusState private var isFieldFocused: Bool
 
     var body: some View {
         NavigationStack {
@@ -602,26 +670,46 @@ private struct CompleteMaintenanceSheet: View {
                 Section(item.title) {
                     HStack {
                         Text(theme.tr("本次里程 (km)", "Odometer (km)", "走行距離 (km)"))
-                        Spacer()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer(minLength: 8)
                         TextField("0", text: $odoText)
                             .keyboardType(.decimalPad)
+                            .focused($isFieldFocused)
                             .multilineTextAlignment(.trailing)
+                            .frame(minWidth: 72)
                     }
                     HStack {
                         Text(theme.tr("費用 (NT$)", "Cost (NT$)", "費用 (NT$)"))
-                        Spacer()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer(minLength: 8)
                         TextField("0", text: $costText)
                             .keyboardType(.numberPad)
+                            .focused($isFieldFocused)
                             .multilineTextAlignment(.trailing)
+                            .frame(minWidth: 72)
                     }
                     TextField(theme.tr("店家／車廠（選填）", "Shop (Optional)", "店舗（任意）"), text: $shopName)
+                        .focused($isFieldFocused)
                     TextField(theme.tr("備註（選填）", "Notes (Optional)", "メモ（任意）"), text: $notes)
+                        .focused($isFieldFocused)
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, 24, for: .scrollContent)
+            .shDrawerNavigationBackground()
             .navigationTitle(theme.tr("記錄完成保養", "Log Service", "整備完了を記録"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button(theme.tr("完成", "Done", "完了")) {
+                        isFieldFocused = false
+                    }
+                    .fontWeight(.semibold)
+                }
                 ToolbarItem(placement: .cancellationAction) {
                     Button(theme.tr("取消", "Cancel", "キャンセル")) { dismiss() }
                 }
@@ -722,25 +810,37 @@ struct VehicleEnergyStatsView: View {
             }
 
             Section(theme.tr("油耗／電耗總覽", "Efficiency Overview", "燃費・電費サマリー")) {
-                HStack(spacing: 10) {
-                    statTile(
-                        title: theme.tr("平均效率", "Avg Efficiency", "平均効率"),
-                        value: averageEfficiency.map { String(format: "%.1f", $0) } ?? "--",
-                        unit: profile.powertrain.efficiencyUnit,
-                        tint: .green
-                    )
-                    statTile(
-                        title: theme.tr("每公里成本", "Cost / km", "1km単価"),
-                        value: costPerKm.map { String(format: "%.2f", $0) } ?? "--",
-                        unit: "NT$/km",
-                        tint: .orange
-                    )
-                    statTile(
-                        title: theme.tr("累計花費", "Total Spend", "累計費用"),
-                        value: "\(totalEnergySpend.formatted())",
-                        unit: "NT$",
-                        tint: theme.routeGlowColor
-                    )
+                let effTile = statTile(
+                    title: theme.tr("平均效率", "Avg Efficiency", "平均効率"),
+                    value: averageEfficiency.map { String(format: "%.1f", $0) } ?? "--",
+                    unit: profile.powertrain.efficiencyUnit,
+                    tint: .green
+                )
+                let costTile = statTile(
+                    title: theme.tr("每公里成本", "Cost / km", "1km単価"),
+                    value: costPerKm.map { String(format: "%.2f", $0) } ?? "--",
+                    unit: "NT$/km",
+                    tint: .orange
+                )
+                let totalTile = statTile(
+                    title: theme.tr("累計花費", "Total Spend", "累計費用"),
+                    value: "\(totalEnergySpend.formatted())",
+                    unit: "NT$",
+                    tint: theme.routeGlowColor
+                )
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        effTile
+                        costTile
+                        totalTile
+                    }
+                    VStack(spacing: 8) {
+                        HStack(spacing: 8) {
+                            effTile
+                            costTile
+                        }
+                        totalTile
+                    }
                 }
                 .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
 
@@ -751,14 +851,14 @@ struct VehicleEnergyStatsView: View {
                         Text(theme.tr("近期效率走勢（\(profile.powertrain.efficiencyUnit)）", "Recent Trend (\(profile.powertrain.efficiencyUnit))", "最近の推移"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
-                        HStack(alignment: .bottom, spacing: 8) {
+                        HStack(alignment: .bottom, spacing: 6) {
                             ForEach(recent) { pt in
                                 VStack(spacing: 3) {
                                     Text(String(format: "%.1f", pt.kmPerUnit))
                                         .font(.caption2.bold().monospacedDigit())
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
-                                        .minimumScaleFactor(0.8)
+                                        .minimumScaleFactor(0.65)
                                     RoundedRectangle(cornerRadius: 4, style: .continuous)
                                         .fill(theme.routeGlowColor.gradient)
                                         .frame(height: max(14, CGFloat(pt.kmPerUnit / maxEff) * 68))
@@ -766,7 +866,7 @@ struct VehicleEnergyStatsView: View {
                                         .font(.caption2)
                                         .foregroundStyle(.tertiary)
                                         .lineLimit(1)
-                                        .minimumScaleFactor(0.8)
+                                        .minimumScaleFactor(0.65)
                                 }
                                 .frame(maxWidth: .infinity)
                             }
@@ -774,6 +874,14 @@ struct VehicleEnergyStatsView: View {
                         .frame(height: 102, alignment: .bottom)
                     }
                     .padding(.vertical, 4)
+                } else if !profile.fuelLogs.isEmpty {
+                    Text(theme.tr(
+                        "再新增一筆以上滿油／滿電紀錄，即可顯示效率走勢圖。",
+                        "Add one more full fill-up/charge to plot the trend chart.",
+                        "満タン・満充電の記録がさらに1件あると推移グラフを表示します。"
+                    ))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
                 }
             }
 
@@ -807,6 +915,8 @@ struct VehicleEnergyStatsView: View {
                                     if log.isFullFill {
                                         Text(theme.tr("滿", "Full", "満"))
                                             .font(.caption2.weight(.bold))
+                                            .lineLimit(1)
+                                            .fixedSize()
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 1)
                                             .background(Color.green.opacity(0.16), in: Capsule())
@@ -817,11 +927,13 @@ struct VehicleEnergyStatsView: View {
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
-                            Spacer()
+                            Spacer(minLength: 6)
                             Text("NT$ \(log.totalCostTWD.formatted())")
                                 .font(.caption.weight(.semibold).monospacedDigit())
+                                .lineLimit(1)
+                                .fixedSize()
                         }
-                        .swipeActions(edge: .trailing) {
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) {
                                 profile.fuelLogs.removeAll { $0.id == log.id }
                                 onCommit()
@@ -838,6 +950,8 @@ struct VehicleEnergyStatsView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .contentMargins(.bottom, 24, for: .scrollContent)
         .shDrawerNavigationBackground()
         .navigationTitle(theme.tr("油耗／電耗與統計", "Fuel & Stats", "燃費・統計"))
         .navigationBarTitleDisplayMode(.inline)
@@ -877,14 +991,17 @@ struct VehicleEnergyStatsView: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.75)
             Text(value)
                 .font(.headline.weight(.bold).monospacedDigit())
                 .foregroundStyle(tint)
-                .minimumScaleFactor(0.75)
+                .minimumScaleFactor(0.7)
                 .lineLimit(1)
             Text(unit)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
@@ -904,32 +1021,45 @@ private struct AddFuelLogSheet: View {
     @State private var costText: String = ""
     @State private var isFullFill: Bool = true
     @State private var stationName: String = ""
+    @FocusState private var isFieldFocused: Bool
 
     var body: some View {
         NavigationStack {
             Form {
                 HStack {
                     Text(theme.tr("目前里程 (km)", "Odometer (km)", "走行距離 (km)"))
-                    Spacer()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Spacer(minLength: 8)
                     TextField("0", text: $odoText)
                         .keyboardType(.decimalPad)
+                        .focused($isFieldFocused)
                         .multilineTextAlignment(.trailing)
+                        .frame(minWidth: 72)
                 }
                 HStack {
                     Text(powertrain == .electric
                          ? theme.tr("充電度數 (kWh)", "Energy (kWh)", "充電量 (kWh)")
                          : theme.tr("加油公升 (L)", "Volume (L)", "給油量 (L)"))
-                    Spacer()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Spacer(minLength: 8)
                     TextField("0.0", text: $volumeText)
                         .keyboardType(.decimalPad)
+                        .focused($isFieldFocused)
                         .multilineTextAlignment(.trailing)
+                        .frame(minWidth: 72)
                 }
                 HStack {
                     Text(theme.tr("總金額 (NT$)", "Total Cost (NT$)", "合計金額 (NT$)"))
-                    Spacer()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Spacer(minLength: 8)
                     TextField("0", text: $costText)
                         .keyboardType(.numberPad)
+                        .focused($isFieldFocused)
                         .multilineTextAlignment(.trailing)
+                        .frame(minWidth: 72)
                 }
                 Toggle(
                     powertrain == .electric
@@ -938,13 +1068,24 @@ private struct AddFuelLogSheet: View {
                     isOn: $isFullFill
                 )
                 TextField(theme.tr("站點名稱（選填）", "Station (Optional)", "スタンド名（任意）"), text: $stationName)
+                    .focused($isFieldFocused)
             }
             .scrollDismissesKeyboard(.interactively)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, 24, for: .scrollContent)
+            .shDrawerNavigationBackground()
             .navigationTitle(powertrain == .electric
                              ? theme.tr("新增充電紀錄", "Add Charge Log", "充電記録を追加")
                              : theme.tr("新增加油紀錄", "Add Fuel Log", "給油記録を追加"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button(theme.tr("完成", "Done", "完了")) {
+                        isFieldFocused = false
+                    }
+                    .fontWeight(.semibold)
+                }
                 ToolbarItem(placement: .cancellationAction) {
                     Button(theme.tr("取消", "Cancel", "キャンセル")) { dismiss() }
                 }
@@ -1033,6 +1174,7 @@ struct VehicleRoutingRulesView: View {
                 )
             }
             .disabled(!profile.routingRules.enabled)
+            .opacity(profile.routingRules.enabled ? 1.0 : 0.55)
 
             Section(theme.tr("限高與車重警戒", "Height & Weight Clearance", "高さ・重量制限")) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -1041,6 +1183,8 @@ struct VehicleRoutingRulesView: View {
                         Spacer()
                         Text(String(format: "%.1f m", profile.routingRules.vehicleHeightMeters))
                             .font(.subheadline.weight(.bold).monospacedDigit())
+                            .lineLimit(1)
+                            .fixedSize()
                             .foregroundStyle(theme.routeGlowColor)
                     }
                     Slider(
@@ -1062,6 +1206,8 @@ struct VehicleRoutingRulesView: View {
                         Spacer()
                         Text(String(format: "%.2f t", profile.routingRules.vehicleWeightTons))
                             .font(.subheadline.weight(.bold).monospacedDigit())
+                            .lineLimit(1)
+                            .fixedSize()
                             .foregroundStyle(theme.routeGlowColor)
                     }
                     Slider(
@@ -1078,7 +1224,10 @@ struct VehicleRoutingRulesView: View {
                 }
             }
             .disabled(!profile.routingRules.enabled)
+            .opacity(profile.routingRules.enabled ? 1.0 : 0.55)
         }
+        .scrollContentBackground(.hidden)
+        .contentMargins(.bottom, 24, for: .scrollContent)
         .shDrawerNavigationBackground()
         .navigationTitle(theme.tr("專屬導航與限高限重", "Routing & Clearance", "ルート・高さ制限"))
         .navigationBarTitleDisplayMode(.inline)
