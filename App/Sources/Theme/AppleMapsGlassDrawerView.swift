@@ -30,32 +30,34 @@ extension EnvironmentValues {
 
 public enum SHAppleMapsGlassDrawerStyle {
     public static var opaqueSurfaceColor: Color {
-        Color(uiColor: .systemGroupedBackground)
+        Color(uiColor: UIColor { traits in
+            if traits.userInterfaceStyle == .dark {
+                // Elevated Apple-Maps charcoal slate instead of pure #000000 dead black
+                // (custom ZStack side panels run at .base userInterfaceLevel, unlike native UISheetPresentationController).
+                return UIColor(red: 0.082, green: 0.090, blue: 0.110, alpha: 1.0)
+            }
+            return UIColor.systemGroupedBackground
+        })
     }
 }
 
 private struct SHDrawerNavigationBackgroundModifier: ViewModifier {
     let managesScrollBottomInset: Bool
     @Environment(\.shInsideGlassDrawer) private var insideGlassDrawer
-    @Environment(\.shDrawerIsOpaque) private var isOpaque
-    @Environment(\.shDrawerBottomScrollInset) private var bottomScrollInset
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
         if insideGlassDrawer {
-            // Keep NavigationStack background strictly clear inside the glass drawer so the single
-            // GPU-accelerated backdrop layer owns Stage 1 <-> Stage 2 transitions without triggering
-            // an implicit animation or full-tree diff across the NavigationStack!
+            // Keep NavigationStack background strictly clear inside the custom floating side panel
+            // so its single frosted-glass backdrop surface owns the appearance without double-layering
+            // or injecting .safeAreaPadding onto the NavigationStack container.
             content
                 .containerBackground(Color.clear, for: .navigation)
-                .safeAreaPadding(.bottom, managesScrollBottomInset ? 0 : bottomScrollInset)
         } else {
-            let solid = reduceTransparency || isOpaque
+            // Inside native SwiftUI .sheet (UISheetPresentationController), leave containerBackground
+            // untouched so iOS 26 delivers authentic Liquid Glass / elevated modal chrome and native
+            // navigation-bar scroll edge effects automatically.
             content
-                .containerBackground(
-                    SHAppleMapsGlassDrawerStyle.opaqueSurfaceColor.opacity(solid ? 1.0 : 0.0),
-                    for: .navigation
-                )
         }
     }
 }
@@ -65,7 +67,12 @@ private struct SHDrawerScrollBottomInsetModifier: ViewModifier {
     let extraPadding: CGFloat
 
     func body(content: Content) -> some View {
-        content.safeAreaPadding(.bottom, bottomScrollInset + extraPadding)
+        let total = bottomScrollInset + extraPadding
+        if total > 0.5 {
+            content.contentMargins(.bottom, total, for: .scrollContent)
+        } else {
+            content
+        }
     }
 }
 
@@ -86,10 +93,8 @@ public extension View {
     }
 }
 
-/// Hardware-composited outer drop shadow using a cached `CALayer.shadowPath` punched out by an
-/// `evenOdd` mask, strictly outside the sheet's `.clipShape`.
-/// Eliminates full-screen offscreen alpha-mask shadow passes during 120 FPS `.offset` / keyboard motion
-/// while preserving crystal transparency behind Stage 1 frosted `Material`.
+/// Hardware-composited outer drop shadow using a cached `CALayer.shadowPath` with NO `layer.mask`
+/// so Core Animation never allocates a full-screen offscreen alpha-compositing FBO during motion.
 private struct SHDrawerOuterShadowView: UIViewRepresentable {
     let cornerRadius: CGFloat
     let roundBottomCorners: Bool
@@ -98,7 +103,6 @@ private struct SHDrawerOuterShadowView: UIViewRepresentable {
     let radius: CGFloat
     let xOffset: CGFloat
     let yOffset: CGFloat
-    static let spreadPadding: CGFloat = 40
 
     func makeUIView(context: Context) -> ShadowHostView {
         let view = ShadowHostView()
@@ -119,7 +123,6 @@ private struct SHDrawerOuterShadowView: UIViewRepresentable {
 
     final class ShadowHostView: UIView {
         private let shadowLayer = CALayer()
-        private let maskLayer = CAShapeLayer()
         private var cornerRadius: CGFloat = 34
         private var roundBottomCorners: Bool = false
         private var lastBounds: CGRect = .zero
@@ -131,8 +134,6 @@ private struct SHDrawerOuterShadowView: UIViewRepresentable {
             shadowLayer.backgroundColor = UIColor.clear.cgColor
             shadowLayer.shadowColor = UIColor.black.cgColor
             layer.addSublayer(shadowLayer)
-            maskLayer.fillRule = .evenOdd
-            layer.mask = maskLayer
         }
 
         required init?(coder: NSCoder) {
@@ -159,8 +160,7 @@ private struct SHDrawerOuterShadowView: UIViewRepresentable {
 
         override func layoutSubviews() {
             super.layoutSubviews()
-            guard bounds.width > SHDrawerOuterShadowView.spreadPadding * 2,
-                  bounds.height > SHDrawerOuterShadowView.spreadPadding * 2 else { return }
+            guard bounds.width > 10, bounds.height > 10 else { return }
             guard bounds != lastBounds ||
                   cornerRadius != lastCornerRadius ||
                   roundBottomCorners != lastRoundBottomCorners else { return }
@@ -168,30 +168,23 @@ private struct SHDrawerOuterShadowView: UIViewRepresentable {
             lastCornerRadius = cornerRadius
             lastRoundBottomCorners = roundBottomCorners
 
-            let inset = SHDrawerOuterShadowView.spreadPadding
-            let innerRect = bounds.insetBy(dx: inset, dy: inset)
             let corners: UIRectCorner = roundBottomCorners ? .allCorners : [.topLeft, .topRight]
-            let innerPath = UIBezierPath(
-                roundedRect: innerRect,
+            let path = UIBezierPath(
+                roundedRect: bounds,
                 byRoundingCorners: corners,
                 cornerRadii: CGSize(width: cornerRadius, height: cornerRadius)
             )
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             shadowLayer.frame = bounds
-            shadowLayer.shadowPath = innerPath.cgPath
-            maskLayer.frame = bounds
-            let outerPath = UIBezierPath(rect: bounds)
-            outerPath.append(innerPath)
-            maskLayer.path = outerPath.cgPath
+            shadowLayer.shadowPath = path.cgPath
             CATransaction.commit()
         }
     }
 }
 
-/// Isolated 2-Stage Glass Backdrop leaf view so opacity crossfades NEVER re-evaluate the drawer's
-/// `NavigationStack` content tree, and Stage 2 fully unmounts the live `CABackdropLayer` blur
-/// after settling opaque so keyboard typing & scrolling over the Metal map cost zero blur samples.
+/// Isolated Glass Backdrop leaf view with elevated dark charcoal surface and calm frosted translucency
+/// (no pure #000000 dead black, no delayed Material mount/unmount flicker, full Reduce Transparency support).
 private struct SHDrawerBackdropSurface<S: InsettableShape>: View {
     let shape: S
     let isDark: Bool
@@ -199,69 +192,22 @@ private struct SHDrawerBackdropSurface<S: InsettableShape>: View {
     let reduceTransparency: Bool
     let reduceMotion: Bool
 
-    @State private var isMaterialActive: Bool
-    @State private var unmountTask: Task<Void, Never>?
-
-    init(
-        shape: S,
-        isDark: Bool,
-        isOpaqueStage: Bool,
-        reduceTransparency: Bool,
-        reduceMotion: Bool
-    ) {
-        self.shape = shape
-        self.isDark = isDark
-        self.isOpaqueStage = isOpaqueStage
-        self.reduceTransparency = reduceTransparency
-        self.reduceMotion = reduceMotion
-        self._isMaterialActive = State(initialValue: !reduceTransparency && !isOpaqueStage)
-    }
-
     var body: some View {
         let solidColor = SHAppleMapsGlassDrawerStyle.opaqueSurfaceColor
-        let frostedTintOpacity = isDark ? 0.28 : 0.34
-        let solidOpacity = (reduceTransparency || isOpaqueStage) ? 1.0 : frostedTintOpacity
+        let tintOpacity = (reduceTransparency || isOpaqueStage)
+            ? (isDark ? 0.90 : 0.92)
+            : (isDark ? 0.62 : 0.68)
 
         ZStack {
-            if isMaterialActive && !reduceTransparency {
+            if !reduceTransparency {
                 shape
                     .fill(isDark ? Material.ultraThinMaterial : Material.regularMaterial)
             }
             shape
                 .fill(solidColor)
-                .opacity(solidOpacity)
+                .opacity(reduceTransparency ? 1.0 : tintOpacity)
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: solidOpacity)
-        .onChange(of: isOpaqueStage) { _, opaque in
-            unmountTask?.cancel()
-            unmountTask = nil
-            if reduceTransparency {
-                isMaterialActive = false
-                return
-            }
-            if opaque {
-                if reduceMotion {
-                    isMaterialActive = false
-                } else {
-                    unmountTask = Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(250))
-                        guard !Task.isCancelled else { return }
-                        isMaterialActive = false
-                    }
-                }
-            } else {
-                isMaterialActive = true
-            }
-        }
-        .onChange(of: reduceTransparency) { _, reduced in
-            unmountTask?.cancel()
-            unmountTask = nil
-            isMaterialActive = !reduced && !isOpaqueStage
-        }
-        .onDisappear {
-            unmountTask?.cancel()
-            unmountTask = nil
-        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: tintOpacity)
     }
 }
 
@@ -541,10 +487,9 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                     .accessibilityAddTraits(.isButton)
             }
 
-            let safeHeaderDragWidth = max(96, min(160, panelWidth - 180))
-
             VStack(spacing: 0) {
-                // Dedicated compact top grabber strip for swipe-left dismiss so inner List trailing swipeActions never conflict!
+                // Dedicated compact top grabber strip for swipe-left dismiss so inner List trailing swipeActions
+                // and NavigationBar controls never conflict.
                 VStack(spacing: 0) {
                     Capsule()
                         .fill(isDark ? Color.white.opacity(0.32) : Color.primary.opacity(0.22))
@@ -556,26 +501,18 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                 .contentShape(Rectangle())
                 .gesture(landscapePanelDragGesture(panelWidth: panelWidth))
 
-                ZStack(alignment: .top) {
-                    content {
-                        performAnimatedDismiss()
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .environment(\.shInsideGlassDrawer, true)
-                    .environment(\.shDrawerBottomScrollInset, sideScrollBottomInset)
-                    .environment(\.shRequestGlassDrawerDetent, SHGlassDrawerDetentRequestAction { detent in
-                        let anim: Animation? = (detent == .large && !reduceMotion)
-                            ? .spring(duration: 0.30, bounce: 0.0)
-                            : nil
-                        requestDetentTransition(to: detent, customAnimation: anim)
-                    })
-
-                    // Narrow centered drag strip over navigation title bar only (clear of leading/trailing buttons & List rows)
-                    Color.clear
-                        .frame(width: safeHeaderDragWidth, height: 34)
-                        .contentShape(Rectangle())
-                        .gesture(landscapePanelDragGesture(panelWidth: panelWidth))
+                content {
+                    performAnimatedDismiss()
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .environment(\.shInsideGlassDrawer, true)
+                .environment(\.shDrawerBottomScrollInset, sideScrollBottomInset)
+                .environment(\.shRequestGlassDrawerDetent, SHGlassDrawerDetentRequestAction { detent in
+                    let anim: Animation? = (detent == .large && !reduceMotion)
+                        ? .spring(duration: 0.30, bounce: 0.0)
+                        : nil
+                    requestDetentTransition(to: detent, customAnimation: anim)
+                })
             }
             .frame(width: panelWidth, height: max(240, geo.size.height - 8), alignment: .top)
             .background {
@@ -604,11 +541,10 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                     roundBottomCorners: true,
                     isDark: isDark,
                     opacity: isDark ? 0.42 : 0.18,
-                    radius: 22,
+                    radius: 20,
                     xOffset: 6,
                     yOffset: 0
                 )
-                .padding(-SHDrawerOuterShadowView.spreadPadding)
                 .allowsHitTesting(false)
             }
             .padding(.leading, leadingMargin)
@@ -763,29 +699,20 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                     .accessibilityLabel(theme.tr("調整面板高度", "Resize panel", "パネルの高さを調整"))
                     .accessibilityAddTraits(allowsMapInteraction ? .isButton : [])
 
-                    // Sheet content stays constant-height at `largeH - grabberH`; only GPU `.offset(y:)` moves
-                    // during drag/detent/keyboard transitions, while `shDrawerBottomScrollInset` adjusts scroll content.
-                    ZStack(alignment: .top) {
-                        content {
-                            performAnimatedDismiss()
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .environment(\.shInsideGlassDrawer, true)
-                        .environment(\.shDrawerBottomScrollInset, scrollBottomInset)
-                        .environment(\.shRequestGlassDrawerDetent, SHGlassDrawerDetentRequestAction { detent in
-                            let anim: Animation? = (detent == .large && !reduceMotion)
-                                ? .spring(duration: 0.30, bounce: 0.0)
-                                : nil
-                            requestDetentTransition(to: detent, customAnimation: anim)
-                        })
-
-                        // Narrow centered drag strip over navigation title only (guaranteed clear of leading/trailing toolbar buttons on 375pt iPhones)
-                        let safeDragWidth = max(84, min(132, sheetWidth - 230))
-                        Color.clear
-                            .frame(width: safeDragWidth, height: 34)
-                            .contentShape(Rectangle())
-                            .gesture(drawerDragGesture(largeH: largeH, mediumH: mediumH, compactH: compactH))
+                    // Sheet content sits cleanly below the grabber with zero overlaid drag-strip stealing taps
+                    // from NavigationBar or search inputs; `shDrawerBottomScrollInset` adjusts scroll contentMargins.
+                    content {
+                        performAnimatedDismiss()
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .environment(\.shInsideGlassDrawer, true)
+                    .environment(\.shDrawerBottomScrollInset, scrollBottomInset)
+                    .environment(\.shRequestGlassDrawerDetent, SHGlassDrawerDetentRequestAction { detent in
+                        let anim: Animation? = (detent == .large && !reduceMotion)
+                            ? .spring(duration: 0.30, bounce: 0.0)
+                            : nil
+                        requestDetentTransition(to: detent, customAnimation: anim)
+                    })
                     .opacity(isClosing ? 0.55 : 1.0)
                 }
                 .padding(.bottom, 36)
@@ -832,7 +759,6 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                         xOffset: 0,
                         yOffset: -4
                     )
-                    .padding(-SHDrawerOuterShadowView.spreadPadding)
                     .allowsHitTesting(false)
                 }
                 .offset(y: rawTopOffset)

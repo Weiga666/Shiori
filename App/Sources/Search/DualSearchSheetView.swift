@@ -192,8 +192,10 @@ public struct DualSearchSheetView: View {
     private func expandContainingDrawerIfNeeded() {
         if insideGlassDrawer {
             requestGlassDrawerDetent(.large)
+        } else if let onExpandDrawer {
+            onExpandDrawer()
         } else {
-            onExpandDrawer?()
+            requestGlassDrawerDetent(.large)
         }
     }
 
@@ -324,64 +326,63 @@ public struct DualSearchSheetView: View {
     }
 
     public var body: some View {
+        // Structural branch depends ONLY on keyboard-invariant metrics (`verticalSizeClass` and
+        // window viewport bounds) — NO `GeometryReader` inside `NavigationStack` so iOS 26
+        // `UINavigationBar` safe-area layout can never collapse or overlap the search field.
+        let isLandscapeCompact = (verticalSizeClass == .compact)
+        let windowViewport = Self.activeWindowViewportSize
+        let isUltraShortPortrait = !isLandscapeCompact && SHLayout.isUltraShortPortrait(viewport: windowViewport)
+        let foldHeaderIntoList = isLandscapeCompact || isUltraShortPortrait
+        let compactChrome = foldHeaderIntoList || SHLayout.isShortPortrait(viewport: windowViewport)
+
         NavigationStack {
-            GeometryReader { geo in
-                // Structural branch depends ONLY on keyboard-invariant metrics (`verticalSizeClass` and
-                // window viewport bounds) so presenting the portrait keyboard NEVER unmounts a focused TextField.
-                // Visual spacing/padding tightens dynamically via `compactChrome` when opened in `.medium` detent.
-                let isLandscapeCompact = (verticalSizeClass == .compact)
-                let windowViewport = Self.activeWindowViewportSize
-                let isUltraShortPortrait = !isLandscapeCompact && SHLayout.isUltraShortPortrait(viewport: windowViewport)
-                let foldHeaderIntoList = isLandscapeCompact || isUltraShortPortrait
-                let compactChrome = foldHeaderIntoList || SHLayout.isShortPortrait(viewport: windowViewport)
+            Group {
+                if let destTitle = selectedTitle, let destCoord = selectedCoord {
+                    routeComparisonPanel(
+                        title: destTitle,
+                        address: selectedAddress,
+                        destination: destCoord,
+                        isCompactHeight: compactChrome
+                    )
+                } else if foldHeaderIntoList && activeTab == .offlineTaiwan {
+                    // Landscape side drawer or ultra-short outer display: fold the entire header (engine picker,
+                    // search field, sub-mode pills, parking strip) INTO the List so the full drawer scrolls smoothly!
+                    offlineSearchContent(foldHeaderIntoList: true, compactChrome: true)
+                } else {
+                    VStack(spacing: compactChrome ? 5 : 10) {
+                        searchEngineSegmentedPicker(compact: compactChrome)
 
-                Group {
-                    if let destTitle = selectedTitle, let destCoord = selectedCoord {
-                        routeComparisonPanel(
-                            title: destTitle,
-                            address: selectedAddress,
-                            destination: destCoord,
-                            isCompactHeight: compactChrome
-                        )
-                    } else if foldHeaderIntoList && activeTab == .offlineTaiwan {
-                        // Landscape side drawer or ultra-short outer display: fold the entire header (engine picker,
-                        // search field, sub-mode pills, parking strip) INTO the List so the full drawer scrolls smoothly!
-                        offlineSearchContent(foldHeaderIntoList: true, compactChrome: true)
-                    } else {
-                        VStack(spacing: compactChrome ? 5 : 10) {
-                            searchEngineSegmentedPicker(compact: compactChrome)
-
-                            switch activeTab {
-                            case .offlineTaiwan:
-                                offlineSearchContent(foldHeaderIntoList: false, compactChrome: compactChrome)
-                            case .embeddedGoogle:
-                                EmbeddedGoogleMapSearchView(
-                                    initialCenter: googleTabInitialCenter ?? CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468),
-                                    theme: theme,
-                                    searchInput: $queryText,
-                                    lastSubmittedQuery: $lastGoogleSubmittedQuery,
-                                    lastSubmittedURL: $lastGoogleSubmittedURL,
-                                    confirmButtonTitle: (nav.driveMode == .activeNavigation || nav.driveMode == .routePreview)
-                                        ? theme.tr("選擇此地點", "Select Place", "この地点を選択")
-                                        : nil,
-                                    onSelectDestination: { title, coord in
-                                        Task {
-                                            await prepareRoutePreview(
-                                                title: title,
-                                                address: String(format: "%.5f, %.5f", coord.latitude, coord.longitude),
-                                                coordinate: coord,
-                                                destinationHint: SHDestinationHint.parse(fromAddress: title, preferRightSide: true)
-                                            )
-                                        }
+                        switch activeTab {
+                        case .offlineTaiwan:
+                            offlineSearchContent(foldHeaderIntoList: false, compactChrome: compactChrome)
+                        case .embeddedGoogle:
+                            EmbeddedGoogleMapSearchView(
+                                initialCenter: googleTabInitialCenter ?? CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468),
+                                theme: theme,
+                                searchInput: $queryText,
+                                lastSubmittedQuery: $lastGoogleSubmittedQuery,
+                                lastSubmittedURL: $lastGoogleSubmittedURL,
+                                confirmButtonTitle: (nav.driveMode == .activeNavigation || nav.driveMode == .routePreview)
+                                    ? theme.tr("選擇此地點", "Select Place", "この地点を選択")
+                                    : nil,
+                                onSelectDestination: { title, coord in
+                                    Task {
+                                        await prepareRoutePreview(
+                                            title: title,
+                                            address: String(format: "%.5f, %.5f", coord.latitude, coord.longitude),
+                                            coordinate: coord,
+                                            destinationHint: SHDestinationHint.parse(fromAddress: title, preferRightSide: true)
+                                        )
                                     }
-                                )
-                                .padding(.horizontal, compactChrome ? 10 : 16)
-                                .padding(.bottom, compactChrome ? 6 : 0)
-                            }
+                                }
+                            )
+                            .padding(.horizontal, compactChrome ? 10 : 16)
+                            .padding(.bottom, compactChrome ? 6 : 0)
                         }
                     }
+                    .padding(.top, 4)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
-                .frame(width: geo.size.width, height: geo.size.height)
             }
             .shDrawerNavigationBackground(managesScrollBottomInset: true)
             .navigationTitle(selectedCoord == nil
@@ -433,6 +434,28 @@ public struct DualSearchSheetView: View {
                             }
                         }
                     } label: {
+                        #if compiler(>=6.2)
+                        if #available(iOS 26.0, *) {
+                            // iOS 26 toolbar items already sit inside a native Liquid Glass capsule — avoid double nesting!
+                            HStack(spacing: 4) {
+                                Image(systemName: nav.preferences.vehicle.sfSymbolName)
+                                    .font(.caption.weight(.semibold))
+                                Text(nav.preferences.vehicle.localizedName(theme.appLanguage))
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .padding(.horizontal, 4)
+                        } else {
+                            HStack(spacing: 4) {
+                                Image(systemName: nav.preferences.vehicle.sfSymbolName)
+                                    .font(.caption.weight(.semibold))
+                                Text(nav.preferences.vehicle.localizedName(theme.appLanguage))
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.secondary.opacity(0.14), in: Capsule())
+                        }
+                        #else
                         HStack(spacing: 4) {
                             Image(systemName: nav.preferences.vehicle.sfSymbolName)
                                 .font(.caption.weight(.semibold))
@@ -442,6 +465,7 @@ public struct DualSearchSheetView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .background(Color.secondary.opacity(0.14), in: Capsule())
+                        #endif
                     }
                     .accessibilityLabel(theme.tr(
                         "切換車種：\(nav.preferences.vehicle.localizedName(theme.appLanguage))",
@@ -559,11 +583,11 @@ public struct DualSearchSheetView: View {
             .sheet(isPresented: $showingSaveFavoriteSheet) {
                 saveFavoriteSheet
                     .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
+                    .preferredColorScheme(theme.effectiveDarkMapMode ? .dark : .light)
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
         }
-        .background(Color.clear)
     }
 
     // MARK: - Unified Apple Maps Offline Search (Address + Places Together) + Quick Favorites + Crossroad
@@ -664,11 +688,9 @@ public struct DualSearchSheetView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
                         .accessibilityLabel(theme.tr("收起鍵盤", "Dismiss Keyboard", "キーボードを閉じる"))
                     }
                 }
-                .animation(.easeInOut(duration: 0.2), value: focusedField == .mainQuery)
                 .padding(.horizontal, hPad)
 
                 let trimmedQueryForBanner = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1883,6 +1905,8 @@ public struct DualSearchSheetView: View {
                         }
                     )
                 )
+                .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
+                .preferredColorScheme(theme.effectiveDarkMapMode ? .dark : .light)
                 .presentationDragIndicator(.visible)
             }
         }

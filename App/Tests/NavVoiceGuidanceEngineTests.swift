@@ -944,6 +944,119 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(mediaFreeDrive, .default)
         XCTAssertEqual(mediaActiveNav, .voicePrompt)
         XCTAssertEqual(mediaAlways, .default)
+
+        // 7. Non-CarPlay Bluetooth A2DP + music playback NEVER hijacks hardware volume to VoicePrompt or HFP!
+        let btMusicDefaultCfg = SHAudioSessionPolicy.resolveSessionConfig(
+            allowDuckOthers: true,
+            duckOtherApps: true,
+            interruptSpokenAudio: true,
+            promptPlayAsPhoneCallOnBluetooth: false,
+            useMediaSessionForPrompts: false,
+            useMediaSessionOnlyOnFreeDrive: true,
+            isNavigatingOrSimulating: true,
+            hasPhoneCall: false,
+            isBluetoothConnected: true,
+            isCarPlayConnected: false,
+            supportsVoicePrompt: true,
+            isOtherMediaPlaying: true
+        )
+        XCTAssertEqual(btMusicDefaultCfg.category, .playback)
+        XCTAssertEqual(btMusicDefaultCfg.mode, .default)
+        XCTAssertFalse(btMusicDefaultCfg.options.contains(.allowBluetooth))
+
+        // 8. Even if user enabled Bluetooth HFP toggle, active background music keeps A2DP stereo + Media volume!
+        let btMusicWithHfpToggleCfg = SHAudioSessionPolicy.resolveSessionConfig(
+            allowDuckOthers: true,
+            duckOtherApps: true,
+            interruptSpokenAudio: true,
+            promptPlayAsPhoneCallOnBluetooth: true,
+            useMediaSessionForPrompts: false,
+            useMediaSessionOnlyOnFreeDrive: true,
+            isNavigatingOrSimulating: true,
+            hasPhoneCall: false,
+            isBluetoothConnected: true,
+            isCarPlayConnected: false,
+            supportsVoicePrompt: true,
+            isOtherMediaPlaying: true
+        )
+        XCTAssertEqual(btMusicWithHfpToggleCfg.category, .playback)
+        XCTAssertEqual(btMusicWithHfpToggleCfg.mode, .default)
+        XCTAssertFalse(btMusicWithHfpToggleCfg.options.contains(.allowBluetooth))
+
+        // 9. Non-CarPlay Bluetooth even without detected media keeps `.default` (unified A2DP media volume).
+        let btQuietCfg = SHAudioSessionPolicy.resolveSessionConfig(
+            allowDuckOthers: true,
+            duckOtherApps: true,
+            interruptSpokenAudio: true,
+            promptPlayAsPhoneCallOnBluetooth: false,
+            useMediaSessionForPrompts: false,
+            useMediaSessionOnlyOnFreeDrive: true,
+            isNavigatingOrSimulating: true,
+            hasPhoneCall: false,
+            isBluetoothConnected: true,
+            isCarPlayConnected: false,
+            supportsVoicePrompt: true,
+            isOtherMediaPlaying: false
+        )
+        XCTAssertEqual(btQuietCfg.category, .playback)
+        XCTAssertEqual(btQuietCfg.mode, .default)
+
+        // 10. CarPlay still keeps `.voicePrompt` + `.duckOthers` for dedicated CarPlay guidance channel.
+        let carPlayMusicCfg = SHAudioSessionPolicy.resolveSessionConfig(
+            allowDuckOthers: true,
+            duckOtherApps: true,
+            interruptSpokenAudio: true,
+            promptPlayAsPhoneCallOnBluetooth: true,
+            useMediaSessionForPrompts: false,
+            useMediaSessionOnlyOnFreeDrive: true,
+            isNavigatingOrSimulating: true,
+            hasPhoneCall: false,
+            isBluetoothConnected: true,
+            isCarPlayConnected: true,
+            supportsVoicePrompt: true,
+            isOtherMediaPlaying: true
+        )
+        XCTAssertEqual(carPlayMusicCfg.category, .playback)
+        XCTAssertEqual(carPlayMusicCfg.mode, .voicePrompt)
+        XCTAssertTrue(carPlayMusicCfg.options.contains(.duckOthers))
+        XCTAssertFalse(carPlayMusicCfg.options.contains(.allowBluetooth))
+
+        // 11. Active phone call on Bluetooth never switches to HFP `.playAndRecord` / `.voiceChat`.
+        let btCallCfg = SHAudioSessionPolicy.resolveSessionConfig(
+            allowDuckOthers: false,
+            duckOtherApps: true,
+            interruptSpokenAudio: true,
+            promptPlayAsPhoneCallOnBluetooth: true,
+            useMediaSessionForPrompts: false,
+            useMediaSessionOnlyOnFreeDrive: true,
+            isNavigatingOrSimulating: true,
+            hasPhoneCall: true,
+            isBluetoothConnected: true,
+            isCarPlayConnected: false,
+            supportsVoicePrompt: true,
+            isOtherMediaPlaying: false
+        )
+        XCTAssertEqual(btCallCfg.category, .playback)
+        XCTAssertEqual(btCallCfg.mode, .default)
+        XCTAssertFalse(btCallCfg.options.contains(.allowBluetooth))
+
+        // 12. Speaker + active background music uses `.default` (never hijacks music volume to VoicePrompt).
+        let speakerMusicCfg = SHAudioSessionPolicy.resolveSessionConfig(
+            allowDuckOthers: true,
+            duckOtherApps: true,
+            interruptSpokenAudio: true,
+            promptPlayAsPhoneCallOnBluetooth: false,
+            useMediaSessionForPrompts: false,
+            useMediaSessionOnlyOnFreeDrive: true,
+            isNavigatingOrSimulating: true,
+            hasPhoneCall: false,
+            isBluetoothConnected: false,
+            isCarPlayConnected: false,
+            supportsVoicePrompt: true,
+            isOtherMediaPlaying: true
+        )
+        XCTAssertEqual(speakerMusicCfg.category, .playback)
+        XCTAssertEqual(speakerMusicCfg.mode, .default)
     }
 
     /// Bug #131 & Bug #133 (v1.0.60):
@@ -1797,6 +1910,13 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             outputPorts: [.bluetoothA2DP],
             hasActivePhoneCall: false,
             promptPlayAsPhoneCallOnBluetooth: false
+        ))
+        XCTAssertFalse(SHVoiceLoudnessPolicy.isCommunicationChannel(
+            sessionMode: .default,
+            outputPorts: [.bluetoothA2DP],
+            hasActivePhoneCall: false,
+            promptPlayAsPhoneCallOnBluetooth: true,
+            isOtherMediaPlaying: true
         ))
 
         // 2. Boost MUST be bypassed (.off) during phone calls AND communication channels
@@ -6823,5 +6943,144 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         )
         XCTAssertEqual(g4.representative.id, sectionStartCam.id)
         XCTAssertEqual(g4.memberIDs, [sectionStartCam.id])
+    }
+
+    func testCompoundPlazaAndInnerTurnTexCoordAndQuadGuards() {
+        // 1. Systemic UV fallback guard for image-textured SceneKit Metal meshes
+        XCTAssertNil(
+            SHJunction3DMath.resolvedMeshTexCoords(vertexCount: 0, texCoords: nil, requiresTexCoords: true)
+        )
+        XCTAssertNil(
+            SHJunction3DMath.resolvedMeshTexCoords(vertexCount: 6, texCoords: nil, requiresTexCoords: false)
+        )
+        let synthUVs = SHJunction3DMath.resolvedMeshTexCoords(
+            vertexCount: 6,
+            texCoords: nil,
+            requiresTexCoords: true
+        )
+        XCTAssertEqual(synthUVs?.count, 6)
+        XCTAssertEqual(synthUVs?.first, CGPoint(x: 0.5, y: 0.5))
+
+        let mismatchedUVs = SHJunction3DMath.resolvedMeshTexCoords(
+            vertexCount: 4,
+            texCoords: [CGPoint(x: 0, y: 0)],
+            requiresTexCoords: true
+        )
+        XCTAssertEqual(mismatchedUVs?.count, 4)
+
+        let validUVs = [CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 0), CGPoint(x: 1, y: 1)]
+        XCTAssertEqual(
+            SHJunction3DMath.resolvedMeshTexCoords(vertexCount: 3, texCoords: validUVs, requiresTexCoords: true),
+            validUVs
+        )
+
+        let nanUVs = SHJunction3DMath.resolvedMeshTexCoords(
+            vertexCount: 2,
+            texCoords: [CGPoint(x: CGFloat.nan, y: 0.25), CGPoint(x: 0.75, y: CGFloat.infinity)],
+            requiresTexCoords: true
+        )
+        XCTAssertEqual(nanUVs, [CGPoint(x: 0.5, y: 0.25), CGPoint(x: 0.75, y: 0.5)])
+
+        // 2. Convex CCW quad validation must reject degenerate/concave/non-finite quads even when inset == 0.0
+        let validCW = [
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: 0, y: 10),
+            CGPoint(x: 12, y: 10),
+            CGPoint(x: 12, y: 0)
+        ]
+        let ccw = SHJunction3DMath.ensureConvexCCWQuad(validCW)
+        XCTAssertNotNil(ccw)
+        XCTAssertEqual(SHJunction3DMath.insetConvexCCWQuad(validCW, inset: 0.0), ccw)
+        let insetQuad = SHJunction3DMath.insetConvexCCWQuad(validCW, inset: 0.24)
+        XCTAssertNotNil(insetQuad)
+        if let q = insetQuad {
+            let xs = q.map { Float($0.x) }
+            let ys = q.map { Float($0.y) }
+            XCTAssertEqual((xs.max() ?? 0) - (xs.min() ?? 0), 11.52, accuracy: 0.02)
+            XCTAssertEqual((ys.max() ?? 0) - (ys.min() ?? 0), 9.52, accuracy: 0.02)
+        }
+        let concave = [
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: 10, y: 0),
+            CGPoint(x: 3, y: 3),
+            CGPoint(x: 0, y: 10)
+        ]
+        XCTAssertNil(SHJunction3DMath.ensureConvexCCWQuad(concave))
+        XCTAssertNil(SHJunction3DMath.insetConvexCCWQuad(concave, inset: 0.0))
+        let nanQuad = [
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: CGFloat.nan, y: 0),
+            CGPoint(x: 10, y: 10),
+            CGPoint(x: 0, y: 10)
+        ]
+        XCTAssertNil(SHJunction3DMath.insetConvexCCWQuad(nanQuad, inset: 0.0))
+        let thinStrip = [
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: 0.3, y: 0),
+            CGPoint(x: 0.3, y: 10),
+            CGPoint(x: 0, y: 10)
+        ]
+        XCTAssertNil(SHJunction3DMath.insetConvexCCWQuad(thinStrip, inset: 0.24))
+        XCTAssertNil(SHJunction3DMath.insetConvexCCWQuad(validCW, inset: -0.24))
+
+        // 3. Compound U-turn corridor plaza remains convex CCW with valid insettable interior and finite slope
+        let uRoutePts = [
+            CGPoint(x: 0, y: -45),
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: -10, y: 2),
+            CGPoint(x: -10, y: -45)
+        ]
+        let uRouteZ: [Float] = [0, 0, 0, 0]
+        let uRouteCum = SHJunction3DMath.cumulativeArcLengths(uRoutePts)
+        let uSFork = uRouteCum[1]
+        let uRibbons = [
+            SHJunction3DMath.CompoundSolidPlazaRibbon(
+                id: "app",
+                points: [CGPoint(x: 0, y: -45), CGPoint(x: 0, y: 30)],
+                zValues: [0, 0],
+                cum: [0, 75],
+                widths: nil,
+                maxW: 10.65,
+                isAct: true
+            ),
+            SHJunction3DMath.CompoundSolidPlazaRibbon(
+                id: "opp",
+                points: [CGPoint(x: -10, y: 30), CGPoint(x: -10, y: -45)],
+                zValues: [0, 0],
+                cum: [0, 75],
+                widths: nil,
+                maxW: 7.1,
+                isAct: false
+            )
+        ]
+        let plaza = SHJunction3DMath.buildCompoundSolidPlaza(
+            forkPoints: [CGPoint(x: 0, y: 0)],
+            forkAnchor: CGPoint(x: 0, y: 0),
+            forkZ: 0.0,
+            isForkLocallyElevated: false,
+            canSplit: false,
+            isSplit: false,
+            isRoundaboutManeuver: false,
+            rawTurnDeg: 180.0,
+            maneuver: .uTurn,
+            rawRoutePts: uRoutePts,
+            rawRouteZ: uRouteZ,
+            rawRouteCum: uRouteCum,
+            rawSFork: uSFork,
+            renderRoutePts: uRoutePts,
+            renderRouteZ: uRouteZ,
+            renderRouteCum: uRouteCum,
+            renderSFork: uSFork,
+            renderActiveWidths: [10.65, 10.65, 7.1, 7.1],
+            approachWidth: 10.65,
+            ribbons: uRibbons,
+            camXY: CGPoint(x: 0, y: -30)
+        )
+        XCTAssertNotNil(plaza)
+        if let plaza {
+            XCTAssertNotNil(SHJunction3DMath.ensureConvexCCWQuad(plaza.quad))
+            XCTAssertNotNil(SHJunction3DMath.insetConvexCCWQuad(plaza.quad, inset: SHJunction3DMath.borderWidthMeters))
+            XCTAssertTrue(plaza.gx.isFinite && plaza.gy.isFinite)
+        }
     }
 }

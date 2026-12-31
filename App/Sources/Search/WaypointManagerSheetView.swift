@@ -1016,11 +1016,9 @@ public struct AddRouteStopPickerSheet: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
                         .accessibilityLabel(theme.tr("收起鍵盤", "Dismiss Keyboard", "キーボードを閉じる"))
                     }
                 }
-                .animation(.easeInOut(duration: 0.2), value: isSearchFieldFocused)
                 .padding(.horizontal)
 
                 if GoogleMapsLinkParser.containsGoogleMapsLink(queryText) ||
@@ -1209,13 +1207,16 @@ public struct AddRouteStopPickerSheet: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-                expandSheetToLargeIfNeeded()
+                if searchEngine == .googleMaps {
+                    expandSheetToLargeIfNeeded()
+                }
             }
             .task(id: queryText) {
                 await performDebouncedSearch(queryText)
             }
         }
         .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
+        .preferredColorScheme(theme.effectiveDarkMapMode ? .dark : .light)
     }
 
     @ViewBuilder
@@ -1504,6 +1505,7 @@ public struct WaypointManagerSheetView: View {
             }
         }
         .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
+        .preferredColorScheme(theme.effectiveDarkMapMode ? .dark : .light)
     }
 
     private func loadInitialStops() {

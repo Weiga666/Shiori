@@ -202,52 +202,52 @@ public struct ParkingSearchDrawerView: View {
     }
 
     public var body: some View {
+        // Structural branch depends ONLY on keyboard-invariant metrics (`verticalSizeClass` and
+        // window viewport bounds) — NO `GeometryReader` inside `NavigationStack` so iOS 26
+        // `UINavigationBar` safe-area layout stays strictly above the controls.
+        let isLandscapeCompact = (verticalSizeClass == .compact)
+        let windowViewport = Self.activeWindowViewportSize
+        let isUltraShortPortrait = !isLandscapeCompact && SHLayout.isUltraShortPortrait(viewport: windowViewport)
+        let foldHeaderIntoScroll = isLandscapeCompact || isUltraShortPortrait
+        let compactChrome = foldHeaderIntoScroll || SHLayout.isShortPortrait(viewport: windowViewport)
+        let lots = displayedLots
+
         NavigationStack {
-            GeometryReader { geo in
-                // Structural branch depends ONLY on keyboard-invariant metrics (`verticalSizeClass` and
-                // window viewport bounds) so presenting the portrait keyboard NEVER unmounts a focused TextField.
-                let isLandscapeCompact = (verticalSizeClass == .compact)
-                let windowViewport = Self.activeWindowViewportSize
-                let isUltraShortPortrait = !isLandscapeCompact && SHLayout.isUltraShortPortrait(viewport: windowViewport)
-                let foldHeaderIntoScroll = isLandscapeCompact || isUltraShortPortrait
-                let compactChrome = foldHeaderIntoScroll || SHLayout.isShortPortrait(viewport: windowViewport)
-                let lots = displayedLots
+            Group {
+                if foldHeaderIntoScroll {
+                    // Landscape side drawer or ultra-short outer display:
+                    // fold all top filter controls into the unified ScrollView so cards stay generously visible!
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(spacing: 8) {
+                                topFilterControls(compact: true)
 
-                Group {
-                    if foldHeaderIntoScroll {
-                        // Landscape side drawer or ultra-short outer display:
-                        // fold all top filter controls into the unified ScrollView so cards stay generously visible!
-                        ScrollViewReader { proxy in
-                            ScrollView {
-                                LazyVStack(spacing: 8) {
-                                    topFilterControls(compact: true)
-
-                                    resultsBodyItems(lots: lots, compact: true)
-                                }
-                                .padding(.top, 4)
-                                .padding(.bottom, 20)
+                                resultsBodyItems(lots: lots, compact: true)
                             }
-                            .scrollDismissesKeyboard(.interactively)
-                            .shDrawerScrollBottomInset()
-                            .refreshable {
-                                await performQuery(forceLiveRefresh: true)
-                            }
-                            .onChange(of: focusedLotID) { _, newID in
-                                guard let newID else { return }
-                                withAnimation(.easeInOut(duration: 0.25)) {
-                                    proxy.scrollTo(newID, anchor: .center)
-                                }
-                            }
+                            .padding(.top, 4)
+                            .padding(.bottom, 20)
                         }
-                    } else {
-                        VStack(spacing: compactChrome ? 6 : 8) {
-                            topFilterControls(compact: compactChrome)
-
-                            resultsContent(lots: lots)
+                        .scrollDismissesKeyboard(.interactively)
+                        .shDrawerScrollBottomInset()
+                        .refreshable {
+                            await performQuery(forceLiveRefresh: true)
+                        }
+                        .onChange(of: focusedLotID) { _, newID in
+                            guard let newID else { return }
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                proxy.scrollTo(newID, anchor: .center)
+                            }
                         }
                     }
+                } else {
+                    VStack(spacing: compactChrome ? 6 : 8) {
+                        topFilterControls(compact: compactChrome)
+
+                        resultsContent(lots: lots)
+                    }
+                    .padding(.top, 4)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
-                .frame(width: geo.size.width, height: geo.size.height)
             }
             .shDrawerNavigationBackground(managesScrollBottomInset: true)
             .navigationTitle(theme.tr("找停車場", "Find Parking", "駐車場検索"))
@@ -308,6 +308,8 @@ public struct ParkingSearchDrawerView: View {
                     }
                 }
             )
+            .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
+            .preferredColorScheme(theme.effectiveDarkMapMode ? .dark : .light)
             .presentationDragIndicator(.visible)
         }
         .onChange(of: searchAnchor) { _, _ in
@@ -531,7 +533,6 @@ public struct ParkingSearchDrawerView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .transition(.move(edge: .trailing).combined(with: .opacity))
                 .accessibilityLabel(theme.tr("收起鍵盤", "Dismiss Keyboard", "キーボードを閉じる"))
             } else {
                 Menu {
@@ -584,7 +585,6 @@ public struct ParkingSearchDrawerView: View {
                 )
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: isSearchFieldFocused)
         .padding(.horizontal, horizontalPadding)
     }
 

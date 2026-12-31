@@ -296,6 +296,7 @@ public struct RootNavigationShellView: View {
 
     private enum ActiveSheet: Identifiable {
         case search
+        case parking
         case voiceStudio
         case cctvNearMe
         case settings
@@ -313,6 +314,7 @@ public struct RootNavigationShellView: View {
         var id: String {
             switch self {
             case .search: return "search"
+            case .parking: return "parking"
             case .voiceStudio: return "voiceStudio"
             case .cctvNearMe: return "cctvNearMe"
             case .settings: return "settings"
@@ -396,6 +398,7 @@ public struct RootNavigationShellView: View {
     @State private var parkingDrawerExternalFocusTrigger: Int = 0
     @State private var drawerRequestedDetent: SHGlassDrawerDetent?
     @State private var drawerRequestedDetentTrigger: Int = 0
+    @State private var nativeMapDrawerDetent: PresentationDetent = .medium
     @State private var drawerPortraitOcclusion: CGFloat = 0.0
     @State private var drawerLandscapeOcclusion: CGFloat = 0.0
     @State private var glassDrawerSnapshotCoordinate = CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468)
@@ -441,8 +444,10 @@ public struct RootNavigationShellView: View {
                 .shAdaptiveDynamicType(theme, maxHudSize: .accessibility2)
             }
             .sheet(item: $activeSheet) { sheet in
-                activeSheetContent(for: sheet)
+                activeSheetContainer(for: sheet)
                     .shAdaptiveDynamicType(theme)
+                    .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
+                    .preferredColorScheme(theme.effectiveDarkMapMode ? .dark : .light)
                     .modelContainer(modelContainer)
                     .presentationDragIndicator(.visible)
             }
@@ -682,28 +687,95 @@ public struct RootNavigationShellView: View {
             .onChange(of: activeSheet?.id) { _, newSheet in
                 if newSheet != nil {
                     hudInteractionClock.autoHideTask?.cancel()
-                } else {
+                } else if activeGlassDrawer == nil {
                     scheduleHudAutoHide()
                 }
-            }
-            .onChange(of: activeGlassDrawer?.id) { _, newDrawer in
-                if newDrawer != ActiveGlassDrawer.parking.id {
+                if !isParkingDrawerActive {
                     parkingExploreState = nil
                     parkingDrawerExternalFocusLotID = nil
-                    if newDrawer == nil {
-                        parkingInitialLandmark = nil
-                    }
+                    parkingInitialLandmark = nil
                 }
-                if newDrawer != nil {
-                    hudInteractionClock.autoHideTask?.cancel()
-                } else {
+                if newSheet == ActiveSheet.search.id || newSheet == ActiveSheet.parking.id {
+                    updateNativePortraitOcclusion()
+                } else if activeGlassDrawer == nil {
                     drawerPortraitOcclusion = 0.0
                     drawerLandscapeOcclusion = 0.0
                     drawerRequestedDetent = nil
                     hasGlassDrawerSnapshotCoordinate = false
-                    scheduleHudAutoHide()
                 }
             }
+            .onChange(of: nativeMapDrawerDetent) { _, _ in
+                updateNativePortraitOcclusion()
+            }
+            .onChange(of: activeGlassDrawer?.id) { _, newDrawer in
+                if !isParkingDrawerActive {
+                    parkingExploreState = nil
+                    parkingDrawerExternalFocusLotID = nil
+                    parkingInitialLandmark = nil
+                }
+                if newDrawer != nil {
+                    hudInteractionClock.autoHideTask?.cancel()
+                } else if activeSheet?.id != ActiveSheet.search.id && activeSheet?.id != ActiveSheet.parking.id {
+                    drawerPortraitOcclusion = 0.0
+                    drawerLandscapeOcclusion = 0.0
+                    drawerRequestedDetent = nil
+                    hasGlassDrawerSnapshotCoordinate = false
+                    if activeSheet == nil {
+                        scheduleHudAutoHide()
+                    }
+                }
+            }
+    }
+
+    private var isParkingDrawerActive: Bool {
+        activeGlassDrawer == .parking || activeSheet?.id == ActiveSheet.parking.id
+    }
+
+    private var isMainDrawerOpen: Bool {
+        if activeGlassDrawer != nil { return true }
+        guard let id = activeSheet?.id else { return false }
+        return id == ActiveSheet.search.id
+            || id == ActiveSheet.parking.id
+            || id == ActiveSheet.settings.id
+            || id == ActiveSheet.cctvNearMe.id
+    }
+
+    private var isFullscreenModalCoveringMap: Bool {
+        guard let sheet = activeSheet else { return false }
+        switch sheet {
+        case .search, .parking:
+            return nativeMapDrawerDetent == .large
+        default:
+            return true
+        }
+    }
+
+    private func shouldUseSidePanel(for drawer: ActiveGlassDrawer) -> Bool {
+        guard drawer == .search || drawer == .parking else { return false }
+        if verticalSizeClass == .compact { return true }
+        if horizontalSizeClass == .regular && verticalSizeClass == .regular { return true }
+        return false
+    }
+
+    private func updateNativePortraitOcclusion() {
+        guard activeSheet?.id == ActiveSheet.search.id || activeSheet?.id == ActiveSheet.parking.id else { return }
+        // Skip updating background MapLibre camera occlusion when expanded fullscreen (`.large`)
+        // to avoid hidden camera animations competing with keyboard presentation.
+        if nativeMapDrawerDetent == .large { return }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        let keyWindow = activeScene?.windows.first(where: { $0.isKeyWindow }) ?? activeScene?.windows.first
+        let screenH = keyWindow?.bounds.height ?? activeScene?.screen.bounds.height ?? 852
+        let safeBottom = keyWindow?.safeAreaInsets.bottom ?? 34
+        let fraction: CGFloat = (nativeMapDrawerDetent == .fraction(0.30)) ? 0.30 : 0.50
+        let occ = max(0, screenH * fraction - safeBottom)
+        drawerPortraitOcclusion = occ
+        drawerLandscapeOcclusion = 0
+        if var explore = parkingExploreState, explore.isActive {
+            explore.bottomPortraitOcclusion = occ
+            explore.leftLandscapeOcclusion = 0
+            parkingExploreState = explore
+        }
     }
 
     private func openGlassDrawer(_ drawer: ActiveGlassDrawer) {
@@ -711,7 +783,29 @@ public struct RootNavigationShellView: View {
             glassDrawerSnapshotCoordinate = nav.currentCoordinate
             hasGlassDrawerSnapshotCoordinate = true
         }
-        activeGlassDrawer = drawer
+        if shouldUseSidePanel(for: drawer) {
+            if activeSheet != nil {
+                activeSheet = nil
+            }
+            activeGlassDrawer = drawer
+            return
+        }
+        // Use native SwiftUI .sheet (UISheetPresentationController) for all portrait iPhone drawers
+        // and for Settings / CCTV on every device: 120Hz keyboard sync, guaranteed safe areas,
+        // and authentic iOS 26 Liquid Glass / elevated dark modal material.
+        activeGlassDrawer = nil
+        switch drawer {
+        case .search:
+            nativeMapDrawerDetent = .medium
+            activeSheet = .search
+        case .parking:
+            nativeMapDrawerDetent = .medium
+            activeSheet = .parking
+        case .cctvNearMe:
+            activeSheet = .cctvNearMe
+        case .settings:
+            activeSheet = .settings
+        }
     }
 
     @ViewBuilder
@@ -818,8 +912,12 @@ public struct RootNavigationShellView: View {
                 parkingExploreState = merged
             },
             onRevealMap: {
-                drawerRequestedDetent = .medium
-                drawerRequestedDetentTrigger &+= 1
+                if activeGlassDrawer == .parking {
+                    drawerRequestedDetent = .medium
+                    drawerRequestedDetentTrigger &+= 1
+                } else {
+                    nativeMapDrawerDetent = .medium
+                }
             },
             onNavigateToLot: { lot in
                 parkingExploreState = nil
@@ -941,9 +1039,45 @@ public struct RootNavigationShellView: View {
     }
 
     @ViewBuilder
+    private func activeSheetContainer(for sheet: ActiveSheet) -> some View {
+        switch sheet {
+        case .search:
+            activeSheetContent(for: sheet)
+                .environment(\.shRequestGlassDrawerDetent, SHGlassDrawerDetentRequestAction { detent in
+                    let target: PresentationDetent = (detent == .large) ? .large : .medium
+                    if nativeMapDrawerDetent != target {
+                        nativeMapDrawerDetent = target
+                    }
+                })
+                .presentationDetents([.medium, .large], selection: $nativeMapDrawerDetent)
+                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+                .presentationContentInteraction(.scrolls)
+        case .parking:
+            activeSheetContent(for: sheet)
+                .environment(\.shRequestGlassDrawerDetent, SHGlassDrawerDetentRequestAction { detent in
+                    let target: PresentationDetent = {
+                        switch detent {
+                        case .compact: return .fraction(0.30)
+                        case .medium: return .medium
+                        case .large: return .large
+                        }
+                    }()
+                    if nativeMapDrawerDetent != target {
+                        nativeMapDrawerDetent = target
+                    }
+                })
+                .presentationDetents([.fraction(0.30), .medium, .large], selection: $nativeMapDrawerDetent)
+                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+                .presentationContentInteraction(.scrolls)
+        default:
+            activeSheetContent(for: sheet)
+        }
+    }
+
+    @ViewBuilder
     private func activeSheetContent(for sheet: ActiveSheet) -> some View {
         switch sheet {
-        case .search, .voiceStudio, .cctvNearMe, .settings, .developerDebug, .vehicleManager, .waypoints:
+        case .search, .parking, .voiceStudio, .cctvNearMe, .settings, .developerDebug, .vehicleManager, .waypoints:
             primarySheetContent(for: sheet)
         case .parkedFinder, .emergencyCard, .easterEggGuide, .musicLibraryPicker, .appUpdateAvailable, .enforcementDetail, .parkingDetail:
             secondarySheetContent(for: sheet)
@@ -962,7 +1096,8 @@ public struct RootNavigationShellView: View {
                     openLiveRouteStopsEditor()
                 },
                 onSelectPlaceDuringActiveNav: { title, address, coord, hint in
-                    activeSheet = nil
+                    isFollowingMapCamera = false
+                    nav.focusPreviewStep(coord)
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                         pendingLongPressPin = PendingLongPressPin(
                             coordinate: coord,
@@ -974,17 +1109,36 @@ public struct RootNavigationShellView: View {
                 },
                 isParkingLayerVisible: showParkingMapLayer,
                 onOpenParking: {
-                    activeSheet = nil
+                    parkingInitialLandmark = nil
                     openGlassDrawer(.parking)
                 },
                 onToggleParkingLayer: {
                     toggleParkingMapLayerWithToast()
+                },
+                onRequestDismiss: {
+                    activeSheet = nil
+                },
+                onOpenParkingNearPlace: { title, coord in
+                    parkingInitialLandmark = (title, coord)
+                    openGlassDrawer(.parking)
                 }
             )
+        case .parking:
+            makeParkingSearchDrawer(requestDismiss: {
+                activeSheet = nil
+            })
         case .voiceStudio:
             VoicePackStudioView(audioManager: audio, theme: theme)
         case .cctvNearMe:
-            CctvPlayerSheet(centerCoordinate: nav.currentCoordinate, theme: theme)
+            CctvPlayerSheet(
+                centerCoordinate: hasGlassDrawerSnapshotCoordinate
+                    ? glassDrawerSnapshotCoordinate
+                    : nav.currentCoordinate,
+                theme: theme,
+                onRequestDismiss: {
+                    activeSheet = nil
+                }
+            )
         case .settings:
             SettingsAndThemeSheetView(
                 theme: theme,
@@ -1111,7 +1265,7 @@ public struct RootNavigationShellView: View {
                 mapManager: mapManager,
                 theme: theme,
                 music: music,
-                isSceneActive: scenePhase == .active,
+                isSceneActive: scenePhase == .active && !isFullscreenModalCoveringMap,
                 isLiveRouteOverviewActive: isEditingRouteStops,
                 isBottomControlsExpanded: isBottomControlsExpanded,
                 isFooterWheelPickerExpanded: isFooterWheelPickerExpanded,
@@ -1198,7 +1352,7 @@ public struct RootNavigationShellView: View {
                     presentEnforcementDetail(item)
                 },
                 onSelectParkingLot: { lot in
-                    if activeGlassDrawer == .parking {
+                    if isParkingDrawerActive {
                         parkingDrawerExternalFocusLotID = lot.id
                         parkingDrawerExternalFocusTrigger &+= 1
                     } else {
@@ -1281,9 +1435,9 @@ public struct RootNavigationShellView: View {
                     music: music,
                     isFollowingMapCamera: $isFollowingMapCamera,
                     isNorthUpCamera: $isNorthUpCamera,
-                    isHudControlsVisible: isHudControlsVisible && activeGlassDrawer == nil,
+                    isHudControlsVisible: isHudControlsVisible && !isMainDrawerOpen,
                     isBottomControlsExpanded: $isBottomControlsExpanded,
-                    suppressBottomBar: pendingLongPressPin != nil || activeGlassDrawer != nil,
+                    suppressBottomBar: pendingLongPressPin != nil || isMainDrawerOpen,
                     onHudInteraction: {
                         wakeHudControls()
                     },
@@ -1767,7 +1921,7 @@ public struct RootNavigationShellView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                     Button {
-                        activeGlassDrawer = .settings
+                        openGlassDrawer(.settings)
                     } label: {
                         Text(theme.tr("前往設定", "Settings", "設定へ"))
                             .font(.caption.bold())

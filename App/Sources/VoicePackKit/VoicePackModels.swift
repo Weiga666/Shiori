@@ -269,7 +269,8 @@ public enum SHVoiceLoudnessPolicy {
         sessionMode: AVAudioSession.Mode,
         outputPorts: [AVAudioSession.Port],
         hasActivePhoneCall: Bool,
-        promptPlayAsPhoneCallOnBluetooth: Bool
+        promptPlayAsPhoneCallOnBluetooth: Bool,
+        isOtherMediaPlaying: Bool = false
     ) -> Bool {
         if hasActivePhoneCall || sessionMode == .voiceChat {
             return true
@@ -277,7 +278,8 @@ public enum SHVoiceLoudnessPolicy {
         if outputPorts.contains(.bluetoothHFP) || outputPorts.contains(.builtInReceiver) {
             return true
         }
-        if promptPlayAsPhoneCallOnBluetooth && SHAudioSessionPolicy.isBluetoothAudioConnected(portTypes: outputPorts) {
+        let isCarPlay = outputPorts.contains(.carAudio)
+        if promptPlayAsPhoneCallOnBluetooth && !isOtherMediaPlaying && !isCarPlay && SHAudioSessionPolicy.isBluetoothAudioConnected(portTypes: outputPorts) {
             return true
         }
         return false
@@ -492,10 +494,17 @@ public enum SHAudioSessionPolicy {
         useMediaSessionOnlyOnFreeDrive: Bool,
         isNavigatingOrSimulating: Bool,
         hasPhoneCall: Bool,
-        supportsVoicePrompt: Bool
+        supportsVoicePrompt: Bool,
+        isBluetoothConnected: Bool = false,
+        isCarPlayConnected: Bool = false,
+        isOtherMediaPlaying: Bool = false
     ) -> AVAudioSession.Mode {
+        // On non-CarPlay Bluetooth routes or whenever external media is playing, always use `.default`
+        // (unified media volume channel) so iOS hardware volume buttons never bind to an independent
+        // VoicePrompt/Siri channel while music plays over A2DP!
+        let preferMediaForBluetoothOrMusic = (isBluetoothConnected && !isCarPlayConnected) || (isOtherMediaPlaying && !isCarPlayConnected)
         let effectiveUseMedia = useMediaSessionForPrompts && !(useMediaSessionOnlyOnFreeDrive && isNavigatingOrSimulating)
-        let forceDefault = hasPhoneCall || effectiveUseMedia
+        let forceDefault = hasPhoneCall || effectiveUseMedia || preferMediaForBluetoothOrMusic
         return (supportsVoicePrompt && !forceDefault) ? .voicePrompt : .default
     }
 
@@ -530,7 +539,8 @@ public enum SHAudioSessionPolicy {
         hasPhoneCall: Bool,
         isBluetoothConnected: Bool,
         isCarPlayConnected: Bool,
-        supportsVoicePrompt: Bool
+        supportsVoicePrompt: Bool,
+        isOtherMediaPlaying: Bool = false
     ) -> SHAudioSessionConfig {
         let opts = resolveCategoryOptions(
             allowDuckOthers: allowDuckOthers,
@@ -538,7 +548,10 @@ public enum SHAudioSessionPolicy {
             interruptSpokenAudio: interruptSpokenAudio,
             isCarPlayConnected: isCarPlayConnected
         )
-        if promptPlayAsPhoneCallOnBluetooth && isBluetoothConnected {
+        // Never hijack Bluetooth A2DP music, active CallKit calls, or CarPlay into HFP
+        // (`.playAndRecord` + `.voiceChat` + `.allowBluetooth`), which locks hardware volume buttons
+        // to the telephony/HFP channel instead of A2DP media volume!
+        if promptPlayAsPhoneCallOnBluetooth && isBluetoothConnected && !hasPhoneCall && !isCarPlayConnected && !isOtherMediaPlaying {
             return SHAudioSessionConfig(
                 category: .playAndRecord,
                 mode: .voiceChat,
@@ -550,7 +563,10 @@ public enum SHAudioSessionPolicy {
             useMediaSessionOnlyOnFreeDrive: useMediaSessionOnlyOnFreeDrive,
             isNavigatingOrSimulating: isNavigatingOrSimulating,
             hasPhoneCall: hasPhoneCall,
-            supportsVoicePrompt: supportsVoicePrompt
+            supportsVoicePrompt: supportsVoicePrompt,
+            isBluetoothConnected: isBluetoothConnected,
+            isCarPlayConnected: isCarPlayConnected,
+            isOtherMediaPlaying: isOtherMediaPlaying
         )
         return SHAudioSessionConfig(
             category: .playback,
@@ -1001,7 +1017,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             sessionMode: session.mode,
             outputPorts: outputPorts,
             hasActivePhoneCall: callActive,
-            promptPlayAsPhoneCallOnBluetooth: promptPlayAsPhoneCallOnBluetooth
+            promptPlayAsPhoneCallOnBluetooth: promptPlayAsPhoneCallOnBluetooth,
+            isOtherMediaPlaying: currentMediaPlayingSnapshot()
         )
     }
 
@@ -1181,6 +1198,11 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     @ObservationIgnored private let callObserver = CXCallObserver()
     #endif
     @ObservationIgnored private var isAudioSessionActive: Bool = false
+    /// Tracks whether `AVAudioSession` currently holds a non-idle category/mode/options (e.g. `.voicePrompt`,
+    /// `.duckOthers`, or `.playAndRecord`/`.voiceChat`) that must be reset to `.playback`/`.default`/`[.mixWithOthers]` once idle.
+    @ObservationIgnored private var sessionNeedsHardwareReset: Bool = false
+    @ObservationIgnored private var sessionDeactivateRetryTask: Task<Void, Never>?
+    @ObservationIgnored private var sessionDeactivateRetryAttempt: Int = 0
     /// v3.4.3: Latched right before `activateAudioSession()` when `!isAudioSessionActive` so pausing a Podcast
     /// mid-utterance never flips the active volume mode from `.media` to `.navigation` mid-sentence.
     @ObservationIgnored private var capturedMediaActiveForSession: Bool? = nil
@@ -1255,8 +1277,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             self?.saveCurrentSettingsToActiveDeviceProfile()
         }
         speechSynthesizer.usesApplicationAudioSession = true
-        ttsRenderSynthesizer.usesApplicationAudioSession = true
         speechSynthesizer.delegate = self
+        resetAudioSessionCategoryToIdlePlayback()
         #if canImport(CallKit)
         callObserver.setDelegate(self, queue: .main)
         hasActivePhoneCall = callObserver.calls.contains { !$0.hasEnded }
@@ -1314,14 +1336,26 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 guard let self, let typeVal,
                       let type = AVAudioSession.InterruptionType(rawValue: typeVal) else { return }
                 if type == .began {
+                    self.sessionDeactivateRetryTask?.cancel()
+                    self.sessionDeactivateRetryTask = nil
+                    self.sessionDeactivateRetryAttempt = 0
                     self.isAudioSessionActive = false
                     self.capturedMediaActiveForSession = nil
+                    self.stopContinuousVolumeTest()
+                    self.chimeWatchdogTask?.cancel()
+                    self.chimeWatchdogTask = nil
+                    self.chimePlayer?.delegate = nil
+                    self.chimePlayer?.stop()
+                    self.chimePlayer = nil
                     self.interruptCurrentPlaybackOnly()
+                    self.onAudioFocusStateChanged?(false)
                 } else if type == .ended {
                     self.recreateSpeechSynthesizer()
                     // Audit #13 (v1.0.25): Zero-latency auto-resume of P0 overspeed alarm after interruption ends
                     if self.isOverspeedAlarmActive && self.canPlayNavigationAudioNow() {
                         self.setContinuousOverspeedAlarm(active: true)
+                    } else if self.isAudioEngineIdleForDeactivation && self.sessionNeedsHardwareReset {
+                        self.resetAudioSessionCategoryToIdlePlayback()
                     }
                 }
             }
@@ -1333,10 +1367,25 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                self.sessionDeactivateRetryTask?.cancel()
+                self.sessionDeactivateRetryTask = nil
+                self.sessionDeactivateRetryAttempt = 0
                 self.isAudioSessionActive = false
                 self.capturedMediaActiveForSession = nil
+                self.sessionNeedsHardwareReset = false
+                self.stopContinuousVolumeTest()
+                self.overspeedAlarmPlayer?.stop()
+                self.overspeedAlarmPlayer = nil
+                self.isOverspeedAlarmActive = false
+                self.chimeWatchdogTask?.cancel()
+                self.chimeWatchdogTask = nil
+                self.chimePlayer?.delegate = nil
+                self.chimePlayer?.stop()
+                self.chimePlayer = nil
                 self.interruptCurrentPlaybackOnly()
                 self.recreateSpeechSynthesizer()
+                self.resetAudioSessionCategoryToIdlePlayback()
+                self.onAudioFocusStateChanged?(false)
             }
         })
         sessionObservers.append(nc.addObserver(
@@ -1525,15 +1574,24 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         speechSynthesizer = fresh
     }
 
-    /// Bug #124 (v1.0.52): Explicitly restores playback audio session after Voice Studio microphone recording
-    /// so iOS never stays stranded in `.playAndRecord`!
+    /// Bug #124 (v1.0.52): Explicitly restores idle `.playback`/`.default`/`[.mixWithOthers]` audio session
+    /// after Voice Studio microphone recording without needlessly re-activating `.voicePrompt` or `.playAndRecord`!
     public func restorePlaybackAudioSessionAfterRecording() {
-        isAudioSessionActive = false
+        sessionDeactivateRetryTask?.cancel()
+        sessionDeactivateRetryTask = nil
+        sessionDeactivateRetryAttempt = 0
         capturedMediaActiveForSession = nil
+        sessionNeedsHardwareReset = true
         let session = AVAudioSession.sharedInstance()
-        try? session.setActive(false, options: [.notifyOthersOnDeactivation])
-        activateAudioSession()
-        deactivateAudioSessionImmediatelyIfIdle()
+        do {
+            try session.setActive(false, options: [.notifyOthersOnDeactivation])
+            isAudioSessionActive = false
+            resetAudioSessionCategoryToIdlePlayback()
+            onAudioFocusStateChanged?(false)
+        } catch {
+            isAudioSessionActive = true
+            deactivateAudioSessionImmediatelyIfIdle(allowRetry: true)
+        }
         refreshAudioDiagnostics(note: "已退出錄音並恢復播放通道")
     }
 
@@ -1622,9 +1680,10 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             if let player = volumeTestLoopPlayer {
                 player.volume = 0.0
                 if player.isPlaying {
-                    player.pause()
+                    player.stop()
                 }
             }
+            deactivateAudioSessionImmediatelyIfIdle()
             refreshAudioDiagnostics(note: "預覽：\(label)（靜音）")
             return
         }
@@ -1691,6 +1750,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         volumeTestLoopIsCommunicationCalibrated = nil
 
         if targetVol <= 0.001 {
+            deactivateAudioSessionImmediatelyIfIdle()
             refreshAudioDiagnostics(note: "預覽：\(label)（靜音）")
             return
         }
@@ -1769,6 +1829,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                     self.volumeTestLoopPlayer = player
                     self.volumeTestLoopIsCommunicationCalibrated = useComm
                 }
+                self.deactivateAudioSessionImmediatelyIfIdle()
                 self.refreshAudioDiagnostics(note: "預覽：\(activeLabel)（靜音）")
                 return
             }
@@ -2861,14 +2922,25 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 deactivateAudioSessionImmediatelyIfIdle()
                 return
             }
-            activateAudioSession()
+            guard activateAudioSession() else {
+                isOverspeedAlarmActive = false
+                overspeedAlarmPlayer?.stop()
+                overspeedAlarmPlayer = nil
+                deactivateAudioSessionImmediatelyIfIdle()
+                return
+            }
             if overspeedAlarmPlayer == nil {
                 overspeedAlarmPlayer = try? AVAudioPlayer(data: Self.cachedOverspeedBeepLoopWav)
                 overspeedAlarmPlayer?.numberOfLoops = -1
             }
             overspeedAlarmPlayer?.volume = Float(min(1.0, max(0.08, clampedVol * 0.92)))
             overspeedAlarmPlayer?.currentTime = 0
-            overspeedAlarmPlayer?.play()
+            if overspeedAlarmPlayer?.play() != true {
+                isOverspeedAlarmActive = false
+                overspeedAlarmPlayer?.stop()
+                overspeedAlarmPlayer = nil
+                deactivateAudioSessionImmediatelyIfIdle()
+            }
         } else {
             overspeedAlarmPlayer?.stop()
             overspeedAlarmPlayer = nil
@@ -3173,15 +3245,26 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
+    private func abortIdleQueueAndDeactivate(expectedEpoch: UInt64) {
+        guard expectedEpoch == playbackEpoch else { return }
+        isSynthesizingAudio = false
+        isPlayingLeadInSilence = false
+        leadInPlayer?.stop()
+        leadInPlayer = nil
+        isPlayingQueue = false
+        activePriority = nil
+        activeIsSafetyAlert = false
+        activeIsProtected = false
+        activeIsPostManeuverSegmentEntry = false
+        promptQueue.removeAll()
+        currentSpeechPauseAfterSec = 0.0
+        deactivateAudioSessionImmediatelyIfIdle()
+    }
+
     private func playNextInQueue(needsBluetoothWakeLeadIn: Bool, expectedEpoch: UInt64) async {
         guard expectedEpoch == playbackEpoch else { return }
         guard canPlayNavigationAudioNow() else {
-            isPlayingQueue = false
-            activePriority = nil
-            activeIsSafetyAlert = false
-            activeIsProtected = false
-            activeIsPostManeuverSegmentEntry = false
-            deactivateAudioSessionImmediatelyIfIdle()
+            abortIdleQueueAndDeactivate(expectedEpoch: expectedEpoch)
             return
         }
         if promptQueue.isEmpty {
@@ -3228,54 +3311,23 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
         isPlayingQueue = true
         let nextItem = promptQueue.removeFirst()
+        latchMediaPlayingSnapshotIfNeeded()
         let otherAudioWasPlaying = currentMediaPlayingSnapshot()
-        // ShioriTM standard: Always unconditionally re-apply setCategory + setActive(true) at prompt start (or if inactive).
-        if needsBluetoothWakeLeadIn || !isAudioSessionActive {
-            latchMediaPlayingSnapshotIfNeeded()
-            activateAudioSession(allowDuckOthers: !currentHasPhoneCall())
-        }
-
-        // Wake sleeping helmet Bluetooth headset with configurable silent PCM lead-in (0~500ms).
-        if needsBluetoothWakeLeadIn && bluetoothLeadInSilenceMs > 0 {
-            let isUsingBluetoothHFP = promptPlayAsPhoneCallOnBluetooth
-                && SHAudioSessionPolicy.isBluetoothAudioConnected(
-                    portTypes: AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType)
-                )
-            let effectiveLeadInMs = (otherAudioWasPlaying && !isUsingBluetoothHFP)
-                ? min(bluetoothLeadInSilenceMs, 50)
-                : bluetoothLeadInSilenceMs
-            if effectiveLeadInMs > 0 {
-                let silenceData = Self.makeSilentWavData(milliseconds: effectiveLeadInMs)
-                leadInPlayer = try? AVAudioPlayer(data: silenceData, fileTypeHint: AVFileType.wav.rawValue)
-                isPlayingLeadInSilence = true
-                defer {
-                    if expectedEpoch == playbackEpoch {
-                        isPlayingLeadInSilence = false
-                        leadInPlayer?.stop()
-                        leadInPlayer = nil
-                    }
-                }
-                leadInPlayer?.play()
-                try? await Task.sleep(nanoseconds: UInt64(effectiveLeadInMs) * 1_000_000)
-                guard !Task.isCancelled, expectedEpoch == playbackEpoch else { return }
-                isPlayingLeadInSilence = false
-                leadInPlayer?.stop()
-                leadInPlayer = nil
-                guard canPlayNavigationAudioNow() else {
-                    isPlayingQueue = false
-                    activePriority = nil
-                    activeIsSafetyAlert = false
-                    activeIsProtected = false
-                    activeIsPostManeuverSegmentEntry = false
-                    deactivateAudioSessionImmediatelyIfIdle()
-                    return
-                }
-            }
-        }
-
-        let targetVol = effectivePlayerVolume
         let useCommCalibration = shouldUseCommunicationEqualLoudness
         let effectiveLevel = effectiveBoostLevelForCurrentChannel
+
+        // 1. Prepare audio buffer BEFORE activating AVAudioSession so synthesis latency never ducks
+        //    music, never binds hardware volume buttons prematurely, and never triggers AVAudioSessionErrorCodeIsBusy.
+        struct PreparedTtsFallback {
+            let phrase: String
+            let language: SHVoiceLanguage
+            let pauseAfterSec: Double
+        }
+        let preparedPlayer: AVAudioPlayer?
+        let preparedPauseAfterSec: Double
+        let preparedDiagNote: String
+        let fallbackTts: PreparedTtsFallback?
+
         switch nextItem {
         case .speech(let phrase, let pauseAfterSec, let engineMode):
             let shouldTryVoicevox: Bool = {
@@ -3286,6 +3338,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 }
             }()
 
+            var vvmPlayer: AVAudioPlayer? = nil
             if shouldTryVoicevox {
                 prefetchTask?.cancel()
                 prefetchTask = nil
@@ -3299,96 +3352,76 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 if expectedEpoch == playbackEpoch {
                     isSynthesizingAudio = false
                 }
-                guard !Task.isCancelled, expectedEpoch == playbackEpoch, canSpeakVoiceNow() else { return }
-                if let vvmWav, let player = try? AVAudioPlayer(data: vvmWav, fileTypeHint: AVFileType.wav.rawValue) {
-                    player.delegate = self
-                    player.volume = effectivePlayerVolume
-                    player.prepareToPlay()
-                    currentSpeechPauseAfterSec = pauseAfterSec
-                    currentItemStartedAt = Date().timeIntervalSince1970
-                    currentItemEstimatedDuration = max(0.35, player.duration + pauseAfterSec)
-                    activePlayer = player
-                    if player.play() {
-                        armActivePlayerWatchdog(for: player, expectedEpoch: expectedEpoch)
-                        refreshAudioDiagnostics(note: useCommCalibration ? "VOICEVOX 通話／HFP 等響度 (-16 dBFS)" : "VOICEVOX 雙聲道增幅播放中")
-                        prefetchNextVoicevoxClauseIfNeeded(expectedEpoch: expectedEpoch)
+                guard expectedEpoch == playbackEpoch else { return }
+                guard !Task.isCancelled, canSpeakVoiceNow() else {
+                    abortIdleQueueAndDeactivate(expectedEpoch: expectedEpoch)
+                    return
+                }
+                if let vvmWav {
+                    vvmPlayer = try? AVAudioPlayer(data: vvmWav, fileTypeHint: AVFileType.wav.rawValue)
+                }
+            }
+
+            if let vvmPlayer {
+                preparedPlayer = vvmPlayer
+                preparedPauseAfterSec = pauseAfterSec
+                preparedDiagNote = useCommCalibration ? "VOICEVOX 通話／HFP 等響度 (-16 dBFS)" : "VOICEVOX 雙聲道增幅播放中"
+                fallbackTts = nil
+            } else if case .voicevoxOnly = engineMode {
+                // Req #88 (v1.0.45): Strictly VOICEVOX-only items NEVER fall through to System TTS.
+                await playNextInQueue(needsBluetoothWakeLeadIn: needsBluetoothWakeLeadIn, expectedEpoch: expectedEpoch)
+                return
+            } else {
+                let systemLang: SHVoiceLanguage
+                let systemPhrase: String
+                switch engineMode {
+                case .systemTtsOnly(let explicitLang):
+                    systemLang = explicitLang
+                    systemPhrase = phrase
+                case .auto(let neutralFallback):
+                    systemLang = voiceLanguage
+                    guard let fallback = neutralFallback, !fallback.isEmpty else {
+                        await playNextInQueue(needsBluetoothWakeLeadIn: needsBluetoothWakeLeadIn, expectedEpoch: expectedEpoch)
                         return
-                    } else {
-                        activePlayer = nil
                     }
-                }
-            }
-
-            // Req #88 (v1.0.45): Strictly VOICEVOX-only items (Easter Eggs & VOICEVOX Studio previews)
-            // NEVER fall through to System TTS if VOICEVOX is inactive or fails!
-            if case .voicevoxOnly = engineMode {
-                await playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: expectedEpoch)
-                return
-            }
-
-            let systemLang: SHVoiceLanguage
-            let systemPhrase: String
-            switch engineMode {
-            case .systemTtsOnly(let explicitLang):
-                systemLang = explicitLang
-                systemPhrase = phrase
-            case .auto(let neutralFallback):
-                systemLang = voiceLanguage
-                guard let fallback = neutralFallback, !fallback.isEmpty else {
-                    await playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: expectedEpoch)
+                    systemPhrase = fallback
+                case .voicevoxOnly:
+                    await playNextInQueue(needsBluetoothWakeLeadIn: needsBluetoothWakeLeadIn, expectedEpoch: expectedEpoch)
                     return
                 }
-                systemPhrase = fallback
-            case .voicevoxOnly:
-                return
-            }
 
-            // Bug #100 (v1.0.31) + Req #5 (v3.2.0): Equal-loudness `-16 dBFS` on communication/call channels;
-            // full headroom boost on normal A2DP/Speaker channels!
-            prefetchTask?.cancel()
-            prefetchTask = nil
-            isSynthesizingAudio = true
-            let boostedWav = await synthesizeBoostedSpeechWav(
-                phrase: systemPhrase,
-                language: systemLang,
-                boostLevelOverride: effectiveLevel,
-                communicationCalibrated: useCommCalibration
-            )
-            if expectedEpoch == playbackEpoch {
-                isSynthesizingAudio = false
-            }
-            guard !Task.isCancelled, expectedEpoch == playbackEpoch, canSpeakVoiceNow() else { return }
-            if let boostedWav, let player = try? AVAudioPlayer(data: boostedWav, fileTypeHint: AVFileType.wav.rawValue) {
-                player.delegate = self
-                player.volume = effectivePlayerVolume
-                player.prepareToPlay()
-                currentSpeechPauseAfterSec = pauseAfterSec
-                currentItemStartedAt = Date().timeIntervalSince1970
-                currentItemEstimatedDuration = max(0.35, player.duration + pauseAfterSec)
-                activePlayer = player
-                if player.play() {
-                    armActivePlayerWatchdog(for: player, expectedEpoch: expectedEpoch)
-                    refreshAudioDiagnostics(note: useCommCalibration ? "系統 TTS 通話／HFP 等響度 (-16 dBFS)" : "系統 TTS 雙聲道增幅播放中")
-                    prefetchNextQueueItemIfNeeded(expectedEpoch: expectedEpoch)
-                    return
-                } else {
-                    activePlayer = nil
+                // Bug #100 (v1.0.31) + Req #5 (v3.2.0): Equal-loudness `-16 dBFS` on communication/call channels;
+                // full headroom boost on normal A2DP/Speaker channels. Rendered offscreen BEFORE activating AVAudioSession!
+                prefetchTask?.cancel()
+                prefetchTask = nil
+                isSynthesizingAudio = true
+                let boostedWav = await synthesizeBoostedSpeechWav(
+                    phrase: systemPhrase,
+                    language: systemLang,
+                    boostLevelOverride: effectiveLevel,
+                    communicationCalibrated: useCommCalibration
+                )
+                if expectedEpoch == playbackEpoch {
+                    isSynthesizingAudio = false
                 }
+                guard expectedEpoch == playbackEpoch else { return }
+                guard !Task.isCancelled, canSpeakVoiceNow() else {
+                    abortIdleQueueAndDeactivate(expectedEpoch: expectedEpoch)
+                    return
+                }
+                preparedPlayer = boostedWav.flatMap {
+                    try? AVAudioPlayer(data: $0, fileTypeHint: AVFileType.wav.rawValue)
+                }
+                preparedPauseAfterSec = pauseAfterSec
+                preparedDiagNote = useCommCalibration ? "系統 TTS 通話／HFP 等響度 (-16 dBFS)" : "系統 TTS 雙聲道增幅播放中"
+                fallbackTts = PreparedTtsFallback(
+                    phrase: systemPhrase,
+                    language: systemLang,
+                    pauseAfterSec: pauseAfterSec
+                )
             }
-            guard !Task.isCancelled, expectedEpoch == playbackEpoch, canSpeakVoiceNow() else { return }
-            currentSpeechPauseAfterSec = 0.0
-            speakPhraseWithRecovery(
-                phrase: systemPhrase,
-                language: systemLang,
-                pauseAfterSec: pauseAfterSec,
-                targetVol: effectivePlayerVolume,
-                expectedEpoch: expectedEpoch,
-                allowRetry: true
-            )
-            return
 
         case .customClipSequence(let segments):
-            currentSpeechPauseAfterSec = 0.0
             let level = effectiveLevel
             prefetchTask?.cancel()
             prefetchTask = nil
@@ -3401,30 +3434,109 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             if expectedEpoch == playbackEpoch {
                 isSynthesizingAudio = false
             }
-            guard !Task.isCancelled, expectedEpoch == playbackEpoch, canSpeakVoiceNow() else { return }
+            guard expectedEpoch == playbackEpoch else { return }
+            guard !Task.isCancelled, canSpeakVoiceNow() else {
+                abortIdleQueueAndDeactivate(expectedEpoch: expectedEpoch)
+                return
+            }
             let fallbackURL = segments.first?.url
-            let player: AVAudioPlayer? = processedResult.flatMap {
+            guard let player = processedResult.flatMap({
                 try? AVAudioPlayer(data: $0.data, fileTypeHint: AVFileType.wav.rawValue)
-            } ?? fallbackURL.flatMap { try? AVAudioPlayer(contentsOf: $0) }
-            if let player {
-                player.delegate = self
-                player.volume = effectivePlayerVolume
-                player.prepareToPlay()
-                currentItemStartedAt = Date().timeIntervalSince1970
-                currentItemEstimatedDuration = max(0.35, player.duration)
-                activePlayer = player
-                if player.play() {
-                    armActivePlayerWatchdog(for: player, expectedEpoch: expectedEpoch)
-                    refreshAudioDiagnostics(note: processedResult?.note ?? (level == .off ? "原音立體聲播放" : "解碼失敗→改播原檔"))
-                    prefetchNextQueueItemIfNeeded(expectedEpoch: expectedEpoch)
-                    return
-                } else {
-                    activePlayer = nil
+            }) ?? fallbackURL.flatMap({ try? AVAudioPlayer(contentsOf: $0) }) else {
+                await playNextInQueue(needsBluetoothWakeLeadIn: needsBluetoothWakeLeadIn, expectedEpoch: expectedEpoch)
+                return
+            }
+            preparedPlayer = player
+            preparedPauseAfterSec = 0.0
+            preparedDiagNote = processedResult?.note ?? (level == .off ? "原音立體聲播放" : "解碼失敗→改播原檔")
+            fallbackTts = nil
+        }
+
+        // 2. Activate AVAudioSession only when audio is ready to play.
+        if needsBluetoothWakeLeadIn || !isAudioSessionActive {
+            guard activateAudioSession(allowDuckOthers: !currentHasPhoneCall()) else {
+                abortIdleQueueAndDeactivate(expectedEpoch: expectedEpoch)
+                return
+            }
+        }
+
+        // 3. Wake sleeping helmet Bluetooth headset with configurable silent PCM lead-in (0~500ms)
+        //    immediately before audio starts (zero synthesis gap afterward!).
+        if needsBluetoothWakeLeadIn && bluetoothLeadInSilenceMs > 0 {
+            let outputPorts = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType)
+            let isBT = SHAudioSessionPolicy.isBluetoothAudioConnected(portTypes: outputPorts)
+            let isCarPlay = SHAudioSessionPolicy.isCarPlayAudioConnected(portTypes: outputPorts)
+            let isUsingBluetoothHFP = promptPlayAsPhoneCallOnBluetooth
+                && isBT
+                && !isCarPlay
+                && !currentHasPhoneCall()
+                && !otherAudioWasPlaying
+            let effectiveLeadInMs = (otherAudioWasPlaying && !isUsingBluetoothHFP)
+                ? min(bluetoothLeadInSilenceMs, 50)
+                : bluetoothLeadInSilenceMs
+            if effectiveLeadInMs > 0 {
+                let silenceData = Self.makeSilentWavData(milliseconds: effectiveLeadInMs)
+                if let wakePlayer = try? AVAudioPlayer(data: silenceData, fileTypeHint: AVFileType.wav.rawValue) {
+                    leadInPlayer = wakePlayer
+                    isPlayingLeadInSilence = true
+                    defer {
+                        if expectedEpoch == playbackEpoch {
+                            isPlayingLeadInSilence = false
+                            leadInPlayer?.stop()
+                            leadInPlayer = nil
+                        }
+                    }
+                    wakePlayer.prepareToPlay()
+                    if wakePlayer.play() {
+                        try? await Task.sleep(nanoseconds: UInt64(effectiveLeadInMs) * 1_000_000)
+                    }
+                    guard expectedEpoch == playbackEpoch else { return }
+                    guard !Task.isCancelled, canPlayNavigationAudioNow() else {
+                        abortIdleQueueAndDeactivate(expectedEpoch: expectedEpoch)
+                        return
+                    }
                 }
             }
-            let _ = targetVol
-            await playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: expectedEpoch)
         }
+
+        // 4. Play prepared WAV player, or fall back to live AVSpeechSynthesizer.
+        if let player = preparedPlayer {
+            player.delegate = self
+            player.volume = effectivePlayerVolume
+            player.prepareToPlay()
+            currentSpeechPauseAfterSec = preparedPauseAfterSec
+            currentItemStartedAt = Date().timeIntervalSince1970
+            currentItemEstimatedDuration = max(0.35, player.duration + preparedPauseAfterSec)
+            activePlayer = player
+            if player.play() {
+                armActivePlayerWatchdog(for: player, expectedEpoch: expectedEpoch)
+                refreshAudioDiagnostics(note: preparedDiagNote)
+                prefetchNextQueueItemIfNeeded(expectedEpoch: expectedEpoch)
+                return
+            } else {
+                activePlayer = nil
+            }
+        }
+
+        if let fallbackTts {
+            guard expectedEpoch == playbackEpoch else { return }
+            guard !Task.isCancelled, canSpeakVoiceNow() else {
+                abortIdleQueueAndDeactivate(expectedEpoch: expectedEpoch)
+                return
+            }
+            currentSpeechPauseAfterSec = 0.0
+            speakPhraseWithRecovery(
+                phrase: fallbackTts.phrase,
+                language: fallbackTts.language,
+                pauseAfterSec: fallbackTts.pauseAfterSec,
+                targetVol: effectivePlayerVolume,
+                expectedEpoch: expectedEpoch,
+                allowRetry: true
+            )
+            return
+        }
+
+        await playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: expectedEpoch)
     }
 
     /// Bug #110 + #123 + Gapless Continuity: Pre-synthesizes/pre-stitches the next queued OR deferred
@@ -3930,7 +4042,6 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
         let pcmResult: (samples: [Float], sampleRate: Double)? = await withCheckedContinuation { continuation in
             let localSynth = AVSpeechSynthesizer()
-            localSynth.usesApplicationAudioSession = true
             let box = SHTtsBufferCaptureBox(continuation: continuation, synth: localSynth)
 
             // Hard safety ceiling (1.5s) ONLY if the voice asset completely stalls before delivering buffers
@@ -4329,8 +4440,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         activePlayerWatchdogTask = nil
         activePlayer = nil
         guard !isMuted else {
-            isPlayingQueue = false
-            deactivateAudioSessionImmediatelyIfIdle()
+            abortIdleQueueAndDeactivate(expectedEpoch: playbackEpoch)
             return
         }
         let pauseSec = currentSpeechPauseAfterSec
@@ -4338,7 +4448,11 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let expectedEpoch = playbackEpoch
         if pauseSec > 0.01 && isPlayingQueue && !promptQueue.isEmpty {
             try? await Task.sleep(nanoseconds: UInt64(pauseSec * 1_000_000_000))
-            guard expectedEpoch == playbackEpoch, !isMuted else { return }
+            guard expectedEpoch == playbackEpoch else { return }
+            guard !isMuted else {
+                abortIdleQueueAndDeactivate(expectedEpoch: expectedEpoch)
+                return
+            }
         }
         if isPlayingQueue {
             await playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: expectedEpoch)
@@ -4445,9 +4559,11 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             self.activeUtteranceID = nil
             self.utteranceWatchdogTask?.cancel()
             self.utteranceWatchdogTask = nil
-            if !self.isMuted && !self.promptQueue.isEmpty && !self.isPlayingQueue {
+            if self.isMuted {
+                self.abortIdleQueueAndDeactivate(expectedEpoch: self.playbackEpoch)
+            } else if !self.promptQueue.isEmpty {
                 await self.playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: self.playbackEpoch)
-            } else if self.promptQueue.isEmpty && !self.speechSynthesizer.isSpeaking {
+            } else if !self.speechSynthesizer.isSpeaking {
                 self.isPlayingQueue = false
                 self.activePriority = nil
                 self.activeIsSafetyAlert = false
@@ -4458,13 +4574,39 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    /// Req #108 (v1.0.59): Full ShioriTM iOS v3.5.162 audio session activation (`0x100017528`):
-    /// 1. Resolves category/mode/options freshly from live Bluetooth/CarPlay route, CallKit call state, navigation state & settings.
-    /// 2. Always unconditionally applies `setCategory` + `setActive(true)` (never skips via stale local cache).
-    /// 3. Bluetooth HFP auto-activates ONLY when `promptPlayAsPhoneCallOnBluetooth` is ON and a Bluetooth output is connected.
-    /// 4. Phone call auto-falls back to `.default` mode; CarPlay forces `.duckOthers`.
+    private var isAudioEngineIdleForDeactivation: Bool {
+        !isPlayingQueue
+            && !isSynthesizingAudio
+            && !isPlayingLeadInSilence
+            && !isOverspeedAlarmActive
+            && promptQueue.isEmpty
+            && leadInPlayer == nil
+            && chimePlayer == nil
+            && overspeedAlarmPlayer == nil
+            && !(volumeTestLoopPlayer?.isPlaying == true)
+            && volumeTestPrepTask == nil
+            && activePlayer == nil
+            && !speechSynthesizer.isSpeaking
+    }
+
+    private func resetAudioSessionCategoryToIdlePlayback() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        sessionNeedsHardwareReset = false
+    }
+
+    /// Req #108 (v1.0.59) + Bluetooth Volume-Button Fix:
+    /// 1. Resolves category/mode/options freshly from live Bluetooth/CarPlay route, background media playback,
+    ///    CallKit call state, navigation state & settings.
+    /// 2. Always keeps non-CarPlay Bluetooth & background music sessions on `.playback` + `.default` so iOS
+    ///    hardware volume buttons always adjust real A2DP media volume instead of VoicePrompt/HFP channels!
+    /// 3. Cancels any pending deactivation retry immediately before activating.
+    /// 4. Resets category back to idle `.playback` + `.default` + `[.mixWithOthers]` if activation fails.
     @discardableResult
     private func activateAudioSession(allowDuckOthers: Bool = true) -> Bool {
+        sessionDeactivateRetryTask?.cancel()
+        sessionDeactivateRetryTask = nil
+        sessionDeactivateRetryAttempt = 0
         latchMediaPlayingSnapshotIfNeeded()
         let session = AVAudioSession.sharedInstance()
         let outputPorts = session.currentRoute.outputs.map(\.portType)
@@ -4472,6 +4614,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let isCarPlay = SHAudioSessionPolicy.isCarPlayAudioConnected(portTypes: outputPorts)
         let hasCall = currentHasPhoneCall()
         let supportsVoicePrompt = session.availableModes.contains(.voicePrompt)
+        let otherMediaPlaying = currentMediaPlayingSnapshot()
 
         let cfg = SHAudioSessionPolicy.resolveSessionConfig(
             allowDuckOthers: allowDuckOthers,
@@ -4484,17 +4627,21 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             hasPhoneCall: hasCall,
             isBluetoothConnected: isBT,
             isCarPlayConnected: isCarPlay,
-            supportsVoicePrompt: supportsVoicePrompt
+            supportsVoicePrompt: supportsVoicePrompt,
+            isOtherMediaPlaying: otherMediaPlaying
         )
 
         do {
             try session.setCategory(cfg.category, mode: cfg.mode, options: cfg.options)
+            sessionNeedsHardwareReset = (cfg.category != .playback || cfg.mode != .default || cfg.options != [.mixWithOthers])
         } catch {
             do {
                 try session.setCategory(.playback, mode: .default, options: cfg.options)
+                sessionNeedsHardwareReset = (cfg.options != [.mixWithOthers])
             } catch {
                 isAudioSessionActive = false
                 capturedMediaActiveForSession = nil
+                resetAudioSessionCategoryToIdlePlayback()
                 return false
             }
         }
@@ -4506,32 +4653,67 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         } catch {
             isAudioSessionActive = false
             capturedMediaActiveForSession = nil
+            resetAudioSessionCategoryToIdlePlayback()
             return false
         }
     }
 
-    /// Req #108 (v1.0.59): Exact ShioriTM `rousenInterfaceDidPlayIndication:` (`0x10011e520`) 0ms immediate deactivation
-    /// with `.notifyOthersOnDeactivation` so background music & volume controls restore with zero trailing lag.
-    private func deactivateAudioSessionImmediatelyIfIdle() {
-        guard isAudioSessionActive,
-              !isPlayingQueue,
-              !isOverspeedAlarmActive,
-              !isContinuousVolumeTestPlaying,
-              promptQueue.isEmpty,
-              chimePlayer == nil,
-              overspeedAlarmPlayer == nil,
-              volumeTestLoopPlayer == nil,
-              activePlayer == nil,
-              !speechSynthesizer.isSpeaking else {
+    /// Req #108 (v1.0.59) + Guaranteed Release Fix:
+    /// Deactivates immediately with `.notifyOthersOnDeactivation`, resets category back to idle
+    /// `.playback`/`.default`/`[.mixWithOthers]`, and retries with bounded backoff if CoreAudio
+    /// temporarily returns `AVAudioSessionErrorCodeIsBusy` (`560030580`) while I/O drains.
+    private func deactivateAudioSessionImmediatelyIfIdle(allowRetry: Bool = true) {
+        guard isAudioEngineIdleForDeactivation else {
+            return
+        }
+        guard isAudioSessionActive || sessionNeedsHardwareReset else {
+            sessionDeactivateRetryTask?.cancel()
+            sessionDeactivateRetryTask = nil
+            sessionDeactivateRetryAttempt = 0
+            return
+        }
+        if !isAudioSessionActive && sessionNeedsHardwareReset {
+            resetAudioSessionCategoryToIdlePlayback()
             return
         }
         do {
             try AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+            sessionDeactivateRetryTask?.cancel()
+            sessionDeactivateRetryTask = nil
+            sessionDeactivateRetryAttempt = 0
             isAudioSessionActive = false
             capturedMediaActiveForSession = nil
+            resetAudioSessionCategoryToIdlePlayback()
             onAudioFocusStateChanged?(false)
-        } catch {
-            // Keep state truthful if deactivation failed while another transient audio action held the session
+        } catch let err as NSError {
+            // `560030580` (`!act` / `AVAudioSessionErrorCodeIsBusy`): CoreAudio I/O may still be draining.
+            if allowRetry && sessionDeactivateRetryAttempt < 4 {
+                let delaysMs: [UInt64] = [100, 250, 500, 1000]
+                let delayMs = delaysMs[min(sessionDeactivateRetryAttempt, delaysMs.count - 1)]
+                sessionDeactivateRetryAttempt += 1
+                sessionDeactivateRetryTask?.cancel()
+                let epochAtSchedule = playbackEpoch
+                sessionDeactivateRetryTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: delayMs * 1_000_000)
+                    guard let self, !Task.isCancelled,
+                          self.playbackEpoch == epochAtSchedule,
+                          self.isAudioEngineIdleForDeactivation else { return }
+                    self.deactivateAudioSessionImmediatelyIfIdle(allowRetry: true)
+                }
+            } else if err.code != 560030580 {
+                sessionDeactivateRetryTask?.cancel()
+                sessionDeactivateRetryTask = nil
+                sessionDeactivateRetryAttempt = 0
+                isAudioSessionActive = false
+                capturedMediaActiveForSession = nil
+                resetAudioSessionCategoryToIdlePlayback()
+                onAudioFocusStateChanged?(false)
+            } else {
+                // Retry budget exhausted while CoreAudio remained busy; reset counter so the next idle
+                // transition or teardown retries cleanly instead of giving up permanently.
+                sessionDeactivateRetryTask = nil
+                sessionDeactivateRetryAttempt = 0
+            }
         }
     }
 

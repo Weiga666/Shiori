@@ -5335,45 +5335,97 @@ extension SHJunction3DMath {
     // MARK: - Module 5: Convex CCW Quad Helpers
 
     internal static func ensureConvexCCWQuad(_ qIn: [CGPoint]) -> [CGPoint]? {
-        guard qIn.count == 4 else { return nil }
+        guard qIn.count == 4,
+              qIn.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
         var area2: CGFloat = 0.0
         for i in 0..<4 {
             let a = qIn[i], b = qIn[(i + 1) % 4]
             area2 += a.x * b.y - b.x * a.y
         }
+        guard area2.isFinite, Swift.abs(area2) > 0.2 else { return nil }
         let q = area2 >= 0 ? qIn : Array(qIn.reversed())
         for i in 0..<4 {
             let a = q[i], b = q[(i + 1) % 4], c = q[(i + 2) % 4]
-            if (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x) <= 0.05 { return nil }
+            let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
+            if !cross.isFinite || cross <= 0.05 { return nil }
         }
         return q
     }
 
     internal static func insetConvexCCWQuad(_ quad: [CGPoint], inset: Float) -> [CGPoint]? {
-        guard quad.count == 4 else { return nil }
-        if !(inset > 1e-4) { return quad }
+        guard inset.isFinite, inset >= 0.0,
+              let clean = ensureConvexCCWQuad(quad) else { return nil }
+        if inset <= 1e-4 { return clean }
         var lines: [(px: Float, py: Float, ux: Float, uy: Float)] = []
+        lines.reserveCapacity(4)
         for i in 0..<4 {
-            let a = quad[i], b = quad[(i + 1) % 4]
+            let a = clean[i], b = clean[(i + 1) % 4]
             let dx = Float(b.x - a.x), dy = Float(b.y - a.y)
             let l = hypot(dx, dy)
-            if l < 0.1 { return nil }
+            guard l.isFinite, l >= 0.1 else { return nil }
             let nx = -dy / l, ny = dx / l
-            lines.append((Float(a.x) + nx * inset, Float(a.y) + ny * inset, dx / l, dy / l))
+            let px = Float(a.x) + nx * inset
+            let py = Float(a.y) + ny * inset
+            guard nx.isFinite, ny.isFinite, px.isFinite, py.isFinite else { return nil }
+            lines.append((px, py, dx / l, dy / l))
         }
+        let maxCornerShift = max(inset * 4.5, inset + 1.0)
         var out: [CGPoint] = []
+        out.reserveCapacity(4)
         for i in 0..<4 {
             let l0 = lines[(i + 3) % 4], l1 = lines[i]
             let det = l0.ux * l1.uy - l0.uy * l1.ux
-            if Swift.abs(det) < 1e-3 {
-                out.append(CGPoint(x: CGFloat(l1.px), y: CGFloat(l1.py)))
+            let outX: Float
+            let outY: Float
+            if !det.isFinite || Swift.abs(det) < 1e-3 {
+                outX = l1.px
+                outY = l1.py
             } else {
                 let wx = l1.px - l0.px, wy = l1.py - l0.py
                 let t = (wx * l1.uy - wy * l1.ux) / det
-                out.append(CGPoint(x: CGFloat(l0.px + l0.ux * t), y: CGFloat(l0.py + l0.uy * t)))
+                guard t.isFinite else { return nil }
+                outX = l0.px + l0.ux * t
+                outY = l0.py + l0.uy * t
+            }
+            guard outX.isFinite, outY.isFinite else { return nil }
+            let shift = hypot(outX - Float(clean[i].x), outY - Float(clean[i].y))
+            guard shift.isFinite, shift <= maxCornerShift else { return nil }
+            out.append(CGPoint(x: CGFloat(outX), y: CGFloat(outY)))
+        }
+        // Reject inside-out or bowtie-flipped inset quads (e.g. a 0.3m strip inset by 0.24m).
+        var outArea2: CGFloat = 0.0
+        for i in 0..<4 {
+            let a = out[i], b = out[(i + 1) % 4]
+            let oa = clean[i], ob = clean[(i + 1) % 4]
+            outArea2 += a.x * b.y - b.x * a.y
+            let edgeDot = (b.x - a.x) * (ob.x - oa.x) + (b.y - a.y) * (ob.y - oa.y)
+            if !edgeDot.isFinite || edgeDot <= 0.0 { return nil }
+        }
+        guard outArea2.isFinite, outArea2 > 0.2 else { return nil }
+        return ensureConvexCCWQuad(out)
+    }
+
+    /// Guarantees valid matching UV coordinates whenever a mesh is bound to an image-textured material,
+    /// preventing SceneKit's Metal renderer from falling back to pure solid white `(1, 1, 1)` when `texcoord` is absent.
+    public static func resolvedMeshTexCoords(
+        vertexCount: Int,
+        texCoords: [CGPoint]?,
+        requiresTexCoords: Bool
+    ) -> [CGPoint]? {
+        guard vertexCount > 0 else { return nil }
+        if let existing = texCoords, existing.count == vertexCount {
+            if existing.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) {
+                return existing
+            }
+            return existing.map { pt in
+                CGPoint(
+                    x: pt.x.isFinite ? pt.x : 0.5,
+                    y: pt.y.isFinite ? pt.y : 0.5
+                )
             }
         }
-        return ensureConvexCCWQuad(out)
+        guard requiresTexCoords else { return nil }
+        return Array(repeating: CGPoint(x: 0.5, y: 0.5), count: vertexCount)
     }
 
     public static let pavementArrowZOffsetMeters: Float = 0.125
@@ -6077,7 +6129,7 @@ extension SHJunction3DMath {
             uBy = bestCr.ty
             if uAx * uBy - uAy * uBx < 0.0 { uBx = -uBx; uBy = -uBy }
             sinTheta = uAx * uBy - uAy * uBx
-            if sinTheta < sin(34.0 * .pi / 180.0) { return nil }
+            if !sinTheta.isFinite || sinTheta < sin(34.0 * .pi / 180.0) { return nil }
             let nBx = uBy, nBy = -uBx
 
             var candB: [CandCross] = []
@@ -6127,6 +6179,7 @@ extension SHJunction3DMath {
             }
             uBx = -nAx; uBy = -nAy
             sinTheta = uAx * uBy - uAy * uBx
+            if !sinTheta.isFinite || sinTheta < 0.5 { return nil }
             var minTurnAl: Float = -4.0
             var maxTurnAl: Float = 4.0
             for i in 0..<renderRoutePts.count {
@@ -6172,7 +6225,7 @@ extension SHJunction3DMath {
             evalCorner(hiA, hiB),
             evalCorner(loA, hiB)
         ]
-        let quad = ensureConvexCCWQuad(rawQuad) ?? rawQuad
+        guard let quad = ensureConvexCCWQuad(rawQuad) else { return nil }
 
         let camSmp = samplePolyline3D(points: renderRoutePts, zValues: renderRouteZ, cumulativeLengths: renderRouteCum, atArcMeters: max(0.0, renderSFork - 30.0))
         if pointInOrNearConvexQuad(CGPoint(x: CGFloat(camSmp.x), y: CGFloat(camSmp.y)), quad: quad, margin: 3.0) {
@@ -6191,13 +6244,17 @@ extension SHJunction3DMath {
         }
         var gx: Float = 0, gy: Float = 0
         let det = sXX * sYY - sXY * sXY
-        if det > 1.0 {
-            gx = (sYY * sXZ - sXY * sYZ) / det
-            gy = (sXX * sYZ - sXY * sXZ) / det
-            let gMag = hypot(gx, gy)
-            if gMag > 0.014 {
-                gx *= 0.014 / gMag
-                gy *= 0.014 / gMag
+        if det.isFinite && det > 1.0 {
+            let candGx = (sYY * sXZ - sXY * sYZ) / det
+            let candGy = (sXX * sYZ - sXY * sXZ) / det
+            if candGx.isFinite && candGy.isFinite {
+                gx = candGx
+                gy = candGy
+                let gMag = hypot(gx, gy)
+                if gMag.isFinite && gMag > 0.014 {
+                    gx *= 0.014 / gMag
+                    gy *= 0.014 / gMag
+                }
             }
         }
         return CompoundSolidPlazaSpec(
@@ -6978,16 +7035,25 @@ private enum SHJunction3DSceneBuilder {
     }
 
     @MainActor
-    private static func makeSCNGeometry(from data: PreparedMeshData) -> SCNGeometry? {
-        guard !data.vertices.isEmpty, !data.indices.isEmpty else { return nil }
+    private static func makeSCNGeometry(
+        from data: PreparedMeshData,
+        requiresTexCoords: Bool = false
+    ) -> SCNGeometry? {
+        guard !data.vertices.isEmpty,
+              data.normals.count == data.vertices.count,
+              !data.indices.isEmpty else { return nil }
         let vertices = data.vertices.map { SCNVector3($0.x, $0.y, $0.z) }
         let normals = data.normals.map { SCNVector3($0.x, $0.y, $0.z) }
         var sources: [SCNGeometrySource] = [
             SCNGeometrySource(vertices: vertices),
             SCNGeometrySource(normals: normals)
         ]
-        if let texCoords = data.texCoords, texCoords.count == vertices.count {
-            sources.append(SCNGeometrySource(textureCoordinates: texCoords))
+        if let resolvedUVs = SHJunction3DMath.resolvedMeshTexCoords(
+            vertexCount: vertices.count,
+            texCoords: data.texCoords,
+            requiresTexCoords: requiresTexCoords
+        ) {
+            sources.append(SCNGeometrySource(textureCoordinates: resolvedUVs))
         }
         if let colorData = data.colorData,
            colorData.count == vertices.count * 4 * MemoryLayout<Float>.size {
@@ -7046,7 +7112,13 @@ private enum SHJunction3DSceneBuilder {
             let node: SCNNode
             switch item.geometry {
             case .mesh(let meshData):
-                guard let geom = makeSCNGeometry(from: meshData) else { continue }
+                let needsTexCoords: Bool
+                if let spec = plan.materials[item.materialKey], case .image = spec.diffuse {
+                    needsTexCoords = true
+                } else {
+                    needsTexCoords = false
+                }
+                guard let geom = makeSCNGeometry(from: meshData, requiresTexCoords: needsTexCoords) else { continue }
                 geom.materials = [material]
                 node = SCNNode(geometry: geom)
             case .cylinderPier(let radius, let height, let radialSegmentCount, let position):
@@ -7694,21 +7766,33 @@ private enum SHJunction3DSceneBuilder {
             let farLin = useFade ? hexToLinearRGB(farHex) : (r: Float(1), g: Float(1), b: Float(1))
             var verts: [PreparedVec3] = []
             var norms: [PreparedVec3] = []
+            var uvs: [CGPoint] = []
             var colorFloats: [Float] = []
             verts.reserveCapacity(nU * nV * 6)
             norms.reserveCapacity(nU * nV * 6)
-            if useFade { colorFloats.reserveCapacity(nU * nV * 24) }
+            if useFade {
+                colorFloats.reserveCapacity(nU * nV * 24)
+            } else {
+                uvs.reserveCapacity(nU * nV * 6)
+            }
 
-            func evalBilinear(_ u: Float, _ v: Float) -> (x: Float, y: Float, z: Float) {
+            func evalBilinear(_ u: Float, _ v: Float) -> (x: Float, y: Float, z: Float, u: Float, v: Float) {
                 let omtU = 1.0 - u, omtV = 1.0 - v
                 let x = omtU * omtV * Float(q[0].x) + u * omtV * Float(q[1].x) + u * v * Float(q[2].x) + omtU * v * Float(q[3].x)
                 let y = omtU * omtV * Float(q[0].y) + u * omtV * Float(q[1].y) + u * v * Float(q[2].y) + omtU * v * Float(q[3].y)
-                return (x, y, plaza.evalZ(x: x, y: y) + zOff)
+                return (x, y, plaza.evalZ(x: x, y: y) + zOff, u, v)
             }
 
-            func pushTri(_ p0: (x: Float, y: Float, z: Float), _ p1: (x: Float, y: Float, z: Float), _ p2: (x: Float, y: Float, z: Float)) {
+            func pushTri(
+                _ p0: (x: Float, y: Float, z: Float, u: Float, v: Float),
+                _ p1: (x: Float, y: Float, z: Float, u: Float, v: Float),
+                _ p2: (x: Float, y: Float, z: Float, u: Float, v: Float)
+            ) {
+                guard p0.x.isFinite, p0.y.isFinite, p0.z.isFinite,
+                      p1.x.isFinite, p1.y.isFinite, p1.z.isFinite,
+                      p2.x.isFinite, p2.y.isFinite, p2.z.isFinite else { return }
                 let cross = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x)
-                guard Swift.abs(cross) > 1e-6 else { return }
+                guard cross.isFinite, Swift.abs(cross) > 1e-6 else { return }
                 let v0 = p0, v1 = cross > 0 ? p1 : p2, v2 = cross > 0 ? p2 : p1
                 for v in [v0, v1, v2] {
                     let s = SHJunction3DMath.localToSceneKit(x: v.x, y: v.y, z: v.z)
@@ -7722,6 +7806,8 @@ private enum SHJunction3DSceneBuilder {
                             nearLin.b + (farLin.b - nearLin.b) * f,
                             1.0
                         ])
+                    } else {
+                        uvs.append(CGPoint(x: CGFloat(v.u), y: CGFloat(v.v)))
                     }
                 }
             }
@@ -7738,10 +7824,17 @@ private enum SHJunction3DSceneBuilder {
             }
             guard !verts.isEmpty else { return nil }
             let indices = (0..<verts.count).map { UInt32($0) }
-            let colorData: Data? = useFade ? colorFloats.withUnsafeBufferPointer { Data(buffer: $0) } : nil
-            return PreparedMeshData(vertices: verts, normals: norms, texCoords: nil, colorData: colorData, indices: indices)
+            let colorData: Data? = (useFade && colorFloats.count == verts.count * 4)
+                ? colorFloats.withUnsafeBufferPointer { Data(buffer: $0) }
+                : nil
+            let texCoords: [CGPoint]? = (!useFade && uvs.count == verts.count) ? uvs : nil
+            return PreparedMeshData(vertices: verts, normals: norms, texCoords: texCoords, colorData: colorData, indices: indices)
         }
 
+        // Build interior asphalt cover FIRST so an orphaned uncovered white/border base slab can never be emitted.
+        guard let m2 = buildSubdividedQuadMesh(insetPerp: SHJunction3DMath.borderWidthMeters, zOff: 0.121, nearHex: "", farHex: "", useFade: false) else {
+            return
+        }
         if isDark {
             if let m1 = buildSubdividedQuadMesh(insetPerp: 0.0, zOff: 0.090, nearHex: "#DCE6F4", farHex: "#2C3F5A", useFade: true) {
                 items.append(PreparedRoadRenderItem(geometry: .mesh(m1), materialKey: pass1MaterialKey, renderingOrder: 1))
@@ -7754,9 +7847,7 @@ private enum SHJunction3DSceneBuilder {
                 items.append(PreparedRoadRenderItem(geometry: .mesh(m1b), materialKey: pass1MaterialKey, renderingOrder: 1))
             }
         }
-        if let m2 = buildSubdividedQuadMesh(insetPerp: SHJunction3DMath.borderWidthMeters, zOff: 0.121, nearHex: "", farHex: "", useFade: false) {
-            items.append(PreparedRoadRenderItem(geometry: .mesh(m2), materialKey: pureAsphaltMaterialKey, renderingOrder: 2))
-        }
+        items.append(PreparedRoadRenderItem(geometry: .mesh(m2), materialKey: pureAsphaltMaterialKey, renderingOrder: 2))
     }
     private struct InnerTurnCurbFilletResult: Sendable {
         let sideSign: Float
@@ -7836,23 +7927,42 @@ private enum SHJunction3DSceneBuilder {
 
         let rSpike = rc / cosH
         let rAnchor = min(rSpike + 1.0, rc + minW - borderW - 0.22)
-        guard rAnchor > rc + borderW + 0.18 else { return nil }
+        guard rc.isFinite, dc.isFinite, t1x.isFinite, t1y.isFinite, t2x.isFinite, t2y.isFinite,
+              ocX.isFinite, ocY.isFinite, rSpike.isFinite, rAnchor.isFinite,
+              rAnchor > rc + borderW + 0.18 else { return nil }
 
         let ang0 = atan2(t1y - ocY, t1x - ocX)
         var dAng = atan2(t2y - ocY, t2x - ocX) - ang0
+        guard ang0.isFinite, dAng.isFinite else { return nil }
         while dAng > .pi { dAng -= 2.0 * .pi }
         while dAng < -.pi { dAng += 2.0 * .pi }
         let steps = 16
 
         func buildRingBand(rInner: Float, rOuter: Float, zOff: Float, nearHex: String, farHex: String, useFade: Bool) -> PreparedMeshData? {
+            guard rInner.isFinite, rOuter.isFinite, rOuter > rInner + 1e-3 else { return nil }
             let nearLin = useFade ? hexToLinearRGB(nearHex) : (r: Float(1), g: Float(1), b: Float(1))
             let farLin = useFade ? hexToLinearRGB(farHex) : (r: Float(1), g: Float(1), b: Float(1))
             var verts: [PreparedVec3] = []
             var norms: [PreparedVec3] = []
+            var uvs: [CGPoint] = []
             var colorFloats: [Float] = []
-            func pushTri(_ p0: (x: Float, y: Float, z: Float), _ p1: (x: Float, y: Float, z: Float), _ p2: (x: Float, y: Float, z: Float)) {
+            verts.reserveCapacity(steps * 6)
+            norms.reserveCapacity(steps * 6)
+            if useFade {
+                colorFloats.reserveCapacity(steps * 24)
+            } else {
+                uvs.reserveCapacity(steps * 6)
+            }
+            func pushTri(
+                _ p0: (x: Float, y: Float, z: Float, u: Float, v: Float),
+                _ p1: (x: Float, y: Float, z: Float, u: Float, v: Float),
+                _ p2: (x: Float, y: Float, z: Float, u: Float, v: Float)
+            ) {
+                guard p0.x.isFinite, p0.y.isFinite, p0.z.isFinite,
+                      p1.x.isFinite, p1.y.isFinite, p1.z.isFinite,
+                      p2.x.isFinite, p2.y.isFinite, p2.z.isFinite else { return }
                 let cr = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x)
-                guard Swift.abs(cr) > 1e-6 else { return }
+                guard cr.isFinite, Swift.abs(cr) > 1e-6 else { return }
                 let v0 = p0, v1 = cr > 0 ? p1 : p2, v2 = cr > 0 ? p2 : p1
                 for v in [v0, v1, v2] {
                     let s = SHJunction3DMath.localToSceneKit(x: v.x, y: v.y, z: v.z)
@@ -7866,30 +7976,41 @@ private enum SHJunction3DSceneBuilder {
                             nearLin.b + (farLin.b - nearLin.b) * f,
                             1.0
                         ])
+                    } else {
+                        uvs.append(CGPoint(x: CGFloat(v.u), y: CGFloat(v.v)))
                     }
                 }
             }
             for k in 0..<steps {
-                let a0 = ang0 + dAng * (Float(k) / Float(steps))
-                let a1 = ang0 + dAng * (Float(k + 1) / Float(steps))
+                let u0 = Float(k) / Float(steps)
+                let u1 = Float(k + 1) / Float(steps)
+                let a0 = ang0 + dAng * u0
+                let a1 = ang0 + dAng * u1
                 let c0 = cos(a0), s0 = sin(a0), c1 = cos(a1), s1 = sin(a1)
                 let q00x = ocX + c0 * rInner, q00y = ocY + s0 * rInner
                 let q10x = ocX + c1 * rInner, q10y = ocY + s1 * rInner
                 let q11x = ocX + c1 * rOuter, q11y = ocY + s1 * rOuter
                 let q01x = ocX + c0 * rOuter, q01y = ocY + s0 * rOuter
-                let p00 = (q00x, q00y, evalZFn(q00x, q00y) + zOff)
-                let p10 = (q10x, q10y, evalZFn(q10x, q10y) + zOff)
-                let p11 = (q11x, q11y, evalZFn(q11x, q11y) + zOff)
-                let p01 = (q01x, q01y, evalZFn(q01x, q01y) + zOff)
+                let p00 = (q00x, q00y, evalZFn(q00x, q00y) + zOff, u0, Float(0.0))
+                let p10 = (q10x, q10y, evalZFn(q10x, q10y) + zOff, u1, Float(0.0))
+                let p11 = (q11x, q11y, evalZFn(q11x, q11y) + zOff, u1, Float(1.0))
+                let p01 = (q01x, q01y, evalZFn(q01x, q01y) + zOff, u0, Float(1.0))
                 pushTri(p00, p10, p11)
                 pushTri(p00, p11, p01)
             }
             guard !verts.isEmpty else { return nil }
             let indices = (0..<verts.count).map { UInt32($0) }
-            let colorData: Data? = useFade ? colorFloats.withUnsafeBufferPointer { Data(buffer: $0) } : nil
-            return PreparedMeshData(vertices: verts, normals: norms, texCoords: nil, colorData: colorData, indices: indices)
+            let colorData: Data? = (useFade && colorFloats.count == verts.count * 4)
+                ? colorFloats.withUnsafeBufferPointer { Data(buffer: $0) }
+                : nil
+            let texCoords: [CGPoint]? = (!useFade && uvs.count == verts.count) ? uvs : nil
+            return PreparedMeshData(vertices: verts, normals: norms, texCoords: texCoords, colorData: colorData, indices: indices)
         }
 
+        // Build interior asphalt cover FIRST so an orphaned uncovered white/border ring band can never be emitted.
+        guard let m2 = buildRingBand(rInner: rc + borderW, rOuter: rAnchor + 0.12, zOff: 0.1215, nearHex: "", farHex: "", useFade: false) else {
+            return nil
+        }
         if isDark {
             if let m1 = buildRingBand(rInner: rc, rOuter: rAnchor, zOff: 0.091, nearHex: "#DCE6F4", farHex: "#2C3F5A", useFade: true) {
                 items.append(PreparedRoadRenderItem(geometry: .mesh(m1), materialKey: pass1MaterialKey, renderingOrder: 1))
@@ -7902,9 +8023,7 @@ private enum SHJunction3DSceneBuilder {
                 items.append(PreparedRoadRenderItem(geometry: .mesh(m1b), materialKey: pass1MaterialKey, renderingOrder: 1))
             }
         }
-        if let m2 = buildRingBand(rInner: rc + borderW, rOuter: rAnchor + 0.12, zOff: 0.1215, nearHex: "", farHex: "", useFade: false) {
-            items.append(PreparedRoadRenderItem(geometry: .mesh(m2), materialKey: pureAsphaltMaterialKey, renderingOrder: 2))
-        }
+        items.append(PreparedRoadRenderItem(geometry: .mesh(m2), materialKey: pureAsphaltMaterialKey, renderingOrder: 2))
         return InnerTurnCurbFilletResult(sideSign: sideSign, radius: rc, center: CGPoint(x: CGFloat(ocX), y: CGFloat(ocY)))
     }
 
@@ -13796,14 +13915,30 @@ private enum SHJunction3DSceneBuilder {
             var lastEdge: (lx: Float, ly: Float, rx: Float, ry: Float, z: Float, vCoord: CGFloat) = (0, 0, 0, 0, 0, 0)
 
             for i in 0..<n {
-                let latOff: Float = useOffsets ? lateralOffsets![i] : 0.0
-                let wK: Float = useWidths ? widths![i] : width
-                let inL: Float = useInsetsL ? insetsLeft![i] : insetLeft
-                let inR: Float = useInsetsR ? insetsRight![i] : insetRight
-                let r = normals2D[i]
-                let px = Float(points[i].x) + r.rx * latOff
-                let py = Float(points[i].y) + r.ry * latOff
-                let pz = zValues[i] + zOffset
+                let latOff: Float = (useOffsets && lateralOffsets![i].isFinite) ? lateralOffsets![i] : 0.0
+                let rawW: Float = useWidths ? widths![i] : width
+                let wK: Float = (rawW.isFinite && rawW > 0.0) ? rawW : minEffectiveWidth
+                let rawInL: Float = useInsetsL ? insetsLeft![i] : insetLeft
+                let rawInR: Float = useInsetsR ? insetsRight![i] : insetRight
+                let inL: Float = rawInL.isFinite ? rawInL : 0.0
+                let inR: Float = rawInR.isFinite ? rawInR : 0.0
+                let rawR = normals2D[i]
+                let r: (rx: Float, ry: Float) = (rawR.rx.isFinite && rawR.ry.isFinite) ? rawR : (1.0, 0.0)
+                let baseX: Float
+                let baseY: Float
+                if points[i].x.isFinite && points[i].y.isFinite {
+                    baseX = Float(points[i].x)
+                    baseY = Float(points[i].y)
+                } else if i > 0 {
+                    baseX = (prevLx + prevRx) * 0.5
+                    baseY = (prevLy + prevRy) * 0.5
+                } else {
+                    return nil
+                }
+                let baseZ: Float = zValues[i].isFinite ? zValues[i] : 0.0
+                let px = baseX + r.rx * latOff
+                let py = baseY + r.ry * latOff
+                let pz = baseZ + (zOffset.isFinite ? zOffset : 0.0)
 
                 let leftEdgeOff: Float
                 let rightEdgeOff: Float
@@ -13828,6 +13963,18 @@ private enum SHJunction3DSceneBuilder {
                 var ly = py + r.ry * leftEdgeOff
                 var rx = px + r.rx * rightEdgeOff
                 var ry = py + r.ry * rightEdgeOff
+                if !px.isFinite || !py.isFinite || !pz.isFinite ||
+                   !lx.isFinite || !ly.isFinite || !rx.isFinite || !ry.isFinite {
+                    if i > 0 {
+                        lx = prevLx
+                        ly = prevLy
+                        rx = prevRx
+                        ry = prevRy
+                    } else {
+                        return nil
+                    }
+                }
+                let safePz = pz.isFinite ? pz : (i > 0 ? lastEdge.z : 0.0)
 
                 // Universal inner-edge anti-foldback guard: prevent sharp bends or short segments
                 // from folding left/right edges backward into bowtie knots.
@@ -13835,7 +13982,7 @@ private enum SHJunction3DSceneBuilder {
                     let fdx = Float(points[i].x - points[i - 1].x)
                     let fdy = Float(points[i].y - points[i - 1].y)
                     let fLen = hypot(fdx, fdy)
-                    if fLen > 1e-4 {
+                    if fLen.isFinite && fLen > 1e-4 {
                         let ftx = fdx / fLen
                         let fty = fdy / fLen
                         if (lx - prevLx) * ftx + (ly - prevLy) * fty < 0.0 {
@@ -13855,14 +14002,14 @@ private enum SHJunction3DSceneBuilder {
 
                 let vCoord = CGFloat((uvVOffsetMeters + cum[i]) / max(1.0, uvRepeatMeters))
                 if i == 0 {
-                    firstEdge = (lx, ly, rx, ry, pz, vCoord)
+                    firstEdge = (lx, ly, rx, ry, safePz, vCoord)
                 }
                 if i == n - 1 {
-                    lastEdge = (lx, ly, rx, ry, pz, vCoord)
+                    lastEdge = (lx, ly, rx, ry, safePz, vCoord)
                 }
 
-                let scnL = SHJunction3DMath.localToSceneKit(x: lx, y: ly, z: pz)
-                let scnR = SHJunction3DMath.localToSceneKit(x: rx, y: ry, z: pz)
+                let scnL = SHJunction3DMath.localToSceneKit(x: lx, y: ly, z: safePz)
+                let scnR = SHJunction3DMath.localToSceneKit(x: rx, y: ry, z: safePz)
 
                 vertices.append(PreparedVec3(x: scnL.x, y: scnL.y, z: scnL.z))
                 vertices.append(PreparedVec3(x: scnR.x, y: scnR.y, z: scnR.z))

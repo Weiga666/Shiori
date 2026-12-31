@@ -228,7 +228,6 @@ public struct CctvPlayerSheet: View {
                 streamController.stop()
             }
         }
-        .background(Color.clear)
     }
 
     // MARK: - Subviews
