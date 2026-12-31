@@ -954,15 +954,19 @@ public struct NavVoiceGuidanceEngine: Sendable {
         guard let next else { return false }
         let isKeepRight = (step.actionSlotID == "keep_right" || step.actionSlotID == "ramp_keep_right")
         let isKeepLeft = (step.actionSlotID == "keep_left" || step.actionSlotID == "ramp_keep_left")
-        let isOppositeKeepLaneChain =
-            (isKeepRight && ((next.isStraightLaneKeep && next.laneSlotID == "lane_left") || next.actionSlotID == "keep_left" || next.actionSlotID == "ramp_keep_left")) ||
-            (isKeepLeft && ((next.isStraightLaneKeep && next.laneSlotID == "lane_right") || next.actionSlotID == "keep_right" || next.actionSlotID == "ramp_keep_right"))
+        let nextPullsLeft = (next.isStraightLaneKeep && next.laneSlotID == "lane_left") ||
+            next.actionSlotID == "keep_left" || next.actionSlotID == "ramp_keep_left" ||
+            next.actionSlotID == "exit_freeway_left" || next.actionSlotID == "exit_expressway_left"
+        let nextPullsRight = (next.isStraightLaneKeep && next.laneSlotID == "lane_right") ||
+            next.actionSlotID == "keep_right" || next.actionSlotID == "ramp_keep_right" ||
+            next.actionSlotID == "exit_freeway_right" || next.actionSlotID == "exit_expressway_right"
+        let isOppositeKeepLaneChain = (isKeepRight && nextPullsLeft) || (isKeepLeft && nextPullsRight)
         if step.isStraightLaneKeep || (next.isStraightLaneKeep && !isOppositeKeepLaneChain) { return false } // Bug #94: Never chain straight lane-keep advisories (except opposite keep-right/keep-left expressway splits)
         if step.isTunnelOrUnderpassEntry || next.isTunnelOrUnderpassEntry { return false } // Tunnels use standalone P2 only
         if step.actionSlotID == "turn_u" { return false } // Never chain after U-turn (Bug #66)
         if step.actionSlotID == "roundabout_enter" || next.isRoundaboutExit { return false } // Roundabout speaks exit number directly (Bug #69)
         guard next.polylineVertexIndex > step.polylineVertexIndex else { return false }
-        let maxChainDist = isOppositeKeepLaneChain ? max(dCloseMeters, 260.0) : dCloseMeters
+        let maxChainDist = isOppositeKeepLaneChain ? max(dCloseMeters, 300.0) : dCloseMeters
         return next.distanceFromPrevMeters >= 5.0 && next.distanceFromPrevMeters < maxChainDist
     }
 

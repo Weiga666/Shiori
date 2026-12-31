@@ -860,8 +860,7 @@ bool hasCompetingStraightBranch(const SnetRoadGraph& net, uint32_t node_id,
 int detectDivergingForkSide(const SnetRoadGraph& net, uint32_t node_id,
                             uint32_t prev_gl, uint32_t cur_gl,
                             double prev_bearing, double cur_bearing,
-                            VehicleType vt, bool unlock_bigbike,
-                            bool recently_exited_tunnel = false) {
+                            VehicleType vt, bool unlock_bigbike) {
     if (prev_bearing < 0.0 || cur_bearing < 0.0 || node_id >= net.nodeCount()) return 0;
     const auto& cur_cl = net.link(cur_gl);
     const auto& prev_cl = net.link(prev_gl);
@@ -911,9 +910,8 @@ int detectDivergingForkSide(const SnetRoadGraph& net, uint32_t node_id,
             break;
         }
     }
-    const bool allow_shallow_tunnel_exit_fork = recently_exited_tunnel && cur_cl.frc <= 1 && !cur_cl.isRamp();
-    const double min_edge_sep = (cur_cl.isRamp() || allow_shallow_tunnel_exit_fork) ? 3.5 : 6.0;
-    const double min_final_sep = (cur_cl.isRamp() || allow_shallow_tunnel_exit_fork) ? 3.5 : 6.5;
+    const double min_edge_sep = cur_cl.isRamp() ? 3.5 : 6.0;
+    const double min_final_sep = cur_cl.isRamp() ? 3.5 : 6.5;
 
     for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
         const auto& e = edges[ei];
@@ -941,10 +939,7 @@ int detectDivergingForkSide(const SnetRoadGraph& net, uint32_t node_id,
         }
         // Driving straight on a main highway/expressway (!isRamp) past an off-ramp or lower-class exit
         // on the same road name with tiny deflection (< 10 deg) is NOT a Y-fork — do not nag at every passed exit!
-        // Exception: right after exiting a tunnel/underpass (<= 200m), an immediate expressway off-ramp split
-        // (e.g. Jianguo Expressway NB tunnel exit -> Xinsheng S. left off-ramp at N424789) MUST announce Keep Right/Left!
         if (!cur_cl.isRamp() && (alt.isRamp() || alt.frc > cur_cl.frc) &&
-            !(allow_shallow_tunnel_exit_fork && alt.isRamp()) &&
             std::abs(chosen_delta) < 10.0 && !cur_base.empty() && cur_base == prev_base) {
             continue;
         }
@@ -2910,22 +2905,10 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         const bool name_changed = !skip_dup_turn && base_name_changed &&
                                   (std::abs(delta) > 30.0 ||
                                    (cl.frc != prev_cl.frc && (cl.frc <= 1 || prev_cl.frc <= 1)));
-        bool recently_exited_tunnel = false;
-        if (prev_exists && !cl.isTunnel() && cl.frc <= 1) {
-            double back_dist = 0.0;
-            for (size_t k = i; k > 0 && back_dist <= 200.0; --k) {
-                const auto& bk_cl = net_.link(state_seq[k - 1] >> 1);
-                if (bk_cl.isTunnel()) {
-                    recently_exited_tunnel = true;
-                    break;
-                }
-                back_dist += link_seg_dist[k - 1];
-            }
-        }
         const int fork_side = (prev_exists && !skip_dup_turn && !inside_roundabout && !entered_roundabout && !exited_roundabout &&
                                !entered_tunnel && !switched_fast_slow)
             ? detectDivergingForkSide(net_, transition_node, prev_gl, gl_id, prev_bearing, cur_bearing,
-                                      opts.vehicle, opts.unlock_bigbike_freeway, recently_exited_tunnel)
+                                      opts.vehicle, opts.unlock_bigbike_freeway)
             : 0;
 
         // Bug #56 + Item #7 (v1.0.20) + Bug #89 (v1.0.24) Fix: Determine whether this maneuver intersection is signalized.
@@ -3695,6 +3678,142 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                 }
             }
             ++k;
+        }
+    }
+
+    // Anti-Premature Same-Side Pull Guard (Nationwide):
+    // Keep normal highway/expressway mainline quiet past routine exits, EXCEPT when an upcoming step S
+    // within voice preview lookahead (<= 850m on frc<=1, <= 350m on surface) pulls toward the SAME side
+    // as an untaken off-ramp fork along the approach. Without an opposite-side KeepRight/KeepLeft guard step
+    // at that earlier fork, premature voice preview for S would pull the driver into the earlier trap exit!
+    if (res.steps.size() >= 2u && n_links >= 2u) {
+        auto stepPullSide = [](const RouteStep& s) -> int {
+            if (s.maneuver == ManeuverType::SlightLeft || s.maneuver == ManeuverType::TurnLeft ||
+                s.maneuver == ManeuverType::SharpLeft || s.maneuver == ManeuverType::EnterRampLeft ||
+                s.maneuver == ManeuverType::TwoStageLeftTurn ||
+                s.voice_key.find("left") != std::string::npos) {
+                return -1;
+            }
+            if (s.maneuver == ManeuverType::SlightRight || s.maneuver == ManeuverType::TurnRight ||
+                s.maneuver == ManeuverType::SharpRight ||
+                s.voice_key.find("right") != std::string::npos) {
+                return +1;
+            }
+            if (s.maneuver == ManeuverType::Continue && s.lane_count >= 2u && s.recommended_lane_mask != 0u) {
+                const bool left_on = (s.recommended_lane_mask & 1u) != 0u;
+                const bool right_on = (s.recommended_lane_mask & (1u << (s.lane_count - 1u))) != 0u;
+                if (left_on && !right_on) return -1;
+                if (right_on && !left_on) return +1;
+            }
+            return 0;
+        };
+
+        auto findLinkIdxForVtx = [&](uint32_t vtx) -> size_t {
+            for (size_t li = 0; li < n_links; ++li) {
+                if (link_start_vtx[li] >= vtx) return li;
+            }
+            return n_links;
+        };
+
+        size_t s_idx = 1u;
+        while (s_idx < res.steps.size()) {
+            const int pull = stepPullSide(res.steps[s_idx]);
+            if (pull != 0) {
+                const size_t li_s = findLinkIdxForVtx(res.steps[s_idx].polyline_vertex_index);
+                const size_t li_p = findLinkIdxForVtx(res.steps[s_idx - 1u].polyline_vertex_index);
+                if (li_s < n_links && li_s > li_p + 1u) {
+                    const double lookahead_m = (res.steps[s_idx].road_frc <= 1u) ? 850.0 : 350.0;
+                    double dist_to_s = 0.0;
+                    size_t hit_li = n_links;
+                    double hit_dist_to_s = 0.0;
+                    for (size_t li = li_s; li > li_p + 1u; --li) {
+                        const size_t cand = li - 1u;
+                        dist_to_s += link_seg_dist[cand];
+                        if (dist_to_s > lookahead_m) break;
+                        if (dist_to_s < 25.0) continue;
+
+                        const uint32_t cur_st = state_seq[cand];
+                        const uint32_t prev_st = state_seq[cand - 1u];
+                        const uint32_t cur_gl = cur_st >> 1;
+                        const uint32_t prev_gl = prev_st >> 1;
+                        const bool prev_fwd = (prev_st & 1u) == 0u;
+                        const auto& cur_cl = net_.link(cur_gl);
+                        const auto& prev_cl = net_.link(prev_gl);
+                        if (cur_cl.isRamp() || cur_cl.isRoundabout()) continue;
+                        if (cur_cl.frc > 4u && !cur_cl.isElevated()) continue;
+
+                        const uint32_t tnode = prev_fwd ? prev_cl.v_node : prev_cl.u_node;
+                        if (tnode >= net_.nodeCount()) continue;
+                        const auto& nd = net_.node(tnode);
+                        const auto& edges = net_.adjEdges();
+                        const double cur_brg = walkRouteChordBearing(
+                            route_twd97, link_start_vtx[cand], link_start_vtx[cand], link_end_vtx[cand], true, 22.0);
+                        if (cur_brg < 0.0) continue;
+
+                        bool has_same_side_trap_ramp = false;
+                        for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+                            const auto& e = edges[ei];
+                            if (e.link_id == prev_gl || e.link_id == cur_gl) continue;
+                            const auto& alt = net_.link(e.link_id);
+                            if (!alt.isRamp() || alt.isRoundabout()) continue;
+                            if (!(e.forward_se ? alt.allowSE() : alt.allowES())) continue;
+                            if (!SnetRoadGraph::isVehicleAllowed(alt, opts.vehicle, opts.unlock_bigbike_freeway)) continue;
+                            if (net_.isTurnProhibited(prev_gl, e.link_id)) continue;
+
+                            auto alt_poly = net_.linkPolyline(e.link_id);
+                            if (!e.forward_se) std::reverse(alt_poly.begin(), alt_poly.end());
+                            const double alt_brg15 = polylineChordBearing(alt_poly, true, 15.0);
+                            const double alt_brg30 = polylineChordBearing(alt_poly, true, 30.0);
+                            const double alt_brg = (alt_brg15 >= 0.0) ? alt_brg15 : alt_brg30;
+                            if (alt_brg < 0.0) continue;
+                            const double sep = signedAngleDeltaDeg(cur_brg, alt_brg);
+                            if (pull < 0 && sep <= -3.5 && sep >= -65.0) {
+                                has_same_side_trap_ramp = true;
+                                break;
+                            }
+                            if (pull > 0 && sep >= 3.5 && sep <= 65.0) {
+                                has_same_side_trap_ramp = true;
+                                break;
+                            }
+                        }
+                        if (has_same_side_trap_ramp) {
+                            hit_li = cand;
+                            hit_dist_to_s = dist_to_s;
+                            break;
+                        }
+                    }
+
+                    if (hit_li < n_links) {
+                        const uint32_t hit_gl = state_seq[hit_li] >> 1;
+                        const auto& hit_cl = net_.link(hit_gl);
+                        const uint32_t hit_vtx = link_start_vtx[hit_li];
+                        auto& prev_step = res.steps[s_idx - 1u];
+                        const double orig_dist = std::max(1.0, prev_step.distance_m);
+                        const double guard_dist = std::min(hit_dist_to_s, std::max(0.0, orig_dist - 1.0));
+                        const double guard_dur = prev_step.duration_sec * (guard_dist / orig_dist);
+                        prev_step.distance_m = std::max(0.0, prev_step.distance_m - guard_dist);
+                        prev_step.duration_sec = std::max(0.0, prev_step.duration_sec - guard_dur);
+
+                        RouteStep guard_step{};
+                        guard_step.maneuver = (pull < 0) ? ManeuverType::SlightRight : ManeuverType::SlightLeft;
+                        guard_step.road_name = (hit_cl.name_str_off != 0) ? net_.roadName(hit_cl.name_str_off) : prev_step.road_name;
+                        guard_step.distance_m = guard_dist;
+                        guard_step.duration_sec = guard_dur;
+                        guard_step.location = (hit_vtx < res.geometry.size()) ? res.geometry[hit_vtx] : prev_step.location;
+                        guard_step.polyline_vertex_index = hit_vtx;
+                        guard_step.voice_key = (pull < 0) ? voice::kKeepRight : voice::kKeepLeft;
+                        guard_step.is_elevated = hit_cl.isElevated();
+                        guard_step.is_tunnel = hit_cl.isTunnel();
+                        guard_step.junction_end_vertex_index = hit_vtx;
+                        guard_step.road_frc = hit_cl.frc;
+
+                        res.steps.insert(res.steps.begin() + static_cast<std::ptrdiff_t>(s_idx), std::move(guard_step));
+                        s_idx += 2u;
+                        continue;
+                    }
+                }
+            }
+            ++s_idx;
         }
     }
 
