@@ -500,10 +500,10 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             return (eng, em)
         }
 
-        // Band 1 (< D_postClose(40) ≈ 112.78m, e.g. 80m & 110m): Immediate P2 -> WAIT_COMPLETE (1 prompt total!)
-        for remStart in [80.0, 110.0] {
+        // Band 1 (< D_postClose(40) ≈ 142.78m, e.g. 80m, 110m & 120m): Immediate P2 -> WAIT_COMPLETE (1 prompt total!)
+        for remStart in [80.0, 110.0, 120.0] {
             let (eng, postEm) = enterPostManeuverAt40Kmh(segmentB: remStart, initialRemB: remStart)
-            XCTAssertEqual(postEm?.priority, .p2PreManeuver, "At 40 km/h with L=\(remStart)m (<113m), POST_MANEUVER must immediately emit P2")
+            XCTAssertEqual(postEm?.priority, .p2PreManeuver, "At 40 km/h with L=\(remStart)m (<142.78m), POST_MANEUVER must immediately emit P2")
             XCTAssertEqual(postEm?.renderedDefaultText, "在紅綠燈左轉")
             XCTAssertEqual(eng.state, .waitComplete)
             XCTAssertTrue(eng.steps[1].postAnnounced)
@@ -511,8 +511,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             XCTAssertTrue(eng.steps[1].preAnnounced)
         }
 
-        // Band 2 (113m ~ 249m, e.g. 120m & 249m): Immediate EARLY P3 (zero silence after turn!) -> P2 at <= 77.78m (2 prompts total!)
-        for remStart in [120.0, 249.0] {
+        // Band 2 (143m ~ 249m, e.g. 160m & 249m): Immediate EARLY P3 (zero silence after turn!) -> P2 at <= 77.78m (2 prompts total!)
+        for remStart in [160.0, 249.0] {
             var (eng, postEm) = enterPostManeuverAt40Kmh(segmentB: remStart, initialRemB: remStart)
             XCTAssertEqual(postEm?.priority, .p3Preview, "At 40 km/h with L=\(remStart)m, POST_MANEUVER must immediately emit early P3")
             XCTAssertEqual(eng.state, .preManeuver)
@@ -553,7 +553,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
                 currentRouteStepIndex: 2,
                 trafficLightsAheadCount: { _ in 1 }
             )
-            XCTAssertNil(midEm, "P3 must be skipped for L=\(remStart)m (< 450m)")
+            XCTAssertNil(midEm, "P3 must be skipped for L=\(remStart)m (< 480m)")
 
             // Crossing <= D_pre(40) = 77.78m fires P2
             let preEm = eng.evaluateWithCurrentSpeed(
@@ -566,8 +566,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             XCTAssertEqual(eng.state, .waitComplete)
         }
 
-        // Band 4 (>= 450m, e.g. 450m & 600m): Full P4 -> P3 -> P2 sequence!
-        for remStart in [450.0, 600.0] {
+        // Band 4 (>= 480m, e.g. 500m & 600m): Full P4 -> P3 -> P2 sequence!
+        for remStart in [500.0, 600.0] {
             var (eng, postEm) = enterPostManeuverAt40Kmh(segmentB: remStart, initialRemB: remStart)
             XCTAssertEqual(postEm?.priority, .p4PostManeuver)
             XCTAssertEqual(eng.state, .preview)
@@ -597,7 +597,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
     }
 
     /// Req #86 (v1.0.43): Verifies unified zero-silence INIT_CHECK 4-band routing at 40 km/h
-    /// (`D_pre ≈ 77.78m`, `D_postClose ≈ 112.78m`, `D_postP4Min = 250m`, `D_preview = 300m`, `D_buffer = 150m`).
+    /// (`D_pre ≈ 77.78m`, `D_postClose ≈ 142.78m`, `D_postP4Min = 250m`, `D_preview = 300m`, `D_buffer = 180m`).
     func testTightenedInitCheckBandsAt40Kmh() {
         let stepA = makeStep(routeIdx: 1, distFromPrev: 600, atSignal: true, actionSlot: "turn_left", actionText: "左轉")
 
@@ -628,10 +628,10 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         let em3Pre = eng3.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 75.0 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 1 })
         XCTAssertEqual(em3Pre?.priority, .p2PreManeuver)
 
-        // 4. rem >= D_preview + D_buffer (450m): emit departure P4 -> PREVIEW -> P3 -> P2
+        // 4. rem >= D_preview + D_buffer (500m >= 480m): emit departure P4 -> PREVIEW -> P3 -> P2
         var eng4 = NavVoiceGuidanceEngine()
         eng4.reset(steps: [stepA], initialSpeedKmh: 40.0)
-        let em4Init = eng4.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 450.0 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 1 })
+        let em4Init = eng4.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 500.0 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 1 })
         XCTAssertEqual(em4Init?.priority, .p4PostManeuver)
         XCTAssertEqual(eng4.state, .preview)
         let em4Prev = eng4.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 295.0 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 1 })
@@ -6472,5 +6472,356 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         let fwd11 = SHJunction3DMath.forwardPhysicalLaneCenterOnDeck(fwdLaneIdx: 0, fwdLanes: 1, deckWidth: two11.totalWidth, twoWaySpec: two11)
         XCTAssertGreaterThan(fwd11, two11.yellowCenterLat ?? 0.0)
         XCTAssertEqual(fwd11, 1.60, accuracy: 0.001)
+    }
+
+    // MARK: - Tiered Camera Voice Distance, Non-Repeatable Dedup, and Cross-Type Intersection Merging
+
+    func testCameraAlertProfilesAndVoiceStyleMetadata() {
+        XCTAssertEqual(SHCameraAlertDistanceProfile.storageKey, "shiori.cameraAlertDistanceProfile")
+        XCTAssertEqual(SHCameraAlertDistanceProfile.near.multiplier, 0.75, accuracy: 0.0001)
+        XCTAssertEqual(SHCameraAlertDistanceProfile.standard.multiplier, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(SHCameraAlertDistanceProfile.far.multiplier, 1.35, accuracy: 0.0001)
+
+        XCTAssertEqual(SHTechEnforcementVoiceStyle.storageKey, "shiori.techEnforcementVoiceStyle")
+        XCTAssertEqual(SHTechEnforcementVoiceStyle.allCases, [.shortVoice, .chimeOnly, .visualOnly])
+
+        for lang in SHAppLanguage.allCases {
+            for profile in SHCameraAlertDistanceProfile.allCases {
+                XCTAssertFalse(profile.localizedName(lang).isEmpty)
+            }
+            for style in SHTechEnforcementVoiceStyle.allCases {
+                XCTAssertFalse(style.localizedName(lang).isEmpty)
+            }
+        }
+    }
+
+    func testVoiceCameraTriggerDistanceTiersLowSpeedAndProfiles() {
+        // HUD lookahead stays unchanged at 420m @ 40 km/h
+        XCTAssertEqual(NavSessionController.dynamicCameraAnnouncementDistanceMeters(speedKmh: 40.0), 420.0, accuracy: 0.1)
+
+        // Low-speed suppression (< 12 km/h)
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .fixedSpeed, speedKmh: 0.0, roadFRC: 4, speedLimitKmh: 50, profile: .standard
+            ),
+            0.0,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .aiEnforcement, speedKmh: 11.9, roadFRC: 4, speedLimitKmh: 0, profile: .far
+            ),
+            0.0,
+            accuracy: 0.001
+        )
+        XCTAssertGreaterThan(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .aiEnforcement, speedKmh: 12.0, roadFRC: 4, speedLimitKmh: 0, profile: .standard
+            ),
+            0.0
+        )
+
+        // Urban AI / red-light: clamp(v * 9, 150, 280) * mult
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .aiEnforcement, speedKmh: 40.0, roadFRC: 4, speedLimitKmh: 0, profile: .standard
+            ),
+            150.0,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .redLight, speedKmh: 80.0, roadFRC: 3, speedLimitKmh: 0, profile: .standard
+            ),
+            200.0,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .aiEnforcement, speedKmh: 120.0, roadFRC: 2, speedLimitKmh: 0, profile: .standard
+            ),
+            280.0,
+            accuracy: 0.1
+        )
+
+        // Fixed / mobile / redLightSpeed: 3 road/limit tiers (180..320 / 280..480 / 450..650)
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .fixedSpeed, speedKmh: 30.0, roadFRC: 4, speedLimitKmh: 50, profile: .standard
+            ),
+            180.0,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .mobileSpeed, speedKmh: 60.0, roadFRC: 3, speedLimitKmh: 50, profile: .standard
+            ),
+            (60.0 / 3.6) * 13.0,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .redLightSpeed, speedKmh: 100.0, roadFRC: 4, speedLimitKmh: 50, profile: .standard
+            ),
+            320.0,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .fixedSpeed, speedKmh: 50.0, roadFRC: 2, speedLimitKmh: 70, profile: .standard
+            ),
+            280.0,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .fixedSpeed, speedKmh: 80.0, roadFRC: 2, speedLimitKmh: 70, profile: .standard
+            ),
+            (80.0 / 3.6) * 15.0,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .fixedSpeed, speedKmh: 120.0, roadFRC: 2, speedLimitKmh: 70, profile: .standard
+            ),
+            480.0,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .fixedSpeed, speedKmh: 70.0, roadFRC: 1, speedLimitKmh: 100, profile: .standard
+            ),
+            450.0,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .fixedSpeed, speedKmh: 100.0, roadFRC: 1, speedLimitKmh: 100, profile: .standard
+            ),
+            500.0,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .fixedSpeed, speedKmh: 140.0, roadFRC: 1, speedLimitKmh: 100, profile: .standard
+            ),
+            650.0,
+            accuracy: 0.1
+        )
+
+        // Section start & section end
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .sectionStart, speedKmh: 40.0, roadFRC: 2, speedLimitKmh: 60, profile: .standard
+            ),
+            250.0,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .sectionStart, speedKmh: 100.0, roadFRC: 1, speedLimitKmh: 80, profile: .standard
+            ),
+            (100.0 / 3.6) * 16.0,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .sectionEnd, speedKmh: 80.0, roadFRC: 1, speedLimitKmh: 80, profile: .standard
+            ),
+            0.0,
+            accuracy: 0.001
+        )
+
+        // Distance profile multipliers (.near = 0.75x, .far = 1.35x)
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .aiEnforcement, speedKmh: 40.0, roadFRC: 4, speedLimitKmh: 0, profile: .near
+            ),
+            112.5,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .aiEnforcement, speedKmh: 40.0, roadFRC: 4, speedLimitKmh: 0, profile: .far
+            ),
+            202.5,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .fixedSpeed, speedKmh: 100.0, roadFRC: 1, speedLimitKmh: 100, profile: .near
+            ),
+            375.0,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .fixedSpeed, speedKmh: 100.0, roadFRC: 1, speedLimitKmh: 100, profile: .far
+            ),
+            675.0,
+            accuracy: 0.1
+        )
+    }
+
+    func testAnnouncedCameraRetentionPreventsDecelerationReannounce() {
+        let camCoord = CLLocationCoordinate2D(latitude: 25.03666, longitude: 121.56446)
+        let record = NavSessionController.AnnouncedCameraRecord(
+            coordinate: camCoord,
+            announcedAt: 1000.0,
+            triggerDistM: 220.0,
+            cameraType: .fixedSpeed
+        )
+
+        // 1. Transient link drop / deceleration while vehicle is still ~300m south (ahead) -> MUST retain!
+        let south300m = CLLocationCoordinate2D(latitude: 25.03396, longitude: 121.56446)
+        XCTAssertTrue(
+            NavSessionController.shouldRetainAnnouncedCamera(
+                record: record,
+                isStillAhead: false,
+                vehicleCoordinate: south300m,
+                vehicleHeadingDegrees: 0.0,
+                now: 1020.0
+            )
+        )
+
+        // 2. Just passed camera by ~100m (dist <= 250m) -> MUST retain against jitter!
+        let north100m = CLLocationCoordinate2D(latitude: 25.03756, longitude: 121.56446)
+        XCTAssertTrue(
+            NavSessionController.shouldRetainAnnouncedCamera(
+                record: record,
+                isStillAhead: false,
+                vehicleCoordinate: north100m,
+                vehicleHeadingDegrees: 0.0,
+                now: 1030.0
+            )
+        )
+
+        // 3. Confirmed behind vehicle by > 60m AND > 250m away -> prune cleanly!
+        let north280m = CLLocationCoordinate2D(latitude: 25.03918, longitude: 121.56446)
+        XCTAssertFalse(
+            NavSessionController.shouldRetainAnnouncedCamera(
+                record: record,
+                isStillAhead: false,
+                vehicleCoordinate: north280m,
+                vehicleHeadingDegrees: 0.0,
+                now: 1040.0
+            )
+        )
+
+        // 4. Freeway large triggerDistM expands prune radius to max(1000, triggerDistM + 350) = 1100m
+        let freewayRecord = NavSessionController.AnnouncedCameraRecord(
+            coordinate: camCoord,
+            announcedAt: 1000.0,
+            triggerDistM: 750.0,
+            cameraType: .fixedSpeed
+        )
+        let south1050m = CLLocationCoordinate2D(latitude: 25.02721, longitude: 121.56446)
+        let south1120m = CLLocationCoordinate2D(latitude: 25.02658, longitude: 121.56446)
+        XCTAssertTrue(
+            NavSessionController.shouldRetainAnnouncedCamera(
+                record: freewayRecord,
+                isStillAhead: false,
+                vehicleCoordinate: south1050m,
+                vehicleHeadingDegrees: 0.0,
+                now: 1040.0
+            )
+        )
+        XCTAssertFalse(
+            NavSessionController.shouldRetainAnnouncedCamera(
+                record: freewayRecord,
+                isStillAhead: false,
+                vehicleCoordinate: south1120m,
+                vehicleHeadingDegrees: 0.0,
+                now: 1040.0
+            )
+        )
+
+        // 5. Expired (> 180s) when no longer ahead -> prune; while still ahead -> retain!
+        XCTAssertFalse(
+            NavSessionController.shouldRetainAnnouncedCamera(
+                record: record,
+                isStillAhead: false,
+                vehicleCoordinate: south300m,
+                vehicleHeadingDegrees: 0.0,
+                now: 1185.0
+            )
+        )
+        XCTAssertTrue(
+            NavSessionController.shouldRetainAnnouncedCamera(
+                record: record,
+                isStillAhead: true,
+                vehicleCoordinate: south300m,
+                vehicleHeadingDegrees: 0.0,
+                now: 1185.0
+            )
+        )
+    }
+
+    func testCrossTypeIntersectionCameraVoiceMerging() {
+        let base = CLLocationCoordinate2D(latitude: 25.03396, longitude: 121.56446)
+        let within40m = CLLocationCoordinate2D(latitude: 25.03432, longitude: 121.56446)
+        let within55m = CLLocationCoordinate2D(latitude: 25.03445, longitude: 121.56446)
+        let far120m = CLLocationCoordinate2D(latitude: 25.03504, longitude: 121.56446)
+
+        // Priority ordering check
+        XCTAssertGreaterThan(
+            NavSessionController.cameraVoicePriorityRank(.sectionStart),
+            NavSessionController.cameraVoicePriorityRank(.redLightSpeed)
+        )
+        XCTAssertGreaterThan(
+            NavSessionController.cameraVoicePriorityRank(.redLightSpeed),
+            NavSessionController.cameraVoicePriorityRank(.fixedSpeed)
+        )
+        XCTAssertEqual(
+            NavSessionController.cameraVoicePriorityRank(.fixedSpeed),
+            NavSessionController.cameraVoicePriorityRank(.mobileSpeed)
+        )
+        XCTAssertGreaterThan(
+            NavSessionController.cameraVoicePriorityRank(.fixedSpeed),
+            NavSessionController.cameraVoicePriorityRank(.redLight)
+        )
+        XCTAssertGreaterThan(
+            NavSessionController.cameraVoicePriorityRank(.redLight),
+            NavSessionController.cameraVoicePriorityRank(.aiEnforcement)
+        )
+
+        let aiCam = SHSpeedCameraAlert(id: 1, coordinate: base, distanceMeters: 145.0, speedLimitKmh: 0, cameraType: .aiEnforcement, enforcementTagCount: 3, enforcementLabel: "闖紅燈、違規左轉")
+        let redLightCam = SHSpeedCameraAlert(id: 2, coordinate: within40m, distanceMeters: 170.0, speedLimitKmh: 0, cameraType: .redLight)
+        let fixedCam = SHSpeedCameraAlert(id: 3, coordinate: within55m, distanceMeters: 185.0, speedLimitKmh: 50, cameraType: .fixedSpeed)
+        let redLightSpeedCam = SHSpeedCameraAlert(id: 4, coordinate: within40m, distanceMeters: 190.0, speedLimitKmh: 60, cameraType: .redLightSpeed)
+        let sectionStartCam = SHSpeedCameraAlert(id: 5, coordinate: within40m, distanceMeters: 160.0, speedLimitKmh: 60, cameraType: .sectionStart)
+        let farCam = SHSpeedCameraAlert(id: 6, coordinate: far120m, distanceMeters: 265.0, speedLimitKmh: 50, cameraType: .fixedSpeed)
+
+        // 1. AI + redLight + fixedSpeed within 65m (even with different speedLimitKmh) -> fixedSpeed wins, all 3 marked!
+        let g1 = NavSessionController.resolveVoiceCameraIntersectionGroup(
+            anchor: aiCam,
+            candidates: [aiCam, redLightCam, fixedCam, sectionStartCam, farCam]
+        )
+        XCTAssertEqual(g1.representative.id, fixedCam.id)
+        XCTAssertEqual(Set(g1.memberIDs), Set([aiCam.id, redLightCam.id, fixedCam.id]))
+
+        // 2. Adding redLightSpeed -> redLightSpeed outranks fixedSpeed!
+        let g2 = NavSessionController.resolveVoiceCameraIntersectionGroup(
+            anchor: fixedCam,
+            candidates: [aiCam, redLightCam, fixedCam, redLightSpeedCam]
+        )
+        XCTAssertEqual(g2.representative.id, redLightSpeedCam.id)
+        XCTAssertEqual(Set(g2.memberIDs), Set([aiCam.id, redLightCam.id, fixedCam.id, redLightSpeedCam.id]))
+
+        // 3. AI + redLight only -> redLight outranks aiEnforcement!
+        let g3 = NavSessionController.resolveVoiceCameraIntersectionGroup(
+            anchor: aiCam,
+            candidates: [aiCam, redLightCam]
+        )
+        XCTAssertEqual(g3.representative.id, redLightCam.id)
+        XCTAssertEqual(Set(g3.memberIDs), Set([aiCam.id, redLightCam.id]))
+
+        // 4. Section start anchor stays isolated and never absorbs point cameras!
+        let g4 = NavSessionController.resolveVoiceCameraIntersectionGroup(
+            anchor: sectionStartCam,
+            candidates: [aiCam, fixedCam, sectionStartCam]
+        )
+        XCTAssertEqual(g4.representative.id, sectionStartCam.id)
+        XCTAssertEqual(g4.memberIDs, [sectionStartCam.id])
     }
 }

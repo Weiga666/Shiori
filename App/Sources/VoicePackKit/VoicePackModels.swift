@@ -447,6 +447,11 @@ private struct SHPendingUtterance {
     let priority: SHVoicePriority
     let isSafety: Bool
     let isProtected: Bool
+    let isPostManeuverEntry: Bool
+    let enqueuedAt: TimeInterval
+    let expiresAt: TimeInterval
+    let stepRouteIndex: Int?
+    let cameraID: Int32?
 }
 
 /// Req #108 (v1.0.59): Resolved iOS `AVAudioSession` tuple following ShioriTM iOS v3.5.162 (`SHNavigationApplication`).
@@ -1115,20 +1120,26 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// Req #52 (v1.0.24): True while the highest-priority P0 continuous overspeed radar beep is sounding.
     public private(set) var isOverspeedAlarmActive: Bool = false
 
-    /// Bug #63 Helper: True while speaking a `POST_MANEUVER` (P4) navigation announcement so post-turn cameras wait cleanly.
+    /// True while playing a `POST_MANEUVER` (P4) or segment-entry early-P3 navigation announcement so lower/camera prompts wait cleanly.
     public var isSpeakingNavigationPostManeuver: Bool {
-        (isPlayingQueue || speechSynthesizer.isSpeaking || activePlayer != nil) && !activeIsSafetyAlert && activePriority == .p4PostManeuver
+        (isPlayingQueue || isPreparingAudio || speechSynthesizer.isSpeaking || activePlayer != nil)
+            && !activeIsSafetyAlert
+            && (activePriority == .p4PostManeuver || activeIsPostManeuverSegmentEntry)
     }
 
     /// Bug #95 (v1.0.31) Helper: True while a speed camera / enforcement voice alert is actively playing so the P0
     /// overspeed beep waits cleanly until the camera announcement finishes or gets interrupted!
     public var isSpeakingSafetyAlert: Bool {
-        (isPlayingQueue || speechSynthesizer.isSpeaking || activePlayer != nil) && activeIsSafetyAlert
+        (isPlayingQueue || isPreparingAudio || speechSynthesizer.isSpeaking || activePlayer != nil) && activeIsSafetyAlert
     }
 
     /// Req #51 (v1.0.24): True while any navigation or safety utterance is actively speaking or queued.
     public var isBusySpeaking: Bool {
-        isPlayingQueue || speechSynthesizer.isSpeaking || activePlayer != nil
+        isPlayingQueue || isPreparingAudio || speechSynthesizer.isSpeaking || activePlayer != nil
+    }
+
+    private var isPreparingAudio: Bool {
+        isSynthesizingAudio || isPlayingLeadInSilence
     }
 
     @ObservationIgnored private var promptQueue: [SHQueuedAudioItem] = []
@@ -1136,6 +1147,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     @ObservationIgnored private var activePriority: SHVoicePriority?
     @ObservationIgnored private var activeIsSafetyAlert: Bool = false
     @ObservationIgnored private var activeIsProtected: Bool = false
+    @ObservationIgnored private var activeIsPostManeuverSegmentEntry: Bool = false
     /// Req #51 (v1.0.24): Separate nav vs safety follow-up slots so camera & turn follow-ups NEVER overwrite each other!
     @ObservationIgnored private var pendingNavFollowUp: SHPendingUtterance?
     @ObservationIgnored private var pendingSafetyFollowUp: SHPendingUtterance?
@@ -1159,6 +1171,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     @ObservationIgnored private var ttsRenderSynthesizer = AVSpeechSynthesizer()
     @ObservationIgnored private var currentSpeechPauseAfterSec: Double = 0.0
     @ObservationIgnored private var isSynthesizingAudio: Bool = false
+    @ObservationIgnored private var isPlayingLeadInSilence: Bool = false
     @ObservationIgnored private var queueRunnerTask: Task<Void, Never>?
     @ObservationIgnored private var prefetchTask: Task<Void, Never>?
     @ObservationIgnored private var utteranceWatchdogTask: Task<Void, Never>?
@@ -2612,13 +2625,13 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     }
 
     /// Bug #109 (v1.0.41): Accurate remaining playback duration of the current item (uses exact `AVAudioPlayer`
-    /// clock when playing, or protected estimate during active VOICEVOX/TTS synthesis so incoming prompts never think
-    /// `remainingEstSec == 0` mid-synthesis!).
+    /// clock when playing, or protected estimate during active synthesis / Bluetooth lead-in silence so incoming
+    /// prompts never think `remainingEstSec == 0` before audio starts!).
     private func currentRemainingPlaybackSeconds() -> Double {
         if let player = activePlayer, player.isPlaying {
             return max(0.0, (player.duration - player.currentTime) + currentSpeechPauseAfterSec)
         }
-        if isSynthesizingAudio {
+        if isPreparingAudio {
             return max(1.8, (currentItemStartedAt + currentItemEstimatedDuration) - Date().timeIntervalSince1970)
         }
         return max(0.0, (currentItemStartedAt + currentItemEstimatedDuration) - Date().timeIntervalSince1970)
@@ -2634,20 +2647,46 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    /// Section 6 + Req #51 (v1.0.24) Predictive Navigation Priority Arbitration:
-    /// - P1: Immediately interrupts any lower-priority audio.
-    /// - P2: Soft-yields if the current sentence is already in its final clause (< 1.35s left) AND `allowSoftYield == true`,
-    ///       eliminating abrupt mid-word cut-offs; preempts immediately when close to turn (`allowSoftYield == false`)!
-    /// - P3: Soft-yields behind finishing P4/safety clauses; queues cleanly into `pendingNavFollowUp` instead of cutting off.
-    /// - P4: Dropped if higher-priority speech is active.
+    private func purgeExpiredPendingFollowUps(now: TimeInterval = Date().timeIntervalSince1970) {
+        if let nav = pendingNavFollowUp, now >= nav.expiresAt {
+            pendingNavFollowUp = nil
+        }
+        if let safety = pendingSafetyFollowUp, now >= safety.expiresAt {
+            pendingSafetyFollowUp = nil
+        }
+    }
+
+    /// Drops a deferred safety alert immediately if its TTL elapsed or its target camera is no longer ahead.
+    public func dropPendingSafetyAlert(ifExpiredOrMissingIn aheadCameraIDs: Set<Int32>) {
+        guard let pending = pendingSafetyFollowUp else { return }
+        let now = Date().timeIntervalSince1970
+        if now >= pending.expiresAt {
+            pendingSafetyFollowUp = nil
+            return
+        }
+        if let camID = pending.cameraID, !aheadCameraIDs.contains(camID) {
+            pendingSafetyFollowUp = nil
+        }
+    }
+
+    /// Section 6 + Post-Maneuver Continuity Navigation Priority Arbitration:
+    /// - P1 Arrival: Always hard-preempts immediately.
+    /// - P2 Pre-maneuver vs active P4 / early-P3 / P3: Hard-preempts ONLY when `isUrgentPreempt || !allowSoftYield`;
+    ///   otherwise soft-yields into `pendingNavFollowUp` (8.0s TTL) so post-maneuver speech finishes cleanly.
+    /// - P2 Pre-maneuver vs protected safety alert: Preempts when `isUrgentPreempt == true` so critical turns are never masked.
+    /// - P3 General preview vs active post-maneuver speech (`P4` or `isPostManeuverEntry == true` early-P3): Dropped without interrupting.
+    /// - P4 Post-maneuver: Dropped if higher/equal priority speech is active.
     public func enqueueNavigationTokens(
         _ tokens: [SHVoiceToken],
         priority: SHVoicePriority,
-        allowSoftYield: Bool = true
+        allowSoftYield: Bool = true,
+        isPostManeuverEntry: Bool = false,
+        isUrgentPreempt: Bool = false,
+        stepRouteIndex: Int? = nil
     ) {
         guard canPlayNavigationAudioNow(), canSpeakVoiceNow() else { return }
+        let now = Date().timeIntervalSince1970
         if tokens.contains(where: { $0.slotID == "arrived" || $0.slotID == "egg_arrived" }) {
-            let now = Date().timeIntervalSince1970
             if (now - lastArrivedSpokenTimestamp) < 15.0 {
                 return
             }
@@ -2656,40 +2695,53 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let items = resolveTokensToItems(tokens)
         guard !items.isEmpty else { return }
 
-        let currentlyBusy = isPlayingQueue || isSynthesizingAudio || speechSynthesizer.isSpeaking || activePlayer != nil
+        let makeNavPending = {
+            SHPendingUtterance(
+                items: items,
+                priority: priority,
+                isSafety: false,
+                isProtected: false,
+                isPostManeuverEntry: isPostManeuverEntry,
+                enqueuedAt: now,
+                expiresAt: now + 8.0,
+                stepRouteIndex: stepRouteIndex,
+                cameraID: nil
+            )
+        }
+
+        let currentlyBusy = isPlayingQueue || isPreparingAudio || speechSynthesizer.isSpeaking || activePlayer != nil
         if currentlyBusy, let currentP = activePriority {
-            if activeIsProtected && priority != .p1Arrival {
+            let canPreemptProtectedSafety = (priority == .p2PreManeuver && activeIsSafetyAlert && activeIsProtected && isUrgentPreempt)
+            if activeIsProtected && priority != .p1Arrival && !canPreemptProtectedSafety {
                 if priority <= .p2PreManeuver {
-                    pendingNavFollowUp = SHPendingUtterance(items: items, priority: priority, isSafety: false, isProtected: false)
+                    pendingNavFollowUp = makeNavPending()
                 }
                 return
             }
-            let remainingEstSec = currentRemainingPlaybackSeconds()
-            let isInFinalClauseNearlyDone = promptQueue.isEmpty && !isSynthesizingAudio && remainingEstSec <= 1.5
 
             switch priority {
             case .p1Arrival:
-                break // P1 always preempts immediately
+                break // P1 always hard-preempts immediately
             case .p2PreManeuver:
                 if currentP == .p1Arrival {
                     return
                 }
-                if allowSoftYield && (isInFinalClauseNearlyDone || isSynthesizingAudio) {
-                    pendingNavFollowUp = SHPendingUtterance(items: items, priority: priority, isSafety: false, isProtected: false)
+                if allowSoftYield && !isUrgentPreempt {
+                    pendingNavFollowUp = makeNavPending()
                     return
                 }
             case .p3Preview:
+                if !activeIsSafetyAlert && (activeIsPostManeuverSegmentEntry || currentP == .p4PostManeuver) {
+                    return // Never interrupt or queue general P3 over active post-maneuver speech
+                }
                 if currentP <= .p3Preview {
                     // Queue into nav follow-up if a camera/safety alert is speaking instead of silently dropping!
                     if activeIsSafetyAlert {
-                        pendingNavFollowUp = SHPendingUtterance(items: items, priority: priority, isSafety: false, isProtected: false)
+                        pendingNavFollowUp = makeNavPending()
                     }
                     return
                 }
-                if allowSoftYield && (isInFinalClauseNearlyDone || isSynthesizingAudio) {
-                    pendingNavFollowUp = SHPendingUtterance(items: items, priority: priority, isSafety: false, isProtected: false)
-                    return
-                }
+                return
             case .p4PostManeuver:
                 return
             }
@@ -2703,8 +2755,9 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         activePriority = priority
         activeIsSafetyAlert = false
         activeIsProtected = false
+        activeIsPostManeuverSegmentEntry = isPostManeuverEntry || (priority == .p4PostManeuver)
         promptQueue = items
-        currentItemStartedAt = Date().timeIntervalSince1970
+        currentItemStartedAt = now
         currentItemEstimatedDuration = estimateInitialDuration(for: items)
         playbackEpoch &+= 1
         let epoch = playbackEpoch
@@ -2715,42 +2768,58 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     }
 
     /// Safety alerts (speed cameras, overspeed, section speed start/end & recovery speed):
-    /// - Uses dedicated `pendingSafetyFollowUp` so safety alerts and navigation turns never overwrite each other!
+    /// - Uses dedicated `pendingSafetyFollowUp` (default 4.0s TTL) so safety alerts and navigation turns never overwrite each other!
     /// - `deferBehindActiveNavigation`: When true (e.g. Section Speed entry), politely queues behind any currently
     ///   speaking road navigation prompt instead of cutting it off mid-sentence!
     public func enqueueSafetyTokens(
         _ tokens: [SHVoiceToken],
         priority: SHVoicePriority = .p3Preview,
         protected: Bool = false,
-        deferBehindActiveNavigation: Bool = false
+        deferBehindActiveNavigation: Bool = false,
+        expiresAfterSeconds: TimeInterval = 4.0,
+        cameraID: Int32? = nil
     ) {
         guard canPlayNavigationAudioNow(), canSpeakVoiceNow() else { return }
         let items = resolveTokensToItems(tokens)
         guard !items.isEmpty else { return }
+        let now = Date().timeIntervalSince1970
+        let makeSafetyPending = {
+            SHPendingUtterance(
+                items: items,
+                priority: priority,
+                isSafety: true,
+                isProtected: protected,
+                isPostManeuverEntry: false,
+                enqueuedAt: now,
+                expiresAt: now + max(0.0, expiresAfterSeconds),
+                stepRouteIndex: nil,
+                cameraID: cameraID
+            )
+        }
 
-        let currentlyBusy = isPlayingQueue || isSynthesizingAudio || speechSynthesizer.isSpeaking || activePlayer != nil
+        let currentlyBusy = isPlayingQueue || isPreparingAudio || speechSynthesizer.isSpeaking || activePlayer != nil
         if currentlyBusy, let currentP = activePriority {
             let remainingEstSec = currentRemainingPlaybackSeconds()
-            let nearlyDone = promptQueue.isEmpty && !isSynthesizingAudio && remainingEstSec <= 1.5
+            let nearlyDone = promptQueue.isEmpty && !isPreparingAudio && remainingEstSec <= 1.5
 
             if deferBehindActiveNavigation && !activeIsSafetyAlert {
                 if let existing = pendingSafetyFollowUp, existing.isProtected && !protected {
                     return
                 }
-                pendingSafetyFollowUp = SHPendingUtterance(items: items, priority: priority, isSafety: true, isProtected: protected)
+                pendingSafetyFollowUp = makeSafetyPending()
                 return
             }
 
-            if protected && !activeIsProtected && currentP > .p1Arrival && !nearlyDone && !isSynthesizingAudio {
+            if protected && !activeIsProtected && currentP > .p1Arrival && !nearlyDone && !isPreparingAudio {
                 interruptCurrentPlaybackOnly()
-            } else if !activeIsSafetyAlert && !activeIsProtected && priority <= .p2PreManeuver && currentP > .p2PreManeuver && !nearlyDone && !isSynthesizingAudio {
+            } else if !activeIsSafetyAlert && !activeIsProtected && priority <= .p2PreManeuver && currentP > .p2PreManeuver && !nearlyDone && !isPreparingAudio {
                 interruptCurrentPlaybackOnly()
             } else {
                 if let existing = pendingSafetyFollowUp, existing.isProtected && !protected {
                     return
                 }
                 if pendingSafetyFollowUp == nil || protected || priority <= pendingSafetyFollowUp!.priority {
-                    pendingSafetyFollowUp = SHPendingUtterance(items: items, priority: priority, isSafety: true, isProtected: protected)
+                    pendingSafetyFollowUp = makeSafetyPending()
                 }
                 return
             }
@@ -2760,8 +2829,9 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         activePriority = priority
         activeIsSafetyAlert = true
         activeIsProtected = protected
+        activeIsPostManeuverSegmentEntry = false
         promptQueue = items
-        currentItemStartedAt = Date().timeIntervalSince1970
+        currentItemStartedAt = now
         currentItemEstimatedDuration = estimateInitialDuration(for: items)
         playbackEpoch &+= 1
         let epoch = playbackEpoch
@@ -2868,11 +2938,21 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let items = resolveTokensToItems(tokens)
         guard !items.isEmpty else { return }
 
-        let currentlyBusy = isPlayingQueue || isSynthesizingAudio || speechSynthesizer.isSpeaking || activePlayer != nil
+        let currentlyBusy = isPlayingQueue || isPreparingAudio || speechSynthesizer.isSpeaking || activePlayer != nil
         if currentlyBusy {
             if allowQueueIfBusy && pendingNavFollowUp == nil && pendingSafetyFollowUp == nil {
                 lastEasterEggTimestamps[slotID] = now
-                pendingNavFollowUp = SHPendingUtterance(items: items, priority: .p4PostManeuver, isSafety: false, isProtected: false)
+                pendingNavFollowUp = SHPendingUtterance(
+                    items: items,
+                    priority: .p4PostManeuver,
+                    isSafety: false,
+                    isProtected: false,
+                    isPostManeuverEntry: false,
+                    enqueuedAt: now,
+                    expiresAt: now + 8.0,
+                    stepRouteIndex: nil,
+                    cameraID: nil
+                )
             }
             return
         }
@@ -2912,7 +2992,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// Skipped if a voice prompt is already queued/speaking to prevent overlapping audio or ducking glitches.
     public func playCameraPassedChime() {
         guard canPlayNavigationAudioNow() else { return }
-        guard !isPlayingQueue && promptQueue.isEmpty && !speechSynthesizer.isSpeaking else { return }
+        guard !isPlayingQueue && !isPreparingAudio && promptQueue.isEmpty && !speechSynthesizer.isSpeaking else { return }
         let chimeData = Self.cachedCameraPassedChimeWav
         let hasCall = currentHasPhoneCall()
         activateAudioSession(allowDuckOthers: !hasCall)
@@ -2951,8 +3031,9 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public func cancelStaleNavigationPrompt() {
         guard !activeIsSafetyAlert && !activeIsProtected,
               let curP = activePriority, curP != .p1Arrival else { return }
-        if isPlayingQueue || speechSynthesizer.isSpeaking || activePlayer != nil || !promptQueue.isEmpty {
+        if isPlayingQueue || isPreparingAudio || speechSynthesizer.isSpeaking || activePlayer != nil || !promptQueue.isEmpty {
             interruptCurrentPlaybackOnly()
+            purgeExpiredPendingFollowUps()
             if pendingSafetyFollowUp != nil || pendingNavFollowUp != nil {
                 let epoch = playbackEpoch
                 queueRunnerTask = Task { @MainActor [weak self] in
@@ -2976,6 +3057,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         activePlayerWatchdogTask?.cancel()
         activePlayerWatchdogTask = nil
         isSynthesizingAudio = false
+        isPlayingLeadInSilence = false
         activeUtteranceID = nil
         activeUtteranceDidStart = false
         promptQueue.removeAll()
@@ -2983,6 +3065,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         activePriority = nil
         activeIsSafetyAlert = false
         activeIsProtected = false
+        activeIsPostManeuverSegmentEntry = false
         leadInPlayer?.stop()
         leadInPlayer = nil
         activePlayer?.delegate = nil
@@ -3020,6 +3103,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         activePriority = .p2PreManeuver
         activeIsSafetyAlert = false
         activeIsProtected = false
+        activeIsPostManeuverSegmentEntry = false
         switch target {
         case .systemTTS(let lang):
             promptQueue = [.speech(clean, 0.0, .systemTtsOnly(lang))]
@@ -3096,10 +3180,12 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             activePriority = nil
             activeIsSafetyAlert = false
             activeIsProtected = false
+            activeIsPostManeuverSegmentEntry = false
             deactivateAudioSessionImmediatelyIfIdle()
             return
         }
         if promptQueue.isEmpty {
+            purgeExpiredPendingFollowUps()
             let nextDeferred: SHPendingUtterance? = {
                 switch (pendingNavFollowUp, pendingSafetyFollowUp) {
                 case (let n?, let s?):
@@ -3128,12 +3214,14 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 activePriority = deferred.priority
                 activeIsSafetyAlert = deferred.isSafety
                 activeIsProtected = deferred.isProtected
+                activeIsPostManeuverSegmentEntry = deferred.isPostManeuverEntry
                 promptQueue = deferred.items
             } else {
                 isPlayingQueue = false
                 activePriority = nil
                 activeIsSafetyAlert = false
                 activeIsProtected = false
+                activeIsPostManeuverSegmentEntry = false
                 deactivateAudioSessionImmediatelyIfIdle()
                 return
             }
@@ -3159,14 +3247,26 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             if effectiveLeadInMs > 0 {
                 let silenceData = Self.makeSilentWavData(milliseconds: effectiveLeadInMs)
                 leadInPlayer = try? AVAudioPlayer(data: silenceData, fileTypeHint: AVFileType.wav.rawValue)
+                isPlayingLeadInSilence = true
+                defer {
+                    if expectedEpoch == playbackEpoch {
+                        isPlayingLeadInSilence = false
+                        leadInPlayer?.stop()
+                        leadInPlayer = nil
+                    }
+                }
                 leadInPlayer?.play()
                 try? await Task.sleep(nanoseconds: UInt64(effectiveLeadInMs) * 1_000_000)
                 guard !Task.isCancelled, expectedEpoch == playbackEpoch else { return }
+                isPlayingLeadInSilence = false
+                leadInPlayer?.stop()
+                leadInPlayer = nil
                 guard canPlayNavigationAudioNow() else {
                     isPlayingQueue = false
                     activePriority = nil
                     activeIsSafetyAlert = false
                     activeIsProtected = false
+                    activeIsPostManeuverSegmentEntry = false
                     deactivateAudioSessionImmediatelyIfIdle()
                     return
                 }
@@ -3187,6 +3287,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             }()
 
             if shouldTryVoicevox {
+                prefetchTask?.cancel()
+                prefetchTask = nil
                 isSynthesizingAudio = true
                 let vvmWav = await voicevox.synthesizeLoudnessBoostedWav(
                     phrase: phrase,
@@ -3194,7 +3296,9 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                     applyTone: false,
                     communicationCalibrated: useCommCalibration
                 )
-                isSynthesizingAudio = false
+                if expectedEpoch == playbackEpoch {
+                    isSynthesizingAudio = false
+                }
                 guard !Task.isCancelled, expectedEpoch == playbackEpoch, canSpeakVoiceNow() else { return }
                 if let vvmWav, let player = try? AVAudioPlayer(data: vvmWav, fileTypeHint: AVFileType.wav.rawValue) {
                     player.delegate = self
@@ -3241,6 +3345,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
             // Bug #100 (v1.0.31) + Req #5 (v3.2.0): Equal-loudness `-16 dBFS` on communication/call channels;
             // full headroom boost on normal A2DP/Speaker channels!
+            prefetchTask?.cancel()
+            prefetchTask = nil
             isSynthesizingAudio = true
             let boostedWav = await synthesizeBoostedSpeechWav(
                 phrase: systemPhrase,
@@ -3248,7 +3354,9 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 boostLevelOverride: effectiveLevel,
                 communicationCalibrated: useCommCalibration
             )
-            isSynthesizingAudio = false
+            if expectedEpoch == playbackEpoch {
+                isSynthesizingAudio = false
+            }
             guard !Task.isCancelled, expectedEpoch == playbackEpoch, canSpeakVoiceNow() else { return }
             if let boostedWav, let player = try? AVAudioPlayer(data: boostedWav, fileTypeHint: AVFileType.wav.rawValue) {
                 player.delegate = self
@@ -3282,13 +3390,17 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         case .customClipSequence(let segments):
             currentSpeechPauseAfterSec = 0.0
             let level = effectiveLevel
+            prefetchTask?.cancel()
+            prefetchTask = nil
             isSynthesizingAudio = true
             let processedResult = await resolveStitchedCustomClipsWav(
                 segments: segments,
                 level: level,
                 communicationCalibrated: useCommCalibration
             )
-            isSynthesizingAudio = false
+            if expectedEpoch == playbackEpoch {
+                isSynthesizingAudio = false
+            }
             guard !Task.isCancelled, expectedEpoch == playbackEpoch, canSpeakVoiceNow() else { return }
             let fallbackURL = segments.first?.url
             let player: AVAudioPlayer? = processedResult.flatMap {
@@ -3319,6 +3431,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// follow-up utterance (Custom `.svoice` sequence, VOICEVOX `.vvm`, OR System TTS) while the current
     /// audio plays, eliminating dead pauses between consecutive prompts!
     private func prefetchNextQueueItemIfNeeded(expectedEpoch: UInt64) {
+        purgeExpiredPendingFollowUps()
         let nextItem: SHQueuedAudioItem? = promptQueue.first
             ?? pendingSafetyFollowUp?.items.first
             ?? pendingNavFollowUp?.items.first
@@ -3327,16 +3440,16 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         case .customClipSequence(let segments):
             let level = voiceBoostLevel
             prefetchTask?.cancel()
-            prefetchTask = Task { @MainActor [weak self] in
-                guard let self, !Task.isCancelled, self.playbackEpoch == expectedEpoch else { return }
+            prefetchTask = Task(priority: .utility) { @MainActor [weak self] in
+                guard let self, !Task.isCancelled, self.playbackEpoch == expectedEpoch, !self.isSynthesizingAudio else { return }
                 _ = await self.resolveStitchedCustomClipsWav(segments: segments, level: level)
             }
         case .speech(let nextPhrase, _, let mode):
             switch mode {
             case .systemTtsOnly(let nextLang):
                 prefetchTask?.cancel()
-                prefetchTask = Task { @MainActor [weak self] in
-                    guard let self, !Task.isCancelled, self.playbackEpoch == expectedEpoch else { return }
+                prefetchTask = Task(priority: .utility) { @MainActor [weak self] in
+                    guard let self, !Task.isCancelled, self.playbackEpoch == expectedEpoch, !self.isSynthesizingAudio else { return }
                     _ = await self.synthesizeBoostedSpeechWav(phrase: nextPhrase, language: nextLang)
                 }
             case .voicevoxOnly, .auto:
@@ -3344,8 +3457,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                     if case .auto(let fallback?) = mode, !fallback.isEmpty {
                         let lang = voiceLanguage
                         prefetchTask?.cancel()
-                        prefetchTask = Task { @MainActor [weak self] in
-                            guard let self, !Task.isCancelled, self.playbackEpoch == expectedEpoch else { return }
+                        prefetchTask = Task(priority: .utility) { @MainActor [weak self] in
+                            guard let self, !Task.isCancelled, self.playbackEpoch == expectedEpoch, !self.isSynthesizingAudio else { return }
                             _ = await self.synthesizeBoostedSpeechWav(phrase: fallback, language: lang)
                         }
                     }
@@ -3353,9 +3466,14 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 }
                 let boost = voiceLoudnessBoost
                 prefetchTask?.cancel()
-                prefetchTask = Task { @MainActor [weak self] in
-                    guard let self, !Task.isCancelled, self.playbackEpoch == expectedEpoch else { return }
-                    _ = await self.voicevox.synthesizeLoudnessBoostedWav(phrase: nextPhrase, highBoost: boost, applyTone: false)
+                prefetchTask = Task(priority: .utility) { @MainActor [weak self] in
+                    guard let self, !Task.isCancelled, self.playbackEpoch == expectedEpoch, !self.isSynthesizingAudio else { return }
+                    _ = await self.voicevox.synthesizeLoudnessBoostedWav(
+                        phrase: nextPhrase,
+                        highBoost: boost,
+                        applyTone: false,
+                        isBackgroundPrefetch: true
+                    )
                 }
             }
         }
@@ -4160,6 +4278,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 self.activePriority = nil
                 self.activeIsSafetyAlert = false
                 self.activeIsProtected = false
+                self.activeIsPostManeuverSegmentEntry = false
                 self.deactivateAudioSessionImmediatelyIfIdle()
             }
         }
@@ -4311,6 +4430,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 self.activePriority = nil
                 self.activeIsSafetyAlert = false
                 self.activeIsProtected = false
+                self.activeIsPostManeuverSegmentEntry = false
                 self.deactivateAudioSessionImmediatelyIfIdle()
                 return
             }
@@ -4332,6 +4452,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 self.activePriority = nil
                 self.activeIsSafetyAlert = false
                 self.activeIsProtected = false
+                self.activeIsPostManeuverSegmentEntry = false
                 self.deactivateAudioSessionImmediatelyIfIdle()
             }
         }

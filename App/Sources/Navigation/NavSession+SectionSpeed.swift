@@ -173,12 +173,16 @@ extension NavSessionController {
                         zoneLengthMeters: zone.zoneLengthMeters
                     )
                     if themeManager.canSpeakSectionSpeed {
-                        // Bug #54 Fix: Protected spoken end-gate announcement ONLY (cannot be eaten by next prompt!)
+                        // Bug #54 Fix: Yield to imminent P2 navigation turn (<= 150m); otherwise protect end-gate speech.
+                        let nearNextNavTurn = (driveMode == .activeNavigation) && (activeRoute != nil) && (distanceToNextManeuverMeters <= 150.0)
                         let vLang = audioManager.voiceLanguage
                         audioManager.enqueueSafetyTokens(
                             [SHVoiceToken(slotID: "section_ended", text: SHVoiceSlotCatalog.defaultText(for: "section_ended", language: vLang), pauseAfter: false)],
                             priority: .p2PreManeuver,
-                            protected: true
+                            protected: !nearNextNavTurn,
+                            deferBehindActiveNavigation: true,
+                            expiresAfterSeconds: 4.0,
+                            cameraID: nil
                         )
                         // Req #76: Playful Safe-Pass Easter Egg (egg_camera_passed) if cleared section zone within legal limit!
                         if themeManager.canSpeakEasterEgg && zone.speedLimitKmh > 0 && finalAvgKmh <= Double(zone.speedLimitKmh + themeManager.overspeedToleranceKmh) {
@@ -245,12 +249,12 @@ extension NavSessionController {
                 let targetKmh = min(graceLimitKmh, floored10)
                 zone.recommendedTargetSpeedKmh = targetKmh
 
-                // Adaptive cadence: repeat every 20s while overspeeding, or earlier after 10s if target drops another >=10 km/h
+                // Adaptive cadence: repeat every 35s while overspeeding, or earlier after 20s if target drops another >=10 km/h
                 let sinceLast = timestamp - lastSectionOverspeedVoiceTimestamp
                 let tierDropped = lastSectionTargetSpeedKmh.map { targetKmh <= ($0 - 10) } ?? false
                 let shouldSpeakNow = (lastSectionOverspeedVoiceTimestamp == 0) ||
-                    (sinceLast >= 20.0) ||
-                    (tierDropped && sinceLast >= 10.0)
+                    (sinceLast >= 35.0) ||
+                    (tierDropped && sinceLast >= 20.0)
                 if shouldSpeakNow && themeManager.canSpeakSectionSpeed && themeManager.canSpeakOverspeedAlert {
                     lastSectionOverspeedVoiceTimestamp = timestamp
                     lastSectionTargetSpeedKmh = targetKmh
@@ -271,10 +275,14 @@ extension NavSessionController {
                             pauseAfter: false
                         )
                     ]
+                    let nearNextNavTurn = (driveMode == .activeNavigation) && (activeRoute != nil) && (distanceToNextManeuverMeters <= 150.0)
                     audioManager.enqueueSafetyTokens(
                         tokens,
                         priority: .p2PreManeuver,
-                        protected: true
+                        protected: !nearNextNavTurn,
+                        deferBehindActiveNavigation: true,
+                        expiresAfterSeconds: 4.0,
+                        cameraID: zone.endCameraID > 0 ? zone.endCameraID : zone.startCameraID
                     )
                 }
             } else {
@@ -389,13 +397,18 @@ extension NavSessionController {
             coordinate: coordinate
         )
         tripRecorder.syncActiveSectionZoneAverage(currentSpeedKmh)
-        // Bug #43 + #53 Fix: Protected Section Speed Start Gate announcement so it is NEVER silenced or dropped
+        // Bug #43 + #53 Fix: Section Speed Start Gate announcement; omit speed limit if already spoken within 15s.
         if themeManager.canSpeakSectionSpeed {
             let vLang = audioManager.voiceLanguage
+            let recentlySpokeStartLimit = (lastSectionStartLimitSpokenTimestamp > 0) &&
+                ((timestamp - lastSectionStartLimitSpokenTimestamp) <= 15.0) &&
+                (lastSectionStartLimitSpokenKmh > 0) &&
+                (lastSectionStartLimitSpokenKmh == speedLimitKmh)
+            let includeLimit = (speedLimitKmh > 0) && !recentlySpokeStartLimit
             var tokens: [SHVoiceToken] = [
-                SHVoiceToken(slotID: "section_enter", text: SHVoiceSlotCatalog.defaultText(for: "section_enter", language: vLang), pauseAfter: speedLimitKmh > 0)
+                SHVoiceToken(slotID: "section_enter", text: SHVoiceSlotCatalog.defaultText(for: "section_enter", language: vLang), pauseAfter: includeLimit)
             ]
-            if speedLimitKmh > 0 {
+            if includeLimit {
                 let limitSlot = Self.speedLimitVoiceSlot(forKmh: speedLimitKmh)
                 let limitStr: String = {
                     switch vLang {
@@ -406,11 +419,14 @@ extension NavSessionController {
                 }()
                 tokens.append(SHVoiceToken(slotID: limitSlot, text: limitStr, pauseAfter: false))
             }
+            let nearNextNavTurn = (driveMode == .activeNavigation) && (activeRoute != nil) && (distanceToNextManeuverMeters <= 150.0)
             audioManager.enqueueSafetyTokens(
                 tokens,
                 priority: .p2PreManeuver,
-                protected: true,
-                deferBehindActiveNavigation: true
+                protected: !nearNextNavTurn,
+                deferBehindActiveNavigation: true,
+                expiresAfterSeconds: 4.0,
+                cameraID: startCameraID
             )
         }
         // Clear pending Start Gate lock so downstream cameras inside the corridor don't stay blocked

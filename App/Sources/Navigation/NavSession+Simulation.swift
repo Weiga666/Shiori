@@ -55,13 +55,23 @@ extension NavSessionController {
         if themeManager.canSpeakTurnGuidance {
             audioManager.enqueuePrompt(slotID: "sim_start") // 「導航模擬開始」
         }
+        let waitedForSimStart = themeManager.canSpeakTurnGuidance && audioManager.isBusySpeaking
         simTask?.cancel()
         simTask = Task { @MainActor [weak self] in
-            // Let "導航模擬開始" begin cleanly before the first telemetry tick
-            try? await Task.sleep(for: .milliseconds(250))
+            // Let "導航模擬開始" finish cleanly before the first INIT_CHECK telemetry tick
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard let self, !Task.isCancelled, self.isSimulating else { return }
+            if waitedForSimStart {
+                var extraWaitedMs = 0
+                while !Task.isCancelled, extraWaitedMs < 1800,
+                      self.isSimulating, self.audioManager.isBusySpeaking {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    extraWaitedMs += 100
+                }
+            }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
-                guard let self, !Task.isCancelled, self.isSimulating else { break }
+                guard !Task.isCancelled, self.isSimulating else { break }
                 await self.stepSimulation(dtSeconds: 0.1)
             }
         }

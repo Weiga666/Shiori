@@ -32,6 +32,17 @@ public enum SHVoiceGuidanceState: Sendable, Equatable {
 public struct SHVoiceGuidanceEmission: Sendable, Equatable {
     public let priority: SHVoicePriority
     public let tokens: [SHVoiceToken]
+    public let isPostManeuverEntry: Bool
+
+    public init(
+        priority: SHVoicePriority,
+        tokens: [SHVoiceToken],
+        isPostManeuverEntry: Bool = false
+    ) {
+        self.priority = priority
+        self.tokens = tokens
+        self.isPostManeuverEntry = isPostManeuverEntry
+    }
 
     public var renderedDefaultText: String {
         var out = ""
@@ -231,7 +242,16 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
     // 3-second EMA smoothed speed (m/s)
     public private(set) var smoothedSpeedMps: Double = 0.0
+    /// Read-only alias exposed for cross-module pre-lead calculations.
+    public var currentSmoothedSpeedMps: Double { smoothedSpeedMps }
     private var lastSpeedTimestamp: TimeInterval?
+
+    // Same-step minimum time protection state (cleared on `reset`)
+    private var lastEmissionTimestamp: TimeInterval?
+    private var lastEmissionStepIndex: Int?
+    private var lastEmissionPriority: SHVoicePriority?
+    private var lastEmissionWasSegmentEntry: Bool = false
+    private var lastEmissionEstimatedDurationSec: Double = 0.0
 
     public init() {}
 
@@ -245,10 +265,15 @@ public struct NavVoiceGuidanceEngine: Sendable {
         min(250.0, max(60.0, v * 7.0))
     }
 
-    /// Req #86 (v1.0.43): Threshold below which a newly entered segment immediately speaks P2 (instead of early P3),
-    /// ensuring at least 35m separation between early P3 and P2 so consecutive prompts never crowd each other.
+    /// Threshold below which a newly entered segment immediately speaks P2 (instead of early P3),
+    /// ensuring at least 65m / 5s separation between early P3 and P2 so post-maneuver speech is never cut off.
     public static func dPostClose(speedMps v: Double) -> Double {
-        max(85.0, dPre(speedMps: v) + 35.0)
+        max(95.0, dPre(speedMps: v) + max(65.0, v * 5.0))
+    }
+
+    /// Dynamic Band 3/4 separation buffer replacing the fixed 150m margin.
+    public static func dBuffer(speedMps v: Double) -> Double {
+        max(180.0, v * 8.0)
     }
 
     /// Req #62 & #86 (v1.0.43): Minimum remaining distance required after a turn/start to emit P4 ("繼續行駛 X 後…").
@@ -300,6 +325,56 @@ public struct NavVoiceGuidanceEngine: Sendable {
         self.state = newSteps.isEmpty ? .arrived : .initCheck
         self.smoothedSpeedMps = max(0.0, initialSpeedKmh / 3.6)
         self.lastSpeedTimestamp = nil
+        self.lastEmissionTimestamp = nil
+        self.lastEmissionStepIndex = nil
+        self.lastEmissionPriority = nil
+        self.lastEmissionWasSegmentEntry = false
+        self.lastEmissionEstimatedDurationSec = 0.0
+    }
+
+    private static func estimateEmissionDurationSeconds(
+        tokens: [SHVoiceToken],
+        language: SHVoiceLanguage
+    ) -> Double {
+        let charCount = tokens.reduce(0) { total, tok in
+            total + tok.text.trimmingCharacters(in: .whitespacesAndNewlines).count
+        }
+        let pauseCount = tokens.dropLast().filter(\.pauseAfter).count
+        let perCharSec: Double = (language == .english) ? 0.065 : 0.18
+        return max(1.6, Double(charCount) * perCharSec + Double(pauseCount) * 0.25)
+    }
+
+    private mutating func recordEmission(
+        _ emission: SHVoiceGuidanceEmission,
+        stepIndex: Int
+    ) -> SHVoiceGuidanceEmission {
+        lastEmissionTimestamp = lastSpeedTimestamp
+        lastEmissionStepIndex = stepIndex
+        lastEmissionPriority = emission.priority
+        lastEmissionWasSegmentEntry = emission.isPostManeuverEntry
+        lastEmissionEstimatedDurationSec = Self.estimateEmissionDurationSeconds(
+            tokens: emission.tokens,
+            language: language
+        )
+        return emission
+    }
+
+    private func shouldDeferP2ForSameStepSegmentEntry(
+        stepRouteIndex: Int,
+        remainingMeters rem: Double,
+        speedMps v: Double
+    ) -> Bool {
+        guard lastEmissionStepIndex == stepRouteIndex,
+              lastEmissionWasSegmentEntry || lastEmissionPriority == .p4PostManeuver,
+              lastEmissionPriority == .p3Preview || lastEmissionPriority == .p4PostManeuver,
+              let nowTs = lastSpeedTimestamp,
+              let lastTs = lastEmissionTimestamp else {
+            return false
+        }
+        let urgentRemFloor = max(35.0, v * 2.5)
+        let minGapSec = max(4.0, lastEmissionEstimatedDurationSec + 1.0)
+        let elapsed = nowTs - lastTs
+        return rem > urgentRemFloor && elapsed >= 0.0 && elapsed < minGapSec
     }
 
     /// Extracts effective actionable maneuver steps from `SHCalculatedRoute`, filtering out `.depart`
@@ -472,6 +547,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
         let dPreVal = Self.dPre(speedMps: v)
         let dPostP4MinVal = Self.dPostP4Min(speedMps: v)
         let dPreviewVal = Self.dPreview(speedMps: v)
+        let dBufferVal = Self.dBuffer(speedMps: v)
         // Item #2 Fix: Keep consecutive-maneuver chaining threshold generous (>= 110m in city, up to 180m on highway)
         // so consecutive urban turns (typically 50m–105m apart) ALWAYS chain with 「然後...」 even when slowing down!
         let dChainCloseVal = max(110.0, min(180.0, dCloseVal))
@@ -506,7 +582,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                                 state = .preManeuver
                             } else if steps[nextIdx].isTunnelOrUnderpassEntry {
                                 state = .preview
-                            } else if nextRem >= dPreviewVal + Self.defaultBufferMeters {
+                            } else if nextRem >= dPreviewVal + dBufferVal {
                                 state = .preview
                             } else {
                                 steps[nextIdx].previewAnnounced = true
@@ -558,7 +634,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 // - `[D_postP4Min(v), D_preview(v) + D_buffer)`: immediate P4 (skip P3) -> PRE_MANEUVER -> P2
                 // - `>= D_preview(v) + D_buffer`: immediate P4 -> PREVIEW -> P3 -> P2
                 steps[activeIndex].postAnnounced = true
-                return emitImmediateSegmentEntryGuidance(
+                let initEm = emitImmediateSegmentEntryGuidance(
                     step: spokenStep,
                     nextStep: spokenNextStep,
                     rem: rem,
@@ -566,9 +642,11 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     dPostCloseVal: dPostCloseVal,
                     dPostP4MinVal: dPostP4MinVal,
                     dPreviewVal: dPreviewVal,
+                    dBufferVal: dBufferVal,
                     dChainCloseVal: dChainCloseVal,
                     signalContextForStep: signalContextForStep
                 )
+                return recordEmission(initEm, stepIndex: step.routeStepIndex)
 
             case .preview:
                 if step.isTunnelOrUnderpassEntry {
@@ -591,7 +669,10 @@ public struct NavVoiceGuidanceEngine: Sendable {
                                 depth: 0,
                                 language: language
                             )
-                            return SHVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens)
+                            return recordEmission(
+                                SHVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens),
+                                stepIndex: step.routeStepIndex
+                            )
                         }
                         continue
                     }
@@ -610,6 +691,19 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 }
                 // Condition B (Normal Trigger): D_pre(v) < rem <= D_preview(v)
                 if rem <= dPreviewVal {
+                    // Same-step P4 -> P3 minimum time guard: suppress duplicate P3 right after P4.
+                    if lastEmissionStepIndex == step.routeStepIndex,
+                       lastEmissionPriority == .p4PostManeuver,
+                       let nowTs = lastSpeedTimestamp,
+                       let lastTs = lastEmissionTimestamp {
+                        let elapsed = nowTs - lastTs
+                        let minGapSec = max(6.0, lastEmissionEstimatedDurationSec + 2.0)
+                        if elapsed >= 0.0 && elapsed < minGapSec {
+                            steps[activeIndex].previewAnnounced = true
+                            state = .preManeuver
+                            return nil
+                        }
+                    }
                     steps[activeIndex].previewAnnounced = true
                     state = .preManeuver
                     let sigCtx = signalContextForStep(step)
@@ -634,7 +728,10 @@ public struct NavVoiceGuidanceEngine: Sendable {
                         depth: 0,
                         language: language
                     )
-                    return SHVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens)
+                    return recordEmission(
+                        SHVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens),
+                        stepIndex: step.routeStepIndex
+                    )
                 }
                 return nil
 
@@ -650,28 +747,43 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     : dPreVal
                 if rem <= effectivePreTrigger {
                     if step.isDestination {
+                        if rem <= Self.arrivalTriggerRadiusMeters {
+                            steps[activeIndex].previewAnnounced = true
+                            steps[activeIndex].preAnnounced = true
+                            steps[activeIndex].postAnnounced = true
+                            state = .arrived
+                            return recordEmission(
+                                SHVoiceGuidanceEmission(
+                                    priority: .p1Arrival,
+                                    tokens: Self.buildArrivalAnnouncement(
+                                        side: step.destinationSide,
+                                        isLowConfidence: step.isLowConfidenceArrival,
+                                        language: language
+                                    )
+                                ),
+                                stepIndex: step.routeStepIndex
+                            )
+                        }
+                        let prio: SHVoicePriority = (rem < dCloseVal) ? .p1Arrival : .p2PreManeuver
+                        if prio == .p2PreManeuver && shouldDeferP2ForSameStepSegmentEntry(
+                            stepRouteIndex: step.routeStepIndex,
+                            remainingMeters: rem,
+                            speedMps: v
+                        ) {
+                            return nil
+                        }
                         steps[activeIndex].previewAnnounced = true
                         steps[activeIndex].preAnnounced = true
                         state = .waitComplete
-                        if rem <= Self.arrivalTriggerRadiusMeters {
-                            steps[activeIndex].postAnnounced = true
-                            state = .arrived
-                            return SHVoiceGuidanceEmission(
-                                priority: .p1Arrival,
-                                tokens: Self.buildArrivalAnnouncement(
-                                    side: step.destinationSide,
-                                    isLowConfidence: step.isLowConfidenceArrival,
-                                    language: language
-                                )
-                            )
-                        }
                         let tokens = Self.buildDestinationApproachingAnnouncement(
                             side: step.destinationSide,
                             isLowConfidence: step.isLowConfidenceArrival,
                             language: language
                         )
-                        let prio: SHVoicePriority = (rem < dCloseVal) ? .p1Arrival : .p2PreManeuver
-                        return SHVoiceGuidanceEmission(priority: prio, tokens: tokens)
+                        return recordEmission(
+                            SHVoiceGuidanceEmission(priority: prio, tokens: tokens),
+                            stepIndex: step.routeStepIndex
+                        )
                     } else if step.isStraightLaneKeep {
                         // Req #99 (v1.0.54 — Option A): Dense unsignalized intersection anti-early-turn guard!
                         // When an unsignalized turn lies behind another close turnable unsignalized cross-street on the
@@ -694,8 +806,20 @@ public struct NavVoiceGuidanceEngine: Sendable {
                             depth: 0,
                             language: language
                         )
-                        return SHVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens)
+                        return recordEmission(
+                            SHVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens),
+                            stepIndex: step.routeStepIndex
+                        )
                     } else {
+                        // Same-step early-P3 / P4 -> P2 non-urgent minimum time guard: wait until speech finishes or urgent distance is reached.
+                        if shouldDeferP2ForSameStepSegmentEntry(
+                            stepRouteIndex: step.routeStepIndex,
+                            remainingMeters: rem,
+                            speedMps: v
+                        ) {
+                            return nil
+                        }
+
                         // Bug #121 / Req #95 / Bug #133 (v1.0.60): Dense traffic-light anti-early-turn guard!
                         // When consecutive DISTINCT signals (`spacing >= 40m`) are closer than D_pre(v), never prematurely
                         // say "在紅綠燈左轉" BEFORE clearing the intervening traffic light — while a single wide divided
@@ -723,7 +847,10 @@ public struct NavVoiceGuidanceEngine: Sendable {
                                         depth: 0,
                                         language: language
                                     )
-                                    return SHVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: tokens)
+                                    return recordEmission(
+                                        SHVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: tokens),
+                                        stepIndex: step.routeStepIndex
+                                    )
                                 }
                                 // Otherwise (P3 already announced dual-signal, or < 20m to intervening light, or >= 3 lights):
                                 // hold P2 until the vehicle passes the intervening light (`countAhead <= 1`)!
@@ -751,7 +878,10 @@ public struct NavVoiceGuidanceEngine: Sendable {
                             depth: 0,
                             language: language
                         )
-                        return SHVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: tokens)
+                        return recordEmission(
+                            SHVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: tokens),
+                            stepIndex: step.routeStepIndex
+                        )
                     }
                 }
                 return nil
@@ -761,21 +891,24 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     steps[activeIndex].postAnnounced = true
                     state = .arrived
                     // Avoid repeating "目的地就在右側/左側" if approaching prompt (`preAnnounced`) already announced the side moments earlier!
-                    return SHVoiceGuidanceEmission(
-                        priority: .p1Arrival,
-                        tokens: Self.buildArrivalAnnouncement(
-                            side: step.destinationSide,
-                            includeSide: !step.preAnnounced,
-                            isLowConfidence: step.isLowConfidenceArrival,
-                            language: language
-                        )
+                    return recordEmission(
+                        SHVoiceGuidanceEmission(
+                            priority: .p1Arrival,
+                            tokens: Self.buildArrivalAnnouncement(
+                                side: step.destinationSide,
+                                includeSide: !step.preAnnounced,
+                                isLowConfidence: step.isLowConfidenceArrival,
+                                language: language
+                            )
+                        ),
+                        stepIndex: step.routeStepIndex
                     )
                 }
                 return nil
 
             case .postManeuver:
                 if step.postAnnounced {
-                    if rem >= dPreviewVal + Self.defaultBufferMeters {
+                    if rem >= dPreviewVal + dBufferVal {
                         state = .preview
                     } else {
                         // Req #99 (v1.0.54 — Option A): Dense unsignalized intersection anti-early-turn guard!
@@ -808,7 +941,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
                 // Req #86 (v1.0.43): Every turn completion ALWAYS delivers immediate next-step guidance
                 // via the unified 4-band ladder (P1/P2 for very close, early P3 for short-medium, P4 for medium/long)!
-                return emitImmediateSegmentEntryGuidance(
+                let postEm = emitImmediateSegmentEntryGuidance(
                     step: spokenStep,
                     nextStep: spokenNextStep,
                     rem: rem,
@@ -816,9 +949,11 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     dPostCloseVal: dPostCloseVal,
                     dPostP4MinVal: dPostP4MinVal,
                     dPreviewVal: dPreviewVal,
+                    dBufferVal: dBufferVal,
                     dChainCloseVal: dChainCloseVal,
                     signalContextForStep: signalContextForStep
                 )
+                return recordEmission(postEm, stepIndex: step.routeStepIndex)
 
             case .arrived:
                 return nil
@@ -830,12 +965,12 @@ public struct NavVoiceGuidanceEngine: Sendable {
     /// Req #86 (v1.0.43): Unified zero-silence 4-band guidance emitted immediately on entering a new segment
     /// (both right after completing a turn in `POST_MANEUVER` and at route start / reroute in `INIT_CHECK`):
     /// 1. Destination close (`rem < D_close(v)`) -> immediate P1 arrival/approaching -> `WAIT_COMPLETE`/`ARRIVED`
-    /// 2. Turn very close (`rem < D_postClose(v)`, `max(85, D_pre + 35)`) -> immediate P2 -> `WAIT_COMPLETE` (1 prompt total)
+    /// 2. Turn very close (`rem < D_postClose(v)`, `max(95, D_pre + max(65, v*5))`) -> immediate P2 -> `WAIT_COMPLETE` (1 prompt total)
     /// 3. Short-medium (`D_postClose(v) <= rem < D_postP4Min(v)`) -> immediate **early P3** (distance + lane + turn!)
-    ///    with `previewAnnounced = true` -> `PRE_MANEUVER` -> P2 at `D_pre(v)` (2 prompts total, `>= 35m` apart)
-    /// 4. Medium/Long (`rem >= D_postP4Min(v)`) -> immediate P4:
-    ///    - `rem < D_preview(v) + D_buffer` -> skip P3 -> `PRE_MANEUVER` -> P2 (2 prompts total)
-    ///    - `rem >= D_preview(v) + D_buffer` -> `PREVIEW` -> P3 -> P2 (3 prompts total)
+    ///    with `previewAnnounced = true`, `isPostManeuverEntry = true` -> `PRE_MANEUVER` -> P2 at `D_pre(v)` (2 prompts total, `>= 65m / 5s` apart)
+    /// 4. Medium/Long (`rem >= D_postP4Min(v)`) -> immediate P4 (`isPostManeuverEntry = true`):
+    ///    - `rem < D_preview(v) + D_buffer(v)` -> skip P3 -> `PRE_MANEUVER` -> P2 (2 prompts total)
+    ///    - `rem >= D_preview(v) + D_buffer(v)` -> `PREVIEW` -> P3 -> P2 (3 prompts total)
     private mutating func emitImmediateSegmentEntryGuidance(
         step: SHVoiceGuidanceStep,
         nextStep: SHVoiceGuidanceStep?,
@@ -844,6 +979,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
         dPostCloseVal: Double,
         dPostP4MinVal: Double,
         dPreviewVal: Double,
+        dBufferVal: Double,
         dChainCloseVal: Double,
         signalContextForStep: (SHVoiceGuidanceStep) -> SHSignalAheadContext
     ) -> SHVoiceGuidanceEmission {
@@ -930,20 +1066,20 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 depth: 0,
                 language: language
             )
-            return SHVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens)
+            return SHVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens, isPostManeuverEntry: true)
         }
 
         // Band 3 & 4 (`rem >= D_postP4Min(v)`): Emit P4 ("繼續行駛 {距離} 後，{下一動作}") then route:
-        // - `rem >= D_preview(v) + D_buffer` -> PREVIEW (P4 -> P3 -> P2)
-        // - `rem <  D_preview(v) + D_buffer` -> skip P3 (`previewAnnounced = true`) -> PRE_MANEUVER (P4 -> P2)
-        if rem >= dPreviewVal + Self.defaultBufferMeters {
+        // - `rem >= D_preview(v) + D_buffer(v)` -> PREVIEW (P4 -> P3 -> P2)
+        // - `rem <  D_preview(v) + D_buffer(v)` -> skip P3 (`previewAnnounced = true`) -> PRE_MANEUVER (P4 -> P2)
+        if rem >= dPreviewVal + dBufferVal {
             state = .preview
         } else {
             steps[activeIndex].previewAnnounced = true
             state = .preManeuver
         }
         let tokens = Self.buildPostDistanceAnnouncement(step: step, remainingMeters: rem, language: language)
-        return SHVoiceGuidanceEmission(priority: .p4PostManeuver, tokens: tokens)
+        return SHVoiceGuidanceEmission(priority: .p4PostManeuver, tokens: tokens, isPostManeuverEntry: true)
     }
 
     // MARK: - Section 5 Phrase Builders (Tokenized for TTS-First + Custom Voice Pack Override)

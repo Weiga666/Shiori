@@ -117,6 +117,66 @@ public enum SHAutoThemeScheduleMode: String, CaseIterable, Codable, Sendable, Id
     }
 }
 
+/// User-selectable distance multiplier for spoken speed-camera & tech-enforcement alerts.
+/// Persisted in UserDefaults / `@AppStorage` under `"shiori.cameraAlertDistanceProfile"`.
+public enum SHCameraAlertDistanceProfile: String, CaseIterable, Codable, Sendable, Identifiable {
+    case near = "near"
+    case standard = "standard"
+    case far = "far"
+
+    public static let storageKey = "shiori.cameraAlertDistanceProfile"
+
+    public var id: String { rawValue }
+
+    public var multiplier: Double {
+        switch self {
+        case .near:     return 0.75
+        case .standard: return 1.0
+        case .far:      return 1.35
+        }
+    }
+
+    public func localizedName(_ lang: SHAppLanguage) -> String {
+        switch (self, lang) {
+        case (.near, .traditionalChinese):     return "近距（0.75×）"
+        case (.near, .english):                return "Near (0.75×)"
+        case (.near, .japanese):               return "近距離（0.75×）"
+        case (.standard, .traditionalChinese): return "標準（1.0×）"
+        case (.standard, .english):            return "Standard (1.0×)"
+        case (.standard, .japanese):           return "標準（1.0×）"
+        case (.far, .traditionalChinese):      return "遠距（1.35×）"
+        case (.far, .english):                 return "Far (1.35×)"
+        case (.far, .japanese):                return "遠距離（1.35×）"
+        }
+    }
+}
+
+/// Spoken output style for AI tech-enforcement & red-light intersection cameras.
+/// Persisted in UserDefaults / `@AppStorage` under `"shiori.techEnforcementVoiceStyle"`.
+public enum SHTechEnforcementVoiceStyle: String, CaseIterable, Codable, Sendable, Identifiable {
+    case shortVoice = "shortVoice"
+    case chimeOnly = "chimeOnly"
+    case visualOnly = "visualOnly"
+
+    public static let storageKey = "shiori.techEnforcementVoiceStyle"
+
+    public var id: String { rawValue }
+
+    public func localizedName(_ lang: SHAppLanguage) -> String {
+        switch (self, lang) {
+        case (.shortVoice, .traditionalChinese): return "精簡短句（前方科技執法）"
+        case (.shortVoice, .english):            return "Short Voice"
+        case (.shortVoice, .japanese):           return "短い音声"
+        case (.chimeOnly, .traditionalChinese):  return "精簡短音"
+        case (.chimeOnly, .english):             return "Chime Only"
+        case (.chimeOnly, .japanese):            return "短い効果音のみ"
+        case (.visualOnly, .traditionalChinese): return "僅畫面顯示"
+        case (.visualOnly, .english):            return "Visual Only"
+        case (.visualOnly, .japanese):           return "画面表示のみ"
+        }
+    }
+}
+
 public enum SHThemePreset: String, CaseIterable, Codable, Sendable, Identifiable {
     case glacierWhite = "冰川白"
     case obsidianDark = "曜石黑"
@@ -346,6 +406,8 @@ public final class ThemeManager {
     public var enableTechEnforcementAlerts: Bool { didSet { persist() } }
     public var enableSectionSpeedAlerts: Bool { didSet { persist() } }
     public var enableFreewayLaneSpeedAdvisory: Bool { didSet { persist() } }
+    public var cameraAlertDistanceProfile: SHCameraAlertDistanceProfile { didSet { persist() } }
+    public var techEnforcementVoiceStyle: SHTechEnforcementVoiceStyle { didSet { persist() } }
     public var enableJunctionRealViewPopup: Bool { didSet { persist() } }
     public var junctionFallbackMode: SHJunctionFallbackMode { didSet { persist() } }
     public var junctionTriggerScope: SHJunctionTriggerScope { didSet { persist() } }
@@ -537,6 +599,10 @@ public final class ThemeManager {
         self.enableTechEnforcementAlerts = UserDefaults.standard.object(forKey: "shiori.alert.techEnforcement") as? Bool ?? true
         self.enableSectionSpeedAlerts = UserDefaults.standard.object(forKey: "shiori.alert.sectionSpeed") as? Bool ?? true
         self.enableFreewayLaneSpeedAdvisory = UserDefaults.standard.object(forKey: "shiori.alert.freewayLaneSpeed") as? Bool ?? true
+        self.cameraAlertDistanceProfile = UserDefaults.standard.string(forKey: SHCameraAlertDistanceProfile.storageKey)
+            .flatMap(SHCameraAlertDistanceProfile.init(rawValue:)) ?? .standard
+        self.techEnforcementVoiceStyle = UserDefaults.standard.string(forKey: SHTechEnforcementVoiceStyle.storageKey)
+            .flatMap(SHTechEnforcementVoiceStyle.init(rawValue:)) ?? .shortVoice
         self.enableJunctionRealViewPopup = UserDefaults.standard.object(forKey: "shiori.alert.junctionPopup") as? Bool ?? true
         self.junctionFallbackMode = Self.resolveMigratedJunctionFallbackMode(defaults: UserDefaults.standard)
         self.junctionTriggerScope = UserDefaults.standard.string(forKey: "shiori.alert.junctionTriggerScope")
@@ -635,6 +701,10 @@ public final class ThemeManager {
         self.enableTechEnforcementAlerts = UserDefaults.standard.object(forKey: "shiori.alert.techEnforcement") as? Bool ?? true
         self.enableSectionSpeedAlerts = UserDefaults.standard.object(forKey: "shiori.alert.sectionSpeed") as? Bool ?? true
         self.enableFreewayLaneSpeedAdvisory = UserDefaults.standard.object(forKey: "shiori.alert.freewayLaneSpeed") as? Bool ?? true
+        self.cameraAlertDistanceProfile = UserDefaults.standard.string(forKey: SHCameraAlertDistanceProfile.storageKey)
+            .flatMap(SHCameraAlertDistanceProfile.init(rawValue:)) ?? .standard
+        self.techEnforcementVoiceStyle = UserDefaults.standard.string(forKey: SHTechEnforcementVoiceStyle.storageKey)
+            .flatMap(SHTechEnforcementVoiceStyle.init(rawValue:)) ?? .shortVoice
         self.enableJunctionRealViewPopup = UserDefaults.standard.object(forKey: "shiori.alert.junctionPopup") as? Bool ?? true
         self.junctionFallbackMode = UserDefaults.standard.string(forKey: "shiori.alert.junctionFallbackMode")
             .flatMap(SHJunctionFallbackMode.init(rawValue:)) ?? .firstPerson3D
@@ -956,6 +1026,8 @@ public final class ThemeManager {
         UserDefaults.standard.set(enableTechEnforcementAlerts, forKey: "shiori.alert.techEnforcement")
         UserDefaults.standard.set(enableSectionSpeedAlerts, forKey: "shiori.alert.sectionSpeed")
         UserDefaults.standard.set(enableFreewayLaneSpeedAdvisory, forKey: "shiori.alert.freewayLaneSpeed")
+        UserDefaults.standard.set(cameraAlertDistanceProfile.rawValue, forKey: SHCameraAlertDistanceProfile.storageKey)
+        UserDefaults.standard.set(techEnforcementVoiceStyle.rawValue, forKey: SHTechEnforcementVoiceStyle.storageKey)
         UserDefaults.standard.set(enableJunctionRealViewPopup, forKey: "shiori.alert.junctionPopup")
         UserDefaults.standard.set(junctionFallbackMode.rawValue, forKey: "shiori.alert.junctionFallbackMode")
         UserDefaults.standard.set(junctionTriggerScope.rawValue, forKey: "shiori.alert.junctionTriggerScope")

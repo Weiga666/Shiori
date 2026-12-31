@@ -165,6 +165,7 @@ public final class VoicevoxEngineManager {
     @ObservationIgnored private var loadedVvmFileName: String?
     @ObservationIgnored private var precacheTask: Task<Void, Never>?
     @ObservationIgnored private var downloadTask: Task<Void, Never>?
+    @ObservationIgnored private var activeForegroundSynthCount: Int = 0
     /// Req #111 (v1.0.62): Invoked when user changes VOICEVOX character/style so `AudioPromptManager`
     /// saves the updated voice source into the currently active audio output device's profile!
     @ObservationIgnored public var onSelectionChanged: (@MainActor () -> Void)?
@@ -902,14 +903,19 @@ public final class VoicevoxEngineManager {
     }
 
     /// Synthesizes or retrieves cached loudness-boosted (or `-16 dBFS` communication-calibrated) WAV data!
-    /// - Parameter applyTone: Set `false` (default) when `phrase` has ALREADY been resolved through the character's
-    ///   `SHVoicevoxCharacterScriptPack` so user manual script edits are spoken verbatim without mangling!
+    /// - Parameters:
+    ///   - applyTone: Set `false` (default) when `phrase` has ALREADY been resolved through the character's
+    ///     `SHVoicevoxCharacterScriptPack` so user manual script edits are spoken verbatim without mangling!
+    ///   - isBackgroundPrefetch: When `true`, yields immediately if foreground navigation synthesis is active
+    ///     and executes at `.utility` priority so prefetching never starves live driving prompts.
     public func synthesizeLoudnessBoostedWav(
         phrase: String,
         highBoost: Bool,
         applyTone: Bool = false,
-        communicationCalibrated: Bool = false
+        communicationCalibrated: Bool = false,
+        isBackgroundPrefetch: Bool = false
     ) async -> Data? {
+        guard !Task.isCancelled else { return nil }
         guard let styleID = activeStyleID, activeVvmFileName != nil else { return nil }
         let finalText = (applyTone ? applyZundamonToneIfNeeded(phrase) : phrase)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -925,33 +931,72 @@ public final class VoicevoxEngineManager {
 
         // 1. Instant disk cache hit (< 2 ms, zero CPU!)
         if let cached = try? Data(contentsOf: cacheURL), cached.count > 64 {
-            return cached
+            return Task.isCancelled ? nil : cached
         }
+
+        // Background prefetch immediately yields whenever foreground navigation speech is synthesizing.
+        if isBackgroundPrefetch && activeForegroundSynthCount > 0 {
+            return nil
+        }
+
+        if !isBackgroundPrefetch {
+            activeForegroundSynthCount += 1
+        }
+        defer {
+            if !isBackgroundPrefetch {
+                activeForegroundSynthCount = max(0, activeForegroundSynthCount - 1)
+            }
+        }
+
+        guard !Task.isCancelled else { return nil }
 
         // 2. Ensure native VOICEVOX synthesizer + active `.vvm` are loaded
         guard await ensureEngineAndActiveModelLoaded() else { return nil }
+        guard !Task.isCancelled else { return nil }
+        if isBackgroundPrefetch && activeForegroundSynthCount > 0 {
+            return nil
+        }
 
-        // 3. Off-main neural synthesis via `voicevox_core` + loudness normalization
-        let synthResult: Result<Data, Error> = await Task.detached(priority: .userInitiated) {
+        // 3. Off-main neural synthesis via `voicevox_core` + loudness normalization with cancellation forwarding
+        let synthPriority: TaskPriority = isBackgroundPrefetch ? .utility : .userInitiated
+        let worker = Task.detached(priority: synthPriority) { () -> Result<Data, Error> in
+            if Task.isCancelled {
+                return .failure(CancellationError())
+            }
             do {
                 let rawWav = try SHVoicevoxBridge.shared().synthesize(text: finalText, styleId: styleID, speedScale: speed)
+                if Task.isCancelled {
+                    return .failure(CancellationError())
+                }
                 let boosted = AudioPromptManager.boostWavLoudness(
                     wavData: rawWav,
                     highBoost: highBoost,
                     communicationCalibrated: communicationCalibrated
                 )
+                if Task.isCancelled {
+                    return .failure(CancellationError())
+                }
                 try? boosted.write(to: cacheURL, options: .atomic)
                 return .success(boosted)
             } catch {
                 return .failure(error)
             }
-        }.value
+        }
+        let synthResult: Result<Data, Error> = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+
+        guard !Task.isCancelled else { return nil }
 
         switch synthResult {
         case .success(let wav):
             return wav
         case .failure(let err):
-            lastErrorMessage = err.localizedDescription
+            if !(err is CancellationError) {
+                lastErrorMessage = err.localizedDescription
+            }
             return nil
         }
     }
@@ -972,12 +1017,21 @@ public final class VoicevoxEngineManager {
         precacheCompletedCount = 0
         precacheTotalCount = allPhrases.count
 
-        precacheTask = Task { @MainActor [weak self] in
+        precacheTask = Task(priority: .utility) { @MainActor [weak self] in
             guard let self else { return }
             defer { self.isPrecaching = false }
             for phrase in allPhrases {
+                while self.activeForegroundSynthCount > 0 && !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
                 if Task.isCancelled { break }
-                _ = await self.synthesizeLoudnessBoostedWav(phrase: phrase, highBoost: highBoost, applyTone: false)
+                _ = await self.synthesizeLoudnessBoostedWav(
+                    phrase: phrase,
+                    highBoost: highBoost,
+                    applyTone: false,
+                    isBackgroundPrefetch: true
+                )
+                if Task.isCancelled { break }
                 self.precacheCompletedCount += 1
             }
             if !Task.isCancelled {

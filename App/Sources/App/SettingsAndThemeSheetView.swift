@@ -449,7 +449,7 @@ private struct NavAlertSettingsSubView: View {
 
     var body: some View {
         Form {
-            Section(theme.tr("執法與測速照相提醒", "Enforcement & Speed Camera Alerts")) {
+            Section {
                 Toggle(isOn: $theme.enableFixedCameraAlerts) {
                     Label(theme.tr("固定／移動測速照相提醒", "Fixed & Mobile Speed Cameras"), systemImage: "camera.metering.spot")
                 }
@@ -465,6 +465,34 @@ private struct NavAlertSettingsSubView: View {
                         systemImage: "road.lanes"
                     )
                 }
+                Picker(
+                    theme.tr("測速語音預警距離", "Camera Voice Distance", "取締り音声の通知距離"),
+                    selection: $theme.cameraAlertDistanceProfile
+                ) {
+                    ForEach(SHCameraAlertDistanceProfile.allCases) { profile in
+                        Text(profile.localizedName(theme.appLanguage)).tag(profile)
+                    }
+                }
+                if theme.enableTechEnforcementAlerts {
+                    Picker(
+                        theme.tr("科技執法語音方式", "Tech Enforcement Style", "AI取締りの音声形式"),
+                        selection: $theme.techEnforcementVoiceStyle
+                    ) {
+                        ForEach(SHTechEnforcementVoiceStyle.allCases) { style in
+                            Text(style.localizedName(theme.appLanguage)).tag(style)
+                        }
+                    }
+                }
+            } header: {
+                Text(theme.tr("執法與測速照相提醒", "Enforcement & Speed Camera Alerts"))
+            } footer: {
+                Text(
+                    theme.tr(
+                        "畫面雷達仍會提前顯示，語音預告則依車速、道路層級與距離檔位動態觸發。",
+                        "Radar icons still appear early on screen while voice alerts adapt to speed, road class, and distance profile.",
+                        "画面アイコンは早めに表示され、音声は速度・道路種別・距離設定に応じて通知します。"
+                    )
+                )
             }
 
             Section(theme.tr("超速與路口俯視圖", "Overspeed & Tactical Junction View")) {

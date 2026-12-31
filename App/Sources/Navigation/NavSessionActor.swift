@@ -396,12 +396,35 @@ public final class NavSessionController {
     var isProcessingTelemetrySample: Bool = false
     /// Coalesces the latest real GPS fix arriving while an async snap is in-flight so real fixes are NEVER dropped!
     var queuedRealTelemetrySample: SHFusedTelemetrySample?
-    /// Item #5 Spec Compliance: Monotonic set of already-announced camera IDs (mapped to pole coordinate so
-    /// each enforcement camera is spoken STRICTLY ONCE; only pruned after traveling > 500m past it).
-    var announcedCameraCoords: [Int32: CLLocationCoordinate2D] = [:]
+    /// Monotonic record of already-announced camera IDs (mapped to pole coordinate, timestamp, trigger distance, and type)
+    /// so each enforcement camera is spoken STRICTLY ONCE without resetting on deceleration or transient link switches.
+    public struct AnnouncedCameraRecord: Sendable {
+        public let coordinate: CLLocationCoordinate2D
+        public let announcedAt: TimeInterval
+        public let triggerDistM: Double
+        public let cameraType: SHCameraType
+
+        public init(
+            coordinate: CLLocationCoordinate2D,
+            announcedAt: TimeInterval,
+            triggerDistM: Double,
+            cameraType: SHCameraType = .fixedSpeed
+        ) {
+            self.coordinate = coordinate
+            self.announcedAt = announcedAt
+            self.triggerDistM = triggerDistM
+            self.cameraType = cameraType
+        }
+    }
+
+    var announcedCameraCoords: [Int32: AnnouncedCameraRecord] = [:]
     var activeAnnouncedCamera: SHSpeedCameraAlert?
     var activeAnnouncedCameras: [Int32: SHSpeedCameraAlert] = [:]
     var lastCameraPassedChimeTimestamp: TimeInterval = 0
+    var lastNonSectionCameraVoiceTimestamp: TimeInterval = 0
+    var lastSectionStartLimitSpokenTimestamp: TimeInterval = 0
+    var lastSectionStartLimitSpokenKmh: Int = 0
+    var overspeedSlowDownSpokenCameraIDs: Set<Int32> = []
     var lastOverspeedVoiceTimestamp: TimeInterval = 0
     var driveSessionStartTimestamp: TimeInterval = 0
     var didPlayFatigueBreakEasterEgg: Bool = false
@@ -456,12 +479,80 @@ public final class NavSessionController {
         syncAudioNavigationState()
     }
 
-    /// Preserved 100% unchanged initial speed-camera announcement lookahead distance (`420m..1200m`).
+    /// Preserved 100% unchanged initial speed-camera HUD lookahead distance (`420m..1200m`).
     /// At 40km/h -> ~420m, 60km/h -> ~617m, 80km/h -> ~822m, 100km/h -> ~1028m, 110km/h -> ~1131m.
     nonisolated public static func dynamicCameraAnnouncementDistanceMeters(speedKmh: Double) -> Double {
         let speedMps = max(0.0, speedKmh / 3.6)
         let speechLeadM = speedMps * 5.0
         return min(1200.0, max(420.0, speedMps * 32.0 + speechLeadM))
+    }
+
+    /// Tiered spoken camera alert trigger distance decoupled from the early HUD radar lookahead.
+    /// Returns `0.0` below 12 km/h (red-light stops / creeping traffic) so non-overspeed chatter is suppressed.
+    nonisolated public static func voiceCameraTriggerDistanceMeters(
+        cameraType: SHCameraType,
+        speedKmh: Double,
+        roadFRC: UInt8,
+        speedLimitKmh: Int,
+        profile: SHCameraAlertDistanceProfile = .standard
+    ) -> Double {
+        guard speedKmh >= 12.0 else { return 0.0 }
+        let v = speedKmh / 3.6
+        let base: Double
+        switch cameraType {
+        case .aiEnforcement, .redLight:
+            base = min(280.0, max(150.0, v * 9.0))
+        case .fixedSpeed, .mobileSpeed, .redLightSpeed:
+            if speedLimitKmh > 80 {
+                base = min(650.0, max(450.0, v * 18.0))
+            } else if roadFRC >= 3 || (speedLimitKmh > 0 && speedLimitKmh <= 50) {
+                base = min(320.0, max(180.0, v * 13.0))
+            } else if roadFRC == 2 || (51...80).contains(speedLimitKmh) {
+                base = min(480.0, max(280.0, v * 15.0))
+            } else {
+                base = min(650.0, max(450.0, v * 18.0))
+            }
+        case .sectionStart:
+            base = min(650.0, max(250.0, v * 16.0))
+        case .sectionEnd:
+            return 0.0
+        }
+        return base * profile.multiplier
+    }
+
+    /// Pure pruning rule for `announcedCameraCoords`.
+    /// Never prunes on temporary deceleration, vanished lookahead boost, or transient link switch.
+    /// Clears a camera that is no longer ahead only when expired (`> 180s`), far away (`> max(1000, triggerDistM + 350)`),
+    /// or confirmed > 60m behind the vehicle while > 250m away.
+    nonisolated public static func shouldRetainAnnouncedCamera(
+        record: AnnouncedCameraRecord,
+        isStillAhead: Bool,
+        vehicleCoordinate: CLLocationCoordinate2D,
+        vehicleHeadingDegrees: Double,
+        now: TimeInterval
+    ) -> Bool {
+        if isStillAhead {
+            return true
+        }
+        if (now - record.announcedAt) > 180.0 {
+            return false
+        }
+        let dist = planarApproxDistanceMeters(vehicleCoordinate, record.coordinate)
+        let pruneRadius = max(1000.0, record.triggerDistM + 350.0)
+        if dist > pruneRadius {
+            return false
+        }
+        if dist > 250.0 {
+            let bearingToCam = bearingDegrees(from: vehicleCoordinate, to: record.coordinate)
+            let relAngle = angleDifferenceDegrees(vehicleHeadingDegrees, bearingToCam)
+            if relAngle >= 110.0 {
+                let behindMeters = dist * cos((180.0 - relAngle) * .pi / 180.0)
+                if behindMeters > 60.0 {
+                    return false
+                }
+            }
+        }
+        return true
     }
 
     /// Req #6 (v3.2.0): Unified TTA-based overspeed alert lead distance (`max(80m, min(dynamicCamDist, (speedKmh/3.6) * leadSeconds))`).
@@ -1065,7 +1156,17 @@ public final class NavSessionController {
                 return
             }
             if !combinedTokens.isEmpty {
-                audioManager.enqueueNavigationTokens(combinedTokens, priority: initialEmission.priority)
+                let hasDepartEgg = combinedTokens.contains(where: { $0.slotID == "egg_depart" })
+                let initStepRouteIdx: Int? = (voiceGuidanceEngine.activeIndex < voiceGuidanceEngine.steps.count)
+                    ? voiceGuidanceEngine.steps[voiceGuidanceEngine.activeIndex].routeStepIndex
+                    : nil
+                audioManager.enqueueNavigationTokens(
+                    combinedTokens,
+                    priority: initialEmission.priority,
+                    isPostManeuverEntry: hasDepartEgg || initialEmission.isPostManeuverEntry,
+                    isUrgentPreempt: (initialEmission.priority == .p1Arrival),
+                    stepRouteIndex: initStepRouteIdx
+                )
             }
         } else if voiceGuidanceEngine.state == .arrived {
             completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: false)
@@ -1199,17 +1300,16 @@ public final class NavSessionController {
         prewarmFreewayTunnelCacheIfNeeded(for: route)
     }
 
-    /// Shared voice trigger lead-time distance compensation (speech duration + BT wake + GNSS filter lag),
-    /// reused by both `NavVoiceGuidanceEngine` and `NavSession+FreewayLaneSpeed` so Top Banner tunnel lane speeds
-    /// and P3 tunnel voice preview stay strictly synchronized!
+    /// Shared voice trigger lead-time distance compensation using smoothed speed and hardware latency only
+    /// (`dPre(v) = v * 7.0s` already carries reaction time, so avoid double-counting 3+ seconds of lead).
     func currentVoiceLagPredictMeters() -> Double {
-        guard currentSpeedKmh >= 8.0 else { return 0.0 }
-        let speedMps = max(0.0, currentSpeedKmh / 3.6)
+        let smoothSpeedMps = max(0.0, voiceGuidanceEngine.currentSmoothedSpeedMps)
+        guard smoothSpeedMps >= (8.0 / 3.6) else { return 0.0 }
         let btLeadSec = Double(audioManager.bluetoothLeadInSilenceMs) / 1000.0
         let voiceLeadSec: Double = isSimulating
-            ? min(3.0, max(2.2, 2.35 + btLeadSec))
-            : min(4.0, max(3.0, 3.05 + btLeadSec))
-        return speedMps * voiceLeadSec
+            ? min(1.5, max(0.75, 0.80 + btLeadSec))
+            : min(1.8, max(0.8, 0.85 + btLeadSec))
+        return smoothSpeedMps * voiceLeadSec
     }
 
     // Waypoints management & multi-leg chaining extracted to `NavSession+Waypoints.swift` (Audit #9, v1.0.25)
@@ -1349,6 +1449,10 @@ public final class NavSessionController {
         voiceGuidanceEngine.reset(steps: [])
         lastSpokenRouteStepIndex = nil
         announcedCameraCoords.removeAll()
+        overspeedSlowDownSpokenCameraIDs.removeAll()
+        lastNonSectionCameraVoiceTimestamp = 0
+        lastSectionStartLimitSpokenTimestamp = 0
+        lastSectionStartLimitSpokenKmh = 0
         junctionViewCoordinator.reset()
         cachedJunctionEventsRouteID = nil
         cachedJunctionEvents = []
@@ -2073,13 +2177,13 @@ public final class NavSessionController {
             }
         }
 
-        // 2. Speed-Formula Camera Alerts with ~5.0s Speech+Reaction Lead-Time Compensation + Predictive Turn Collision Scheduler:
-        // Initial announcement distance is preserved 100% unchanged:
-        // At 40km/h -> ~420m, 60km/h -> ~617m, 80km/h -> ~822m, 100km/h -> ~1028m, 110km/h -> ~1131m.
+        // 2. Decoupled HUD Camera Lookahead vs Tiered Voice Trigger Distances + Cross-Type Dedup & Global Throttle:
+        // HUD lookahead stays 100% unchanged (`420m..1200m`), while spoken camera prompts use
+        // `voiceCameraTriggerDistanceMeters` (no +120m boost) with 12s/6s cooldown and <= 65m intersection merging.
         let camSpeedMps = max(0.0, currentSpeedKmh / 3.6)
+        let currentRoadFRC: UInt8 = effectiveSnap?.roadFRC ?? 3
         let dynamicCamDist = Self.dynamicCameraAnnouncementDistanceMeters(speedKmh: currentSpeedKmh)
         let sectionStartCamDist = min(1300.0, max(540.0, dynamicCamDist + 100.0))
-        let overspeedLeadDist = Self.overspeedAlertLeadDistanceMeters(speedKmh: currentSpeedKmh, leadSeconds: 10.0)
         // Req #51 Predictive Lookahead: Estimate Time-To-Trigger for the next P2 turn so camera alerts NEVER
         // collide with or get cut off mid-sentence by an imminent P2 navigation prompt!
         let predictedSecondsToNextP2: Double? = {
@@ -2088,19 +2192,13 @@ public final class NavSessionController {
             let distUntilP2 = distanceToNextManeuverMeters - dPreNow
             return distUntilP2 / camSpeedMps
         }()
-        // Early Lead-In: If a P2 turn will trigger in 3.5..8.0s, pull camera announcement up to +120m earlier
-        // so the camera finishes speaking cleanly BEFORE P2 arrives!
-        let earlyCameraLeadInBoost: Double = {
-            guard let ttt = predictedSecondsToNextP2, ttt >= 3.5, ttt <= 8.0 else { return 0.0 }
-            return 120.0
-        }()
         // Collision Deferral: If a P2 turn is imminent within 0.0..3.5s, defer starting a new P3 camera prompt
         // until P2 finishes instead of starting a doomed sentence that will be preempted 1.5s later!
         let deferCameraForImminentP2: Bool = {
             guard let ttt = predictedSecondsToNextP2 else { return false }
             return ttt > 0.0 && ttt <= 3.5
         }()
-        var queryLookaheadDist = sectionStartCamDist + earlyCameraLeadInBoost
+        var queryLookaheadDist = sectionStartCamDist
         // While inside a Section Speed zone, extend the topology lookahead to cover the remaining corridor so the
         // paired END gate stays continuously tracked along the road/route (proves the vehicle is still in the zone).
         if let zone = activeSectionSpeedZone {
@@ -2165,7 +2263,7 @@ public final class NavSessionController {
 
         let filteredCams = rawCams.filter { cam in
             // Bug #43/#44: section_end gates is tracked internally by updateSectionSpeedZoneMonitor
-            let camDistCap = ((cam.cameraType == .sectionStart) ? sectionStartCamDist : dynamicCamDist) + earlyCameraLeadInBoost
+            let camDistCap = (cam.cameraType == .sectionStart) ? sectionStartCamDist : dynamicCamDist
             guard cam.cameraType != .sectionEnd, cam.distanceMeters <= camDistCap else { return false }
             switch cam.cameraType {
             case .sectionStart, .sectionEnd:
@@ -2180,16 +2278,29 @@ public final class NavSessionController {
         // while strictly preserving sectionStart / sectionEnd gates and preferring richer AI enforcement tags).
         let cams = Self.deduplicateApproachingCameras(filteredCams)
         approachingCameras = cams
+        var validSafetyCameraIDs = Set(cams.map(\.id))
+        if let zone = activeSectionSpeedZone {
+            validSafetyCameraIDs.insert(zone.startCameraID)
+            if zone.endCameraID > 0 { validSafetyCameraIDs.insert(zone.endCameraID) }
+        }
+        if let pendingStart = pendingSectionStartCam {
+            validSafetyCameraIDs.insert(pendingStart.id)
+        }
+        audioManager.dropPendingSafetyAlert(ifExpiredOrMissingIn: validSafetyCameraIDs)
 
         // Track all announced cameras independently so passing Camera #1 NEVER delays announcing Camera #2!
-        // Play passing chime for each normal camera when physically cleared, and prune announced IDs only > 500m away.
+        // Play passing chime for speed-enforced cameras only (never aiEnforcement / redLight by default).
         if !activeAnnouncedCameras.isEmpty {
             let aheadIDs = Set(cams.map(\.id))
             var passedIDs: [Int32] = []
             for (cid, announced) in activeAnnouncedCameras where !aheadIDs.contains(cid) {
                 passedIDs.append(cid)
                 let distToAnnounced = Self.planarApproxDistanceMeters(currentCoordinate, announced.coordinate)
-                if driveMode != .idle && announced.cameraType != .sectionStart && distToAnnounced <= 180.0 &&
+                if driveMode != .idle &&
+                   announced.cameraType != .sectionStart &&
+                   announced.cameraType != .aiEnforcement &&
+                   announced.cameraType != .redLight &&
+                   distToAnnounced <= 180.0 &&
                    themeManager.canPlayCameraPassedChime &&
                    (sample.timestamp - lastCameraPassedChimeTimestamp) >= 2.0 {
                     lastCameraPassedChimeTimestamp = sample.timestamp
@@ -2205,20 +2316,26 @@ public final class NavSessionController {
             }
         }
         activeAnnouncedCamera = cams.first(where: { activeAnnouncedCameras[$0.id] != nil })
-        // Prune announcedCameraCoords ONLY after driving > 500m away from a camera that is no longer ahead
+        // Prune announcedCameraCoords conservatively via `shouldRetainAnnouncedCamera` so deceleration,
+        // boost drop-off, or transient link switches NEVER clear and re-announce the same camera.
         if !announcedCameraCoords.isEmpty {
             let aheadIDs = Set(cams.map(\.id))
-            announcedCameraCoords = announcedCameraCoords.filter { camID, coord in
-                aheadIDs.contains(camID) || Self.planarApproxDistanceMeters(currentCoordinate, coord) <= 500.0
+            announcedCameraCoords = announcedCameraCoords.filter { camID, record in
+                Self.shouldRetainAnnouncedCamera(
+                    record: record,
+                    isStillAhead: aheadIDs.contains(camID),
+                    vehicleCoordinate: currentCoordinate,
+                    vehicleHeadingDegrees: currentHeading,
+                    now: sample.timestamp
+                )
             }
+            overspeedSlowDownSpokenCameraIDs.formIntersection(announcedCameraCoords.keys)
         }
 
         // Strict Enforcement Spec:
-        // 1. Distance threshold is formula-driven with 5.0s speech+reaction lead-time compensation.
-        // 2. Post-maneuver barrier applies ONLY to true turns/ramps/U-turns/roundabouts (NEVER slight forks!),
-        //    so cameras right after slight highway forks are announced promptly.
-        // 3. Each camera ID is announced independently & STRICTLY ONCE (`announcedCameraCoords[cam.id] == nil`),
-        //    without blocking downstream cameras behind an already-announced upstream camera.
+        // 1. Voice trigger distance is tiered by cameraType, speed, roadFRC, speedLimitKmh, and user distance profile.
+        // 2. Post-maneuver barrier applies ONLY to true turns/ramps/U-turns/roundabouts (NEVER slight forks!).
+        // 3. Cross-type intersection grouping (<= 65m) speaks at most once per intersection using priority ranking.
         let upcomingActionRawDistanceLimit: Double? = {
             guard driveMode == .activeNavigation,
                   let route = activeRoute,
@@ -2241,36 +2358,88 @@ public final class NavSessionController {
         }()
 
         if driveMode != .idle && driveMode != .routePreview {
-            // 1) Independently find the closest UNANNOUNCED camera eligible right now (never blocked by upstream cameras!)
-            let unannouncedCam = cams.first(where: { cam in
+            let distanceProfile = themeManager.cameraAlertDistanceProfile
+            let techVoiceStyle = themeManager.techEnforcementVoiceStyle
+            // 1) Independently find the highest-priority eligible unannounced camera (preferring sectionStart if in range).
+            let eligibleUnannounced = cams.filter { cam in
                 guard announcedCameraCoords[cam.id] == nil else { return false }
                 if activeSectionSpeedZone != nil && cam.cameraType == .sectionStart {
                     return false
                 }
-                let camLimitDist = ((cam.cameraType == .sectionStart) ? sectionStartCamDist : dynamicCamDist) + earlyCameraLeadInBoost
-                guard cam.distanceMeters <= camLimitDist else { return false }
+                let camLimitDist = Self.voiceCameraTriggerDistanceMeters(
+                    cameraType: cam.cameraType,
+                    speedKmh: currentSpeedKmh,
+                    roadFRC: currentRoadFRC,
+                    speedLimitKmh: cam.speedLimitKmh,
+                    profile: distanceProfile
+                )
+                guard camLimitDist > 0.0, cam.distanceMeters <= camLimitDist else { return false }
                 if let turnLim = upcomingActionRawDistanceLimit, cam.distanceMeters > turnLim {
                     return false
                 }
                 return Self.shouldSpeakEnforcementAlert(for: cam, snap: effectiveSnap)
-            })
+            }
+            let unannouncedCam = eligibleUnannounced.first(where: { $0.cameraType == .sectionStart })
+                ?? eligibleUnannounced.first
 
-            if let nearestCam = unannouncedCam {
-                let urgentCloseDist = max(220.0, camSpeedMps * 8.0)
-                let isUrgentClose = nearestCam.distanceMeters <= urgentCloseDist
-                let blockedByPostTurnSpeech = audioManager.isSpeakingNavigationPostManeuver && !isUrgentClose
-                let blockedByImminentP2 = deferCameraForImminentP2 && nearestCam.cameraType != .sectionStart && !isUrgentClose
+            if let candidateCam = unannouncedCam {
+                let group = Self.resolveVoiceCameraIntersectionGroup(
+                    anchor: candidateCam,
+                    candidates: filteredCams,
+                    mergeRadiusMeters: 65.0
+                )
+                let winner = group.representative
+                let winnerTriggerDist = Self.voiceCameraTriggerDistanceMeters(
+                    cameraType: winner.cameraType,
+                    speedKmh: currentSpeedKmh,
+                    roadFRC: currentRoadFRC,
+                    speedLimitKmh: winner.speedLimitKmh,
+                    profile: distanceProfile
+                )
+                let isTechOnlyCam = (winner.cameraType == .aiEnforcement || winner.cameraType == .redLight)
+                let isVisualOnlySuppressed = isTechOnlyCam && techVoiceStyle == .visualOnly
+                let isSpeedCamCurrentlyOverspeed = (winner.cameraType != .sectionStart &&
+                    winner.speedLimitKmh > 0 &&
+                    currentSpeedKmh > Double(winner.speedLimitKmh + themeManager.overspeedToleranceKmh))
+                let globalCooldownSec: TimeInterval = isSpeedCamCurrentlyOverspeed ? 6.0 : 12.0
+                let blockedByGlobalCooldown = !isVisualOnlySuppressed &&
+                    (winner.cameraType != .sectionStart) &&
+                    (lastNonSectionCameraVoiceTimestamp > 0) &&
+                    ((sample.timestamp - lastNonSectionCameraVoiceTimestamp) < globalCooldownSec)
+                let urgentCloseDist = max(90.0, camSpeedMps * 5.0)
+                let isUrgentClose = !isTechOnlyCam && (winner.distanceMeters <= urgentCloseDist)
+                let blockedByPostTurnSpeech = !isVisualOnlySuppressed && audioManager.isSpeakingNavigationPostManeuver && !isUrgentClose
+                let blockedByImminentP2 = !isVisualOnlySuppressed && deferCameraForImminentP2 && winner.cameraType != .sectionStart && !isUrgentClose
 
-                if !blockedByPostTurnSpeech && !blockedByImminentP2 {
-                    announcedCameraCoords[nearestCam.id] = nearestCam.coordinate
-                    // v3.4.1 Task 3: Also mark every sibling camera in the same co-located group as announced so
-                    // passing one camera NEVER triggers a duplicate voice alert for its adjacent fast/slow-lane twin!
-                    for sibling in rawCams where sibling.id != nearestCam.id && Self.areDuplicateSpeedCameras(nearestCam, sibling) {
-                        announcedCameraCoords[sibling.id] = sibling.coordinate
+                if !blockedByGlobalCooldown && !blockedByPostTurnSpeech && !blockedByImminentP2 {
+                    let memberIDSet = Set(group.memberIDs)
+                    for member in filteredCams where memberIDSet.contains(member.id) {
+                        announcedCameraCoords[member.id] = AnnouncedCameraRecord(
+                            coordinate: member.coordinate,
+                            announcedAt: sample.timestamp,
+                            triggerDistM: max(winnerTriggerDist, member.distanceMeters),
+                            cameraType: member.cameraType
+                        )
                     }
-                    activeAnnouncedCameras[nearestCam.id] = nearestCam
-                    activeAnnouncedCamera = nearestCam
-                    if themeManager.canSpeakCamera(nearestCam.cameraType) {
+                    if announcedCameraCoords[winner.id] == nil {
+                        announcedCameraCoords[winner.id] = AnnouncedCameraRecord(
+                            coordinate: winner.coordinate,
+                            announcedAt: sample.timestamp,
+                            triggerDistM: winnerTriggerDist,
+                            cameraType: winner.cameraType
+                        )
+                    }
+                    for sibling in rawCams where sibling.id != winner.id && Self.areDuplicateSpeedCameras(winner, sibling) {
+                        announcedCameraCoords[sibling.id] = AnnouncedCameraRecord(
+                            coordinate: sibling.coordinate,
+                            announcedAt: sample.timestamp,
+                            triggerDistM: max(winnerTriggerDist, sibling.distanceMeters),
+                            cameraType: sibling.cameraType
+                        )
+                    }
+                    activeAnnouncedCameras[winner.id] = winner
+                    activeAnnouncedCamera = winner
+                    if themeManager.canSpeakCamera(winner.cameraType) && !isVisualOnlySuppressed {
                         let vLang = audioManager.voiceLanguage
                         let limitText: (Int) -> String = { spd in
                             switch vLang {
@@ -2279,111 +2448,138 @@ public final class NavSessionController {
                             case .traditionalChinese: return "限速 \(spd) 公里"
                             }
                         }
-                        let spokenCamDistM = max(50.0, nearestCam.distanceMeters - camSpeedMps * 3.0)
-                        if nearestCam.cameraType == .sectionStart {
+                        let spokenCamDistM = max(50.0, winner.distanceMeters - camSpeedMps * 1.5)
+                        let shouldSpeakDistancePrefix = winner.distanceMeters >= 100.0 && spokenCamDistM >= 70.0
+                        if winner.cameraType == .sectionStart {
                             // Bug #53 Fix: Section Speed Start Gate approaching uses P2 protected so overspeed NEVER suppresses it!
-                            let distTok = NavVoiceGuidanceEngine.distancePrefixToken(forMeters: spokenCamDistM, pauseAfter: true, language: vLang)
                             let sectionStartText: String = {
-                                switch vLang {
-                                case .english: return "average speed zone start ahead"
-                                case .japanese: return "区間速度取締りの開始地点です"
-                                case .traditionalChinese: return "有區間測速起點"
+                                if shouldSpeakDistancePrefix {
+                                    switch vLang {
+                                    case .english: return "average speed zone start ahead"
+                                    case .japanese: return "区間速度取締りの開始地点です"
+                                    case .traditionalChinese: return "有區間測速起點"
+                                    }
+                                } else {
+                                    switch vLang {
+                                    case .english: return "average speed zone start ahead"
+                                    case .japanese: return "この先、区間速度取締りの開始地点です"
+                                    case .traditionalChinese: return "前方有區間測速起點"
+                                    }
                                 }
                             }()
-                            var tokens: [SHVoiceToken] = [
-                                distTok,
-                                SHVoiceToken(
-                                    slotID: "cam_section",
-                                    text: sectionStartText,
-                                    pauseAfter: nearestCam.speedLimitKmh > 0
-                                )
-                            ]
-                            if nearestCam.speedLimitKmh > 0 {
-                                let limitSlot = Self.speedLimitVoiceSlot(forKmh: nearestCam.speedLimitKmh)
-                                tokens.append(SHVoiceToken(slotID: limitSlot, text: limitText(nearestCam.speedLimitKmh), pauseAfter: false))
+                            var tokens: [SHVoiceToken] = []
+                            if shouldSpeakDistancePrefix {
+                                tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: spokenCamDistM, pauseAfter: true, language: vLang))
+                            }
+                            tokens.append(SHVoiceToken(
+                                slotID: "cam_section",
+                                text: sectionStartText,
+                                pauseAfter: winner.speedLimitKmh > 0
+                            ))
+                            if winner.speedLimitKmh > 0 {
+                                let limitSlot = Self.speedLimitVoiceSlot(forKmh: winner.speedLimitKmh)
+                                tokens.append(SHVoiceToken(slotID: limitSlot, text: limitText(winner.speedLimitKmh), pauseAfter: false))
+                                lastSectionStartLimitSpokenTimestamp = sample.timestamp
+                                lastSectionStartLimitSpokenKmh = winner.speedLimitKmh
                             }
                             audioManager.enqueueSafetyTokens(
                                 tokens,
                                 priority: .p2PreManeuver,
                                 protected: true,
-                                deferBehindActiveNavigation: true
+                                deferBehindActiveNavigation: true,
+                                expiresAfterSeconds: 4.0,
+                                cameraID: winner.id
                             )
-                        } else if nearestCam.cameraType == .aiEnforcement {
-                            // Bug #61 Fix: Speak exact official AI tech-enforcement violation item decoded from alerts.sqlite!
-                            var tokens: [SHVoiceToken] = []
-                            if spokenCamDistM >= 70.0 {
-                                tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: spokenCamDistM, pauseAfter: true, language: vLang))
-                            }
-                            if nearestCam.enforcementTagCount == 1 && !nearestCam.enforcementLabel.isEmpty {
-                                let aiPrefix: String = {
-                                    switch vLang {
-                                    case .english: return "automated enforcement ahead"
-                                    case .japanese: return "AI自動取締りがあります"
-                                    case .traditionalChinese: return "有科技執法取締"
+                        } else if isTechOnlyCam {
+                            lastNonSectionCameraVoiceTimestamp = sample.timestamp
+                            if techVoiceStyle == .chimeOnly {
+                                audioManager.playCameraPassedChime()
+                            } else {
+                                // `.shortVoice`: crisp short prompt without verbose violation item lists; always `.p3Preview`.
+                                let camSlot = (winner.cameraType == .redLight) ? "cam_red_light" : "cam_ai"
+                                let shortText: String = {
+                                    switch (winner.cameraType, vLang) {
+                                    case (.redLight, .english):
+                                        return shouldSpeakDistancePrefix ? "red light camera" : "red light camera ahead"
+                                    case (.redLight, .japanese):
+                                        return shouldSpeakDistancePrefix ? "信号無視カメラです" : "この先、信号無視カメラです"
+                                    case (.redLight, .traditionalChinese):
+                                        return shouldSpeakDistancePrefix ? "闖紅燈照相" : "前方闖紅燈照相"
+                                    case (_, .english):
+                                        return shouldSpeakDistancePrefix ? "automated enforcement" : "automated enforcement ahead"
+                                    case (_, .japanese):
+                                        return shouldSpeakDistancePrefix ? "AI自動取締りです" : "この先、AI自動取締りです"
+                                    case (_, .traditionalChinese):
+                                        return shouldSpeakDistancePrefix ? "科技執法" : "前方科技執法"
                                     }
                                 }()
-                                tokens.append(SHVoiceToken(
-                                    slotID: "cam_ai",
-                                    text: aiPrefix,
-                                    pauseAfter: true
-                                ))
-                                let itemSlotID = SHVoiceSlotCatalog.techEnforcementSlotID(forZhItem: nearestCam.enforcementLabel)
-                                let itemSpoken = SHVoiceSlotCatalog.translateTechEnforcementItem(nearestCam.enforcementLabel, to: vLang)
-                                tokens.append(SHVoiceToken(slotID: itemSlotID, text: itemSpoken, pauseAfter: false))
-                            } else if nearestCam.enforcementTagCount >= 2 {
-                                let multiAiText = SHVoiceSlotCatalog.defaultText(for: "cam_ai_multi", language: vLang)
-                                tokens.append(SHVoiceToken(
-                                    slotID: "cam_ai_multi",
-                                    text: multiAiText,
-                                    pauseAfter: false
-                                ))
-                            } else {
-                                tokens.append(SHVoiceToken(slotID: "cam_ai", text: SHVoiceSlotCatalog.defaultText(for: "cam_ai", language: vLang), pauseAfter: false))
+                                var tokens: [SHVoiceToken] = []
+                                if shouldSpeakDistancePrefix {
+                                    tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: spokenCamDistM, pauseAfter: true, language: vLang))
+                                }
+                                tokens.append(SHVoiceToken(slotID: camSlot, text: shortText, pauseAfter: false))
+                                audioManager.enqueueSafetyTokens(
+                                    tokens,
+                                    priority: .p3Preview,
+                                    deferBehindActiveNavigation: true,
+                                    expiresAfterSeconds: 4.0,
+                                    cameraID: winner.id
+                                )
                             }
-                            audioManager.enqueueSafetyTokens(tokens, priority: .p3Preview, deferBehindActiveNavigation: true)
                         } else {
+                            lastNonSectionCameraVoiceTimestamp = sample.timestamp
                             // Bug #60 Fix: Speak exact enforcement type name matching alerts.sqlite camera_type!
                             let camSlot: String
-                            if nearestCam.cameraType.isSection {
+                            if winner.cameraType.isSection {
                                 camSlot = "cam_section" // 有區間測速
-                            } else if nearestCam.cameraType == .mobileSpeed {
+                            } else if winner.cameraType == .mobileSpeed {
                                 camSlot = "cam_mobile_speed" // 常有員警取締超速
-                            } else if nearestCam.cameraType == .redLight {
-                                camSlot = "cam_red_light" // 有闖紅燈照相
-                            } else if nearestCam.cameraType == .redLightSpeed {
+                            } else if winner.cameraType == .redLightSpeed {
                                 camSlot = "cam_red_light_speed" // 有闖紅燈兼測速照相
-                            } else if nearestCam.speedLimitKmh == 0 {
+                            } else if winner.speedLimitKmh == 0 {
                                 camSlot = "cam_ai" // 有科技執法
                             } else {
                                 camSlot = "cam_fixed_speed" // 有固定測速照相
                             }
 
                             var tokens: [SHVoiceToken] = []
-                            if spokenCamDistM >= 70.0 {
+                            let baseCamText = SHVoiceSlotCatalog.defaultText(for: camSlot, language: vLang)
+                            let camText: String
+                            if shouldSpeakDistancePrefix {
                                 tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: spokenCamDistM, pauseAfter: true, language: vLang))
+                                camText = baseCamText
+                            } else {
+                                switch vLang {
+                                case .english: camText = "\(baseCamText) ahead"
+                                case .japanese: camText = "この先、\(baseCamText)"
+                                case .traditionalChinese:
+                                    camText = baseCamText.hasPrefix("有") ? "前方\(baseCamText)" : "前方\(baseCamText)"
+                                }
                             }
                             tokens.append(SHVoiceToken(
                                 slotID: camSlot,
-                                text: SHVoiceSlotCatalog.defaultText(for: camSlot, language: vLang),
-                                pauseAfter: nearestCam.speedLimitKmh > 0
+                                text: camText,
+                                pauseAfter: winner.speedLimitKmh > 0
                             ))
-                            if nearestCam.speedLimitKmh > 0 {
-                                let limitSlot = Self.speedLimitVoiceSlot(forKmh: nearestCam.speedLimitKmh)
-                                tokens.append(SHVoiceToken(slotID: limitSlot, text: limitText(nearestCam.speedLimitKmh), pauseAfter: false))
+                            if winner.speedLimitKmh > 0 {
+                                let limitSlot = Self.speedLimitVoiceSlot(forKmh: winner.speedLimitKmh)
+                                tokens.append(SHVoiceToken(slotID: limitSlot, text: limitText(winner.speedLimitKmh), pauseAfter: false))
                             }
                             audioManager.enqueueSafetyTokens(
                                 tokens,
                                 priority: isUrgentClose ? .p2PreManeuver : .p3Preview,
-                                deferBehindActiveNavigation: true
+                                deferBehindActiveNavigation: true,
+                                expiresAfterSeconds: 4.0,
+                                cameraID: winner.id
                             )
                         }
                     }
                 }
             }
 
-            // Req #6 (v3.2.0): Decoupled from `else if` so a second downstream camera never shadows `"slow_down"`,
-            // and unified to fire strictly within `overspeedAlertLeadDistanceMeters(speedKmh:, leadSeconds: 10.0)`!
+            // Req #6 (v3.2.0): At most 1 `"slow_down"` voice per cameraID, deferred behind active navigation, TTA <= 7.0s.
             if let announcedSpeedCam = cams.first(where: {
+                !overspeedSlowDownSpokenCameraIDs.contains($0.id) &&
                 Self.shouldTriggerCameraOverspeedAlert(
                     cameraDistanceMeters: $0.distanceMeters,
                     cameraSpeedLimitKmh: $0.speedLimitKmh,
@@ -2391,20 +2587,23 @@ public final class NavSessionController {
                     currentSpeedKmh: currentSpeedKmh,
                     toleranceKmh: themeManager.overspeedToleranceKmh,
                     isCameraAnnounced: announcedCameraCoords[$0.id] != nil,
-                    leadSeconds: 10.0
+                    leadSeconds: 7.0
                 )
             }) {
-                let _ = announcedSpeedCam
                 if themeManager.canSpeakOverspeedAlert &&
                    !audioManager.isSpeakingNavigationPostManeuver &&
                    !audioManager.isSpeakingSafetyAlert {
                     if sample.timestamp - lastOverspeedVoiceTimestamp >= 15.0 {
                         lastOverspeedVoiceTimestamp = sample.timestamp
+                        overspeedSlowDownSpokenCameraIDs.insert(announcedSpeedCam.id)
                         let useEasterEggScold = audioManager.canPlayEasterEggVoice(for: "egg_overspeed")
                         let overSlot: String = useEasterEggScold ? "egg_overspeed" : "slow_down"
                         audioManager.enqueueSafetyTokens(
                             [SHVoiceToken(slotID: overSlot, text: SHVoiceSlotCatalog.defaultText(for: overSlot, language: audioManager.voiceLanguage), pauseAfter: false)],
-                            priority: .p2PreManeuver
+                            priority: .p2PreManeuver,
+                            deferBehindActiveNavigation: true,
+                            expiresAfterSeconds: 4.0,
+                            cameraID: announcedSpeedCam.id
                         )
                     }
                 }
@@ -2443,13 +2642,7 @@ public final class NavSessionController {
             isPredictedSubTick: sample.isPredictedSubTick
         )
 
-        // Req #52, #53 (v1.0.24) + Bug #95 (v1.0.31) + Req #6 (v3.2.0): Unified TTA <= 10.0s P0 Continuous Overspeed Beep
-        // Sounds continuously whenever:
-        //  (A) An approaching speed-enforced camera (not a section-start gate, `speedLimitKmh > 0`) HAS ALREADY REACHED its
-        //      announcement timing (`announcedCameraCoords[cam.id] != nil`), its intro speech is no longer actively playing,
-        //      speed exceeds `limit + tolerance`, AND `cam.distanceMeters <= overspeedLeadDist` (TTA <= 10.0s), OR
-        //  (B) Approaching the end of an active Section Speed zone (`remainingMeters <= overspeedLeadDist`) while
-        //      average speed still exceeds `limit + tolerance`!
+        // Req #52, #53 (v1.0.24) + Bug #95 (v1.0.31) + TTA <= 7.0s P0 Continuous Overspeed Beep
         let fixedCamOverspeedBeep: Bool = driveMode != .idle && driveMode != .routePreview &&
             themeManager.canSpeakOverspeedAlert &&
             !audioManager.isSpeakingSafetyAlert &&
@@ -2461,7 +2654,7 @@ public final class NavSessionController {
                     currentSpeedKmh: currentSpeedKmh,
                     toleranceKmh: themeManager.overspeedToleranceKmh,
                     isCameraAnnounced: announcedCameraCoords[cam.id] != nil,
-                    leadSeconds: 10.0
+                    leadSeconds: 7.0
                 )
             }
         let sectionEndOverspeedBeep: Bool = {
@@ -2477,10 +2670,9 @@ public final class NavSessionController {
                 speedLimitKmh: zone.speedLimitKmh,
                 currentSpeedKmh: currentSpeedKmh,
                 toleranceKmh: themeManager.overspeedToleranceKmh,
-                leadSeconds: 10.0
+                leadSeconds: 7.0
             )
         }()
-        let _ = overspeedLeadDist
         audioManager.setContinuousOverspeedAlarm(active: fixedCamOverspeedBeep || sectionEndOverspeedBeep)
         syncTopBannerRedOverspeedState()
 
@@ -3022,15 +3214,24 @@ public final class NavSessionController {
                     case .p4PostManeuver: pTag = "P4"
                     }
                     lastVoiceDebugSummary = "[\(pTag)] \(voiceEmission.renderedDefaultText)"
-                    if voiceGuidanceEngine.activeIndex < voiceGuidanceEngine.steps.count {
-                        lastSpokenRouteStepIndex = voiceGuidanceEngine.steps[voiceGuidanceEngine.activeIndex].routeStepIndex
+                    let spokenStepIdx: Int? = (voiceGuidanceEngine.activeIndex < voiceGuidanceEngine.steps.count)
+                        ? voiceGuidanceEngine.steps[voiceGuidanceEngine.activeIndex].routeStepIndex
+                        : nil
+                    if let spokenStepIdx {
+                        lastSpokenRouteStepIndex = spokenStepIdx
                     }
-                    // Req #51: Allow soft clause-boundary yielding unless arrival or critically close (< 40m) to turn!
-                    let allowSoftYield = (voiceEmission.priority != .p1Arrival) && (distToStopLine > 40.0)
+                    let smoothSpeedMps = max(0.0, voiceGuidanceEngine.currentSmoothedSpeedMps)
+                    let isUrgentPreempt = (voiceEmission.priority == .p1Arrival) ||
+                        (distToStopLine <= max(35.0, smoothSpeedMps * 2.5))
+                    // Req #51: Allow soft clause-boundary yielding unless arrival or critically close to turn!
+                    let allowSoftYield = !isUrgentPreempt
                     audioManager.enqueueNavigationTokens(
                         voiceEmission.tokens,
                         priority: voiceEmission.priority,
-                        allowSoftYield: allowSoftYield
+                        allowSoftYield: allowSoftYield,
+                        isPostManeuverEntry: voiceEmission.isPostManeuverEntry,
+                        isUrgentPreempt: isUrgentPreempt,
+                        stepRouteIndex: spokenStepIdx
                     )
                 }
             }
@@ -3724,6 +3925,57 @@ public final class NavSessionController {
             }
         }
         return result
+    }
+
+    /// Voice-layer priority ranking for cross-type co-located intersection camera merging.
+    nonisolated public static func cameraVoicePriorityRank(_ type: SHCameraType) -> Int {
+        switch type {
+        case .sectionStart:   return 5
+        case .redLightSpeed:  return 4
+        case .fixedSpeed:     return 3
+        case .mobileSpeed:    return 3
+        case .redLight:       return 2
+        case .aiEnforcement:  return 1
+        case .sectionEnd:     return 0
+        }
+    }
+
+    /// Voice-layer forced cross-type merge for co-located non-section cameras at the same intersection (`<= 65m`).
+    /// Never merges `.sectionStart` or `.sectionEnd` gates with point cameras.
+    nonisolated public static func resolveVoiceCameraIntersectionGroup(
+        anchor: SHSpeedCameraAlert,
+        candidates: [SHSpeedCameraAlert],
+        mergeRadiusMeters: Double = 65.0
+    ) -> (representative: SHSpeedCameraAlert, memberIDs: [Int32]) {
+        guard anchor.cameraType != .sectionStart && anchor.cameraType != .sectionEnd else {
+            return (anchor, [anchor.id])
+        }
+        var members: [SHSpeedCameraAlert] = [anchor]
+        var seenIDs: Set<Int32> = [anchor.id]
+        for cam in candidates where !seenIDs.contains(cam.id) {
+            guard cam.cameraType != .sectionStart && cam.cameraType != .sectionEnd else { continue }
+            if planarApproxDistanceMeters(anchor.coordinate, cam.coordinate) <= mergeRadiusMeters ||
+               areDuplicateSpeedCameras(anchor, cam) {
+                seenIDs.insert(cam.id)
+                members.append(cam)
+            }
+        }
+        let winner = members.max { lhs, rhs in
+            let lRank = cameraVoicePriorityRank(lhs.cameraType)
+            let rRank = cameraVoicePriorityRank(rhs.cameraType)
+            if lRank != rRank { return lRank < rRank }
+            let distDiff = Swift.abs(lhs.distanceMeters - rhs.distanceMeters)
+            if distDiff <= 5.0 {
+                if lhs.enforcementTagCount != rhs.enforcementTagCount {
+                    return lhs.enforcementTagCount < rhs.enforcementTagCount
+                }
+                if lhs.enforcementLabel.isEmpty != rhs.enforcementLabel.isEmpty {
+                    return lhs.enforcementLabel.isEmpty
+                }
+            }
+            return lhs.distanceMeters > rhs.distanceMeters
+        } ?? anchor
+        return (winner, members.map(\.id))
     }
 
     // MARK: - v3.3.1: Parallel Corridor & Stationary Red-Light Off-Route Policies (Pure, Unit-Testable)
