@@ -945,7 +945,7 @@ public struct AddRouteStopPickerSheet: View {
                     )
                     .environment(\.shRequestGlassDrawerDetent, SHGlassDrawerDetentRequestAction { detent in
                         if detent == .large {
-                            selectedDetent?.wrappedValue = .large
+                            expandSheetToLargeIfNeeded()
                         }
                     })
                     .padding(.horizontal, 12)
@@ -1061,7 +1061,7 @@ public struct AddRouteStopPickerSheet: View {
                                 isSearchFieldFocused = false
                                 selectedQuickCategory = cat.zhTitle
                                 queryText = cat.keyword
-                                selectedDetent?.wrappedValue = .large
+                                expandSheetToLargeIfNeeded()
                             } label: {
                                 HStack(spacing: 5) {
                                     Image(systemName: cat.symbol)
@@ -1200,16 +1200,16 @@ public struct AddRouteStopPickerSheet: View {
             .onChange(of: searchEngine) { _, newEngine in
                 if newEngine == .googleMaps {
                     isSearchFieldFocused = false
-                    selectedDetent?.wrappedValue = .large
+                    expandSheetToLargeIfNeeded()
                 }
             }
             .onChange(of: isSearchFieldFocused) { _, focused in
                 if focused {
-                    selectedDetent?.wrappedValue = .large
+                    expandSheetToLargeIfNeeded()
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-                selectedDetent?.wrappedValue = .large
+                expandSheetToLargeIfNeeded()
             }
             .task(id: queryText) {
                 await performDebouncedSearch(queryText)
@@ -1264,6 +1264,11 @@ public struct AddRouteStopPickerSheet: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(theme.tr("加入停靠點：\(title)", "Add stop: \(title)", "経由地に追加：\(title)"))
+    }
+
+    private func expandSheetToLargeIfNeeded() {
+        guard let binding = selectedDetent, binding.wrappedValue != .large else { return }
+        binding.wrappedValue = .large
     }
 
     private func resolveLink(_ raw: String) {

@@ -83,6 +83,7 @@ public struct DualSearchSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.shInsideGlassDrawer) private var insideGlassDrawer
     @Environment(\.shRequestGlassDrawerDetent) private var requestGlassDrawerDetent
     @FocusState private var focusedField: SearchFieldFocus?
 
@@ -111,6 +112,7 @@ public struct DualSearchSheetView: View {
     @State private var crossRoadB: String = ""
     @State private var lastGoogleSubmittedQuery: String = ""
     @State private var lastGoogleSubmittedURL: URL?
+    @State private var googleTabInitialCenter: CLLocationCoordinate2D?
 
     // Minimized Link Paste Alert
     @State private var showingLinkPasteAlert: Bool = false
@@ -187,6 +189,14 @@ public struct DualSearchSheetView: View {
         return activeScene?.screen.bounds.size ?? CGSize(width: 393, height: 852)
     }
 
+    private func expandContainingDrawerIfNeeded() {
+        if insideGlassDrawer {
+            requestGlassDrawerDetent(.large)
+        } else {
+            onExpandDrawer?()
+        }
+    }
+
     private func dismissKeyboard() {
         focusedField = nil
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -234,6 +244,9 @@ public struct DualSearchSheetView: View {
     }
 
     private func prepareSwitchToEmbeddedGoogle() {
+        if googleTabInitialCenter == nil {
+            googleTabInitialCenter = nav.currentCoordinate
+        }
         syncIntersectionQueryToGoogleIfNeeded()
         let trimmed = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -317,9 +330,10 @@ public struct DualSearchSheetView: View {
                 // window viewport bounds) so presenting the portrait keyboard NEVER unmounts a focused TextField.
                 // Visual spacing/padding tightens dynamically via `compactChrome` when opened in `.medium` detent.
                 let isLandscapeCompact = (verticalSizeClass == .compact)
-                let isUltraShortPortrait = !isLandscapeCompact && SHLayout.isUltraShortPortrait(viewport: Self.activeWindowViewportSize)
+                let windowViewport = Self.activeWindowViewportSize
+                let isUltraShortPortrait = !isLandscapeCompact && SHLayout.isUltraShortPortrait(viewport: windowViewport)
                 let foldHeaderIntoList = isLandscapeCompact || isUltraShortPortrait
-                let compactChrome = foldHeaderIntoList || (geo.size.height < 520)
+                let compactChrome = foldHeaderIntoList || SHLayout.isShortPortrait(viewport: windowViewport)
 
                 Group {
                     if let destTitle = selectedTitle, let destCoord = selectedCoord {
@@ -342,7 +356,7 @@ public struct DualSearchSheetView: View {
                                 offlineSearchContent(foldHeaderIntoList: false, compactChrome: compactChrome)
                             case .embeddedGoogle:
                                 EmbeddedGoogleMapSearchView(
-                                    initialCenter: nav.currentCoordinate,
+                                    initialCenter: googleTabInitialCenter ?? CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468),
                                     theme: theme,
                                     searchInput: $queryText,
                                     lastSubmittedQuery: $lastGoogleSubmittedQuery,
@@ -369,7 +383,7 @@ public struct DualSearchSheetView: View {
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
             }
-            .shDrawerNavigationBackground()
+            .shDrawerNavigationBackground(managesScrollBottomInset: true)
             .navigationTitle(selectedCoord == nil
                 ? theme.tr("搜尋", "Search", "検索")
                 : theme.tr("規劃路線", "Directions", "ルート"))
@@ -438,8 +452,7 @@ public struct DualSearchSheetView: View {
             }
             .onChange(of: focusedField) { _, newFocus in
                 if newFocus != nil {
-                    requestGlassDrawerDetent(.large)
-                    onExpandDrawer?()
+                    expandContainingDrawerIfNeeded()
                 }
             }
             .onChange(of: subMode) { _, newMode in
@@ -450,26 +463,22 @@ public struct DualSearchSheetView: View {
             .onChange(of: activeTab) { _, newTab in
                 if newTab == .embeddedGoogle {
                     prepareSwitchToEmbeddedGoogle()
-                    requestGlassDrawerDetent(.large)
-                    onExpandDrawer?()
+                    expandContainingDrawerIfNeeded()
                 }
             }
             .onChange(of: queryText) { oldVal, newVal in
                 if oldVal.isEmpty && !newVal.isEmpty {
-                    requestGlassDrawerDetent(.large)
-                    onExpandDrawer?()
+                    expandContainingDrawerIfNeeded()
                 }
             }
             .onChange(of: crossRoadA) { oldVal, newVal in
                 if oldVal.isEmpty && !newVal.isEmpty {
-                    requestGlassDrawerDetent(.large)
-                    onExpandDrawer?()
+                    expandContainingDrawerIfNeeded()
                 }
             }
             .onChange(of: crossRoadB) { oldVal, newVal in
                 if oldVal.isEmpty && !newVal.isEmpty {
-                    requestGlassDrawerDetent(.large)
-                    onExpandDrawer?()
+                    expandContainingDrawerIfNeeded()
                 }
             }
             .task(id: currentQueryTrigger) {
@@ -662,10 +671,12 @@ public struct DualSearchSheetView: View {
                 .animation(.easeInOut(duration: 0.2), value: focusedField == .mainQuery)
                 .padding(.horizontal, hPad)
 
-                if GoogleMapsLinkParser.containsGoogleMapsLink(queryText) ||
-                   GoogleMapsLinkParser.looksLikeCoordinatePair(queryText) {
+                let trimmedQueryForBanner = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedQueryForBanner.isEmpty &&
+                    (GoogleMapsLinkParser.containsGoogleMapsLink(trimmedQueryForBanner) ||
+                     GoogleMapsLinkParser.looksLikeCoordinatePair(trimmedQueryForBanner)) {
                     Button {
-                        resolvePastedLinkAndPreview(queryText.trimmingCharacters(in: .whitespacesAndNewlines))
+                        resolvePastedLinkAndPreview(trimmedQueryForBanner)
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "link.circle.fill")
@@ -1216,6 +1227,7 @@ public struct DualSearchSheetView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.interactively)
+            .shDrawerScrollBottomInset()
         }
     }
 
@@ -1839,6 +1851,7 @@ public struct DualSearchSheetView: View {
             }
             .padding()
         }
+        .shDrawerScrollBottomInset()
         .sheet(isPresented: $showingDraftStopsSheet) {
             if let coord = selectedCoord {
                 WaypointManagerSheetView(

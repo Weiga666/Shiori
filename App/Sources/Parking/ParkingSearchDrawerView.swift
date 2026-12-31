@@ -207,9 +207,11 @@ public struct ParkingSearchDrawerView: View {
                 // Structural branch depends ONLY on keyboard-invariant metrics (`verticalSizeClass` and
                 // window viewport bounds) so presenting the portrait keyboard NEVER unmounts a focused TextField.
                 let isLandscapeCompact = (verticalSizeClass == .compact)
-                let isUltraShortPortrait = !isLandscapeCompact && SHLayout.isUltraShortPortrait(viewport: Self.activeWindowViewportSize)
+                let windowViewport = Self.activeWindowViewportSize
+                let isUltraShortPortrait = !isLandscapeCompact && SHLayout.isUltraShortPortrait(viewport: windowViewport)
                 let foldHeaderIntoScroll = isLandscapeCompact || isUltraShortPortrait
-                let compactChrome = foldHeaderIntoScroll || (geo.size.height < 480)
+                let compactChrome = foldHeaderIntoScroll || SHLayout.isShortPortrait(viewport: windowViewport)
+                let lots = displayedLots
 
                 Group {
                     if foldHeaderIntoScroll {
@@ -220,12 +222,13 @@ public struct ParkingSearchDrawerView: View {
                                 LazyVStack(spacing: 8) {
                                     topFilterControls(compact: true)
 
-                                    resultsBodyItems(compact: true)
+                                    resultsBodyItems(lots: lots, compact: true)
                                 }
                                 .padding(.top, 4)
                                 .padding(.bottom, 20)
                             }
                             .scrollDismissesKeyboard(.interactively)
+                            .shDrawerScrollBottomInset()
                             .refreshable {
                                 await performQuery(forceLiveRefresh: true)
                             }
@@ -240,13 +243,13 @@ public struct ParkingSearchDrawerView: View {
                         VStack(spacing: compactChrome ? 6 : 8) {
                             topFilterControls(compact: compactChrome)
 
-                            resultsContent
+                            resultsContent(lots: lots)
                         }
                     }
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
             }
-            .shDrawerNavigationBackground()
+            .shDrawerNavigationBackground(managesScrollBottomInset: true)
             .navigationTitle(theme.tr("找停車場", "Find Parking", "駐車場検索"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -732,7 +735,7 @@ public struct ParkingSearchDrawerView: View {
     }
 
     @ViewBuilder
-    private func resultsBodyItems(compact: Bool) -> some View {
+    private func resultsBodyItems(lots: [SHParkingLotItem], compact: Bool) -> some View {
         let hPad: CGFloat = compact ? 12 : 16
         landmarkSuggestionsSection(horizontalPadding: hPad)
 
@@ -745,7 +748,7 @@ public struct ParkingSearchDrawerView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 24)
-        } else if displayedLots.isEmpty {
+        } else if lots.isEmpty {
             if landmarkSuggestions.isEmpty {
                 ContentUnavailableView {
                     Label(
@@ -774,10 +777,10 @@ public struct ParkingSearchDrawerView: View {
                 .padding(.vertical, 12)
             }
         } else {
-            summaryHeaderRow
+            summaryHeaderRow(count: lots.count)
                 .padding(.horizontal, hPad)
 
-            ForEach(displayedLots) { lot in
+            ForEach(lots) { lot in
                 let isFocused = (focusedLotID == lot.id)
                 ParkingLotRowCard(
                     lot: lot,
@@ -827,7 +830,7 @@ public struct ParkingSearchDrawerView: View {
     }
 
     @ViewBuilder
-    private var resultsContent: some View {
+    private func resultsContent(lots: [SHParkingLotItem]) -> some View {
         if isLoadingOffline && rawLots.isEmpty && landmarkSuggestions.isEmpty {
             VStack(spacing: 12) {
                 ProgressView()
@@ -835,8 +838,9 @@ public struct ParkingSearchDrawerView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if displayedLots.isEmpty && landmarkSuggestions.isEmpty {
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .padding(.top, 40)
+        } else if lots.isEmpty && landmarkSuggestions.isEmpty {
             ScrollView {
                 ContentUnavailableView {
                     Label(
@@ -865,6 +869,7 @@ public struct ParkingSearchDrawerView: View {
                 .padding(.vertical, 16)
             }
             .scrollDismissesKeyboard(.interactively)
+            .shDrawerScrollBottomInset()
             .refreshable {
                 await performQuery(forceLiveRefresh: true)
             }
@@ -872,11 +877,12 @@ public struct ParkingSearchDrawerView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 10) {
-                        resultsBodyItems(compact: false)
+                        resultsBodyItems(lots: lots, compact: false)
                     }
                     .padding(.bottom, 24)
                 }
                 .scrollDismissesKeyboard(.interactively)
+                .shDrawerScrollBottomInset()
                 .refreshable {
                     await performQuery(forceLiveRefresh: true)
                 }
@@ -890,27 +896,27 @@ public struct ParkingSearchDrawerView: View {
         }
     }
 
-    private var summaryHeaderRow: some View {
+    private func summaryHeaderRow(count: Int) -> some View {
         HStack {
             Text({
                 if let customLandmark {
                     return theme.tr(
-                        "「\(customLandmark.title)」周邊 \(displayedLots.count) 處停車場",
-                        "\(displayedLots.count) lots near \(customLandmark.title)",
-                        "\(customLandmark.title) 周辺 \(displayedLots.count) 件"
+                        "「\(customLandmark.title)」周邊 \(count) 處停車場",
+                        "\(count) lots near \(customLandmark.title)",
+                        "\(customLandmark.title) 周辺 \(count) 件"
                     )
                 }
                 if searchAnchor == .nearDestination && destinationCoordinate != nil {
                     return theme.tr(
-                        "終點周邊找到 \(displayedLots.count) 處停車場",
-                        "\(displayedLots.count) lots near destination",
-                        "目的地周辺 \(displayedLots.count) 件"
+                        "終點周邊找到 \(count) 處停車場",
+                        "\(count) lots near destination",
+                        "目的地周辺 \(count) 件"
                     )
                 }
                 return theme.tr(
-                    "找到 \(displayedLots.count) 處停車場",
-                    "\(displayedLots.count) parking lots found",
-                    "\(displayedLots.count) 件の駐車場"
+                    "找到 \(count) 處停車場",
+                    "\(count) parking lots found",
+                    "\(count) 件の駐車場"
                 )
             }())
             .font(.caption.weight(.semibold))

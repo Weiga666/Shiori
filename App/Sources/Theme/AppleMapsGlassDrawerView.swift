@@ -23,6 +23,8 @@ public struct SHGlassDrawerDetentRequestAction: @unchecked Sendable {
 /// - Stage 2 (不透): 100% solid `UIColor.systemGroupedBackground` matching the grabber bar with zero seam.
 extension EnvironmentValues {
     @Entry public var shDrawerIsOpaque: Bool = true
+    @Entry public var shInsideGlassDrawer: Bool = false
+    @Entry public var shDrawerBottomScrollInset: CGFloat = 0
     @Entry public var shRequestGlassDrawerDetent: SHGlassDrawerDetentRequestAction = SHGlassDrawerDetentRequestAction { _ in }
 }
 
@@ -33,26 +35,233 @@ public enum SHAppleMapsGlassDrawerStyle {
 }
 
 private struct SHDrawerNavigationBackgroundModifier: ViewModifier {
+    let managesScrollBottomInset: Bool
+    @Environment(\.shInsideGlassDrawer) private var insideGlassDrawer
     @Environment(\.shDrawerIsOpaque) private var isOpaque
+    @Environment(\.shDrawerBottomScrollInset) private var bottomScrollInset
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        let solid = reduceTransparency || isOpaque
-        content
-            .containerBackground(
-                SHAppleMapsGlassDrawerStyle.opaqueSurfaceColor.opacity(solid ? 1.0 : 0.0),
-                for: .navigation
-            )
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: solid)
+        if insideGlassDrawer {
+            // Keep NavigationStack background strictly clear inside the glass drawer so the single
+            // GPU-accelerated backdrop layer owns Stage 1 <-> Stage 2 transitions without triggering
+            // an implicit animation or full-tree diff across the NavigationStack!
+            content
+                .containerBackground(Color.clear, for: .navigation)
+                .safeAreaPadding(.bottom, managesScrollBottomInset ? 0 : bottomScrollInset)
+        } else {
+            let solid = reduceTransparency || isOpaque
+            content
+                .containerBackground(
+                    SHAppleMapsGlassDrawerStyle.opaqueSurfaceColor.opacity(solid ? 1.0 : 0.0),
+                    for: .navigation
+                )
+        }
+    }
+}
+
+private struct SHDrawerScrollBottomInsetModifier: ViewModifier {
+    @Environment(\.shDrawerBottomScrollInset) private var bottomScrollInset
+    let extraPadding: CGFloat
+
+    func body(content: Content) -> some View {
+        content.safeAreaPadding(.bottom, bottomScrollInset + extraPadding)
     }
 }
 
 public extension View {
     /// Aligns a `NavigationStack` page's background seamlessly with `SHAppleMapsGlassDrawerContainer`'s
     /// top grabber bar across both the frosted translucent stage and the opaque solid stage.
-    func shDrawerNavigationBackground() -> some View {
-        modifier(SHDrawerNavigationBackgroundModifier())
+    /// Pass `managesScrollBottomInset: true` when the page applies `.shDrawerScrollBottomInset()`
+    /// directly onto its vertical `List`/`ScrollView` so keyboard & detent changes never resize
+    /// the enclosing `NavigationStack` or `GeometryReader`.
+    func shDrawerNavigationBackground(managesScrollBottomInset: Bool = false) -> some View {
+        modifier(SHDrawerNavigationBackgroundModifier(managesScrollBottomInset: managesScrollBottomInset))
+    }
+
+    /// Applies the drawer's settled bottom scroll inset (offscreen tail / keyboard overlap / safe area)
+    /// directly to a vertical `List` or `ScrollView` without resizing headers or `NavigationStack`.
+    func shDrawerScrollBottomInset(extra: CGFloat = 0) -> some View {
+        modifier(SHDrawerScrollBottomInsetModifier(extraPadding: extra))
+    }
+}
+
+/// Hardware-composited outer drop shadow using a cached `CALayer.shadowPath` punched out by an
+/// `evenOdd` mask, strictly outside the sheet's `.clipShape`.
+/// Eliminates full-screen offscreen alpha-mask shadow passes during 120 FPS `.offset` / keyboard motion
+/// while preserving crystal transparency behind Stage 1 frosted `Material`.
+private struct SHDrawerOuterShadowView: UIViewRepresentable {
+    let cornerRadius: CGFloat
+    let roundBottomCorners: Bool
+    let isDark: Bool
+    let opacity: Float
+    let radius: CGFloat
+    let xOffset: CGFloat
+    let yOffset: CGFloat
+    static let spreadPadding: CGFloat = 40
+
+    func makeUIView(context: Context) -> ShadowHostView {
+        let view = ShadowHostView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ uiView: ShadowHostView, context: Context) {
+        uiView.configure(
+            cornerRadius: cornerRadius,
+            roundBottomCorners: roundBottomCorners,
+            opacity: opacity,
+            radius: radius,
+            offset: CGSize(width: xOffset, height: yOffset)
+        )
+    }
+
+    final class ShadowHostView: UIView {
+        private let shadowLayer = CALayer()
+        private let maskLayer = CAShapeLayer()
+        private var cornerRadius: CGFloat = 34
+        private var roundBottomCorners: Bool = false
+        private var lastBounds: CGRect = .zero
+        private var lastCornerRadius: CGFloat = -1
+        private var lastRoundBottomCorners: Bool?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            shadowLayer.backgroundColor = UIColor.clear.cgColor
+            shadowLayer.shadowColor = UIColor.black.cgColor
+            layer.addSublayer(shadowLayer)
+            maskLayer.fillRule = .evenOdd
+            layer.mask = maskLayer
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        func configure(
+            cornerRadius: CGFloat,
+            roundBottomCorners: Bool,
+            opacity: Float,
+            radius: CGFloat,
+            offset: CGSize
+        ) {
+            let geomChanged = (self.cornerRadius != cornerRadius) || (self.roundBottomCorners != roundBottomCorners)
+            self.cornerRadius = cornerRadius
+            self.roundBottomCorners = roundBottomCorners
+            if shadowLayer.shadowOpacity != opacity { shadowLayer.shadowOpacity = opacity }
+            if shadowLayer.shadowRadius != radius { shadowLayer.shadowRadius = radius }
+            if shadowLayer.shadowOffset != offset { shadowLayer.shadowOffset = offset }
+            if geomChanged {
+                setNeedsLayout()
+            }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard bounds.width > SHDrawerOuterShadowView.spreadPadding * 2,
+                  bounds.height > SHDrawerOuterShadowView.spreadPadding * 2 else { return }
+            guard bounds != lastBounds ||
+                  cornerRadius != lastCornerRadius ||
+                  roundBottomCorners != lastRoundBottomCorners else { return }
+            lastBounds = bounds
+            lastCornerRadius = cornerRadius
+            lastRoundBottomCorners = roundBottomCorners
+
+            let inset = SHDrawerOuterShadowView.spreadPadding
+            let innerRect = bounds.insetBy(dx: inset, dy: inset)
+            let corners: UIRectCorner = roundBottomCorners ? .allCorners : [.topLeft, .topRight]
+            let innerPath = UIBezierPath(
+                roundedRect: innerRect,
+                byRoundingCorners: corners,
+                cornerRadii: CGSize(width: cornerRadius, height: cornerRadius)
+            )
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            shadowLayer.frame = bounds
+            shadowLayer.shadowPath = innerPath.cgPath
+            maskLayer.frame = bounds
+            let outerPath = UIBezierPath(rect: bounds)
+            outerPath.append(innerPath)
+            maskLayer.path = outerPath.cgPath
+            CATransaction.commit()
+        }
+    }
+}
+
+/// Isolated 2-Stage Glass Backdrop leaf view so opacity crossfades NEVER re-evaluate the drawer's
+/// `NavigationStack` content tree, and Stage 2 fully unmounts the live `CABackdropLayer` blur
+/// after settling opaque so keyboard typing & scrolling over the Metal map cost zero blur samples.
+private struct SHDrawerBackdropSurface<S: InsettableShape>: View {
+    let shape: S
+    let isDark: Bool
+    let isOpaqueStage: Bool
+    let reduceTransparency: Bool
+    let reduceMotion: Bool
+
+    @State private var isMaterialActive: Bool
+    @State private var unmountTask: Task<Void, Never>?
+
+    init(
+        shape: S,
+        isDark: Bool,
+        isOpaqueStage: Bool,
+        reduceTransparency: Bool,
+        reduceMotion: Bool
+    ) {
+        self.shape = shape
+        self.isDark = isDark
+        self.isOpaqueStage = isOpaqueStage
+        self.reduceTransparency = reduceTransparency
+        self.reduceMotion = reduceMotion
+        self._isMaterialActive = State(initialValue: !reduceTransparency && !isOpaqueStage)
+    }
+
+    var body: some View {
+        let solidColor = SHAppleMapsGlassDrawerStyle.opaqueSurfaceColor
+        let frostedTintOpacity = isDark ? 0.28 : 0.34
+        let solidOpacity = (reduceTransparency || isOpaqueStage) ? 1.0 : frostedTintOpacity
+
+        ZStack {
+            if isMaterialActive && !reduceTransparency {
+                shape
+                    .fill(isDark ? Material.ultraThinMaterial : Material.regularMaterial)
+            }
+            shape
+                .fill(solidColor)
+                .opacity(solidOpacity)
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: solidOpacity)
+        .onChange(of: isOpaqueStage) { _, opaque in
+            unmountTask?.cancel()
+            unmountTask = nil
+            if reduceTransparency {
+                isMaterialActive = false
+                return
+            }
+            if opaque {
+                if reduceMotion {
+                    isMaterialActive = false
+                } else {
+                    unmountTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(250))
+                        guard !Task.isCancelled else { return }
+                        isMaterialActive = false
+                    }
+                }
+            } else {
+                isMaterialActive = true
+            }
+        }
+        .onChange(of: reduceTransparency) { _, reduced in
+            unmountTask?.cancel()
+            unmountTask = nil
+            isMaterialActive = !reduced && !isOpaqueStage
+        }
+        .onDisappear {
+            unmountTask?.cancel()
+            unmountTask = nil
+        }
     }
 }
 
@@ -134,13 +343,17 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
-    private func requestDetentTransition(to detent: Detent, animated: Bool = true) {
+    private func requestDetentTransition(
+        to detent: Detent,
+        animated: Bool = true,
+        customAnimation: Animation? = nil
+    ) {
         guard !isClosing else { return }
         let resolved: Detent = (!allowsMapInteraction && detent == .compact) ? .medium : detent
         guard resolved != currentDetent || liveDragTranslation != 0 else { return }
-        let anim: Animation = reduceMotion
+        let anim: Animation = customAnimation ?? (reduceMotion
             ? .easeOut(duration: 0.16)
-            : .spring(response: 0.34, dampingFraction: 0.88)
+            : .spring(response: 0.34, dampingFraction: 0.88))
         if animated {
             withAnimation(anim) {
                 currentDetent = resolved
@@ -153,68 +366,95 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
         onDetentChanged?(resolved)
     }
 
+    private func keyboardSyncedAnimation(from notification: Notification) -> Animation? {
+        if reduceMotion {
+            return .easeOut(duration: 0.14)
+        }
+        let duration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+        guard duration > 0.01 else { return nil }
+        let clampedDuration = max(0.18, min(0.42, duration))
+        let curveRaw = notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int ?? 7
+        switch curveRaw {
+        case UIView.AnimationCurve.easeInOut.rawValue:
+            return .easeInOut(duration: clampedDuration)
+        case UIView.AnimationCurve.easeIn.rawValue:
+            return .easeIn(duration: clampedDuration)
+        case UIView.AnimationCurve.easeOut.rawValue:
+            return .easeOut(duration: clampedDuration)
+        case UIView.AnimationCurve.linear.rawValue:
+            return .linear(duration: clampedDuration)
+        default:
+            // iOS keyboard curve 7 is a critically-damped deceleration; bounce: 0.0 tracks it smoothly without fighting.
+            return .spring(duration: clampedDuration, bounce: 0.0)
+        }
+    }
+
     private func resolvedKeyboardOverlapHeight(from notification: Notification) -> CGFloat {
-        guard let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else {
+        guard let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+              endFrame.height > 0 else {
             return 0
         }
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
-        let windowBounds = activeScene?.windows.first(where: { $0.isKeyWindow })?.bounds
-            ?? activeScene?.windows.first?.bounds
+        let keyWindow = activeScene?.windows.first(where: { $0.isKeyWindow }) ?? activeScene?.windows.first
+        let windowBounds = keyWindow?.bounds
             ?? activeScene?.screen.bounds
             ?? CGRect(x: 0, y: 0, width: 393, height: 852)
+        let localEndFrame = keyWindow?.convert(endFrame, from: nil) ?? endFrame
         // Floating iPad keyboard does not dock to the bottom edge — avoid creating a phantom inset.
-        if endFrame.width < windowBounds.width * 0.75 && endFrame.maxY < windowBounds.maxY - 20 {
+        if localEndFrame.width < windowBounds.width * 0.75 && localEndFrame.maxY < windowBounds.maxY - 20 {
             return 0
         }
-        let overlap = max(0, windowBounds.maxY - endFrame.minY)
+        let overlap = max(0, windowBounds.maxY - localEndFrame.minY)
         return min(overlap, windowBounds.height * 0.65)
     }
 
     private func handleKeyboardWillShowOrChange(_ notification: Notification, isLandscape: Bool) {
         guard !isClosing else { return }
         let overlap = resolvedKeyboardOverlapHeight(from: notification)
-        let duration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
-        let anim: Animation = reduceMotion
-            ? .easeOut(duration: 0.14)
-            : .spring(response: max(0.24, min(0.36, duration)), dampingFraction: 0.88)
         let shouldExpandToLarge = (overlap > 40 && !isLandscape && currentDetent != .large)
+        let keyboardChanged = Swift.abs(overlap - keyboardHeight) > 0.5
+        guard keyboardChanged || shouldExpandToLarge else { return }
 
-        withAnimation(anim) {
+        // Update scroll bottom inset directly (outside `withAnimation`) so List/ScrollView/NavigationStack
+        // NEVER resize or re-layout per animation frame while the keyboard slides in!
+        if keyboardChanged {
             keyboardHeight = overlap
-            if shouldExpandToLarge {
+        }
+        if shouldExpandToLarge {
+            let anim = keyboardSyncedAnimation(from: notification)
+            if let anim {
+                withAnimation(anim) {
+                    currentDetent = .large
+                    liveDragTranslation = 0
+                }
+            } else {
                 currentDetent = .large
                 liveDragTranslation = 0
             }
-        }
-        if shouldExpandToLarge {
             onDetentChanged?(.large)
         }
     }
 
     private func handleKeyboardWillHide(_ notification: Notification) {
-        let duration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.22
-        let anim: Animation = reduceMotion
-            ? .easeOut(duration: 0.14)
-            : .easeOut(duration: max(0.16, min(0.30, duration)))
-        withAnimation(anim) {
-            keyboardHeight = 0
-        }
+        guard keyboardHeight > 0.5 else { return }
+        // Single unanimated scroll-inset update: zero per-frame layout work during keyboard dismissal.
+        keyboardHeight = 0
     }
 
     private func performAnimatedDismiss() {
         guard !isClosing else { return }
         resignKeyboard()
-        isClosing = true
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         let dismissAnimation: Animation = reduceMotion
             ? .easeOut(duration: 0.16)
             : .spring(response: 0.36, dampingFraction: 0.90)
+        keyboardHeight = 0
         withAnimation(dismissAnimation) {
+            isClosing = true
             isPresented = false
             liveDragTranslation = 0
             liveHorizontalDragTranslation = 0
-            keyboardHeight = 0
         }
         let dismissDelayMs = reduceMotion ? 160 : 320
         reportOcclusion(portrait: 0, landscape: 0)
@@ -285,6 +525,8 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
 
         let leadingMargin = SHLayout.hudHorizontalMargin(isLandscape: true, viewportWidth: geo.size.width)
         let settledLeftOcclusion = panelWidth + leadingMargin + 12
+        let sideScrollBottomInset = max(0, keyboardHeight - geo.safeAreaInsets.bottom - 4)
+        let sideShape = RoundedRectangle(cornerRadius: SHLayout.drawerSideRadius, style: .continuous)
 
         return ZStack(alignment: .leading) {
             if !allowsMapInteraction {
@@ -319,10 +561,13 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                         performAnimatedDismiss()
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.bottom, max(0, keyboardHeight - geo.safeAreaInsets.bottom - 4))
-                    .environment(\.shDrawerIsOpaque, isOpaqueStage)
+                    .environment(\.shInsideGlassDrawer, true)
+                    .environment(\.shDrawerBottomScrollInset, sideScrollBottomInset)
                     .environment(\.shRequestGlassDrawerDetent, SHGlassDrawerDetentRequestAction { detent in
-                        requestDetentTransition(to: detent)
+                        let anim: Animation? = (detent == .large && !reduceMotion)
+                            ? .spring(duration: 0.30, bounce: 0.0)
+                            : nil
+                        requestDetentTransition(to: detent, customAnimation: anim)
                     })
 
                     // Narrow centered drag strip over navigation title bar only (clear of leading/trailing buttons & List rows)
@@ -334,11 +579,17 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
             }
             .frame(width: panelWidth, height: max(240, geo.size.height - 8), alignment: .top)
             .background {
-                twoStageSidePanelBackdrop(isDark: isDark, isOpaqueStage: isOpaqueStage)
+                SHDrawerBackdropSurface(
+                    shape: sideShape,
+                    isDark: isDark,
+                    isOpaqueStage: isOpaqueStage,
+                    reduceTransparency: reduceTransparency,
+                    reduceMotion: reduceMotion
+                )
             }
-            .clipShape(RoundedRectangle(cornerRadius: SHLayout.drawerSideRadius, style: .continuous))
+            .clipShape(sideShape)
             .overlay(
-                RoundedRectangle(cornerRadius: SHLayout.drawerSideRadius, style: .continuous)
+                sideShape
                     .strokeBorder(
                         increasedContrast
                             ? (isDark ? Color.white.opacity(0.58) : Color.black.opacity(0.32))
@@ -347,8 +598,20 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                     )
                     .allowsHitTesting(false)
             )
-            .shadow(color: .black.opacity(isDark ? 0.42 : 0.18), radius: 22, x: 6, y: 0)
-            .padding(.leading, SHLayout.hudHorizontalMargin(isLandscape: true, viewportWidth: geo.size.width))
+            .background {
+                SHDrawerOuterShadowView(
+                    cornerRadius: SHLayout.drawerSideRadius,
+                    roundBottomCorners: true,
+                    isDark: isDark,
+                    opacity: isDark ? 0.42 : 0.18,
+                    radius: 22,
+                    xOffset: 6,
+                    yOffset: 0
+                )
+                .padding(-SHDrawerOuterShadowView.spreadPadding)
+                .allowsHitTesting(false)
+            }
+            .padding(.leading, leadingMargin)
             .padding(.vertical, 4)
             .offset(x: rawX)
             .opacity(reduceMotion ? (isPresented ? 1.0 : 0.0) : 1.0)
@@ -370,23 +633,6 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                 performAnimatedDismiss()
             }
         }
-    }
-
-    @ViewBuilder
-    private func twoStageSidePanelBackdrop(isDark: Bool, isOpaqueStage: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: SHLayout.drawerSideRadius, style: .continuous)
-        let solidColor = SHAppleMapsGlassDrawerStyle.opaqueSurfaceColor
-        let frostedTintOpacity = isDark ? 0.28 : 0.34
-
-        ZStack {
-            shape
-                .fill(isDark ? Material.ultraThinMaterial : Material.regularMaterial)
-                .opacity(isOpaqueStage ? 0.0 : 1.0)
-            shape
-                .fill(solidColor)
-                .opacity(isOpaqueStage ? 1.0 : frostedTintOpacity)
-        }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: isOpaqueStage)
     }
 
     private func landscapePanelDragGesture(panelWidth: CGFloat) -> some Gesture {
@@ -458,6 +704,14 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
             let shouldBlockMapScrim = !allowsMapInteraction || openProgress >= 0.78
             let settledPortraitOcclusion = max(0, targetH - bottomSafe)
             let offscreenTailPad = max(0, largeH - targetH)
+            let scrollBottomInset = offscreenTailPad + max(bottomSafe, keyboardHeight)
+            let portraitShape = UnevenRoundedRectangle(
+                topLeadingRadius: SHLayout.drawerTopRadius,
+                bottomLeadingRadius: 0,
+                bottomTrailingRadius: 0,
+                topTrailingRadius: SHLayout.drawerTopRadius,
+                style: .continuous
+            )
 
             return ZStack(alignment: .top) {
                 // Dimmed scrim over exposed live map — completely omitted in map-interactive `.compact`/`.medium`
@@ -509,16 +763,20 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                     .accessibilityLabel(theme.tr("調整面板高度", "Resize panel", "パネルの高さを調整"))
                     .accessibilityAddTraits(allowsMapInteraction ? .isButton : [])
 
-                    // Sheet content synchronized to the exact same 2-stage glass/opaque state
+                    // Sheet content stays constant-height at `largeH - grabberH`; only GPU `.offset(y:)` moves
+                    // during drag/detent/keyboard transitions, while `shDrawerBottomScrollInset` adjusts scroll content.
                     ZStack(alignment: .top) {
                         content {
                             performAnimatedDismiss()
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .safeAreaPadding(.bottom, keyboardHeight > 0 ? 0 : bottomSafe)
-                        .environment(\.shDrawerIsOpaque, isOpaqueStage)
+                        .environment(\.shInsideGlassDrawer, true)
+                        .environment(\.shDrawerBottomScrollInset, scrollBottomInset)
                         .environment(\.shRequestGlassDrawerDetent, SHGlassDrawerDetentRequestAction { detent in
-                            requestDetentTransition(to: detent)
+                            let anim: Animation? = (detent == .large && !reduceMotion)
+                                ? .spring(duration: 0.30, bounce: 0.0)
+                                : nil
+                            requestDetentTransition(to: detent, customAnimation: anim)
                         })
 
                         // Narrow centered drag strip over navigation title only (guaranteed clear of leading/trailing toolbar buttons on 375pt iPhones)
@@ -529,53 +787,54 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
                             .gesture(drawerDragGesture(largeH: largeH, mediumH: mediumH, compactH: compactH))
                     }
                     .opacity(isClosing ? 0.55 : 1.0)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: isClosing)
                 }
-                .padding(.bottom, 36 + max(offscreenTailPad, keyboardHeight))
+                .padding(.bottom, 36)
                 .frame(width: sheetWidth, height: largeH + 36, alignment: .top)
                 .background {
-                    twoStageGlassBackdrop(
+                    SHDrawerBackdropSurface(
+                        shape: portraitShape,
                         isDark: isDark,
-                        isOpaqueStage: isOpaqueStage
+                        isOpaqueStage: isOpaqueStage,
+                        reduceTransparency: reduceTransparency,
+                        reduceMotion: reduceMotion
                     )
                 }
-                .clipShape(UnevenRoundedRectangle(
-                    topLeadingRadius: SHLayout.drawerTopRadius,
-                    bottomLeadingRadius: 0,
-                    bottomTrailingRadius: 0,
-                    topTrailingRadius: SHLayout.drawerTopRadius,
-                    style: .continuous
-                ))
+                .clipShape(portraitShape)
                 .overlay(alignment: .top) {
-                    UnevenRoundedRectangle(
-                        topLeadingRadius: SHLayout.drawerTopRadius,
-                        bottomLeadingRadius: 0,
-                        bottomTrailingRadius: 0,
-                        topTrailingRadius: SHLayout.drawerTopRadius,
-                        style: .continuous
+                    portraitShape
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: increasedContrast
+                                    ? [
+                                        isDark ? Color.white.opacity(0.60) : Color.black.opacity(0.34),
+                                        isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.14),
+                                        Color.clear
+                                    ]
+                                    : [
+                                        Color.white.opacity(isDark ? (isOpaqueStage ? 0.16 : 0.34) : (isOpaqueStage ? 0.32 : 0.80)),
+                                        Color.white.opacity(isDark ? 0.04 : 0.14),
+                                        Color.clear
+                                    ],
+                                startPoint: .top,
+                                endPoint: .center
+                            ),
+                            lineWidth: increasedContrast ? 1.35 : 0.85
+                        )
+                        .allowsHitTesting(false)
+                }
+                .background {
+                    SHDrawerOuterShadowView(
+                        cornerRadius: SHLayout.drawerTopRadius,
+                        roundBottomCorners: false,
+                        isDark: isDark,
+                        opacity: isDark ? 0.36 : 0.14,
+                        radius: 18,
+                        xOffset: 0,
+                        yOffset: -4
                     )
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: increasedContrast
-                                ? [
-                                    isDark ? Color.white.opacity(0.60) : Color.black.opacity(0.34),
-                                    isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.14),
-                                    Color.clear
-                                ]
-                                : [
-                                    Color.white.opacity(isDark ? (isOpaqueStage ? 0.16 : 0.34) : (isOpaqueStage ? 0.32 : 0.80)),
-                                    Color.white.opacity(isDark ? 0.04 : 0.14),
-                                    Color.clear
-                                ],
-                            startPoint: .top,
-                            endPoint: .center
-                        ),
-                        lineWidth: increasedContrast ? 1.35 : 0.85
-                    )
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: isOpaqueStage)
+                    .padding(-SHDrawerOuterShadowView.spreadPadding)
                     .allowsHitTesting(false)
                 }
-                .shadow(color: .black.opacity(isDark ? 0.36 : 0.14), radius: 18, x: 0, y: -4)
                 .offset(y: rawTopOffset)
                 .opacity(reduceMotion ? (isPresented ? 1.0 : 0.0) : 1.0)
             }
@@ -583,53 +842,25 @@ public struct SHAppleMapsGlassDrawerContainer<Content: View>: View {
             .ignoresSafeArea(edges: .bottom)
             .environment(\.colorScheme, isDark ? .dark : .light)
             .onAppear {
-                reportOcclusion(portrait: settledPortraitOcclusion, landscape: 0)
+                if !(allowsMapInteraction && currentDetent == .large) {
+                    reportOcclusion(portrait: settledPortraitOcclusion, landscape: 0)
+                }
                 withAnimation(reduceMotion ? .easeOut(duration: 0.18) : .spring(response: 0.38, dampingFraction: 0.88)) {
                     isPresented = true
                 }
             }
             .onChange(of: settledPortraitOcclusion) { _, newOcc in
-                if isPresented && !isClosing {
-                    reportOcclusion(portrait: newOcc, landscape: 0)
-                }
+                // Skip updating background MapLibre camera occlusion when a map-interactive drawer
+                // expands fullscreen (`.large`), avoiding hidden 0.5s camera animations during keyboard open.
+                guard isPresented && !isClosing else { return }
+                if allowsMapInteraction && currentDetent == .large { return }
+                reportOcclusion(portrait: newOcc, landscape: 0)
             }
             .onChange(of: isDismissingExternally) { _, shouldDismiss in
                 if shouldDismiss {
                     performAnimatedDismiss()
                 }
             }
-    }
-
-    /// Unified 2-Stage Backdrop (霧面透明 ↔ 不透) with silky ease-in-out crossfade.
-    /// Uses `SHAppleMapsGlassDrawerStyle.opaqueSurfaceColor` (`systemGroupedBackground`) so the top grabber
-    /// bar and inner page always share the exact same color with zero seam.
-    @ViewBuilder
-    private func twoStageGlassBackdrop(
-        isDark: Bool,
-        isOpaqueStage: Bool
-    ) -> some View {
-        let shape = UnevenRoundedRectangle(
-            topLeadingRadius: SHLayout.drawerTopRadius,
-            bottomLeadingRadius: 0,
-            bottomTrailingRadius: 0,
-            topTrailingRadius: SHLayout.drawerTopRadius,
-            style: .continuous
-        )
-        let solidColor = SHAppleMapsGlassDrawerStyle.opaqueSurfaceColor
-        let frostedTintOpacity = isDark ? 0.28 : 0.34
-
-        ZStack {
-            // Stage 1: Frosted translucent glass (zero opacity when settled in Stage 2)
-            shape
-                .fill(isDark ? Material.ultraThinMaterial : Material.regularMaterial)
-                .opacity(isOpaqueStage ? 0.0 : 1.0)
-
-            // Stage 2: Solid grouped page surface (silky opacity ramp from frosted tint -> 100% opaque)
-            shape
-                .fill(solidColor)
-                .opacity(isOpaqueStage ? 1.0 : frostedTintOpacity)
-        }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: isOpaqueStage)
     }
 
     private func drawerDragGesture(largeH: CGFloat, mediumH: CGFloat, compactH: CGFloat) -> some Gesture {

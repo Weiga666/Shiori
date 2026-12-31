@@ -398,6 +398,8 @@ public struct RootNavigationShellView: View {
     @State private var drawerRequestedDetentTrigger: Int = 0
     @State private var drawerPortraitOcclusion: CGFloat = 0.0
     @State private var drawerLandscapeOcclusion: CGFloat = 0.0
+    @State private var glassDrawerSnapshotCoordinate = CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468)
+    @State private var hasGlassDrawerSnapshotCoordinate: Bool = false
 
     public init(
         modelContainer: ModelContainer,
@@ -522,6 +524,7 @@ public struct RootNavigationShellView: View {
                         drawerPortraitOcclusion = 0.0
                         drawerLandscapeOcclusion = 0.0
                         drawerRequestedDetent = nil
+                        hasGlassDrawerSnapshotCoordinate = false
                     }
                 ) { requestDismiss in
                     activeGlassDrawerContent(for: drawer, requestDismiss: requestDismiss)
@@ -564,6 +567,7 @@ public struct RootNavigationShellView: View {
                         .padding(.bottom, bMargin)
                     }
                 }
+                .ignoresSafeArea(.keyboard)
                 .zIndex(35)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -696,9 +700,18 @@ public struct RootNavigationShellView: View {
                     drawerPortraitOcclusion = 0.0
                     drawerLandscapeOcclusion = 0.0
                     drawerRequestedDetent = nil
+                    hasGlassDrawerSnapshotCoordinate = false
                     scheduleHudAutoHide()
                 }
             }
+    }
+
+    private func openGlassDrawer(_ drawer: ActiveGlassDrawer) {
+        if drawer == .parking || drawer == .cctvNearMe {
+            glassDrawerSnapshotCoordinate = nav.currentCoordinate
+            hasGlassDrawerSnapshotCoordinate = true
+        }
+        activeGlassDrawer = drawer
     }
 
     @ViewBuilder
@@ -730,7 +743,7 @@ public struct RootNavigationShellView: View {
                 isParkingLayerVisible: showParkingMapLayer,
                 onOpenParking: {
                     parkingInitialLandmark = nil
-                    activeGlassDrawer = .parking
+                    openGlassDrawer(.parking)
                 },
                 onToggleParkingLayer: {
                     toggleParkingMapLayerWithToast()
@@ -738,18 +751,16 @@ public struct RootNavigationShellView: View {
                 onRequestDismiss: requestDismiss,
                 onOpenParkingNearPlace: { title, coord in
                     parkingInitialLandmark = (title, coord)
-                    activeGlassDrawer = .parking
-                },
-                onExpandDrawer: {
-                    drawerRequestedDetent = .large
-                    drawerRequestedDetentTrigger &+= 1
+                    openGlassDrawer(.parking)
                 }
             )
         case .parking:
             makeParkingSearchDrawer(requestDismiss: requestDismiss)
         case .cctvNearMe:
             CctvPlayerSheet(
-                centerCoordinate: nav.currentCoordinate,
+                centerCoordinate: hasGlassDrawerSnapshotCoordinate
+                    ? glassDrawerSnapshotCoordinate
+                    : CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468),
                 theme: theme,
                 onRequestDismiss: requestDismiss
             )
@@ -783,7 +794,9 @@ public struct RootNavigationShellView: View {
             )
         } : nil
         return ParkingSearchDrawerView(
-            userCoordinate: nav.currentCoordinate,
+            userCoordinate: hasGlassDrawerSnapshotCoordinate
+                ? glassDrawerSnapshotCoordinate
+                : CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468),
             destinationCoordinate: nav.destinationCoordinate,
             destinationTitle: nav.destinationName,
             initialLandmarkTitle: parkingInitialLandmark?.title,
@@ -962,7 +975,7 @@ public struct RootNavigationShellView: View {
                 isParkingLayerVisible: showParkingMapLayer,
                 onOpenParking: {
                     activeSheet = nil
-                    activeGlassDrawer = .parking
+                    openGlassDrawer(.parking)
                 },
                 onToggleParkingLayer: {
                     toggleParkingMapLayerWithToast()
@@ -1252,7 +1265,7 @@ public struct RootNavigationShellView: View {
                     },
                     onOpenParking: {
                         isEditingRouteStops = false
-                        activeGlassDrawer = .parking
+                        openGlassDrawer(.parking)
                     },
                     onBottomOcclusionHeightChanged: { height in
                         if Swift.abs(previewBottomOcclusionHeight - height) > 2.0 {
@@ -1274,9 +1287,9 @@ public struct RootNavigationShellView: View {
                     onHudInteraction: {
                         wakeHudControls()
                     },
-                    onOpenSearch: { activeGlassDrawer = .search },
-                    onOpenCctvNearMe: { activeGlassDrawer = .cctvNearMe },
-                    onOpenSettings: { activeGlassDrawer = .settings },
+                    onOpenSearch: { openGlassDrawer(.search) },
+                    onOpenCctvNearMe: { openGlassDrawer(.cctvNearMe) },
+                    onOpenSettings: { openGlassDrawer(.settings) },
                     onLongPressSettings: {
                         if nav.isDeveloperDebugMode {
                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -1312,7 +1325,7 @@ public struct RootNavigationShellView: View {
                     },
                     isParkingLayerVisible: showParkingMapLayer,
                     onOpenParking: {
-                        activeGlassDrawer = .parking
+                        openGlassDrawer(.parking)
                     },
                     onToggleParkingLayer: {
                         toggleParkingMapLayerWithToast()
@@ -1358,6 +1371,9 @@ public struct RootNavigationShellView: View {
             // Unified bottom floating overlay stack (Toast + Map Status Pill never overlap each other or HUD!)
             bottomFloatingStatusStack
         }
+        // Keep MapLibre, HUD, and background status layers strictly invariant to keyboard safe-area changes
+        // so opening the keyboard inside a drawer NEVER shrinks or re-lays out the map/HUD behind it.
+        .ignoresSafeArea(.keyboard)
     }
 
     @ViewBuilder
@@ -1409,7 +1425,7 @@ public struct RootNavigationShellView: View {
                         pendingLongPressPin = nil
                     }
                     parkingInitialLandmark = (chosen.title, chosen.coordinate)
-                    activeGlassDrawer = .parking
+                    openGlassDrawer(.parking)
                 } label: {
                     Image(systemName: "parkingsign.circle.fill")
                         .font(.title3)
@@ -1832,6 +1848,7 @@ public struct RootNavigationShellView: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
+        .ignoresSafeArea(.keyboard)
         .zIndex(zIndex)
     }
 

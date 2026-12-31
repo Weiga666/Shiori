@@ -64,7 +64,8 @@ public struct CctvPlayerSheet: View {
                 // keyboard shrinkage never flips isLandscape to true or tears down focused TextFields.
                 let isLandscape = (verticalSizeClass == .compact)
                     || (horizontalSizeClass == .regular && geo.size.width > geo.size.height)
-                let compactPortrait = geo.size.height < 560
+                let compactPortrait = !isLandscape && (geo.size.height < 560)
+                let visibleStations = filteredStations
 
                 Group {
                     if isLoadingCatalog {
@@ -111,7 +112,7 @@ public struct CctvPlayerSheet: View {
                             VStack(spacing: 8) {
                                 stationSearchField
                                 refreshErrorBanner
-                                stationListContent
+                                stationListContent(stations: visibleStations)
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
@@ -139,11 +140,11 @@ public struct CctvPlayerSheet: View {
 
                                     refreshErrorBanner
 
-                                    if filteredStations.isEmpty {
+                                    if visibleStations.isEmpty {
                                         emptyFilteredStationsView
                                             .padding(.vertical, 16)
                                     } else {
-                                        ForEach(filteredStations) { st in
+                                        ForEach(visibleStations) { st in
                                             VStack(spacing: 0) {
                                                 stationRowButton(st) {
                                                     withAnimation(.easeInOut(duration: 0.25)) {
@@ -161,6 +162,7 @@ public struct CctvPlayerSheet: View {
                                 .padding(.bottom, 16)
                             }
                             .scrollDismissesKeyboard(.interactively)
+                            .shDrawerScrollBottomInset()
                         }
                     } else {
                         // Tall portrait drawer: fixed player + search above generous scrollable list
@@ -180,14 +182,14 @@ public struct CctvPlayerSheet: View {
                             refreshErrorBanner
                                 .padding(.horizontal)
 
-                            stationListContent
+                            stationListContent(stations: visibleStations)
                         }
                         .padding(.top, 4)
                     }
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
             }
-            .shDrawerNavigationBackground()
+            .shDrawerNavigationBackground(managesScrollBottomInset: true)
             .navigationTitle(theme.tr("周邊國道／快速即時 CCTV", "Nearby Highway CCTV", "周辺高速ライブカメラ"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -528,12 +530,12 @@ public struct CctvPlayerSheet: View {
     }
 
     @ViewBuilder
-    private var stationListContent: some View {
-        if filteredStations.isEmpty {
+    private func stationListContent(stations list: [SHLiveCctvStation]) -> some View {
+        if list.isEmpty {
             emptyFilteredStationsView
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            List(filteredStations) { st in
+            List(list) { st in
                 stationRowButton(st)
                     .listRowBackground(Color.clear)
             }
@@ -541,6 +543,7 @@ public struct CctvPlayerSheet: View {
             .scrollContentBackground(.hidden)
             .contentMargins(.bottom, 16, for: .scrollContent)
             .scrollDismissesKeyboard(.interactively)
+            .shDrawerScrollBottomInset()
         }
     }
 
