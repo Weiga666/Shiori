@@ -1,0 +1,1082 @@
+[
+  {
+    "leg_signpost_id": 83,
+    "v49_link_path": "+428458,+164851",
+    "destination_text": "北快61布袋",
+    "board_style": "expressway_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 123,
+    "v49_link_path": "+880667,+1194359",
+    "destination_text": "麻豆",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 132,
+    "v49_link_path": "+880650,+288413",
+    "destination_text": "學甲 鹽水・頑皮世界",
+    "board_style": "arterial_blue",
+    "exit_label": "8 學甲",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 204,
+    "v49_link_path": "+234622,+234623",
+    "destination_text": "南快61・東石",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 205,
+    "v49_link_path": "+234622,-387644,-387643",
+    "destination_text": "水井",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 316,
+    "v49_link_path": "+802495,+802496",
+    "destination_text": "台南市區・台江文化中心",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 515,
+    "v49_link_path": "+31311,+1015832",
+    "destination_text": "西國8安南",
+    "board_style": "expressway_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 625,
+    "v49_link_path": "+958499,+73797",
+    "destination_text": "國1安定交流道",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 626,
+    "v49_link_path": "+958499,+835853",
+    "destination_text": "台南",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 746,
+    "v49_link_path": "+217771,+217810",
+    "destination_text": "路竹 岡山",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 768,
+    "v49_link_path": "+147780,+1301200,+1301199",
+    "destination_text": "歸仁 仁德・快86台南 國1",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 807,
+    "v49_link_path": "+147783,+1301628",
+    "destination_text": "龍崎 關廟市區・國3",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 808,
+    "v49_link_path": "+147783,+1301626",
+    "destination_text": "快86台南・國1",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 813,
+    "v49_link_path": "+436776,+365474",
+    "destination_text": "仁武",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 1083,
+    "v49_link_path": "+430274,+188640,+188641",
+    "destination_text": "國3 東快84玉井・南瀛天文教育園區",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 1130,
+    "v49_link_path": "+17906,+188650",
+    "destination_text": "官田 善化",
+    "board_style": "arterial_blue",
+    "exit_label": "26 渡頭",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 1141,
+    "v49_link_path": "+1144329,+194379",
+    "destination_text": "南國3屏東",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 1241,
+    "v49_link_path": "+371597,+11343",
+    "destination_text": "國1楠梓交流道・南‧民族一路",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 1420,
+    "v49_link_path": "+275412,+1287100",
+    "destination_text": "漢寶・芳苑",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 1482,
+    "v49_link_path": "+74368,+1300808",
+    "destination_text": "鳳山 快88高雄",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 1548,
+    "v49_link_path": "+1221535,+127194,+127195",
+    "destination_text": "新港 北港",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 1586,
+    "v49_link_path": "+956112,+956113",
+    "destination_text": "快82中埔・快82太保",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 1599,
+    "v49_link_path": "+12581,+197750",
+    "destination_text": "關子嶺",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 1613,
+    "v49_link_path": "+399044,+288646",
+    "destination_text": "西快84大內",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 1703,
+    "v49_link_path": "+554905,-918015,+532027",
+    "destination_text": "友忠路 水上・嘉義航空站",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 1736,
+    "v49_link_path": "+1350772,+113818,+283932",
+    "destination_text": "烏龍",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 1801,
+    "v49_link_path": "+1352930,+435477",
+    "destination_text": "龍井",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 1880,
+    "v49_link_path": "-1210855,+1210858,-740201",
+    "destination_text": "溪州",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 1989,
+    "v49_link_path": "+334351,+1301260",
+    "destination_text": "水尾村",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 2096,
+    "v49_link_path": "+438519,+826607,+826608",
+    "destination_text": "打鐵 潮州",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 2131,
+    "v49_link_path": "+245901,+245888",
+    "destination_text": "東港",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 2245,
+    "v49_link_path": "+766927,+1276284",
+    "destination_text": "台鐵新烏日站",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 2256,
+    "v49_link_path": "+1286043,+1286044",
+    "destination_text": "烏日 高鐵站",
+    "board_style": "expressway_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 2398,
+    "v49_link_path": "+1221242,+1221243",
+    "destination_text": "西快76",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 2455,
+    "v49_link_path": "+52299,+52324,+52325",
+    "destination_text": "龍井",
+    "board_style": "expressway_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 2485,
+    "v49_link_path": "+855252,+1160939",
+    "destination_text": "台灣大道",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 2511,
+    "v49_link_path": "+836779,+224444",
+    "destination_text": "梧棲",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 2518,
+    "v49_link_path": "+878682,+435351",
+    "destination_text": "沙田路",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 2553,
+    "v49_link_path": "+1352586,-779138,-250638",
+    "destination_text": "快61苑裡・龜殼濱海公園",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 2698,
+    "v49_link_path": "+956622,+612926",
+    "destination_text": "苑裡",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 2781,
+    "v49_link_path": "+985388,+795913,+210807",
+    "destination_text": "草屯",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 2782,
+    "v49_link_path": "+1349295,+370338",
+    "destination_text": "南國3草屯・東國6埔里",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 1,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 2955,
+    "v49_link_path": "+947669,+1055591,+947670",
+    "destination_text": "朝馬路",
+    "board_style": "arterial_blue",
+    "exit_label": "10 西屯二",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 3008,
+    "v49_link_path": "-287211,+287220",
+    "destination_text": "高鐵台中站",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 3097,
+    "v49_link_path": "+1215336,+1215337,+1046126",
+    "destination_text": "一樓載客區",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 3098,
+    "v49_link_path": "+1226131,+1226048,+286406",
+    "destination_text": "下客區・烏日 建國路",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 3189,
+    "v49_link_path": "+192613,+192614,+192615",
+    "destination_text": "銅鑼",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 3190,
+    "v49_link_path": "+192613,+192624",
+    "destination_text": "南國3苑裡",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 3260,
+    "v49_link_path": "+1068298,+1090544,+810038",
+    "destination_text": "東勢・豐原",
+    "board_style": "arterial_blue",
+    "exit_label": "17 豐勢",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 3423,
+    "v49_link_path": "+1055567,+985383",
+    "destination_text": "潭子區中山路",
+    "board_style": "arterial_blue",
+    "exit_label": "18 潭子",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 3447,
+    "v49_link_path": "+560403,+361917",
+    "destination_text": "南快61通霄",
+    "board_style": "expressway_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 3668,
+    "v49_link_path": "+547765,+243615",
+    "destination_text": "西快72後龍・國3後龍交流道",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 3690,
+    "v49_link_path": "-421858,+180758",
+    "destination_text": "銅鑼 西湖渡假村・台灣少林寺",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 3763,
+    "v49_link_path": "+883225,+1255124",
+    "destination_text": "楓港 屏東",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 3869,
+    "v49_link_path": "+599978,+362466",
+    "destination_text": "南快61後龍",
+    "board_style": "expressway_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 3875,
+    "v49_link_path": "+599969,+599970,+362458",
+    "destination_text": "南快61後龍",
+    "board_style": "expressway_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 3887,
+    "v49_link_path": "+1256688,+348102",
+    "destination_text": "快61西濱",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 3894,
+    "v49_link_path": "+999284,+439186,+439192",
+    "destination_text": "造橋・苗栗",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 4106,
+    "v49_link_path": "+131712,+288450",
+    "destination_text": "南寮・北大路",
+    "board_style": "expressway_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 4121,
+    "v49_link_path": "+178003,+488081",
+    "destination_text": "食品路",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 4124,
+    "v49_link_path": "+569968,+982",
+    "destination_text": "竹東",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 4209,
+    "v49_link_path": "+1305440,-145232",
+    "destination_text": "東光 武界・豐年生態農場",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 4218,
+    "v49_link_path": "+1305438,+144964",
+    "destination_text": "珠仔山",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 4407,
+    "v49_link_path": "+1299957,+716065,+9721",
+    "destination_text": "南國1頭份・新竹交流道",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 1,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 4473,
+    "v49_link_path": "+96267,+96268,+1047005",
+    "destination_text": "往竹北",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 4475,
+    "v49_link_path": "+333702,+1292824,+179555",
+    "destination_text": "三灣‧獅潭・國1頭份交流道",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 4476,
+    "v49_link_path": "+333702,+1292824,+731220",
+    "destination_text": "國1",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 4559,
+    "v49_link_path": "+1352104,+479203",
+    "destination_text": "竹北",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 4590,
+    "v49_link_path": "+75017,+75018",
+    "destination_text": "新屋",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 4619,
+    "v49_link_path": "+257801,+727729",
+    "destination_text": "西快66新屋",
+    "board_style": "expressway_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 4634,
+    "v49_link_path": "+257837,+727730",
+    "destination_text": "中壢 楊梅・頭洲 九斗",
+    "board_style": "arterial_blue",
+    "exit_label": "13 新屋一",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 5026,
+    "v49_link_path": "+1045501,+1299546,+1045478",
+    "destination_text": "中正北路",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 5047,
+    "v49_link_path": "+1110543,+1110547",
+    "destination_text": "大客車下車處・4號停車場",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 5054,
+    "v49_link_path": "+616150,+271250",
+    "destination_text": "二號停車場",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 5239,
+    "v49_link_path": "+1299529,+977154",
+    "destination_text": "文化二路 龜山",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 5271,
+    "v49_link_path": "-999748,-213557",
+    "destination_text": "樹林・環漢路",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 5335,
+    "v49_link_path": "-214852,+671285",
+    "destination_text": "快65板橋",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 5360,
+    "v49_link_path": "+1299055,+1299054",
+    "destination_text": "台北港",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 5428,
+    "v49_link_path": "+12154,+513983,+513984",
+    "destination_text": "篤行路",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 5469,
+    "v49_link_path": "+85114,+335454,+335455",
+    "destination_text": "板橋市區 台北・縣民大道",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 5691,
+    "v49_link_path": "+451731,+451732",
+    "destination_text": "安興路",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 5724,
+    "v49_link_path": "+5445,+874827",
+    "destination_text": "央北重劃區・中山路",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 5802,
+    "v49_link_path": "+334847,+286278,+1288741",
+    "destination_text": "大直・內湖",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 5948,
+    "v49_link_path": "+400913,+1251786,+6819",
+    "destination_text": "國1",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6040,
+    "v49_link_path": "-58222,-585785,+1285649",
+    "destination_text": "西快64五股‧八里",
+    "board_style": "expressway_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6048,
+    "v49_link_path": "+585779,+1285649",
+    "destination_text": "西快64八里",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6144,
+    "v49_link_path": "+292206,+1111698",
+    "destination_text": "八德路・忠孝東路",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6152,
+    "v49_link_path": "+1265066,+456931",
+    "destination_text": "辛亥路地下道",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6186,
+    "v49_link_path": "+271226,+1071857,+1071856",
+    "destination_text": "板橋・新莊",
+    "board_style": "expressway_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6246,
+    "v49_link_path": "+30183,+1300585",
+    "destination_text": "中正南路",
+    "board_style": "expressway_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6247,
+    "v49_link_path": "+30183,+48004",
+    "destination_text": "福德南路 龍門路・新北環快",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6269,
+    "v49_link_path": "+178930,+1166115",
+    "destination_text": "三重福德南路・台北(中興橋)",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6284,
+    "v49_link_path": "+436983,+299544,+1282216",
+    "destination_text": "台北市・中興橋",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6288,
+    "v49_link_path": "+89688,+89689,+89378",
+    "destination_text": "大都會棒球場・中山棒球場",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6551,
+    "v49_link_path": "+795911,+129639",
+    "destination_text": "內湖・國1",
+    "board_style": "expressway_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6579,
+    "v49_link_path": "+188309,+903763",
+    "destination_text": "大直・內湖",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6620,
+    "v49_link_path": "+598770,+1286518",
+    "destination_text": "民權大橋・民權東路",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6671,
+    "v49_link_path": "+426858,+426859,+426860",
+    "destination_text": "建國南路",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6693,
+    "v49_link_path": "+1300537,+418454",
+    "destination_text": "信義路",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6705,
+    "v49_link_path": "+1242752,+21733",
+    "destination_text": "基隆路・新店‧永和",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6834,
+    "v49_link_path": "+1299551,+1299553,+880557",
+    "destination_text": "國3 辛亥路",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6836,
+    "v49_link_path": "+416338,+416339,+880557",
+    "destination_text": "國3 辛亥路",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6852,
+    "v49_link_path": "+435349,+383633,+425824",
+    "destination_text": "基隆路・士林‧萬華",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6961,
+    "v49_link_path": "+28122,+372515",
+    "destination_text": "基隆",
+    "board_style": "expressway_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6962,
+    "v49_link_path": "+28122,+470771",
+    "destination_text": "淡水",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 6983,
+    "v49_link_path": "+427072,+1299076",
+    "destination_text": "深坑",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 7155,
+    "v49_link_path": "+564649,+777396",
+    "destination_text": "情人湖濱海大道",
+    "board_style": "arterial_blue",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  },
+  {
+    "leg_signpost_id": 7253,
+    "v49_link_path": "+37958,+295530",
+    "destination_text": "宜蘭",
+    "board_style": "freeway_green",
+    "exit_label": "",
+    "is_secondary": 0,
+    "verdict": "PASS",
+    "reason": "2-hop 有向連通、無亂碼、無重複且 20 筆隨機航照 0% 誤配"
+  }
+]

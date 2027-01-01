@@ -1,0 +1,212 @@
+[
+  {
+    "leg_zone_id": 3,
+    "corridor": "國1南下 竹北(91k+590) ～ 新竹A(93k+320)",
+    "verdict": "MIGRATE",
+    "speed_limit_kmh": 60,
+    "osm_link_path": "+1299690,+1287482,+1287481,+478166,+478168,+490372,+490373,+490369,+490368,+490361,+490362,+10559",
+    "length_m": 3953.0,
+    "start_ll": [
+      24.854311,
+      121.012359
+    ],
+    "end_ll": [
+      24.827432,
+      121.01946
+    ],
+    "schedules": [
+      {
+        "date_from": "01-01",
+        "date_to": "12-31",
+        "time_from": "06:30",
+        "time_to": "10:00",
+        "days": "mon,tue,wed,thu,fri",
+        "extra_day_flags": 0
+      },
+      {
+        "date_from": "01-01",
+        "date_to": "12-31",
+        "time_from": "16:00",
+        "time_to": "20:00",
+        "days": "mon,tue,wed,thu,fri",
+        "extra_day_flags": 0
+      },
+      {
+        "date_from": "01-01",
+        "date_to": "12-31",
+        "time_from": "07:00",
+        "time_to": "13:00",
+        "days": "sat,sun",
+        "extra_day_flags": 0
+      }
+    ],
+    "evidence": "高公局官網 (freeway.gov.tw) 確認為常態開放路肩（限小型車、60 km/h）；v49 zone_id=7 僅至 24.861 尚未涵蓋竹北以南路段"
+  },
+  {
+    "leg_zone_id": 6,
+    "corridor": "國1北上 永康 ～ 台南系統",
+    "verdict": "MIGRATE",
+    "speed_limit_kmh": 60,
+    "osm_link_path": "+99797,+453543,+135168,+1221432,+1015829,+1015830,+1221437,+1015841,+12391,+31311,+31312",
+    "length_m": 3519.0,
+    "start_ll": [
+      23.047251,
+      120.252537
+    ],
+    "end_ll": [
+      23.075265,
+      120.253085
+    ],
+    "schedules": [
+      {
+        "date_from": "01-01",
+        "date_to": "12-31",
+        "time_from": "07:00",
+        "time_to": "09:00",
+        "days": "mon,tue,wed,thu,fri",
+        "extra_day_flags": 0
+      },
+      {
+        "date_from": "01-01",
+        "date_to": "12-31",
+        "time_from": "07:00",
+        "time_to": "17:00",
+        "days": "sat,sun",
+        "extra_day_flags": 0
+      }
+    ],
+    "evidence": "高公局與台南市府公告確認平日 07:00-09:00 開放＋原圖資假日 07:00-17:00；v49 該區段完全缺漏"
+  },
+  {
+    "leg_zone_id": 20,
+    "corridor": "國3北向 快官北出匝道 (000+160 ～ 000+560)",
+    "verdict": "MIGRATE",
+    "speed_limit_kmh": 40,
+    "osm_link_path": "+51588,+51594",
+    "length_m": 1262.0,
+    "start_ll": [
+      24.085431,
+      120.611821
+    ],
+    "end_ll": [
+      24.094393,
+      120.606768
+    ],
+    "schedules": [
+      {
+        "date_from": "01-01",
+        "date_to": "12-31",
+        "time_from": "07:00",
+        "time_to": "09:00",
+        "days": "all",
+        "extra_day_flags": 0
+      },
+      {
+        "date_from": "01-01",
+        "date_to": "12-31",
+        "time_from": "17:00",
+        "time_to": "19:00",
+        "days": "all",
+        "extra_day_flags": 0
+      }
+    ],
+    "evidence": "高公局官網 (freeway.gov.tw) 明確記載：國3北向快官北出匝道每日 07:00-09:00、17:00-19:00 開放路肩（速限 40 km/h，限小型車）；OSM link +51588,+51594 節點 56151 連通"
+  },
+  {
+    "leg_zone_id": 39,
+    "corridor": "國2東向 南桃園(15k+120) ～ 大湳東出匝道",
+    "verdict": "MIGRATE",
+    "speed_limit_kmh": 60,
+    "osm_link_path": "+390712,+390713,+390714,+545037,+545036",
+    "length_m": 6128.0,
+    "start_ll": [
+      24.984054,
+      121.282348
+    ],
+    "end_ll": [
+      24.964425,
+      121.323078
+    ],
+    "schedules": [
+      {
+        "date_from": "01-01",
+        "date_to": "12-31",
+        "time_from": "14:00",
+        "time_to": "20:00",
+        "days": "mon,tue,wed,thu,fri",
+        "extra_day_flags": 0
+      }
+    ],
+    "evidence": "高公局官網 (freeway.gov.tw) 明確記載：國2東向 15k+120 至大湳東出匝道平日 14:00-20:00 開放路肩（v49 zone_id=39 為對向西行，東向漏遷）"
+  },
+  {
+    "leg_zone_id": 41,
+    "corridor": "國1北向 新竹A(93k+010) ～ 竹北北出匝道",
+    "verdict": "MIGRATE",
+    "speed_limit_kmh": 60,
+    "osm_link_path": "+490359,+490364,+490363,+490371,+490370,+490375,+490374,+478169,+1287483,+1287484,+478167,+284634",
+    "length_m": 4530.0,
+    "start_ll": [
+      24.826719,
+      121.019242
+    ],
+    "end_ll": [
+      24.85767,
+      121.010865
+    ],
+    "schedules": [
+      {
+        "date_from": "01-01",
+        "date_to": "12-31",
+        "time_from": "07:00",
+        "time_to": "10:00",
+        "days": "mon,tue,wed,thu,fri",
+        "extra_day_flags": 0
+      },
+      {
+        "date_from": "01-01",
+        "date_to": "12-31",
+        "time_from": "16:00",
+        "time_to": "20:00",
+        "days": "mon,tue,wed,thu,fri",
+        "extra_day_flags": 0
+      },
+      {
+        "date_from": "01-01",
+        "date_to": "12-31",
+        "time_from": "11:00",
+        "time_to": "22:00",
+        "days": "sat,sun",
+        "extra_day_flags": 0
+      }
+    ],
+    "evidence": "高公局官網 (freeway.gov.tw) 明確記載：國1北向新竹A(93k+010)至竹北北出匝道平日 07:00-10:00/16:00-20:00、假日 11:00-22:00（v49 zone_id=24 僅至 24.823 尚未涵蓋本段）"
+  },
+  {
+    "leg_zone_id": 46,
+    "corridor": "國3南向 南港聯絡道 ～ 南港系統",
+    "verdict": "MIGRATE",
+    "speed_limit_kmh": 60,
+    "osm_link_path": "+2721,+2726,+439331,+85205,+85247,+2695",
+    "length_m": 1718.0,
+    "start_ll": [
+      25.047199,
+      121.622659
+    ],
+    "end_ll": [
+      25.035572,
+      121.620312
+    ],
+    "schedules": [
+      {
+        "date_from": "01-01",
+        "date_to": "12-31",
+        "time_from": "16:00",
+        "time_to": "20:00",
+        "days": "mon,tue,wed,thu,fri",
+        "extra_day_flags": 0
+      }
+    ],
+    "evidence": "高公局官網 (freeway.gov.tw) 明確記載：南港聯絡道至南港南入／南港系統平日 16:00-20:00 開放路肩（小型車 60 km/h）"
+  }
+]

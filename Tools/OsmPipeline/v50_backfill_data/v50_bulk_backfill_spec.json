@@ -1,0 +1,87 @@
+{
+  "task_id": "T-20270102-11",
+  "target_pack_version": "2027.01.02-osm-v50",
+  "network_epoch": "2026.12.21-osm-v11",
+  "isolation_mode": "staging_only_zero_live_writes",
+  "base_gpkg": "C:\\Users\\server\\.gemini\\antigravity\\scratch\\Shiori_OsmData\\ShioriOsmMaster_v37.gpkg",
+  "base_release": "C:\\Users\\server\\.gemini\\antigravity\\scratch\\Shiori_OsmReleases\\2027.01.02-osm-v49",
+  "staging_artifacts": {
+    "staging_gpkg": "C:\\Users\\server\\.gemini\\antigravity\\scratch\\T-20270102-11_v50_staging\\staging_v50.gpkg",
+    "staging_release_dir": "C:\\Users\\server\\.gemini\\antigravity\\scratch\\T-20270102-11_v50_staging\\staging_release",
+    "routing_snet": {
+      "path": "staging_release/routing.snet",
+      "size_bytes": 317801025,
+      "sha256": "b8d2f68934dc299f010e41a87d051f962b706d161c4ec87c477f85e3975db58d"
+    },
+    "delta_shpatch1": {
+      "path": "staging_release/deltas/routing_c45cde39_to_2027.01.02-osm-v50.shpatch",
+      "from_sha256": "c45cde3909ac69ff7a7130f8c5d7875b36d4a679ffd69cd833faa03445238c5e",
+      "size_bytes": 59730240,
+      "sha256": "f7e7a9fab4f2f04ac934319818725a6908f328358df8412132d2d013ee322250",
+      "changed_64kb_blocks": 2836,
+      "roundtrip_bit_identical": true
+    }
+  },
+  "patches_for_next_baton_promotion": {
+    "custom_overrides_patch": {
+      "path": "patches/custom_overrides_v50_patch.json",
+      "target": "Shiori_OSM/Tools/OsmPipeline/custom_overrides.json",
+      "merge_mode": "pure_incremental_append",
+      "counts": {
+        "turn_restriction_removals": 2259,
+        "contra_flow_dead_in_v49_omitted": [31180, 56876],
+        "turn_restrictions_added": 219,
+        "turn_restrictions_breakdown": {
+          "stream1_timed": 9,
+          "stream1_major": 82,
+          "stream1_represerve_kept_siblings": 128
+        },
+        "link_overrides": 133,
+        "link_overrides_breakdown": {
+          "veh_110_allow_scooter_0": 125,
+          "speed_anomalies": 8
+        },
+        "lane_connection_overrides_links": 195
+      },
+      "dryrun_hinted_100pct": true,
+      "dryrun_hintless_100pct": true
+    },
+    "lane_pipeline_patch_b03": {
+      "path": "patches/upgrade_lane_connections_v44_v50.patch",
+      "target": "Shiori_OSM/Tools/OsmPipeline/upgrade_lane_connections_v44.py"
+    },
+    "open_shoulders_patch": {
+      "path": "patches/open_shoulders_v50_patch.json",
+      "count": 6,
+      "note": "6 official freeway open shoulders (+12 schedules, +48 states) with exact OSM link paths"
+    },
+    "signposts_patch": {
+      "path": "patches/signposts_v50_patch.json",
+      "count": 108,
+      "note": "108 topologically connected migrated_v50_signpost rows"
+    },
+    "bulk_attribute_backfill_rules": {
+      "script": "scripts/apply_v50_staging.py",
+      "traffic_tracked": {
+        "fwd_added": 26830,
+        "bwd_added": 7875,
+        "rows_touched": 27259,
+        "overwrite_existing": false
+      },
+      "weight_limit_t": {
+        "links_updated": 68865
+      },
+      "width_level": {
+        "mapping": "1..5_direct",
+        "gate1_guardrail": "if road_class in {freeway,expressway,highway,arterial,major_road,minor_road,collector}: mapped_wl = max(2, mapped_wl)",
+        "net_updates": 581806,
+        "frc_le6_width_level_1_before": 117515,
+        "frc_le6_width_level_1_after": 18473,
+        "frc_le6_newly_dropped_to_1": 0
+      },
+      "traffic_time_overrides_dedup_ids": [4, 6, 11, 15, 16, 18, 65, 69, 72],
+      "scooter_two_stage_turns_changed": 0,
+      "junction_views_changed": 0
+    }
+  }
+}

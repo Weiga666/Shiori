@@ -889,20 +889,36 @@ def classify_osm_way(tags) -> dict:
     if spd_bwd == 0:
         spd_bwd = def_spd
 
-    # Width level from lanes
-    lanes = 0
-    try:
-        lanes = int(tags.get("lanes", "0").split(";")[0])
-    except ValueError:
-        lanes = 0
+    # Width level from lanes (v50 B-03 #2 anti-double-expansion + Gate 1 frc<=6 width_level >= 2 guardrail)
+    def _parse_int_tag(val: str) -> int:
+        try:
+            return int(str(val or "0").split(";")[0].strip())
+        except ValueError:
+            return 0
+
+    lanes_total = _parse_int_tag(tags.get("lanes", "0"))
+    lanes_fwd_tag = _parse_int_tag(tags.get("lanes:forward", "0"))
+    lanes_bwd_tag = _parse_int_tag(tags.get("lanes:backward", "0"))
+    if oneway == "both":
+        dir_lanes_fwd = lanes_fwd_tag if lanes_fwd_tag > 0 else (max(1, lanes_total // 2) if lanes_total > 0 else 0)
+        dir_lanes_bwd = lanes_bwd_tag if lanes_bwd_tag > 0 else (max(1, lanes_total // 2) if lanes_total > 0 else 0)
+        lanes = max(dir_lanes_fwd, dir_lanes_bwd)
+    else:
+        dir_lanes_fwd = lanes_fwd_tag if lanes_fwd_tag > 0 else lanes_total
+        dir_lanes_bwd = lanes_bwd_tag if lanes_bwd_tag > 0 else 0
+        lanes = dir_lanes_fwd if oneway == "forward" else (lanes_bwd_tag or lanes_total)
+
     if lanes <= 0:
-        width_level = 3 if road_class in ("freeway", "expressway", "arterial") else (2 if road_class in ("major_road", "minor_road", "highway") else 1)
+        width_level = 3 if road_class in ("freeway", "expressway", "arterial") else (2 if road_class in ("major_road", "minor_road", "highway", "collector") else 1)
     elif lanes >= 4:
         width_level = 4
     elif lanes >= 2:
         width_level = 3
     else:
         width_level = 1
+    # Gate 1 guardrail: FRC <= 6 (freeway..collector) must never drop to width_level == 1
+    if road_class in ("freeway", "expressway", "highway", "arterial", "major_road", "minor_road", "collector"):
+        width_level = max(2, width_level)
 
     height_limit_m = parse_height(tags.get("maxheight"))
     freeway_connected = 1 if road_class == "freeway" else 0
@@ -2949,8 +2965,8 @@ def build_osm_lanes_and_signposts(
         ow = l["oneway"]
         pts = l["pts97"]
 
-        # 1. Lane connections from OSM turn:lanes
-        tl_str = l["turn_lanes_fwd"] or (l["turn_lanes"] if ow in ("forward", "both") else "")
+        # 1. Lane connections from OSM turn:lanes (v50 B-03 #2: NEVER apply undirected turn:lanes onto undivided oneway=='both'!)
+        tl_str = l["turn_lanes_fwd"] or (l["turn_lanes"] if ow == "forward" else "")
         if tl_str and ow in ("forward", "both"):
             raw_lanes = [x.strip() for x in tl_str.split("|")]
             if 1 <= len(raw_lanes) <= 8:
@@ -24099,11 +24115,14 @@ def main() -> None:
     rogue_bld_stats = clean_rogue_buildings_in_gpkg(args.out, args.osm)
     floating_bld_stats = apply_floating_building_heights_in_gpkg(args.out, args.osm, args.overture)
     backfill_gmap_stats = None
+    v50_backfill_stats = None
     if not args.no_backfill:
         bf_path = args.backfill or os.path.join(os.path.dirname(os.path.abspath(__file__)), "verified_legacy_backfill.sqlite")
         if os.path.exists(bf_path):
             from apply_verified_backfill import apply_verified_backfill as _apply_verified_backfill
             backfill_gmap_stats = _apply_verified_backfill(args.out, bf_path)
+        from v50_persistent_backfill import apply_v50_persistent_backfill as _apply_v50_persistent_backfill
+        v50_backfill_stats = _apply_v50_persistent_backfill(args.out, legacy_gpkg=args.legacy, apply=True)
 
     # Compute road_class & road_form breakdown
     rc_counts = collections.Counter(l["road_class"] for l in links)
@@ -24141,6 +24160,7 @@ def main() -> None:
         "doorplates_rebound": bound_addrs,
         "doorplate_name_backfill": backfill_stats,
         "verified_legacy_backfill": backfill_gmap_stats,
+        "v50_persistent_backfill": v50_backfill_stats,
         "custom_overrides_applied": ov_count,
         "migration": mig["stats"],
         "elapsed_sec": round(time.time() - t_start, 1),
