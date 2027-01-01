@@ -252,6 +252,10 @@ public struct NavVoiceGuidanceEngine: Sendable {
     private var lastEmissionPriority: SHVoicePriority?
     private var lastEmissionWasSegmentEntry: Bool = false
     private var lastEmissionEstimatedDurationSec: Double = 0.0
+    /// T-20270101-19: Fork step (e.g. 「靠右行駛」) that was marked passed WITHOUT its P2 ever being spoken
+    /// (GNSS re-acquisition jump after a tunnel/underpass) while the new active step pulls the opposite way.
+    /// The next segment-entry emission speaks them merged instead of a standalone opposite-side prompt.
+    private var pendingForkCatchUpStep: SHVoiceGuidanceStep?
 
     public init() {}
 
@@ -330,6 +334,44 @@ public struct NavVoiceGuidanceEngine: Sendable {
         self.lastEmissionPriority = nil
         self.lastEmissionWasSegmentEntry = false
         self.lastEmissionEstimatedDurationSec = 0.0
+        self.pendingForkCatchUpStep = nil
+    }
+
+    /// T-20270101-19: Holds a STANDALONE opposite-side pull (e.g. 「請行駛左側兩車道」 / 「靠左行駛」) right after a
+    /// keep-right/keep-left fork until the vehicle has physically cleared the first gore. The route step vertex sits at
+    /// the OSM split node (start of the painted gore), so "passed" fires while the driver is still pulling right;
+    /// speaking 「靠左」 there sounds like 「還沒過靠右分岔就叫我靠左」. Released by the urgent floor so it can never be lost.
+    private func shouldHoldOppositePullAfterFork(
+        step: SHVoiceGuidanceStep,
+        remainingMeters rem: Double,
+        currentRouteStepIndex: Int,
+        speedMps v: Double
+    ) -> Bool {
+        guard !step.isDestination,
+              activeIndex > 0,
+              activeIndex < steps.count,
+              currentRouteStepIndex <= step.routeStepIndex else {
+            return false
+        }
+        let prev = steps[activeIndex - 1]
+        guard Self.isOppositeForkPullPair(from: prev, to: step) else { return false }
+        let urgentFloor = max(60.0, v * 3.0)
+        guard rem > urgentFloor else { return false }
+        // `rem` already has stop-line offset + voice lead subtracted, so `traveledEst` over-reads by ~v*0.85s (+14m);
+        // `max(90m, 5s)` still leaves >= ~50m of real travel past the split node at 60-80 km/h.
+        let clearance = max(90.0, v * 5.0)
+        let traveledEst = step.distanceFromPrevMeters - rem
+        if traveledEst < clearance { return true }
+        // Let a merged catch-up prompt for this very step finish before the standalone reminder.
+        if lastEmissionStepIndex == step.routeStepIndex,
+           let nowTs = lastSpeedTimestamp,
+           let lastTs = lastEmissionTimestamp {
+            let elapsed = nowTs - lastTs
+            if elapsed >= 0.0 && elapsed < lastEmissionEstimatedDurationSec + 0.5 {
+                return true
+            }
+        }
+        return false
     }
 
     private static func estimateEmissionDurationSeconds(
@@ -559,6 +601,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
             let passedActive = !activeStep.isDestination && (currentRouteStepIndex > activeStep.routeStepIndex)
             if passedActive {
                 let completedWasTunnel = activeStep.isTunnelOrUnderpassEntry
+                let activeWasPreAnnounced = activeStep.preAnnounced
                 steps[activeIndex].previewAnnounced = true
                 steps[activeIndex].preAnnounced = true
                 var nextIdx = activeIndex + 1
@@ -571,8 +614,22 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     nextIdx += 1
                 }
                 if nextIdx < steps.count {
+                    // T-20270101-19: Detect a fork that was skipped without ever being spoken (its own P2, or as the
+                    // chained tail of the previous P2) right before an opposite-side pull -> speak them merged.
+                    let predIdx = nextIdx - 1
+                    let predStep = steps[predIdx]
+                    let predWasSpoken: Bool = (predIdx == activeIndex)
+                        ? activeWasPreAnnounced
+                        : (activeWasPreAnnounced && predIdx == activeIndex + 1 &&
+                           Self.canChainNextStep(from: activeStep, to: predStep, dCloseMeters: dChainCloseVal))
+                    let forkCatchUp: SHVoiceGuidanceStep? = (!predWasSpoken &&
+                        Self.isOppositeForkPullPair(from: predStep, to: steps[nextIdx]) &&
+                        Self.canChainNextStep(from: predStep, to: steps[nextIdx], dCloseMeters: dChainCloseVal))
+                        ? predStep
+                        : nil
+                    pendingForkCatchUpStep = forkCatchUp
                     activeIndex = nextIdx
-                    if completedWasTunnel {
+                    if completedWasTunnel && forkCatchUp == nil {
                         // Tunnels/underpasses suppress P4 post-maneuver speech right upon entry unless the next turn is critically close.
                         let nextRem = max(0.0, remainingDistanceToStep(steps[nextIdx]))
                         if nextRem >= dPostCloseVal {
@@ -746,6 +803,14 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     ? min(260.0, max(130.0, dPreVal * 1.6))
                     : dPreVal
                 if rem <= effectivePreTrigger {
+                    if shouldHoldOppositePullAfterFork(
+                        step: step,
+                        remainingMeters: rem,
+                        currentRouteStepIndex: currentRouteStepIndex,
+                        speedMps: v
+                    ) {
+                        return nil
+                    }
                     if step.isDestination {
                         if rem <= Self.arrivalTriggerRadiusMeters {
                             steps[activeIndex].previewAnnounced = true
@@ -926,6 +991,35 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     }
                     continue
                 }
+                // T-20270101-19: The skipped fork was never spoken -> merged 「前方靠右行駛，然後請行駛左側兩車道…」
+                // instead of a standalone opposite-side prompt that would mislead a driver still before the gore.
+                if let catchUp = pendingForkCatchUpStep {
+                    pendingForkCatchUpStep = nil
+                    steps[activeIndex].postAnnounced = true
+                    steps[activeIndex].previewAnnounced = true
+                    state = .preManeuver
+                    let spokenCatchUp = includeLaneGuidance ? catchUp : catchUp.strippingLaneGuidance()
+                    let tokens = Self.buildPreAnnouncement(
+                        step: spokenCatchUp,
+                        nextStep: spokenStep,
+                        dCloseMeters: dChainCloseVal,
+                        depth: 0,
+                        language: language
+                    )
+                    return recordEmission(
+                        SHVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: tokens, isPostManeuverEntry: true),
+                        stepIndex: step.routeStepIndex
+                    )
+                }
+                // T-20270101-19: Never speak a standalone opposite-side pull until the first gore is cleared.
+                if shouldHoldOppositePullAfterFork(
+                    step: step,
+                    remainingMeters: rem,
+                    currentRouteStepIndex: currentRouteStepIndex,
+                    speedMps: v
+                ) {
+                    return nil
+                }
                 steps[activeIndex].postAnnounced = true
 
                 // Straight lane-keep skips P4 & P3; tunnels skip P4 and wait in `.preview` for optional live tunnel lane P3!
@@ -1086,17 +1180,56 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
     /// Bug #73 & Item #2 Fix: Guard against chaining bogus turns onto U-turns, roundabouts, or zero-length overlaps,
     /// while reliably chaining consecutive turns from 5m up to `dCloseMeters` (>= 110m in city driving)!
+    /// T-20270101-19: Lateral side (+1 right / -1 left / 0 none) that a fork-type maneuver pulls the driver toward.
+    private static func forkPullSide(of step: SHVoiceGuidanceStep) -> Int {
+        if step.isStraightLaneKeep { return 0 }
+        switch step.actionSlotID {
+        case "keep_right", "ramp_keep_right", "exit_freeway_right", "exit_expressway_right",
+             "enter_freeway_right", "enter_expressway_right":
+            return 1
+        case "keep_left", "ramp_keep_left", "exit_freeway_left", "exit_expressway_left",
+             "enter_freeway_left", "enter_expressway_left":
+            return -1
+        default:
+            return 0
+        }
+    }
+
+    /// T-20270101-19: Lateral side the FOLLOWING step pulls toward. Straight lane-keep advisories count with every
+    /// side-biased lane slot (`lane_left` / `lane_left_two` / `lane_leftmost` and right mirrors) — the real Jianguo NB
+    /// tunnel-exit route emits `lane_left_two` (3 lanes, mask 0b011), which the old `== "lane_left"` check never matched.
+    private static func nextPullSide(of next: SHVoiceGuidanceStep) -> Int {
+        if next.isStraightLaneKeep {
+            switch next.laneSlotID {
+            case "lane_left", "lane_left_two", "lane_leftmost":
+                return -1
+            case "lane_right", "lane_right_two", "lane_rightmost":
+                return 1
+            default:
+                return 0
+            }
+        }
+        switch next.actionSlotID {
+        case "keep_left", "ramp_keep_left", "exit_freeway_left", "exit_expressway_left":
+            return -1
+        case "keep_right", "ramp_keep_right", "exit_freeway_right", "exit_expressway_right":
+            return 1
+        default:
+            return 0
+        }
+    }
+
+    /// T-20270101-19: `true` when `step` is a fork pulling one way and `next` immediately pulls the opposite way
+    /// (e.g. 「靠右行駛」 -> 「請行駛左側兩車道」). Such pairs must be spoken merged before the first fork.
+    static func isOppositeForkPullPair(from step: SHVoiceGuidanceStep, to next: SHVoiceGuidanceStep) -> Bool {
+        let first = forkPullSide(of: step)
+        let second = nextPullSide(of: next)
+        return first != 0 && second != 0 && first == -second
+    }
+
     private static func canChainNextStep(from step: SHVoiceGuidanceStep, to next: SHVoiceGuidanceStep?, dCloseMeters: Double) -> Bool {
         guard let next else { return false }
-        let isKeepRight = (step.actionSlotID == "keep_right" || step.actionSlotID == "ramp_keep_right")
-        let isKeepLeft = (step.actionSlotID == "keep_left" || step.actionSlotID == "ramp_keep_left")
-        let nextPullsLeft = (next.isStraightLaneKeep && next.laneSlotID == "lane_left") ||
-            next.actionSlotID == "keep_left" || next.actionSlotID == "ramp_keep_left" ||
-            next.actionSlotID == "exit_freeway_left" || next.actionSlotID == "exit_expressway_left"
-        let nextPullsRight = (next.isStraightLaneKeep && next.laneSlotID == "lane_right") ||
-            next.actionSlotID == "keep_right" || next.actionSlotID == "ramp_keep_right" ||
-            next.actionSlotID == "exit_freeway_right" || next.actionSlotID == "exit_expressway_right"
-        let isOppositeKeepLaneChain = (isKeepRight && nextPullsLeft) || (isKeepLeft && nextPullsRight)
+        let isOppositeKeepLaneChain = isOppositeForkPullPair(from: step, to: next)
         if step.isStraightLaneKeep || (next.isStraightLaneKeep && !isOppositeKeepLaneChain) { return false } // Bug #94: Never chain straight lane-keep advisories (except opposite keep-right/keep-left expressway splits)
         if step.isTunnelOrUnderpassEntry || next.isTunnelOrUnderpassEntry { return false } // Tunnels use standalone P2 only
         if step.actionSlotID == "turn_u" { return false } // Never chain after U-turn (Bug #66)

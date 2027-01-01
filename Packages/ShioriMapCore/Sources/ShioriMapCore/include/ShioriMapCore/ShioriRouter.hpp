@@ -29,9 +29,25 @@ struct RouteOptions {
     std::string dest_road_name;
     std::string dest_alley_token;
     bool prefer_right_side_arrival = true;
+    // B-08: opt-in strict mode for pinned_dest_link_id (verification / harness callers).
+    // Default false keeps iOS App address/POI search soft preference + safe degradation.
+    bool strict_pinned_dest = false;
 };
 
 enum class ArrivalSide : uint8_t { Ahead = 0, Left = 1, Right = 2, Unknown = 3 };
+
+// B-08 (T-20270101-17): explicit reason when RouteResult::success == false.
+enum class RouteFailureReason : uint8_t {
+    None = 0,                   // success (or not evaluated)
+    NetworkNotOpen = 1,         // routing.snet not loaded
+    OriginSnapFailed = 2,       // no drivable link near the origin for this vehicle
+    DestinationSnapFailed = 3,  // no drivable destination candidate near the destination
+    NoRouteExhausted = 4,       // search frontier exhausted: destination unreachable under current rules
+    NoRouteWithinCostBound = 5, // no route cheaper than adaptive lower-bound cost cap
+    SearchBudgetExceeded = 6,   // hard safety cap (distance-scaled pops / wall clock) reached without a route
+    PinnedDestinationUnreachable = 7 // pinned destination link is a valid candidate but cannot be reached
+                                     // (previously a degenerate 1-link "route" on the origin link was returned)
+};
 
 enum class ManeuverType : uint8_t {
     Depart = 0,
@@ -140,6 +156,8 @@ struct RouteResult {
     double destination_lateral_offset_m = 0.0;
     ArrivalSide arrival_side = ArrivalSide::Unknown;
     bool destination_road_matched = false;
+    RouteFailureReason failure_reason = RouteFailureReason::None;
+    uint32_t search_pops = 0; // priority-queue pops spent by the bidirectional search (diagnostics)
 };
 
 class ShioriRouter {

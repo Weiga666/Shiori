@@ -1956,39 +1956,332 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 21. Jianguo Expressway NB Tunnel Exit -> KeepRight (N424789) then KeepLeft (lane_mask=0x3) Regression
+    // 21. Jianguo Expressway NB tunnel exit: fork1 N424789 (新生南路出口 LEFT vs mainline RIGHT) then
+    //     fork2 N23842 (mainline LEFT vs 辛亥路出口 RIGHT). Correct guidance: keep_right AT fork1, then
+    //     keep-left lane guidance AT fork2, and NO left-pull step anywhere before fork1.
+    // B-09: the old Test 21 used wall-clock time + offline traffic, so at daytime peaks the router legally
+    // picked different routes (08:00 avoids the tunnel; 17:30 exits right at fork2 -> no left pull, so no
+    // guard is needed) and the fixed-index asserts failed. Now every run passes an explicit eval time with
+    // offline traffic ON (app default), at 03:00 / 08:00 / 17:30 on an ordinary weekday.
     if (ctx.networkEpoch().find("osm") != std::string::npos) {
-        shiori::RouteOptions opts{};
-        opts.vehicle = shiori::VehicleType::Car;
-        opts.has_origin_heading = true;
-        opts.origin_heading_deg = 150.0;
-        auto r_jg = ctx.calculateRoute({121.52625, 25.01995}, {121.59200, 25.07500}, opts);
-        ASSERT_TRUE(r_jg.success, "Test 21 Jianguo NB tunnel exit route failed");
-        int idx_tunnel = -1, idx_keep_right = -1, idx_keep_left_lane = -1;
-        for (int i = 0; i < static_cast<int>(r_jg.steps.size()); ++i) {
-            const auto& st = r_jg.steps[i];
-            if (idx_tunnel < 0 && st.maneuver == shiori::ManeuverType::EnterTunnel) {
-                idx_tunnel = i;
-            } else if (idx_tunnel >= 0 && idx_keep_right < 0 &&
-                       st.maneuver == shiori::ManeuverType::SlightRight &&
-                       st.voice_key == "keep_right") {
-                idx_keep_right = i;
-            } else if (idx_keep_right >= 0 && idx_keep_left_lane < 0 &&
-                       st.maneuver == shiori::ManeuverType::Continue &&
-                       st.lane_count == 3 && st.recommended_lane_mask == 0x3) {
-                idx_keep_left_lane = i;
-                break;
+        const shiori::Twd97Coord jg_fork1 = shiori::GeoProjection::wgs84ToTwd97(121.53031, 25.02055); // N424789
+        const shiori::Twd97Coord jg_fork2 = shiori::GeoProjection::wgs84ToTwd97(121.53190, 25.02182); // N23842
+        auto stepDist = [](const shiori::RouteStep& st, const shiori::Twd97Coord& p) {
+            const auto q = shiori::GeoProjection::wgs84ToTwd97(st.location.lon, st.location.lat);
+            return shiori::GeoProjection::planarDistance(q.x, q.y, p.x, p.y);
+        };
+        auto leftPull = [](const shiori::RouteStep& st) {
+            using MT = shiori::ManeuverType;
+            if (st.maneuver == MT::SlightLeft || st.maneuver == MT::TurnLeft || st.maneuver == MT::SharpLeft ||
+                st.maneuver == MT::EnterRampLeft || st.maneuver == MT::TwoStageLeftTurn ||
+                st.voice_key.find("left") != std::string::npos) return true;
+            if (st.maneuver == MT::Continue && st.lane_count >= 2u && st.recommended_lane_mask != 0u) {
+                const bool l = (st.recommended_lane_mask & 1u) != 0u;
+                const bool r = (st.recommended_lane_mask & (1u << (st.lane_count - 1u))) != 0u;
+                return l && !r;
+            }
+            return false;
+        };
+        auto hasPair = [](const std::vector<uint32_t>& lids, uint32_t a, uint32_t b) {
+            for (size_t i = 0; i + 1 < lids.size(); ++i) if (lids[i] == a && lids[i + 1] == b) return true;
+            return false;
+        };
+        // Returns 0 on success; validates fork-anchored guidance for a route that stays on the mainline at both forks.
+        auto checkKeepRightThenLeft = [&](const shiori::RouteResult& r, const char* tag, uint16_t hhmm) -> int {
+            int it = -1, i1 = -1, i2 = -1;
+            for (int i = 0; i < static_cast<int>(r.steps.size()); ++i) {
+                if (it < 0 && r.steps[i].maneuver == shiori::ManeuverType::EnterTunnel) it = i;
+                if (i1 < 0 && stepDist(r.steps[i], jg_fork1) <= 10.0) i1 = i;
+                if (i2 < 0 && stepDist(r.steps[i], jg_fork2) <= 10.0) i2 = i;
+            }
+            ASSERT_TRUE(it >= 0, "Test 21 route must contain EnterTunnel (Jianguo NB underpass)");
+            ASSERT_TRUE(i1 == it + 1, "Test 21 first step after tunnel must be anchored at fork1 N424789 (<=10m)");
+            ASSERT_TRUE(r.steps[i1].maneuver == shiori::ManeuverType::SlightRight && r.steps[i1].voice_key == "keep_right",
+                        "Test 21 fork1 N424789 step must be SlightRight/keep_right");
+            ASSERT_TRUE(i2 == i1 + 1, "Test 21 step after keep_right must be anchored at fork2 N23842 (<=10m)");
+            ASSERT_TRUE(leftPull(r.steps[i2]) && r.steps[i2].lane_count == 3 && r.steps[i2].recommended_lane_mask == 0x3,
+                        "Test 21 fork2 N23842 step must be keep-left lane guidance (lanes=3, rec=0x3)");
+            for (int i = it; i < i1; ++i) {
+                ASSERT_TRUE(!leftPull(r.steps[i]), "Test 21 must not emit any left-pull step before passing fork1");
+            }
+            std::printf("[PASS] Test 21 %s (%04u TST): EnterTunnel[%d] -> KeepRight@N424789[%d] (%.1fm from fork, gap %.0fm) -> KeepLeftLane@N23842[%d] (lanes=%u rec=0x%x)\n",
+                        tag, hhmm, it, i1, stepDist(r.steps[i1], jg_fork1), r.steps[i1].distance_m, i2,
+                        r.steps[i2].lane_count, r.steps[i2].recommended_lane_mask);
+            return 0;
+        };
+
+        const uint16_t eval_times[] = {300, 800, 1730};
+        for (uint16_t hhmm : eval_times) {
+            shiori::RouteOptions base{};
+            base.vehicle = shiori::VehicleType::Car;
+            base.has_origin_heading = true;
+            base.use_offline_traffic = true;
+            base.has_eval_time = true;
+            base.eval_mmdd = 1216;             // ordinary weekday (not a holiday)
+            base.eval_hhmm = hhmm;
+            base.eval_weekday_bit = (1u << 3); // Wed (Sun = bit0)
+
+            // 21a: link-pinned mainline run (L499349 before underpass -> L846039 Jianguo viaduct north):
+            // route is forced through both forks regardless of traffic -> must pass at every time slot.
+            shiori::RouteOptions pin = base;
+            pin.origin_heading_deg = 146.0;
+            pin.has_pinned_origin_link = true;
+            pin.pinned_origin_link_id = 499349u;
+            pin.has_pinned_dest_link = true;
+            pin.pinned_dest_link_id = 846039u;
+            auto r_pin = ctx.calculateRoute({121.52662, 25.01921}, {121.53782, 25.03108}, pin);
+            ASSERT_TRUE(r_pin.success, "Test 21a pinned Jianguo NB route failed");
+            ASSERT_TRUE(hasPair(r_pin.link_ids, 499346u, 1300508u) && hasPair(r_pin.link_ids, 443506u, 443507u),
+                        "Test 21a pinned route must stay on mainline at fork1 (L499346->L1300508) and fork2 (L443506->L443507)");
+            if (checkKeepRightThenLeft(r_pin, "21a pinned L499349->L846039", hhmm) != 0) return 1;
+
+            // 21b: realistic user OD (汀州路 entrance -> 內湖). Traffic may legally change the route, so assert the
+            // invariant for whichever fork pattern the route actually takes (never a vacuous fixed index).
+            shiori::RouteOptions real = base;
+            real.origin_heading_deg = 150.0;
+            auto r_real = ctx.calculateRoute({121.52625, 25.01995}, {121.59200, 25.07500}, real);
+            ASSERT_TRUE(r_real.success, "Test 21b Jianguo NB realistic route failed");
+            const bool f1_main = hasPair(r_real.link_ids, 499346u, 1300508u);
+            const bool f2_main = hasPair(r_real.link_ids, 443506u, 443507u);
+            const bool f2_exit = hasPair(r_real.link_ids, 443506u, 21254u);
+            if (f1_main && f2_main) {
+                if (checkKeepRightThenLeft(r_real, "21b 汀州路->內湖 mainline", hhmm) != 0) return 1;
+            } else if (f1_main && f2_exit) {
+                int it = -1, i1 = -1;
+                for (int i = 0; i < static_cast<int>(r_real.steps.size()); ++i) {
+                    if (it < 0 && r_real.steps[i].maneuver == shiori::ManeuverType::EnterTunnel) it = i;
+                    if (i1 < 0 && stepDist(r_real.steps[i], jg_fork1) <= 10.0) i1 = i;
+                }
+                ASSERT_TRUE(it >= 0, "Test 21b (fork2 exit) route must contain EnterTunnel");
+                const int stop = (i1 >= 0) ? i1 + 1 : static_cast<int>(r_real.steps.size());
+                for (int i = it; i < stop; ++i) {
+                    if (stepDist(r_real.steps[i], jg_fork2) <= 10.0) break;
+                    ASSERT_TRUE(!leftPull(r_real.steps[i]), "Test 21b (fork2 exit) must not emit a left-pull at/before fork1");
+                }
+                std::printf("[PASS] Test 21b 汀州路->內湖 (%04u TST): traffic route exits right at fork2 (辛亥路出口) -> no left pull, keep_right guard correctly not required (%.1f km)\n",
+                            hhmm, r_real.total_distance_m / 1000.0);
+            } else {
+                std::printf("[PASS] Test 21b 汀州路->內湖 (%04u TST): traffic route avoids Jianguo underpass forks (%.1f km, delay %.0fs) -> fork guidance N/A\n",
+                            hhmm, r_real.total_distance_m / 1000.0, r_real.traffic_delay_sec);
             }
         }
-        ASSERT_TRUE(idx_tunnel >= 0, "Test 21 must include EnterTunnel on Jianguo Expressway NB");
-        ASSERT_TRUE(idx_keep_right == idx_tunnel + 1,
-                    "Test 21 must emit SlightRight (keep_right) immediately after Jianguo NB tunnel exit (N424789)");
-        ASSERT_TRUE(idx_keep_left_lane == idx_keep_right + 1,
-                    "Test 21 must follow KeepRight with KeepLeft lane guidance (lanes=3, rec=0x3)");
-        std::printf("[PASS] Test 21 Jianguo NB Tunnel Exit: EnterTunnel[%d] -> KeepRight[%d] (dist=%.0fm) -> KeepLeftLane[%d] (lanes=%u, rec=0x%x)\n",
-                    idx_tunnel, idx_keep_right, r_jg.steps[idx_keep_right].distance_m,
-                    idx_keep_left_lane, r_jg.steps[idx_keep_left_lane].lane_count,
-                    r_jg.steps[idx_keep_left_lane].recommended_lane_mask);
+    }
+
+    // 22. B-08 (T-20270101-17): Bounded bidirectional search & explicit RouteFailureReason codes.
+    //     Unreachable destinations must fail fast (< 2s) with a non-None failure_reason (never sweeping
+    //     the whole island or emitting a fake 1-link stub on s_gl), while previously >10s TR pinned cases
+    //     and 500km cross-island routes remain fast and exact.
+    if (ctx.networkEpoch().find("osm") != std::string::npos) {
+        // 22a. Cross-island disconnects: Taipei -> Kinmen, Kaohsiung -> Penghu
+        {
+            shiori::RouteOptions o{};
+            o.vehicle = shiori::VehicleType::Car;
+            o.use_offline_traffic = false;
+            const auto r_km = ctx.calculateRoute({121.5645, 25.0339}, {118.3186, 24.4321}, o);
+            ASSERT_TRUE(!r_km.success && r_km.failure_reason == shiori::RouteFailureReason::NoRouteExhausted,
+                        "Test 22a Taipei->Kinmen must fail with NoRouteExhausted");
+            ASSERT_TRUE(r_km.compute_time_ms < 2000.0 && r_km.search_pops > 0u,
+                        "Test 22a Taipei->Kinmen must fail in < 2s");
+
+            const auto r_ph = ctx.calculateRoute({120.3026, 22.6396}, {119.5664, 23.5655}, o);
+            ASSERT_TRUE(!r_ph.success && r_ph.failure_reason == shiori::RouteFailureReason::NoRouteExhausted,
+                        "Test 22a Kaohsiung->Penghu must fail with NoRouteExhausted");
+            ASSERT_TRUE(r_ph.compute_time_ms < 2000.0 && r_ph.search_pops > 0u,
+                        "Test 22a Kaohsiung->Penghu must fail in < 2s");
+            std::printf("[PASS] Test 22a Island disconnects: Kinmen %.1fms (%u pops, fr=%u), Penghu %.1fms (%u pops, fr=%u)\n",
+                        r_km.compute_time_ms, r_km.search_pops, static_cast<unsigned>(r_km.failure_reason),
+                        r_ph.compute_time_ms, r_ph.search_pops, static_cast<unsigned>(r_ph.failure_reason));
+        }
+
+        // 22b. Previously >10s T-12 TR pinned cases must resolve cleanly in < 2s (real detour to pinned dest, no 1-link stub)
+        {
+            struct TrCase {
+                const char* tag;
+                shiori::Wgs84Coord o, d;
+                double ohdg;
+                uint32_t e0, e1;
+            };
+            const TrCase trs[] = {
+                {"T12_69694", {120.2113906, 22.9874211}, {120.2112016, 22.9875139},  3.70,  428279u,  132033u},
+                {"T12_69704", {120.2977057, 23.3859675}, {120.2977293, 23.3861749}, 38.96, 1307998u, 1326866u},
+            };
+            for (const auto& tc : trs) {
+                shiori::RouteOptions o{};
+                o.vehicle = shiori::VehicleType::Car;
+                o.use_offline_traffic = false;
+                o.has_origin_heading = true;
+                o.origin_heading_deg = tc.ohdg;
+                o.has_pinned_origin_link = true;
+                o.pinned_origin_link_id = tc.e0;
+                o.has_pinned_dest_link = true;
+                o.pinned_dest_link_id = tc.e1;
+                o.strict_pinned_dest = true;
+                o.prefer_right_side_arrival = false;
+                const auto r = ctx.calculateRoute(tc.o, tc.d, o);
+                ASSERT_TRUE(r.compute_time_ms < 2000.0, "Test 22b T-12 TR case (strict) must complete in < 2s");
+                ASSERT_TRUE(r.success && r.failure_reason == shiori::RouteFailureReason::None &&
+                            r.link_ids.size() >= 2u && r.link_ids.front() == tc.e0 && r.link_ids.back() == tc.e1,
+                            "Test 22b T-12 TR case (strict) must find a real multi-link detour to pinned e1");
+                // Also verify default (non-strict App) mode terminates fast (< 2s) without sweeping the island
+                shiori::RouteOptions o_def = o;
+                o_def.strict_pinned_dest = false;
+                const auto r_def = ctx.calculateRoute(tc.o, tc.d, o_def);
+                ASSERT_TRUE(r_def.compute_time_ms < 2000.0, "Test 22b T-12 TR case (default) must complete in < 2s");
+                std::printf("[PASS] Test 22b %s: strict=%.1fm (%zu links, %.1fms, %u pops) | default=%.1fms (%u pops)\n",
+                            tc.tag, r.total_distance_m, r.link_ids.size(), r.compute_time_ms, r.search_pops,
+                            r_def.compute_time_ms, r_def.search_pops);
+            }
+        }
+
+        // 22c. Pinned destination on a vehicle-disallowed link (scooter pinned to Xi-Wu Viaduct L650749)
+        //      and mainland one-way sink trap must return explicit failure (< 2s), never a fake 1-link stub.
+        {
+            shiori::RouteOptions o{};
+            o.vehicle = shiori::VehicleType::Scooter;
+            o.use_offline_traffic = false;
+            o.has_pinned_dest_link = true;
+            o.pinned_dest_link_id = 650749u; // Xi-Wu Viaduct (car/bigbike only)
+            o.strict_pinned_dest = true;
+            const auto r_ban = ctx.calculateRoute({121.4525, 25.0735}, {121.4520, 25.0731}, o);
+            ASSERT_TRUE(!r_ban.success &&
+                        r_ban.failure_reason == shiori::RouteFailureReason::PinnedDestinationUnreachable &&
+                        r_ban.compute_time_ms < 2000.0,
+                        "Test 22c strict scooter pinned to disallowed viaduct must fail fast with PinnedDestinationUnreachable");
+
+            // Find a genuine one-way source-only link (0 legal incoming edges) on mainland and pin it as destination
+            shiori::SnetRoadGraph rg;
+            ASSERT_TRUE(rg.open(paths.routing_snet), "Test 22c open routing.snet failed");
+            uint32_t sink_gl = UINT32_MAX;
+            shiori::Wgs84Coord sink_orig{}, sink_dest{};
+            for (uint32_t gl = 0; gl < rg.linkCount(); ++gl) {
+                const auto& cl = rg.link(gl);
+                if (cl.allowSE() == cl.allowES()) continue; // one-way only
+                if (cl.isElevated() || cl.isRamp() || cl.frc < 3u || cl.frc > 7u || cl.length_m < 30u) continue;
+                const uint32_t entry_nd = cl.allowSE() ? cl.u_node : cl.v_node;
+                const auto& nd = rg.node(entry_nd);
+                bool has_in = false;
+                for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+                    const auto& ed = rg.adjEdges()[ei];
+                    if (ed.link_id == gl) continue;
+                    const auto& in_cl = rg.link(ed.link_id);
+                    const bool real_in_se = !ed.forward_se;
+                    if ((real_in_se ? in_cl.allowSE() : in_cl.allowES()) &&
+                        shiori::SnetRoadGraph::isVehicleAllowed(in_cl, shiori::VehicleType::Car, false)) {
+                        has_in = true;
+                        break;
+                    }
+                }
+                if (has_in) continue;
+                const auto poly = rg.linkPolyline(gl);
+                if (poly.size() < 2) continue;
+                const auto w = shiori::GeoProjection::twd97ToWgs84(
+                    0.5 * (poly.front().x + poly.back().x), 0.5 * (poly.front().y + poly.back().y));
+                if (w.lon < 120.0 || w.lon > 122.0 || w.lat < 22.0 || w.lat > 25.3) continue; // Taiwan mainland
+                // Origin 300m away on a nearby drivable surface link
+                const auto osnap = rg.snapToRoad(poly.front().x + 300.0, poly.front().y,
+                                                 shiori::VehicleType::Car, shiori::RoadLayerFilter::SurfaceOnly, 150.0);
+                if (!osnap.has_value() || osnap->global_link_id == gl) continue;
+                sink_gl = gl;
+                sink_orig = shiori::GeoProjection::twd97ToWgs84(osnap->projected_pt.x, osnap->projected_pt.y);
+                sink_dest = w;
+                break;
+            }
+            ASSERT_TRUE(sink_gl != UINT32_MAX, "Test 22c failed to locate a mainland one-way zero-in-degree link");
+            shiori::RouteOptions osink{};
+            osink.vehicle = shiori::VehicleType::Car;
+            osink.use_offline_traffic = false;
+            osink.has_pinned_dest_link = true;
+            osink.pinned_dest_link_id = sink_gl;
+            osink.strict_pinned_dest = true;
+            const auto r_sink = ctx.calculateRoute(sink_orig, sink_dest, osink);
+            ASSERT_TRUE(!r_sink.success && r_sink.failure_reason != shiori::RouteFailureReason::None &&
+                        r_sink.compute_time_ms < 2000.0,
+                        "Test 22c unreachable mainland pinned destination must fail fast (< 2s) with explicit reason");
+            std::printf("[PASS] Test 22c Pinned unreachable: viaduct_ban=%.2fms (fr=%u), mainland_zero_in=L%u %.2fms (%u pops, fr=%u)\n",
+                        r_ban.compute_time_ms, static_cast<unsigned>(r_ban.failure_reason),
+                        sink_gl, r_sink.compute_time_ms, r_sink.search_pops, static_cast<unsigned>(r_sink.failure_reason));
+        }
+
+        // 22d. Cross-island 515km Car route (Taipei -> Taitung) must remain unaffected by search caps
+        {
+            shiori::RouteOptions o{};
+            o.vehicle = shiori::VehicleType::Car;
+            o.use_offline_traffic = false;
+            const auto r_ttt = ctx.calculateRoute({121.5645, 25.0339}, {121.1438, 22.7583}, o);
+            ASSERT_TRUE(r_ttt.success && r_ttt.failure_reason == shiori::RouteFailureReason::None &&
+                        r_ttt.total_distance_m > 450000.0 && r_ttt.search_pops > 0u,
+                        "Test 22d Taipei->Taitung (Car) must still succeed cleanly");
+            std::printf("[PASS] Test 22d Long cross-island intact: Taipei->Taitung %.1f km in %.1fms (%u pops, fr=%u)\n",
+                        r_ttt.total_distance_m / 1000.0, r_ttt.compute_time_ms,
+                        r_ttt.search_pops, static_cast<unsigned>(r_ttt.failure_reason));
+        }
+
+        // 22e. iOS App soft-degradation regression (`strict_pinned_dest == false` default):
+        //      searchAddress/searchPoi always pass `has_pinned_dest_link = true` (and live nav passes
+        //      `has_pinned_origin_link = true`). Disallowed/out-of-range pinned links must degrade safely
+        //      to nearby legal surface roads, and Taipei Main Station daytime scooter Pass 2 fallback must
+        //      still succeed when pinned links are present in non-strict mode.
+        {
+            // (1) Scooter with soft pin on car-only viaduct L650749 -> must degrade safely onto nearby surface road
+            shiori::RouteOptions soft_ban{};
+            soft_ban.vehicle = shiori::VehicleType::Scooter;
+            soft_ban.use_offline_traffic = false;
+            soft_ban.has_pinned_dest_link = true;
+            soft_ban.pinned_dest_link_id = 650749u;
+            soft_ban.strict_pinned_dest = false;
+            const auto r_soft_ban = ctx.calculateRoute({121.4525, 25.0735}, {121.4520, 25.0731}, soft_ban);
+            ASSERT_TRUE(r_soft_ban.success && r_soft_ban.failure_reason == shiori::RouteFailureReason::None &&
+                        r_soft_ban.compute_time_ms < 2000.0 && r_soft_ban.destination_link_id != 650749u,
+                        "Test 22e soft pin on scooter-disallowed viaduct must degrade safely to legal road");
+
+            // Same inputs with strict_pinned_dest = true -> must fail fast with PinnedDestinationUnreachable
+            shiori::RouteOptions strict_ban = soft_ban;
+            strict_ban.strict_pinned_dest = true;
+            const auto r_strict_ban = ctx.calculateRoute({121.4525, 25.0735}, {121.4520, 25.0731}, strict_ban);
+            ASSERT_TRUE(!r_strict_ban.success &&
+                        r_strict_ban.failure_reason == shiori::RouteFailureReason::PinnedDestinationUnreachable &&
+                        r_strict_ban.compute_time_ms < 2000.0,
+                        "Test 22e strict pin on scooter-disallowed viaduct must fail with PinnedDestinationUnreachable");
+
+            // (2) Out-of-range/stale search.sqlite link_id with strict_pinned_dest = false -> must degrade safely
+            shiori::RouteOptions soft_oob = soft_ban;
+            soft_oob.pinned_dest_link_id = 99999999u;
+            const auto r_soft_oob = ctx.calculateRoute({121.4525, 25.0735}, {121.4520, 25.0731}, soft_oob);
+            ASSERT_TRUE(r_soft_oob.success && r_soft_oob.failure_reason == shiori::RouteFailureReason::None &&
+                        r_soft_oob.compute_time_ms < 2000.0,
+                        "Test 22e stale/out-of-range soft pinned_dest_link_id must degrade safely");
+
+            // (3) Taipei Main Station daytime scooter trap with soft pinned dest (and GPS pinned origin) ->
+            //     Pass 2 fallback must still succeed cleanly
+            shiori::SnetRoadGraph rg;
+            ASSERT_TRUE(rg.open(paths.routing_snet), "Test 22e open routing.snet failed");
+            const auto orig_tms = shiori::GeoProjection::wgs84ToTwd97(121.5200, 25.0420);
+            const auto dest_tms = shiori::GeoProjection::wgs84ToTwd97(121.5155, 25.0468);
+            const auto osnap_tms = rg.snapToRoad(orig_tms.x, orig_tms.y, shiori::VehicleType::Scooter,
+                                                 shiori::RoadLayerFilter::Auto, 120.0);
+            const auto dsnap_tms = rg.snapToRoad(dest_tms.x, dest_tms.y, shiori::VehicleType::Car,
+                                                 shiori::RoadLayerFilter::Auto, 120.0);
+            ASSERT_TRUE(osnap_tms.has_value() && dsnap_tms.has_value(), "Test 22e TMS snap failed");
+            shiori::RouteOptions tms_opts{};
+            tms_opts.vehicle = shiori::VehicleType::Scooter;
+            tms_opts.has_eval_time = true;
+            tms_opts.eval_mmdd = 1225;
+            tms_opts.eval_hhmm = 1200;
+            tms_opts.eval_weekday_bit = static_cast<uint8_t>(1u << 3);
+            tms_opts.has_pinned_origin_link = true;
+            tms_opts.pinned_origin_link_id = osnap_tms->global_link_id;
+            tms_opts.has_pinned_dest_link = true;
+            tms_opts.pinned_dest_link_id = dsnap_tms->global_link_id;
+            tms_opts.strict_pinned_dest = false;
+            const auto r_tms = ctx.calculateRoute({121.5200, 25.0420}, {121.5155, 25.0468}, tms_opts);
+            ASSERT_TRUE(r_tms.success && r_tms.failure_reason == shiori::RouteFailureReason::None &&
+                        r_tms.compute_time_ms < 2000.0,
+                        "Test 22e Taipei Main Station daytime scooter with soft pinned origin/dest must succeed via Pass 2 fallback");
+            std::printf("[PASS] Test 22e App Soft Degradation: viaduct_soft=L%u (%.1fms) vs strict=fr%u (%.2fms), oob_soft=OK (%.1fms), TMS_daytime_scooter=OK (%.1fms, L%u)\n",
+                        r_soft_ban.destination_link_id, r_soft_ban.compute_time_ms,
+                        static_cast<unsigned>(r_strict_ban.failure_reason), r_strict_ban.compute_time_ms,
+                        r_soft_oob.compute_time_ms, r_tms.compute_time_ms, r_tms.destination_link_id);
+        }
     }
 
     ctx.close();

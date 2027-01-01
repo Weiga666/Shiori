@@ -996,9 +996,16 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         return liveOtherMediaPlaying()
     }
 
+    /// T-20270101-16: Fresh latch whenever Shiori does not hold the session; while the session is held the
+    /// latch may only be UPGRADED (`false -> true`) so music started after the first prompt of a long-lived
+    /// session (overspeed beep, back-to-back prompts, stuck busy release) can never be ignored by the
+    /// HFP / VoicePrompt routing decision. Pausing media mid-utterance still never flips `true -> false`.
     private func latchMediaPlayingSnapshotIfNeeded() {
-        if !isAudioSessionActive && capturedMediaActiveForSession == nil {
-            capturedMediaActiveForSession = liveOtherMediaPlaying()
+        let live = liveOtherMediaPlaying()
+        if !isAudioSessionActive || capturedMediaActiveForSession == nil {
+            capturedMediaActiveForSession = live
+        } else if live, capturedMediaActiveForSession == false {
+            capturedMediaActiveForSession = true
         }
     }
 
@@ -1201,6 +1208,13 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// Tracks whether `AVAudioSession` currently holds a non-idle category/mode/options (e.g. `.voicePrompt`,
     /// `.duckOthers`, or `.playAndRecord`/`.voiceChat`) that must be reset to `.playback`/`.default`/`[.mixWithOthers]` once idle.
     @ObservationIgnored private var sessionNeedsHardwareReset: Bool = false
+    /// T-20270101-16: `true` whenever Shiori MAY own an active `AVAudioSession` even though `isAudioSessionActive`
+    /// is `false` (e.g. `setActive(true)` failed but `AVAudioPlayer.play()` / `AVSpeechSynthesizer` implicitly
+    /// activated the shared session anyway). Idle release must still call `setActive(false)` in that case;
+    /// otherwise iOS keeps the hardware volume buttons bound to Shiori's session for the rest of the drive.
+    @ObservationIgnored private var sessionMayBeImplicitlyActive: Bool = false
+    /// T-20270101-16: Human-readable record of the last resolved category/mode/options + inputs (diagnostics).
+    @ObservationIgnored private var lastSessionDecisionNote: String = ""
     @ObservationIgnored private var sessionDeactivateRetryTask: Task<Void, Never>?
     @ObservationIgnored private var sessionDeactivateRetryAttempt: Int = 0
     /// v3.4.3: Latched right before `activateAudioSession()` when `!isAudioSessionActive` so pausing a Podcast
@@ -1340,6 +1354,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                     self.sessionDeactivateRetryTask = nil
                     self.sessionDeactivateRetryAttempt = 0
                     self.isAudioSessionActive = false
+                    self.sessionMayBeImplicitlyActive = false
                     self.capturedMediaActiveForSession = nil
                     self.stopContinuousVolumeTest()
                     self.chimeWatchdogTask?.cancel()
@@ -1371,6 +1386,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 self.sessionDeactivateRetryTask = nil
                 self.sessionDeactivateRetryAttempt = 0
                 self.isAudioSessionActive = false
+                self.sessionMayBeImplicitlyActive = false
                 self.capturedMediaActiveForSession = nil
                 self.sessionNeedsHardwareReset = false
                 self.stopContinuousVolumeTest()
@@ -1397,6 +1413,10 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 guard let self else { return }
                 self.syncActiveAudioOutputDeviceProfile(forceApplyIfSaved: false)
                 self.applyLiveVolumeToActivePlayers()
+                // T-20270101-16: Route changes (car / helmet Bluetooth connect, HFP <-> A2DP switch) are a cheap,
+                // reliable moment to release any session Shiori still (implicitly) holds while idle, so the
+                // hardware volume buttons fall back to the music app's A2DP media volume.
+                self.releaseIdleSessionAfterRouteChangeIfNeeded()
                 self.refreshAudioDiagnostics()
             }
         })
@@ -1586,6 +1606,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         do {
             try session.setActive(false, options: [.notifyOthersOnDeactivation])
             isAudioSessionActive = false
+            sessionMayBeImplicitlyActive = false
             resetAudioSessionCategoryToIdlePlayback()
             onAudioFocusStateChanged?(false)
         } catch {
@@ -1608,9 +1629,13 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let callPct = Int((phoneCallVoiceVolume * 100.0).rounded())
         let catShort = session.category.rawValue.replacingOccurrences(of: "AVAudioSessionCategory", with: "")
         let modeShort = session.mode.rawValue.replacingOccurrences(of: "AVAudioSessionMode", with: "")
+        let focusStr = (isAudioSessionActive || sessionMayBeImplicitlyActive) ? "佔用中" : "已釋放"
         var parts = [
             "輸出：\(routeStr)",
-            "系統 \(sysPct)%｜導航 \(navPct)%・媒體 \(mediaPct)%・通話 \(callPct)%｜\(catShort)/\(modeShort)"
+            "系統 \(sysPct)%｜導航 \(navPct)%・媒體 \(mediaPct)%・通話 \(callPct)%｜\(catShort)/\(modeShort)",
+            lastSessionDecisionNote.isEmpty
+                ? "Shiori 音訊焦點：\(focusStr)"
+                : "Shiori 音訊焦點：\(focusStr)｜\(lastSessionDecisionNote)"
         ]
         if let note, !note.isEmpty {
             parts.append(note)
@@ -2908,6 +2933,11 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let shouldPlay = active && canPlayNavigationAudioNow() && !currentHasPhoneCall()
         guard shouldPlay != isOverspeedAlarmActive else {
             if shouldPlay, let p = overspeedAlarmPlayer, !p.isPlaying {
+                // T-20270101-16: Never let `play()` implicitly re-activate the shared session behind the
+                // policy's back (stale category, untracked focus) — re-resolve category/mode/options first.
+                if !isAudioSessionActive {
+                    activateAudioSession()
+                }
                 p.play()
             }
             return
@@ -4595,6 +4625,18 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         sessionNeedsHardwareReset = false
     }
 
+    /// T-20270101-16: Route-change triggered idle release. Only acts when Shiori itself (explicitly or implicitly)
+    /// holds the session, and never touches a Voice Studio microphone recording session
+    /// (`.playAndRecord` + non-`.voiceChat`, configured directly by `VoicePackStudioView`).
+    private func releaseIdleSessionAfterRouteChangeIfNeeded() {
+        guard isAudioSessionActive || sessionMayBeImplicitlyActive else { return }
+        let session = AVAudioSession.sharedInstance()
+        if session.category == .playAndRecord && session.mode != .voiceChat {
+            return
+        }
+        deactivateAudioSessionImmediatelyIfIdle()
+    }
+
     /// Req #108 (v1.0.59) + Bluetooth Volume-Button Fix:
     /// 1. Resolves category/mode/options freshly from live Bluetooth/CarPlay route, background media playback,
     ///    CallKit call state, navigation state & settings.
@@ -4607,6 +4649,10 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         sessionDeactivateRetryTask?.cancel()
         sessionDeactivateRetryTask = nil
         sessionDeactivateRetryAttempt = 0
+        // T-20270101-16: Every caller starts an `AVAudioPlayer` / synthesizer right after this call even when
+        // activation fails, and `play()` implicitly activates the shared session. Mark it so idle release
+        // ALWAYS issues `setActive(false, .notifyOthersOnDeactivation)` and hands the volume keys back.
+        sessionMayBeImplicitlyActive = true
         latchMediaPlayingSnapshotIfNeeded()
         let session = AVAudioSession.sharedInstance()
         let outputPorts = session.currentRoute.outputs.map(\.portType)
@@ -4614,7 +4660,9 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let isCarPlay = SHAudioSessionPolicy.isCarPlayAudioConnected(portTypes: outputPorts)
         let hasCall = currentHasPhoneCall()
         let supportsVoicePrompt = session.availableModes.contains(.voicePrompt)
-        let otherMediaPlaying = currentMediaPlayingSnapshot()
+        // T-20270101-16: The HFP (`.playAndRecord`/`.voiceChat`) and `.voicePrompt` branches must never ignore
+        // music that is playing RIGHT NOW (the latch alone can be stale for long-lived sessions).
+        let otherMediaPlaying = currentMediaPlayingSnapshot() || liveOtherMediaPlaying()
 
         let cfg = SHAudioSessionPolicy.resolveSessionConfig(
             allowDuckOthers: allowDuckOthers,
@@ -4629,6 +4677,12 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             isCarPlayConnected: isCarPlay,
             supportsVoicePrompt: supportsVoicePrompt,
             isOtherMediaPlaying: otherMediaPlaying
+        )
+        lastSessionDecisionNote = Self.describeSessionDecision(
+            cfg: cfg,
+            outputPorts: outputPorts,
+            otherMediaPlaying: otherMediaPlaying,
+            hasCall: hasCall
         )
 
         do {
@@ -4666,13 +4720,13 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         guard isAudioEngineIdleForDeactivation else {
             return
         }
-        guard isAudioSessionActive || sessionNeedsHardwareReset else {
+        guard isAudioSessionActive || sessionNeedsHardwareReset || sessionMayBeImplicitlyActive else {
             sessionDeactivateRetryTask?.cancel()
             sessionDeactivateRetryTask = nil
             sessionDeactivateRetryAttempt = 0
             return
         }
-        if !isAudioSessionActive && sessionNeedsHardwareReset {
+        if !isAudioSessionActive && !sessionMayBeImplicitlyActive && sessionNeedsHardwareReset {
             resetAudioSessionCategoryToIdlePlayback()
             return
         }
@@ -4682,21 +4736,24 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             sessionDeactivateRetryTask = nil
             sessionDeactivateRetryAttempt = 0
             isAudioSessionActive = false
+            sessionMayBeImplicitlyActive = false
             capturedMediaActiveForSession = nil
             resetAudioSessionCategoryToIdlePlayback()
             onAudioFocusStateChanged?(false)
         } catch let err as NSError {
             // `560030580` (`!act` / `AVAudioSessionErrorCodeIsBusy`): CoreAudio I/O may still be draining.
-            if allowRetry && sessionDeactivateRetryAttempt < 4 {
-                let delaysMs: [UInt64] = [100, 250, 500, 1000]
+            // T-20270101-16: The old 4-step budget (~1.85 s) could give up for good while a Bluetooth route was
+            // still draining, leaving Shiori's session (and the hardware volume buttons) held until the next
+            // prompt. Keep retrying with a bounded ~27 s tail; the retry no longer dies on a playbackEpoch bump
+            // (e.g. `cancelStaleNavigationPrompt()`), because the idle guard alone is the correct condition.
+            let delaysMs: [UInt64] = [100, 250, 500, 1000, 2000, 3000, 5000, 5000, 5000, 5000]
+            if allowRetry && sessionDeactivateRetryAttempt < delaysMs.count {
                 let delayMs = delaysMs[min(sessionDeactivateRetryAttempt, delaysMs.count - 1)]
                 sessionDeactivateRetryAttempt += 1
                 sessionDeactivateRetryTask?.cancel()
-                let epochAtSchedule = playbackEpoch
                 sessionDeactivateRetryTask = Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: delayMs * 1_000_000)
                     guard let self, !Task.isCancelled,
-                          self.playbackEpoch == epochAtSchedule,
                           self.isAudioEngineIdleForDeactivation else { return }
                     self.deactivateAudioSessionImmediatelyIfIdle(allowRetry: true)
                 }
@@ -4705,16 +4762,41 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 sessionDeactivateRetryTask = nil
                 sessionDeactivateRetryAttempt = 0
                 isAudioSessionActive = false
+                sessionMayBeImplicitlyActive = false
                 capturedMediaActiveForSession = nil
                 resetAudioSessionCategoryToIdlePlayback()
                 onAudioFocusStateChanged?(false)
             } else {
                 // Retry budget exhausted while CoreAudio remained busy; reset counter so the next idle
-                // transition or teardown retries cleanly instead of giving up permanently.
+                // transition, route change or teardown retries cleanly instead of giving up permanently.
                 sessionDeactivateRetryTask = nil
                 sessionDeactivateRetryAttempt = 0
             }
         }
+    }
+
+    /// T-20270101-16: Compact, user-screenshot-friendly record of the last session decision, surfaced through
+    /// `lastAudioDiagnosticsSummary` (shown while "持續播放語音以調整音量" is on) for in-car verification.
+    private static func describeSessionDecision(
+        cfg: SHAudioSessionConfig,
+        outputPorts: [AVAudioSession.Port],
+        otherMediaPlaying: Bool,
+        hasCall: Bool
+    ) -> String {
+        let cat = cfg.category.rawValue.replacingOccurrences(of: "AVAudioSessionCategory", with: "")
+        let mode = cfg.mode.rawValue.replacingOccurrences(of: "AVAudioSessionMode", with: "")
+        var opts: [String] = []
+        if cfg.options.contains(.mixWithOthers) { opts.append("mix") }
+        if cfg.options.contains(.duckOthers) { opts.append("duck") }
+        if cfg.options.contains(.interruptSpokenAudioAndMixWithOthers) { opts.append("interruptSpoken") }
+        if cfg.options.contains(.allowBluetooth) { opts.append("HFP") }
+        if cfg.options.contains(.allowBluetoothA2DP) { opts.append("A2DP") }
+        if cfg.options.contains(.defaultToSpeaker) { opts.append("speaker") }
+        let ports = outputPorts.isEmpty
+            ? "-"
+            : outputPorts.map { $0.rawValue.replacingOccurrences(of: "AVAudioSessionPort", with: "") }.joined(separator: ",")
+        let optStr = opts.isEmpty ? "-" : opts.joined(separator: ",")
+        return "最近播報 \(cat)/\(mode) [\(optStr)]｜媒體播放中=\(otherMediaPlaying ? "是" : "否")｜通話=\(hasCall ? "是" : "否")｜路由=\(ports)"
     }
 
     /// DEF-08 Fix: Synthesizes a 16kHz 16-bit mono RIFF WAVE buffer with `-65 dBFS` imperceptible

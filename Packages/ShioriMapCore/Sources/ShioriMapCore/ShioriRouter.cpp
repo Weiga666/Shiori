@@ -784,6 +784,17 @@ std::vector<DestCandidate> collectDestinationCandidates(
         dc.total_seed_cost_sec = pen + static_cast<float>(partial_frac * edge_cost_fn(dc.global_link_id, cl, dc.forward_se));
     }
 
+    if (opts.has_pinned_dest_link && opts.strict_pinned_dest) {
+        if (valid_pinned_gl == UINT32_MAX) {
+            return {};
+        }
+        cands.erase(
+            std::remove_if(cands.begin(), cands.end(),
+                           [&](const DestCandidate& dc) { return dc.global_link_id != valid_pinned_gl; }),
+            cands.end());
+        return cands;
+    }
+
     std::sort(cands.begin(), cands.end(), [](const DestCandidate& a, const DestCandidate& b) {
         if (a.dest_state_penalty_sec != b.dest_state_penalty_sec) {
             return a.dest_state_penalty_sec < b.dest_state_penalty_sec;
@@ -1520,7 +1531,10 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
     const auto t0 = std::chrono::steady_clock::now();
     RouteResult res;
     res.vehicle = opts.vehicle;
-    if (!net_.isOpen()) return res;
+    if (!net_.isOpen()) {
+        res.failure_reason = RouteFailureReason::NetworkNotOpen;
+        return res;
+    }
 
     const auto orig_twd = GeoProjection::wgs84ToTwd97(origin.lon, origin.lat);
     const auto dest_twd = GeoProjection::wgs84ToTwd97(destination.lon, destination.lat);
@@ -1596,7 +1610,11 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         s_snap = net_.snapToRoad(
             orig_twd.x, orig_twd.y, opts.vehicle, opts.start_layer, 500.0, hdg_opt, opts.unlock_bigbike_freeway);
     }
-    if (!s_snap) return res;
+    if (!s_snap) {
+        res.failure_reason = RouteFailureReason::OriginSnapFailed;
+        res.compute_time_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        return res;
+    }
 
     uint16_t eval_mmdd = 101, eval_hhmm = 1200;
     uint8_t eval_wday_bit = 0x7Fu;
@@ -1652,7 +1670,13 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             }
         }
     }
-    if (dest_cands.empty()) return res;
+    if (dest_cands.empty()) {
+        res.failure_reason = (opts.has_pinned_dest_link && opts.strict_pinned_dest)
+            ? RouteFailureReason::PinnedDestinationUnreachable
+            : RouteFailureReason::DestinationSnapFailed;
+        res.compute_time_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        return res;
+    }
 
     // Exact local tangent heading along s_link at s_snap (used for origin heading bias)
     const auto s_poly = net_.linkPolyline(s_gl);
@@ -1663,7 +1687,21 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         : 0.0;
     const float reverse_start_pen = opts.is_reroute ? 150.0f : 135.0f;
 
-    // Check direct same-link candidate(s) on s_gl before deciding whether to short-circuit or let A* compare
+    // Check direct same-link candidate(s) on s_gl before deciding whether to short-circuit or let A* compare.
+    // B-08: in opt-in strict_pinned_dest mode, when the caller pinned a different destination link
+    // (`pinned_dest_link_id != s_gl`) that is a valid candidate, do NOT let a same-origin-link stub on `s_gl`
+    // act as `best_direct_idx`: otherwise its penalty caps `best_total`, blocking legal detours to the pinned
+    // destination. In default App mode (`strict_pinned_dest == false`), `best_direct_idx` stays enabled for
+    // soft degradation and converges immediately via `best_total < kInf && lb_now >= best_total`.
+    bool pinned_dest_distinct_candidate = false;
+    if (opts.has_pinned_dest_link && opts.strict_pinned_dest && opts.pinned_dest_link_id != s_gl) {
+        for (const auto& dc : dest_cands) {
+            if (dc.global_link_id == opts.pinned_dest_link_id) {
+                pinned_dest_distinct_candidate = true;
+                break;
+            }
+        }
+    }
     size_t best_direct_idx = SIZE_MAX;
     float best_direct_cost = kInf;
     float min_other_dest_pen = kInf;
@@ -1671,6 +1709,9 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         const auto& dc = dest_cands[ci];
         if (dc.global_link_id != s_gl) {
             min_other_dest_pen = std::min(min_other_dest_pen, dc.dest_state_penalty_sec);
+            continue;
+        }
+        if (pinned_dest_distinct_candidate) {
             continue;
         }
         const double sf = s_snap->fraction_along_link;
@@ -2080,8 +2121,56 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         }
     };
 
+    // B-08 (T-20270101-17): Bounded bidirectional search.
+    // 1. Optimal convergence: `best_total < kInf && lb_now >= best_total` (also catches `best_direct_cost`
+    //    when no multi-link route can beat the direct same-link candidate).
+    // 2. Admissible lower-bound cost cap (while `meet_state == UINT32_MAX`): generous sanity bound
+    //    `max(12.0 * LB0, LB0 + 5400s)` so severe Friday-peak traffic (up to ~8x free-flow on expressways)
+    //    and cross-island Scooter routes (~4-5x free-flow ALT) are NEVER falsely truncated.
+    // 3. Deterministic distance-scaled pop cap (`max_search_pops`) + wall-clock safety net (`kMaxSearchWallMs`):
+    //    primary fast-fail cap — bounds short/urban unreachable pairs at 350k pops (< 1s) while giving
+    //    500km cross-island Car/Scooter routes 2-5x headroom over their observed peak pop counts.
+    constexpr float kSearchBoundFactor = 12.0f;
+    constexpr float kSearchBoundSlackSec = 5400.0f;
+    const double od_euclid_km = GeoProjection::planarDistance(orig_twd.x, orig_twd.y, dest_twd.x, dest_twd.y) / 1000.0;
+    const double pops_per_km = (opts.vehicle == VehicleType::Scooter) ? 22000.0 : 15000.0;
+    const uint32_t max_search_pops = static_cast<uint32_t>(
+        std::clamp(350000.0 + od_euclid_km * pops_per_km, 350000.0, 5000000.0));
+    constexpr double kMaxSearchWallMs = 10000.0;
+    enum class SearchStop : uint8_t { Exhausted, Converged, CostBound, Budget };
+    uint32_t search_pops = 0;
+    uint32_t search_iter = 0;
+    auto searchElapsedMs = [&]() -> double {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    };
+    auto computeCostBudget = [&]() -> float {
+        if (pq_f.empty() || pq_b.empty()) return kInf;
+        const float lb0 = std::max(0.0f, pq_f.top().first + pq_b.top().first);
+        return std::max(lb0 * kSearchBoundFactor, lb0 + kSearchBoundSlackSec);
+    };
+    // Returns true (and sets `stop`) when the search loop must terminate before expanding the next pair.
+    auto searchShouldStop = [&](float cost_budget, SearchStop& stop) -> bool {
+        const float lb_now = pq_f.top().first + pq_b.top().first;
+        if (best_total < kInf && lb_now >= best_total) {
+            stop = SearchStop::Converged;
+            return true;
+        }
+        if (meet_state == UINT32_MAX && lb_now > cost_budget) {
+            stop = SearchStop::CostBound;
+            return true;
+        }
+        if (search_pops >= max_search_pops ||
+            ((++search_iter & 0x3FFu) == 0u && searchElapsedMs() > kMaxSearchWallMs)) {
+            stop = SearchStop::Budget;
+            return true;
+        }
+        return false;
+    };
+
+    SearchStop stop1 = SearchStop::Exhausted;
+    const float cost_budget1 = computeCostBudget();
     while (!pq_f.empty() && !pq_b.empty()) {
-        if (meet_state != UINT32_MAX && pq_f.top().first + pq_b.top().first >= best_total) {
+        if (searchShouldStop(cost_budget1, stop1)) {
             break;
         }
 
@@ -2089,6 +2178,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         {
             const auto [f_est, st_u] = pq_f.top();
             pq_f.pop();
+            ++search_pops;
             if (!ws.isClosedF(st_u)) {
                 ws.closed_f[st_u] = 1;
                 tryUpdateMeet(st_u);
@@ -2167,6 +2257,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         if (!pq_b.empty()) {
             const auto [b_est, st_v] = pq_b.top();
             pq_b.pop();
+            ++search_pops;
             if (!ws.isClosedB(st_v)) {
                 ws.closed_b[st_v] = 1;
                 tryUpdateMeet(st_v);
@@ -2221,13 +2312,19 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
     }
 
     if (meet_state == UINT32_MAX && best_direct_idx != SIZE_MAX) {
+        res.search_pops = search_pops;
         return emitDirectSameLinkResult(dest_cands[best_direct_idx]);
     }
 
     const std::vector<DestCandidate>* active_dest_cands_ptr = &dest_cands;
     std::vector<DestCandidate> fb_dest_cands;
+    SearchStop final_stop = stop1;
 
-    if (meet_state == UINT32_MAX) {
+    // Run broadened fallback when Pass 1 exhausted a local snap-trap (e.g. Taipei Main Station daytime
+    // scooter-banned link), including App routes with GPS pinned origin or soft search pinned destination.
+    // Skip only after CostBound/Budget (already explored a large connected subgraph) or in strict_pinned_dest mode.
+    if (meet_state == UINT32_MAX && stop1 == SearchStop::Exhausted &&
+        !(opts.has_pinned_dest_link && opts.strict_pinned_dest)) {
         // Fallback for pins dropped on a one-way / time-restricted trap (e.g. Taipei Main Station
         // daytime scooter-banned 忠孝西路一段): re-run Bidirectional A* seeded with top nearby candidate links!
         ws.prepare(num_states);
@@ -2280,13 +2377,16 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         }
 
         best_total = kInf;
+        SearchStop stop2 = SearchStop::Exhausted;
+        const float cost_budget2 = computeCostBudget();
         while (!pq_f.empty() && !pq_b.empty()) {
-            if (meet_state != UINT32_MAX && pq_f.top().first + pq_b.top().first >= best_total) {
+            if (searchShouldStop(cost_budget2, stop2)) {
                 break;
             }
             {
                 const auto [f_est, st_u] = pq_f.top();
                 pq_f.pop();
+                ++search_pops;
                 if (!ws.isClosedF(st_u)) {
                     ws.closed_f[st_u] = 1;
                     tryUpdateMeet(st_u);
@@ -2335,6 +2435,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             if (!pq_b.empty()) {
                 const auto [b_est, st_v] = pq_b.top();
                 pq_b.pop();
+                ++search_pops;
                 if (!ws.isClosedB(st_v)) {
                     ws.closed_b[st_v] = 1;
                     tryUpdateMeet(st_v);
@@ -2382,9 +2483,20 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                 }
             }
         }
+        final_stop = stop2;
     }
 
+    res.search_pops = search_pops;
     if (meet_state == UINT32_MAX) {
+        switch (final_stop) {
+            case SearchStop::CostBound: res.failure_reason = RouteFailureReason::NoRouteWithinCostBound; break;
+            case SearchStop::Budget: res.failure_reason = RouteFailureReason::SearchBudgetExceeded; break;
+            default:
+                res.failure_reason = (opts.has_pinned_dest_link && opts.strict_pinned_dest)
+                    ? RouteFailureReason::PinnedDestinationUnreachable
+                    : RouteFailureReason::NoRouteExhausted;
+                break;
+        }
         const auto t1 = std::chrono::steady_clock::now();
         res.compute_time_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         return res;
