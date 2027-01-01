@@ -792,7 +792,9 @@ public final class NavSessionController {
         destinationCoordinate = destination
         destinationName = title
         previewDestinationAddress = address
-        self.destinationHint = destinationHint ?? SHDestinationHint.parse(fromAddress: address, preferRightSide: true)
+        self.destinationHint = destinationHint
+            ?? SHDestinationHint.parse(fromAddress: address, preferRightSide: true)
+            ?? SHDestinationHint.parse(fromAddress: title, preferRightSide: true)
         destinationEtaWeather = weather
         focusedStepID = nil
         previewFocusCoordinate = nil
@@ -998,6 +1000,7 @@ public final class NavSessionController {
         let resolvedDestHint: SHDestinationHint? = destinationHint
             ?? (matchesCurrentDest ? self.destinationHint : nil)
             ?? (matchesCurrentDest ? SHDestinationHint.parse(fromAddress: previewDestinationAddress, preferRightSide: true) : nil)
+            ?? SHDestinationHint.parse(fromAddress: title, preferRightSide: true)
         waypoints = initialWaypoints
         destinationName = title
         destinationCoordinate = destination
@@ -1604,7 +1607,8 @@ public final class NavSessionController {
                 preferences: reroutePrefs,
                 strategyLabel: lock.displayBadge,
                 isReroute: false,
-                rerouteBufferMeters: 0.0
+                rerouteBufferMeters: 0.0,
+                destinationHint: destinationHint
             )
             // Fallback: if strict fastLaneOnly / slowLaneOnly failed to find a route at this exact coordinate,
             // retry on .surfaceOnly (and then .automatic) so manual road correction ALWAYS recalculates!
@@ -1618,7 +1622,8 @@ public final class NavSessionController {
                     preferences: reroutePrefs,
                     strategyLabel: lock.displayBadge,
                     isReroute: false,
-                    rerouteBufferMeters: 0.0
+                    rerouteBufferMeters: 0.0,
+                    destinationHint: destinationHint
                 )
             }
             if rerouted == nil && reroutePrefs.startLayer != .automatic {
@@ -1631,7 +1636,8 @@ public final class NavSessionController {
                     preferences: reroutePrefs,
                     strategyLabel: lock.displayBadge,
                     isReroute: false,
-                    rerouteBufferMeters: 0.0
+                    rerouteBufferMeters: 0.0,
+                    destinationHint: destinationHint
                 )
             }
             if let rerouted {

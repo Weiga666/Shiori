@@ -23,6 +23,8 @@ public struct ParkingDetailSheetView: View {
     public var nav: NavSessionController? = nil
     public var mapVault: ShioriMapVault? = nil
     public var reportService: SHFeedbackReportService? = nil
+    public let showsBackButton: Bool
+    public let onBack: (() -> Void)?
     public let onNavigateToLot: ((SHParkingLotItem) -> Void)?
     public let onAddAsWaypoint: ((SHParkingLotItem) -> Void)?
 
@@ -58,6 +60,8 @@ public struct ParkingDetailSheetView: View {
         nav: NavSessionController? = nil,
         mapVault: ShioriMapVault? = nil,
         reportService: SHFeedbackReportService? = nil,
+        showsBackButton: Bool = false,
+        onBack: (() -> Void)? = nil,
         onNavigateToLot: ((SHParkingLotItem) -> Void)? = nil,
         onAddAsWaypoint: ((SHParkingLotItem) -> Void)? = nil
     ) {
@@ -70,6 +74,8 @@ public struct ParkingDetailSheetView: View {
         self.nav = nav
         self.mapVault = mapVault
         self.reportService = reportService
+        self.showsBackButton = showsBackButton
+        self.onBack = onBack
         self.onNavigateToLot = onNavigateToLot
         self.onAddAsWaypoint = onAddAsWaypoint
         self._availability = State(initialValue: initialAvailability)
@@ -120,11 +126,30 @@ public struct ParkingDetailSheetView: View {
             .navigationTitle(theme.tr("停車場詳情", "Parking Details", "駐車場詳細"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(theme.tr("關閉", "Close", "閉じる")) {
-                        dismiss()
+                if showsBackButton || onBack != nil {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            if let onBack {
+                                onBack()
+                            } else {
+                                dismiss()
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "chevron.left")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(theme.tr("返回", "Back", "戻る"))
+                            }
+                        }
+                        .accessibilityLabel(theme.tr("返回上一頁", "Back to Previous Page", "前の画面に戻る"))
                     }
-                    .bold()
+                } else {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(theme.tr("關閉", "Close", "閉じる")) {
+                            dismiss()
+                        }
+                        .bold()
+                    }
                 }
             }
             .overlay(alignment: .top) {

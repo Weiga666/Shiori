@@ -1192,7 +1192,18 @@ public struct AddRouteStopPickerSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(theme.tr("取消", "Cancel", "キャンセル")) { dismiss() }
+                    Button {
+                        isSearchFieldFocused = false
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "chevron.left")
+                                .font(.subheadline.weight(.semibold))
+                            Text(theme.tr("返回", "Back", "戻る"))
+                        }
+                    }
+                    .accessibilityLabel(theme.tr("返回編輯停靠點", "Back to Edit Stops", "経由地編集に戻る"))
                 }
             }
             .onChange(of: searchEngine) { _, newEngine in

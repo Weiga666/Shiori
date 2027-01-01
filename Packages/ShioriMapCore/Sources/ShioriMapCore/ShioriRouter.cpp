@@ -536,7 +536,9 @@ struct DestCandidate {
     bool road_matched = false;
     bool has_opposite_carriageway = false;
     bool is_grade_sep = false;
-    std::string norm_key; // normalized road + alley key for opposite-carriageway grouping
+    bool has_alley = false;
+    std::string norm_key;  // normalized road + alley key for opposite-carriageway grouping
+    std::string base_road; // normalized base road name (without section/alley) for section-boundary pairing
     float dest_state_penalty_sec = 0.0f;
     float total_seed_cost_sec = 0.0f;
     uint32_t entry_node = 0;
@@ -608,17 +610,18 @@ std::vector<DestCandidate> collectDestinationCandidates(
     }
     if (raw_snaps.empty()) return {};
 
-    // Precompute nearby road-class context for class-based anti-alley safeguards
+    // Precompute nearby road-class context for class-based anti-alley & frontage safeguards
     bool has_frc7_within_35m = false;
     bool has_major_within_30m = false;
+    bool has_arterial_within_28m = false;
     bool has_public_road_within_75m = false;
     bool has_exact_minor_or_rest_match = false;
     double min_dist_surface_open = 1e9;
     for (const auto& rs : raw_snaps) {
         const auto& cl = net.link(rs.global_link_id);
         const bool gsep = cl.isElevated() || cl.isRamp() || cl.isTunnel() || cl.isUnderpass() || cl.isTrueTunnel();
+        const std::string rn = net.roadName(cl.name_str_off);
         if (hint.has_hint && (cl.frc >= 9u || cl.isRestrictedLane())) {
-            const std::string rn = net.roadName(cl.name_str_off);
             if (rs.global_link_id == valid_pinned_gl ||
                 classifyDestRoadMatch(hint, rn) <= DestRoadMatchKind::SameLane) {
                 has_exact_minor_or_rest_match = true;
@@ -629,6 +632,11 @@ std::vector<DestCandidate> collectDestinationCandidates(
         if (cl.frc <= 7u && rs.distance_m <= 75.0) has_public_road_within_75m = true;
         if (cl.frc <= 7u && rs.distance_m <= 35.0) has_frc7_within_35m = true;
         if (cl.frc <= 7u && rs.distance_m <= 30.0) has_major_within_30m = true;
+        if (cl.frc <= 5u && rs.distance_m <= 28.0) {
+            std::string tmp_r, tmp_a;
+            splitRoadAndAlleyR(rn, tmp_r, tmp_a);
+            if (tmp_a.empty()) has_arterial_within_28m = true;
+        }
     }
 
     std::vector<DestCandidate> cands;
@@ -641,6 +649,8 @@ std::vector<DestCandidate> collectDestinationCandidates(
         std::string l_road, l_alley;
         splitRoadAndAlleyR(rname, l_road, l_alley);
         const std::string norm_key = l_road + l_alley;
+        const std::string base_road = normalizeRoadBaseName(l_road);
+        const bool link_has_alley = !l_alley.empty();
         const auto poly_se = net.linkPolyline(gl);
         if (poly_se.size() < 2) continue;
         double total_len = 0.0;
@@ -665,7 +675,9 @@ std::vector<DestCandidate> collectDestinationCandidates(
             dc.tangent_brg_dir = tang_brg;
             dc.signed_lat_m = slat;
             dc.is_grade_sep = gsep;
+            dc.has_alley = link_has_alley;
             dc.norm_key = norm_key;
+            dc.base_road = base_road;
             dc.entry_node = fwd_se ? cl.u_node : cl.v_node;
             cands.push_back(std::move(dc));
         };
@@ -673,69 +685,194 @@ std::vector<DestCandidate> collectDestinationCandidates(
         if (cl.allowES()) addDir(false);
     }
 
-    // Detect true divided opposite-direction carriageways (within 70m, same normalized name & layer, ang_diff >= 135 deg).
-    // Include divided fast_lane links even if OSM tagged them bidirectional (e.g. Dunhua S Rd fast lane next to slow lanes).
+    // Detect divided opposite-direction carriageways for every LEFT-side surface candidate (`signed_lat_m >= 1.0`):
+    // - Handles one-way + one-way divided boulevards, fast+slow lanes (even if fast lane is tagged bidirectional),
+    //   mixed one-way + two-way divided transitions (e.g. 復興街), curved/diagonal junction entries on the wrong
+    //   carriageway (e.g. 光復南路100號, angleDiff >= 100 deg), section-boundary splits (same base_road),
+    //   and unnamed anti-parallel divided corridors (angleDiff >= 150 deg, sep <= 45m).
+    // - Never falsely flags genuine single-direction one-way streets (e.g. 信義路四段), since all same-road
+    //   links there travel in the same direction (angleDiff < 45 deg) and have no right-side partner.
     for (size_t i = 0; i < cands.size(); ++i) {
         auto& ci = cands[i];
+        if (ci.signed_lat_m < 1.0 || ci.is_grade_sep) continue;
         const auto& cli = net.link(ci.global_link_id);
-        const bool ci_oneway = (cli.allowSE() != cli.allowES());
-        if ((!ci_oneway && !cli.isFastLane()) || ci.is_grade_sep || cli.isRestrictedLane() || ci.norm_key.empty()) continue;
+        if (cli.isRestrictedLane()) continue;
         for (size_t j = 0; j < cands.size(); ++j) {
             if (i == j) continue;
             const auto& cj = cands[j];
             if (cj.global_link_id == ci.global_link_id) continue;
+            if (cj.is_grade_sep || cj.signed_lat_m > -1.0) continue;
             const auto& clj = net.link(cj.global_link_id);
-            const bool cj_oneway = (clj.allowSE() != clj.allowES());
-            if (!cj_oneway || cj.is_grade_sep || clj.isRestrictedLane()) continue;
-            if (cj.norm_key != ci.norm_key) continue;
-            if (angleDiffDeg(ci.tangent_brg_dir, cj.tangent_brg_dir) < 135.0) continue;
+            if (clj.isRestrictedLane()) continue;
+
             const double sep_m = GeoProjection::planarDistance(
                 ci.projected_pt.x, ci.projected_pt.y, cj.projected_pt.x, cj.projected_pt.y);
-            if (sep_m <= 70.0) {
+            if (sep_m > 80.0) continue;
+
+            const double ang = angleDiffDeg(ci.tangent_brg_dir, cj.tangent_brg_dir);
+            const bool exact_same_road = !ci.norm_key.empty() && (cj.norm_key == ci.norm_key);
+            const bool same_base_arterial = !ci.has_alley && !cj.has_alley &&
+                                            !ci.base_road.empty() && (cj.base_road == ci.base_road) &&
+                                            sep_m <= 60.0;
+            const bool unnamed_antiparallel = (ci.norm_key.empty() || cj.norm_key.empty()) &&
+                                              cli.frc <= 6u && clj.frc <= 6u &&
+                                              std::abs(static_cast<int>(cli.frc) - static_cast<int>(clj.frc)) <= 1 &&
+                                              ang >= 150.0 && sep_m <= 45.0 &&
+                                              cj.distance_m <= ci.distance_m + 20.0;
+            if ((exact_same_road && ang >= 100.0) ||
+                (same_base_arterial && ang >= 115.0) ||
+                unnamed_antiparallel) {
                 ci.has_opposite_carriageway = true;
                 break;
             }
         }
     }
 
-    // Compute dest_state_penalty_sec (seconds; NEVER added to reported ETA or distance!)
-    for (auto& dc : cands) {
+    // Collect context for No-Hint frontage/right-side protection & soft-pin opposite-carriageway exemption.
+    bool has_right_arterial_within_28m = false;
+    std::vector<std::string> near_frontage_norm_keys;
+    std::vector<std::string> near_frontage_base_roads;
+    if (!hint.has_hint && min_dist_surface_open < 1e8) {
+        for (const auto& dc : cands) {
+            if (dc.is_grade_sep) continue;
+            const auto& cl = net.link(dc.global_link_id);
+            if (cl.isRestrictedLane()) continue;
+            if (cl.frc <= 5u && !dc.has_alley && dc.distance_m <= 28.0 && dc.signed_lat_m <= -1.0) {
+                has_right_arterial_within_28m = true;
+            }
+            if (dc.distance_m <= min_dist_surface_open + 12.0) {
+                if (!dc.norm_key.empty()) near_frontage_norm_keys.push_back(dc.norm_key);
+                if (!dc.has_alley && !dc.base_road.empty()) near_frontage_base_roads.push_back(dc.base_road);
+            }
+        }
+    }
+
+    auto matchesNearFrontageRoad = [&](const DestCandidate& dc) -> bool {
+        if (!dc.norm_key.empty()) {
+            for (const auto& nk : near_frontage_norm_keys) {
+                if (nk == dc.norm_key) return true;
+            }
+        }
+        if (!dc.has_alley && !dc.base_road.empty()) {
+            for (const auto& br : near_frontage_base_roads) {
+                if (br == dc.base_road) return true;
+            }
+        }
+        return false;
+    };
+
+    // If a soft (non-strict) pinned_dest_link_id sits strictly on the LEFT-side carriageway of a divided
+    // road while prefer_right_side_arrival is enabled, allow its same-road RIGHT-side opposite carriageway
+    // to compete without paying the +180s non-pinned penalty!
+    bool soft_pin_wrong_side_divided = false;
+    std::string pinned_norm_key;
+    std::string pinned_base_road;
+    if (valid_pinned_gl != UINT32_MAX && opts.prefer_right_side_arrival && !opts.strict_pinned_dest) {
+        bool saw_pin = false;
+        bool all_pin_wrong_div = true;
+        for (const auto& dc : cands) {
+            if (dc.global_link_id != valid_pinned_gl) continue;
+            saw_pin = true;
+            if (pinned_norm_key.empty()) pinned_norm_key = dc.norm_key;
+            if (pinned_base_road.empty() && !dc.has_alley) pinned_base_road = dc.base_road;
+            if (!(dc.signed_lat_m >= 1.0 && dc.has_opposite_carriageway)) {
+                all_pin_wrong_div = false;
+            }
+        }
+        soft_pin_wrong_side_divided = saw_pin && all_pin_wrong_div;
+    }
+
+    // Pre-pass: compute match quality & minimum distance among matched surface candidates so that:
+    //   1) `SameLane` / `SameBaseRoad` candidates 20..60m away NEVER steal from an `ExactFull` or explicitly
+    //      pinned link right in front of the doorplate when `prefer_right_side_arrival` penalizes its Left dir.
+    //   2) Adjacent same-road blocks 30..80m away NEVER short-stop ahead of the doorplate link just to evade
+    //      a right-side block loop (e.g. L426240 at 56m vs L426241 at 8m).
+    bool has_exact_full_surface_match = false;
+    double min_matched_surface_dist = 1e9;
+    std::vector<DestRoadMatchKind> cand_match_kinds(cands.size(), DestRoadMatchKind::Unnamed);
+    for (size_t i = 0; i < cands.size(); ++i) {
+        const auto& dc = cands[i];
         const auto& cl = net.link(dc.global_link_id);
-        const std::string rname = net.roadName(cl.name_str_off);
+        const bool is_pin = (dc.global_link_id == valid_pinned_gl);
+        if (hint.has_hint) {
+            cand_match_kinds[i] = is_pin
+                ? DestRoadMatchKind::ExactFull
+                : classifyDestRoadMatch(hint, net.roadName(cl.name_str_off));
+            if (!dc.is_grade_sep && !cl.isRestrictedLane()) {
+                if (cand_match_kinds[i] == DestRoadMatchKind::ExactFull) {
+                    has_exact_full_surface_match = true;
+                    min_matched_surface_dist = std::min(min_matched_surface_dist, dc.distance_m);
+                } else if (!has_exact_full_surface_match &&
+                           cand_match_kinds[i] <= DestRoadMatchKind::SameBaseRoad) {
+                    min_matched_surface_dist = std::min(min_matched_surface_dist, dc.distance_m);
+                }
+            }
+        }
+    }
+    if (has_exact_full_surface_match) {
+        min_matched_surface_dist = 1e9;
+        for (size_t i = 0; i < cands.size(); ++i) {
+            const auto& dc = cands[i];
+            const auto& cl = net.link(dc.global_link_id);
+            if (!dc.is_grade_sep && !cl.isRestrictedLane() &&
+                cand_match_kinds[i] == DestRoadMatchKind::ExactFull) {
+                min_matched_surface_dist = std::min(min_matched_surface_dist, dc.distance_m);
+            }
+        }
+    }
+
+    // Compute dest_state_penalty_sec (seconds; NEVER added to reported ETA or distance!)
+    // Strict penalty ordering invariant:
+    //   Matched+Right (~10s) < Matched+TwoWayLeft (+110..240s) < Matched+DividedLeft (+480s) < RoadMismatch (+560s)
+    // so A* prefers looping onto the right side of the matched road, gracefully degrades to Left on true
+    // dead-ends / extreme detours, and NEVER abandons the matched road for an unrelated cross-street!
+    for (size_t i = 0; i < cands.size(); ++i) {
+        auto& dc = cands[i];
+        const auto& cl = net.link(dc.global_link_id);
         float pen = 0.0f;
 
         const bool is_explicit_pin = (dc.global_link_id == valid_pinned_gl);
+        const bool is_soft_pin_right_partner =
+            soft_pin_wrong_side_divided && !is_explicit_pin && dc.signed_lat_m <= -1.0 && !dc.is_grade_sep &&
+            ((!pinned_norm_key.empty() && dc.norm_key == pinned_norm_key) ||
+             (!pinned_base_road.empty() && !dc.has_alley && dc.base_road == pinned_base_road));
+        bool is_exact_full_match = false;
 
         if (hint.has_hint) {
-            if (is_explicit_pin) {
+            if (is_explicit_pin || is_soft_pin_right_partner) {
                 pen += 0.0f;
                 dc.road_matched = true;
+                is_exact_full_match = true;
             } else {
-                const auto mk = classifyDestRoadMatch(hint, rname);
+                const auto mk = cand_match_kinds[i];
                 switch (mk) {
                     case DestRoadMatchKind::ExactFull:
                         pen += 0.0f;
                         dc.road_matched = true;
+                        is_exact_full_match = true;
                         break;
                     case DestRoadMatchKind::SameLane:
-                        pen += 18.0f;
+                        pen += has_exact_full_surface_match ? 160.0f : 18.0f;
                         dc.road_matched = true;
                         break;
                     case DestRoadMatchKind::SameBaseRoad:
-                        pen += 35.0f;
+                        pen += has_exact_full_surface_match ? 200.0f : 35.0f;
                         dc.road_matched = true;
                         break;
                     case DestRoadMatchKind::Mismatch:
-                        pen += 180.0f;
+                        pen += 560.0f;
                         dc.road_matched = false;
                         break;
                     case DestRoadMatchKind::Unnamed:
-                        pen += 200.0f;
+                        pen += 580.0f;
                         dc.road_matched = false;
                         break;
                 }
+                if (valid_pinned_gl != UINT32_MAX && !is_soft_pin_right_partner) {
+                    pen += 140.0f;
+                }
             }
-        } else if (is_explicit_pin) {
+        } else if (is_explicit_pin || is_soft_pin_right_partner) {
             dc.road_matched = true;
         } else if (valid_pinned_gl != UINT32_MAX) {
             // Honor an explicit verified pinned_dest_link_id when no road-name hint competes with it
@@ -747,16 +884,39 @@ std::vector<DestCandidate> collectDestinationCandidates(
         // Only penalize restricted/campus lanes when a road-name hint is present or a public road lies within 75m;
         // pins dropped deep inside a campus/compound (>75m from any public road) remain cleanly routable inside.
         if (cl.isRestrictedLane() && (hint.has_hint || has_public_road_within_75m)) pen += 90.0f;
-        if (cl.frc >= 10u) pen += 60.0f;
-        else if (cl.frc == 9u && has_frc7_within_35m) pen += 40.0f;
+        if (!is_exact_full_match && !is_explicit_pin) {
+            if (cl.frc >= 10u) pen += 60.0f;
+            else if (cl.frc == 9u && has_frc7_within_35m) pen += 40.0f;
+        }
         if (!hint.has_alley && cl.frc >= 8u && has_major_within_30m) pen += 120.0f;
+        // Prevent No-Hint arterial pins (Google Maps / map tap / POI) from escaping into a rear/side named alley
+        // (many Taiwan alleys are tagged frc=7 in OSM!) when a major arterial lies right in front of the building.
+        if (!hint.has_alley && has_arterial_within_28m && dc.has_alley && cl.frc >= 7u &&
+            (hint.has_hint || (min_dist_surface_open < 1e8 && dc.distance_m >= min_dist_surface_open + 8.0))) {
+            pen += 280.0f;
+        }
 
         // Taiwan right-hand-traffic arrival side penalty
         if (opts.prefer_right_side_arrival && dc.signed_lat_m >= 1.0) {
             if (dc.has_opposite_carriageway) {
-                pen += 240.0f;
+                // Physical divided boulevard / opposite carriageway: never stop across a median unless right-side is unreachable
+                pen += 480.0f;
             } else if (cl.allowSE() && cl.allowES()) {
-                pen += 45.0f;
+                // Two-way road: require clear lateral offset (>= 1.5m) so centerline pins (ArrivalSide::Ahead)
+                // never trigger needless U-turns; calibrated by road hierarchy so urban arterials & streets
+                // loop/U-turn to arrive Right while true dead-ends or multi-km rural detours gracefully stay Left.
+                if (dc.signed_lat_m >= 1.5) {
+                    if (cl.frc <= 5u) {
+                        pen += 240.0f;
+                    } else if (cl.frc <= 7u) {
+                        pen += 180.0f;
+                    } else {
+                        pen += 110.0f;
+                    }
+                }
+            } else if (!hint.has_hint && has_right_arterial_within_28m && (cl.frc >= 7u || dc.has_alley)) {
+                // No-hint pin next to a major arterial: prevent a one-way side/back alley (Left) from beating the arterial (Right)
+                pen += 180.0f;
             }
         }
 
@@ -764,6 +924,15 @@ std::vector<DestCandidate> collectDestinationCandidates(
         // one-time A* entry gate surcharge (+150s/+210s) on non-matching candidates so routing genuinely enters it.
         if (hint.has_hint && has_exact_minor_or_rest_match && !dc.road_matched) {
             pen += 210.0f;
+        }
+
+        // Prevent same-road short-stopping onto an adjacent block 30..80m away from the actual doorplate link
+        // just to evade a right-side block loop (while leaving <= 15m margin for divided carriageway width!).
+        if (hint.has_hint && dc.road_matched && !dc.is_grade_sep && min_matched_surface_dist < 1e8) {
+            const double match_excess_m = dc.distance_m - min_matched_surface_dist;
+            if (match_excess_m > 15.0) {
+                pen += static_cast<float>((match_excess_m - 15.0) * 6.0);
+            }
         }
 
         // When no road-name hint is given and no frc<=7 street lies within 35m (pin dropped deep inside an
@@ -774,8 +943,19 @@ std::vector<DestCandidate> collectDestinationCandidates(
             pen += 220.0f;
         }
 
+        // When no road-name hint is given (Google Maps / map tap / POI without parsed road name), deter
+        // unrelated far-away streets/alleys from hijacking the destination to evade a right-side block loop
+        // on the actual frontage road, while exempting same-road opposite carriageways.
+        if (!hint.has_hint && valid_pinned_gl == UINT32_MAX && min_dist_surface_open < 1e8 &&
+            !dc.is_grade_sep && !matchesNearFrontageRoad(dc)) {
+            const double excess_m = dc.distance_m - min_dist_surface_open;
+            if (excess_m > 12.0) {
+                pen += static_cast<float>((excess_m - 12.0) * 8.0);
+            }
+        }
+
         // Geometric distance cost: 0.8 s/m within 40m, plus 1.0 s/m progressive slope beyond 40m
-        // (max 158s at 110m — still always below the +180s road-name mismatch penalty!).
+        // (max 158s at 110m — well below the +560s road-name mismatch penalty).
         const double extra_dist_m = std::max(0.0, dc.distance_m - 40.0);
         pen += static_cast<float>(dc.distance_m * 0.8 + extra_dist_m * 1.0);
         dc.dest_state_penalty_sec = pen;

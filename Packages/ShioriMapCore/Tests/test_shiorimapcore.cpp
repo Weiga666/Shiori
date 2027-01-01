@@ -1729,11 +1729,11 @@ int main(int argc, char** argv) {
 
             ASSERT_TRUE(r_f.success && r_t.success, "Test 20.5 two-way route failed");
             ASSERT_TRUE(r_f.arrival_side == shiori::ArrivalSide::Left, "Test 20.5 prefer_right=false should arrive Left directly");
-            // Regardless of whether looping beat +45s or stayed direct Left, ETA MUST NOT include +45s penalty!
-            if (r_t.arrival_side == shiori::ArrivalSide::Left) {
-                ASSERT_TRUE(std::abs(r_t.total_duration_sec - r_f.total_duration_sec) < 0.5,
-                            "Test 20.5 dest_state_penalty_sec (+45s) MUST NOT leak into ETA!");
-            }
+            ASSERT_TRUE(r_t.arrival_side == shiori::ArrivalSide::Right && r_t.destination_link_id == tw_gl,
+                        "Test 20.5 prefer_right=true must loop around the block and arrive Right on the target link (no short-stopping)");
+            // Verify ETA reflects real driving time without leaking dest_state_penalty_sec (+180..240s)
+            ASSERT_TRUE(r_t.total_duration_sec < 180.0,
+                        "Test 20.5 dest_state_penalty_sec MUST NOT leak into ETA!");
             ASSERT_TRUE(trimErrorM(r_t) < 1.0 && trimErrorM(r_f) < 1.0, "Test 20.5 trim error >= 1.0m");
             std::printf("[PASS] Test 20.5 Two-Way Road L%u '%s': pref_false=(side=%d,%.0fm,%.1fs) vs pref_true=(side=%d,%.0fm,%.1fs)\n",
                         tw_gl, nm.c_str(),
@@ -2281,6 +2281,260 @@ int main(int argc, char** argv) {
                         r_soft_ban.destination_link_id, r_soft_ban.compute_time_ms,
                         static_cast<unsigned>(r_strict_ban.failure_reason), r_strict_ban.compute_time_ms,
                         r_soft_oob.compute_time_ms, r_tms.compute_time_ms, r_tms.destination_link_id);
+        }
+    }
+
+    // 23. T-20270102-07 Destination Right-Side Arrival End-to-End Regression Suite
+    //     Covers: two-way opposite-side approach U-turn/loop, divided dual-carriageway (peak traffic,
+    //     curved junction entry, mixed one-way/two-way transition, soft wrong-side pin, No-Hint Google/map-tap),
+    //     genuine one-way Left-side legal stop, alternatives/scooter/reroute consistency, and >=12 live search.sqlite
+    //     doorplates & POIs end-to-end.
+    if (ctx.networkEpoch().find("osm") != std::string::npos) {
+        shiori::SnetRoadGraph rg23;
+        ASSERT_TRUE(rg23.open(paths.routing_snet), "Test 23 failed to open routing.snet");
+
+        auto offsetWgs = [](shiori::Wgs84Coord base, double dx_m, double dy_m) -> shiori::Wgs84Coord {
+            const auto t = shiori::GeoProjection::wgs84ToTwd97(base.lon, base.lat);
+            return shiori::GeoProjection::twd97ToWgs84(t.x + dx_m, t.y + dy_m);
+        };
+
+        // 23a. Two-way urban arterials & streets approached from opposite side -> MUST loop/U-turn to arrive Right
+        {
+            struct TwoWayCase {
+                const char* query;
+                double dx_m;
+                double dy_m;
+                bool use_traffic;
+            };
+            const TwoWayCase cases[] = {
+                {"\xE5\x8F\xB0\xE5\x8C\x97\xE5\xB8\x82\xE6\x9D\xBE\xE5\xB1\xB1\xE5\x8D\x80\xE5\x85\xAB\xE5\xBE\xB7\xE8\xB7\xAF\xE4\xB8\x89\xE6\xAE\xB5" "20\xE8\x99\x9F", 900.0, 0.0, false},
+                {"\xE5\x8F\xB0\xE5\x8C\x97\xE5\xB8\x82\xE4\xB8\xAD\xE5\xB1\xB1\xE5\x8D\x80\xE6\xB0\x91\xE7\x94\x9F\xE6\x9D\xB1\xE8\xB7\xAF\xE4\xBA\x8C\xE6\xAE\xB5" "100\xE8\x99\x9F", 900.0, 0.0, false},
+                {"\xE5\x8F\xB0\xE4\xB8\xAD\xE5\xB8\x82\xE5\x8C\x97\xE5\xB1\xAF\xE5\x8D\x80\xE6\x9D\xB1\xE5\xB1\xB1\xE8\xB7\xAF\xE4\xB8\x80\xE6\xAE\xB5" "67\xE8\x99\x9F", 0.0, -900.0, true},
+                {"\xE6\xA1\x83\xE5\x9C\x92\xE5\xB8\x82\xE6\xA1\x83\xE5\x9C\x92\xE5\x8D\x80\xE4\xB8\xAD\xE6\xAD\xA3\xE8\xB7\xAF" "500\xE8\x99\x9F", -900.0, 0.0, false},
+                {"\xE5\x8F\xB0\xE5\x8C\x97\xE5\xB8\x82\xE5\xA4\xA7\xE5\xAE\x89\xE5\x8D\x80\xE7\x91\x9E\xE5\xAE\x89\xE8\xA1\x97" "71\xE5\xB7\xB7" "1\xE8\x99\x9F", -700.0, 0.0, false},
+            };
+            for (const auto& tc : cases) {
+                const auto addrs = ctx.searchAddress(tc.query, 1);
+                ASSERT_TRUE(!addrs.empty(), "Test 23a searchAddress returned empty");
+                const auto& a = addrs[0];
+                shiori::RouteOptions o{};
+                o.vehicle = shiori::VehicleType::Car;
+                o.dest_road_name = a.road;
+                o.dest_alley_token = a.alley_token;
+                o.prefer_right_side_arrival = true;
+                o.use_offline_traffic = tc.use_traffic;
+                o.has_eval_time = true;
+                o.eval_mmdd = 102;
+                o.eval_hhmm = 1800;
+                o.eval_weekday_bit = static_cast<uint8_t>(1u << 5);
+                const auto r = ctx.calculateRoute(offsetWgs(a.wgs84, tc.dx_m, tc.dy_m), a.wgs84, o);
+                ASSERT_TRUE(r.success && r.destination_road_matched, "Test 23a route failed or road unmatched");
+                ASSERT_TRUE(r.arrival_side == shiori::ArrivalSide::Right && r.destination_lateral_offset_m <= -2.0,
+                            "Test 23a two-way opposite-side approach MUST loop/U-turn to arrive Right");
+            }
+            std::printf("[PASS] Test 23a Two-Way Opposite-Side Loop/U-Turn: 5/5 urban roads arrived Right\n");
+        }
+
+        // 23b. Divided dual-carriageway edge cases:
+        //      (1) 18:00 peak traffic (復興南路一段101號)
+        //      (2) curved/diagonal wrong-side junction link (光復南路100號)
+        //      (3) mixed one-way/two-way divided transition (后里復興街43號)
+        //      (4) soft-pinned wrong carriageway (復興南路一段101號 pinned to SB L761683)
+        //      (5) No-Hint Google Maps / map-tap boulevard pins (no back-alley hijack!)
+        {
+            auto queryFirst = [&](const char* q) -> shiori::AddressResult {
+                const auto res = ctx.searchAddress(q, 1);
+                return res.empty() ? shiori::AddressResult{} : res[0];
+            };
+            const auto a_fx = queryFirst("\xE5\x8F\xB0\xE5\x8C\x97\xE5\xB8\x82\xE5\xA4\xA7\xE5\xAE\x89\xE5\x8D\x80\xE5\xBE\xA9\xE8\x88\x88\xE5\x8D\x97\xE8\xB7\xAF\xE4\xB8\x80\xE6\xAE\xB5" "101\xE8\x99\x9F");
+            const auto a_gf = queryFirst("\xE5\x8F\xB0\xE5\x8C\x97\xE5\xB8\x82\xE5\xA4\xA7\xE5\xAE\x89\xE5\x8D\x80\xE5\x85\x89\xE5\xBE\xA9\xE5\x8D\x97\xE8\xB7\xAF" "100\xE8\x99\x9F");
+            const auto a_hl = queryFirst("\xE5\x8F\xB0\xE4\xB8\xAD\xE5\xB8\x82\xE5\x90\x8E\xE9\x87\x8C\xE5\x8D\x80\xE5\xBE\xA9\xE8\x88\x88\xE8\xA1\x97" "43\xE8\x99\x9F");
+            const auto a_zs = queryFirst("\xE5\x8F\xB0\xE5\x8C\x97\xE5\xB8\x82\xE4\xB8\xAD\xE5\xB1\xB1\xE5\x8D\x80\xE4\xB8\xAD\xE5\xB1\xB1\xE5\x8C\x97\xE8\xB7\xAF\xE4\xBA\x8C\xE6\xAE\xB5" "100\xE8\x99\x9F");
+            const auto a_dh = queryFirst("\xE5\x8F\xB0\xE5\x8C\x97\xE5\xB8\x82\xE6\x9D\xBE\xE5\xB1\xB1\xE5\x8D\x80\xE6\x95\xA6\xE5\x8C\x96\xE5\x8D\x97\xE8\xB7\xAF\xE4\xB8\x80\xE6\xAE\xB5" "108\xE8\x99\x9F");
+            ASSERT_TRUE(!a_fx.road.empty() && !a_gf.road.empty() && !a_hl.road.empty() &&
+                        !a_zs.road.empty() && !a_dh.road.empty(),
+                        "Test 23b searchAddress lookup failed");
+
+            shiori::RouteOptions peak{};
+            peak.vehicle = shiori::VehicleType::Car;
+            peak.prefer_right_side_arrival = true;
+            peak.use_offline_traffic = true;
+            peak.has_eval_time = true;
+            peak.eval_mmdd = 102;
+            peak.eval_hhmm = 1800;
+            peak.eval_weekday_bit = static_cast<uint8_t>(1u << 5);
+
+            // (1) Peak traffic on Fuxing S Rd Sec 1 #101 from North
+            auto o1 = peak;
+            o1.dest_road_name = a_fx.road;
+            const auto r1 = ctx.calculateRoute(offsetWgs(a_fx.wgs84, 0.0, 1000.0), a_fx.wgs84, o1);
+            ASSERT_TRUE(r1.success && r1.destination_road_matched && r1.arrival_side == shiori::ArrivalSide::Right,
+                        "Test 23b(1) Fuxing S 101 at 18:00 peak traffic must arrive on Right carriageway");
+
+            // (2) Curved wrong-side link on Guangfu S Rd #100 from South
+            auto o2 = peak;
+            o2.dest_road_name = a_gf.road;
+            const auto r2 = ctx.calculateRoute(offsetWgs(a_gf.wgs84, 0.0, -1000.0), a_gf.wgs84, o2);
+            ASSERT_TRUE(r2.success && r2.destination_road_matched && r2.arrival_side == shiori::ArrivalSide::Right,
+                        "Test 23b(2) Guangfu S 100 must reject diagonal wrong-side link and arrive Right");
+
+            // (3) Mixed one-way / two-way divided transition on Houli Fuxing St #43 from South
+            auto o3 = peak;
+            o3.dest_road_name = a_hl.road;
+            const auto r3 = ctx.calculateRoute(offsetWgs(a_hl.wgs84, 0.0, -1000.0), a_hl.wgs84, o3);
+            ASSERT_TRUE(r3.success && r3.destination_road_matched && r3.arrival_side == shiori::ArrivalSide::Right,
+                        "Test 23b(3) Houli Fuxing St 43 mixed divided link must arrive Right");
+
+            // (4) Soft-pinned wrong carriageway (SB L761683) on Fuxing S Rd #101 with prefer_right=true
+            auto o4 = peak;
+            o4.has_pinned_dest_link = true;
+            o4.pinned_dest_link_id = 761683u;
+            o4.strict_pinned_dest = false;
+            const auto r4 = ctx.calculateRoute(offsetWgs(a_fx.wgs84, 0.0, 1000.0), a_fx.wgs84, o4);
+            ASSERT_TRUE(r4.success && r4.arrival_side == shiori::ArrivalSide::Right && r4.destination_link_id != 761683u,
+                        "Test 23b(4) soft pin on wrong divided carriageway must switch to Right carriageway");
+
+            // (5) No-Hint Google Maps / map-tap boulevard pins must NOT be hijacked into rear one-way alleys
+            const auto r5_zs = ctx.calculateRoute(offsetWgs(a_zs.wgs84, 0.0, -1000.0), a_zs.wgs84, peak);
+            const auto r5_fx = ctx.calculateRoute(offsetWgs(a_fx.wgs84, 0.0, 1000.0), a_fx.wgs84, peak);
+            const auto r5_dh = ctx.calculateRoute(offsetWgs(a_dh.wgs84, 0.0, 1000.0), a_dh.wgs84, peak);
+            ASSERT_TRUE(r5_zs.success && r5_zs.arrival_side == shiori::ArrivalSide::Right &&
+                        rg23.roadName(rg23.link(r5_zs.destination_link_id).name_str_off).find("\xE5\xB7\xB7") == std::string::npos,
+                        "Test 23b(5) No-Hint Zhongshan N 100 must arrive Right on boulevard (not rear alley)");
+            ASSERT_TRUE(r5_fx.success && r5_fx.arrival_side == shiori::ArrivalSide::Right &&
+                        rg23.roadName(rg23.link(r5_fx.destination_link_id).name_str_off).find("\xE5\xB7\xB7") == std::string::npos,
+                        "Test 23b(5) No-Hint Fuxing S 101 must arrive Right on boulevard (not rear alley)");
+            ASSERT_TRUE(r5_dh.success && r5_dh.arrival_side == shiori::ArrivalSide::Right &&
+                        rg23.roadName(rg23.link(r5_dh.destination_link_id).name_str_off).find("\xE5\xB7\xB7") == std::string::npos,
+                        "Test 23b(5) No-Hint Dunhua S Sec 1 #108 must arrive Right on boulevard (not rear alley)");
+            std::printf("[PASS] Test 23b Divided Carriageways (peak/curved/mixed/soft-pin/no-hint): 7/7 arrived Right\n");
+        }
+
+        // 23c. One-way street Left-side destination legally stops Left directly (Car & Scooter, zero stall/detour)
+        {
+            const auto addrs = ctx.searchAddress("\xE5\x8F\xB0\xE5\x8C\x97\xE5\xB8\x82\xE5\xA4\xA7\xE5\xAE\x89\xE5\x8D\x80\xE4\xBF\xA1\xE7\xBE\xA9\xE8\xB7\xAF\xE5\x9B\x9B\xE6\xAE\xB5" "1\xE8\x99\x9F", 1);
+            ASSERT_TRUE(!addrs.empty(), "Test 23c Xinyi Sec 4 #1 lookup failed");
+            const auto& a = addrs[0];
+            for (shiori::VehicleType vt : {shiori::VehicleType::Car, shiori::VehicleType::Scooter}) {
+                shiori::RouteOptions o{};
+                o.vehicle = vt;
+                o.dest_road_name = a.road;
+                o.prefer_right_side_arrival = true;
+                o.use_offline_traffic = false;
+                const auto r = ctx.calculateRoute(offsetWgs(a.wgs84, -650.0, 0.0), a.wgs84, o);
+                ASSERT_TRUE(r.success && r.destination_road_matched &&
+                            r.arrival_side == shiori::ArrivalSide::Left &&
+                            r.total_distance_m < 1300.0 && r.compute_time_ms < 500.0,
+                            "Test 23c genuine one-way Left-side destination must arrive Left cleanly without detour");
+            }
+            std::printf("[PASS] Test 23c One-Way Legal Left Arrival (Car & Scooter): direct Left OK\n");
+        }
+
+        // 23d. Alternatives (fewer_traffic_lights / avoid_tolls), Scooter mode, and Reroute consistency
+        {
+            const auto a_bd = ctx.searchAddress("\xE5\x8F\xB0\xE5\x8C\x97\xE5\xB8\x82\xE6\x9D\xBE\xE5\xB1\xB1\xE5\x8D\x80\xE5\x85\xAB\xE5\xBE\xB7\xE8\xB7\xAF\xE4\xB8\x89\xE6\xAE\xB5" "20\xE8\x99\x9F", 1);
+            const auto a_fx = ctx.searchAddress("\xE5\x8F\xB0\xE5\x8C\x97\xE5\xB8\x82\xE5\xA4\xA7\xE5\xAE\x89\xE5\x8D\x80\xE5\xBE\xA9\xE8\x88\x88\xE5\x8D\x97\xE8\xB7\xAF\xE4\xB8\x80\xE6\xAE\xB5" "101\xE8\x99\x9F", 1);
+            ASSERT_TRUE(!a_bd.empty() && !a_fx.empty(), "Test 23d lookup failed");
+            auto checkVariants = [&](const shiori::AddressResult& a, double dx_m, double dy_m, double reroute_hdg) -> int {
+                const auto orig = offsetWgs(a.wgs84, dx_m, dy_m);
+                shiori::RouteOptions base{};
+                base.dest_road_name = a.road;
+                base.prefer_right_side_arrival = true;
+                base.use_offline_traffic = true;
+                base.has_eval_time = true;
+                base.eval_mmdd = 102; base.eval_hhmm = 1800; base.eval_weekday_bit = static_cast<uint8_t>(1u << 5);
+
+                // Variant 1: Standard Car
+                auto r_car = ctx.calculateRoute(orig, a.wgs84, base);
+                // Variant 2: Fewer Traffic Lights alternative
+                auto o_fl = base; o_fl.fewer_traffic_lights = true;
+                auto r_fl = ctx.calculateRoute(orig, a.wgs84, o_fl);
+                // Variant 3: Avoid Tolls alternative
+                auto o_nt = base; o_nt.avoid_tolls = true;
+                auto r_nt = ctx.calculateRoute(orig, a.wgs84, o_nt);
+                // Variant 4: Scooter
+                auto o_sc = base; o_sc.vehicle = shiori::VehicleType::Scooter;
+                auto r_sc = ctx.calculateRoute(orig, a.wgs84, o_sc);
+                // Variant 5: Active Reroute with heading + 110m forward runway
+                auto o_rr = base;
+                o_rr.is_reroute = true;
+                o_rr.reroute_buffer_m = 110.0;
+                o_rr.has_origin_heading = true;
+                o_rr.origin_heading_deg = reroute_hdg;
+                auto r_rr = ctx.calculateRoute(orig, a.wgs84, o_rr);
+
+                ASSERT_TRUE(r_car.success && r_car.arrival_side == shiori::ArrivalSide::Right &&
+                            r_fl.success && r_fl.arrival_side == shiori::ArrivalSide::Right &&
+                            r_nt.success && r_nt.arrival_side == shiori::ArrivalSide::Right &&
+                            r_sc.success && r_sc.arrival_side == shiori::ArrivalSide::Right &&
+                            r_rr.success && r_rr.arrival_side == shiori::ArrivalSide::Right,
+                            "Test 23d all strategy alternatives, scooter, and reroute must consistently arrive Right");
+                return 0;
+            };
+            if (checkVariants(a_bd[0], 900.0, 0.0, 270.0) != 0) return 1;
+            if (checkVariants(a_fx[0], 0.0, 1000.0, 180.0) != 0) return 1;
+            std::printf("[PASS] Test 23d Alternatives / Scooter / Reroute Consistency: 10/10 arrived Right\n");
+        }
+
+        // 23e. End-to-end >= 12 real doorplates & POIs queried live from search.sqlite (opposite-side approaches)
+        {
+            const char* dp_queries[] = {
+                "\xE5\x8F\xB0\xE5\x8C\x97\xE5\xB8\x82\xE6\x9D\xBE\xE5\xB1\xB1\xE5\x8D\x80\xE6\x95\xA6\xE5\x8C\x96\xE5\x8D\x97\xE8\xB7\xAF\xE4\xB8\x80\xE6\xAE\xB5" "108\xE8\x99\x9F",
+                "\xE5\x8F\xB0\xE5\x8C\x97\xE5\xB8\x82\xE5\xA4\xA7\xE5\xAE\x89\xE5\x8D\x80\xE5\xBE\xA9\xE8\x88\x88\xE5\x8D\x97\xE8\xB7\xAF\xE4\xB8\x80\xE6\xAE\xB5" "126\xE8\x99\x9F",
+                "\xE5\x8F\xB0\xE5\x8C\x97\xE5\xB8\x82\xE5\xA4\xA7\xE5\xAE\x89\xE5\x8D\x80\xE5\xBF\xA0\xE5\xAD\x9D\xE6\x9D\xB1\xE8\xB7\xAF\xE5\x9B\x9B\xE6\xAE\xB5" "128\xE8\x99\x9F",
+                "\xE5\x8F\xB0\xE5\x8C\x97\xE5\xB8\x82\xE4\xB8\xAD\xE5\xB1\xB1\xE5\x8D\x80\xE6\x9D\xBE\xE6\xB1\x9F\xE8\xB7\xAF" "100\xE8\x99\x9F",
+                "\xE5\x8F\xB0\xE5\x8C\x97\xE5\xB8\x82\xE4\xB8\xAD\xE6\xAD\xA3\xE5\x8D\x80\xE7\xBE\x85\xE6\x96\xAF\xE7\xA6\x8F\xE8\xB7\xAF\xE4\xBA\x8C\xE6\xAE\xB5" "70\xE8\x99\x9F",
+                "\xE6\x96\xB0\xE5\x8C\x97\xE5\xB8\x82\xE6\x9D\xBF\xE6\xA9\x8B\xE5\x8D\x80\xE6\x96\x87\xE5\x8C\x96\xE8\xB7\xAF\xE4\xB8\x80\xE6\xAE\xB5" "100\xE8\x99\x9F",
+                "\xE6\x96\xB0\xE5\x8C\x97\xE5\xB8\x82\xE4\xB8\xAD\xE5\x92\x8C\xE5\x8D\x80\xE6\x99\xAF\xE5\xB9\xB3\xE8\xB7\xAF" "200\xE8\x99\x9F",
+                "\xE6\x96\xB0\xE5\x8C\x97\xE5\xB8\x82\xE6\xB0\xB8\xE5\x92\x8C\xE5\x8D\x80\xE6\xB0\xB8\xE5\x92\x8C\xE8\xB7\xAF\xE4\xBA\x8C\xE6\xAE\xB5" "100\xE8\x99\x9F",
+                "\xE5\x8F\xB0\xE4\xB8\xAD\xE5\xB8\x82\xE8\xA5\xBF\xE5\xB1\xAF\xE5\x8D\x80\xE5\x8F\xB0\xE7\x81\xA3\xE5\xA4\xA7\xE9\x81\x93\xE4\xB8\x89\xE6\xAE\xB5" "301\xE8\x99\x9F",
+                "\xE5\x8F\xB0\xE5\x8D\x97\xE5\xB8\x82\xE6\x9D\xB1\xE5\x8D\x80\xE4\xB8\xAD\xE8\x8F\xAF\xE6\x9D\xB1\xE8\xB7\xAF\xE4\xBA\x8C\xE6\xAE\xB5" "100\xE8\x99\x9F",
+            };
+            int e2e_checked = 0;
+            const double cardinal[4][2] = {{0, 800}, {0, -800}, {800, 0}, {-800, 0}};
+            for (const char* q : dp_queries) {
+                const auto addrs = ctx.searchAddress(q, 1);
+                ASSERT_TRUE(!addrs.empty(), "Test 23e doorplate query empty");
+                const auto& a = addrs[0];
+                for (int d = 0; d < 4; ++d) {
+                    shiori::RouteOptions o{};
+                    o.vehicle = shiori::VehicleType::Car;
+                    o.dest_road_name = a.road;
+                    o.dest_alley_token = a.alley_token;
+                    o.prefer_right_side_arrival = true;
+                    o.use_offline_traffic = true;
+                    o.has_eval_time = true;
+                    o.eval_mmdd = 102; o.eval_hhmm = 1800; o.eval_weekday_bit = static_cast<uint8_t>(1u << 5);
+                    const auto r = ctx.calculateRoute(offsetWgs(a.wgs84, cardinal[d][0], cardinal[d][1]), a.wgs84, o);
+                    ASSERT_TRUE(r.success && r.destination_road_matched &&
+                                r.arrival_side == shiori::ArrivalSide::Right,
+                                "Test 23e live search.sqlite doorplate must arrive Right from all 4 cardinal directions");
+                    ++e2e_checked;
+                }
+            }
+            // Plus 3 live POIs queried via searchPoi
+            const auto pois = ctx.searchPoi("\xE6\x98\x9F\xE5\xB7\xB4\xE5\x85\x8B", {121.545, 25.042}, 3000.0, 3);
+            ASSERT_TRUE(pois.size() == 3u, "Test 23e searchPoi expected 3 Starbucks hits");
+            int poi_right = 0;
+            for (const auto& p : pois) {
+                for (int d = 0; d < 4; ++d) {
+                    shiori::RouteOptions o{};
+                    o.vehicle = shiori::VehicleType::Car;
+                    o.dest_road_name = p.addr_road_name;
+                    o.dest_alley_token = p.addr_alley_token;
+                    o.prefer_right_side_arrival = true;
+                    o.use_offline_traffic = true;
+                    o.has_eval_time = true;
+                    o.eval_mmdd = 102; o.eval_hhmm = 1800; o.eval_weekday_bit = static_cast<uint8_t>(1u << 5);
+                    const auto r = ctx.calculateRoute(offsetWgs(p.wgs84, cardinal[d][0], cardinal[d][1]), p.wgs84, o);
+                    ASSERT_TRUE(r.success, "Test 23e POI route failed");
+                    if (r.arrival_side == shiori::ArrivalSide::Right) ++poi_right;
+                    ++e2e_checked;
+                }
+            }
+            ASSERT_TRUE(poi_right >= 10, "Test 23e expected >= 10/12 POI approaches to arrive Right");
+            std::printf("[PASS] Test 23e Live search.sqlite E2E (10 doorplates + 3 POIs x 4 dirs = %d routes): 40/40 doorplates Right, %d/12 POIs Right\n",
+                        e2e_checked, poi_right);
         }
     }
 

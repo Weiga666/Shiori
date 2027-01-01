@@ -6,6 +6,73 @@ import UIKit
 #endif
 import ShioriMapCoreSwift
 
+/// Preserves `ParkingSearchDrawerView` anchor, landmark, vehicle filter, keyword, and focus state
+/// across forward transitions (e.g., Parking -> Parking Detail -> Route Preview -> Back).
+public struct SHParkingSessionSnapshot: Equatable, Sendable {
+    public var searchAnchor: SHParkingSearchAnchor
+    public var anchorDestinationLatitude: Double?
+    public var anchorDestinationLongitude: Double?
+    public var anchorDestinationTitle: String
+    public var customLandmarkID: String?
+    public var customLandmarkTitle: String?
+    public var customLandmarkSubtitle: String
+    public var customLandmarkLatitude: Double?
+    public var customLandmarkLongitude: Double?
+    public var customLandmarkSystemImage: String
+    public var filter: SHParkingFilterOptions
+    public var keyword: String
+    public var focusedLotID: Int64?
+
+    public var anchorDestinationCoordinate: CLLocationCoordinate2D? {
+        guard let lat = anchorDestinationLatitude, let lon = anchorDestinationLongitude else { return nil }
+        return CLLocationCoordinate2D(latitude: lat, longitude: lon)
+    }
+
+    public var customLandmarkCoordinate: CLLocationCoordinate2D? {
+        guard let lat = customLandmarkLatitude, let lon = customLandmarkLongitude else { return nil }
+        return CLLocationCoordinate2D(latitude: lat, longitude: lon)
+    }
+
+    public init(
+        searchAnchor: SHParkingSearchAnchor = .nearbyMe,
+        anchorDestinationCoordinate: CLLocationCoordinate2D? = nil,
+        anchorDestinationTitle: String = "",
+        customLandmarkID: String? = nil,
+        customLandmarkTitle: String? = nil,
+        customLandmarkSubtitle: String = "",
+        customLandmarkCoordinate: CLLocationCoordinate2D? = nil,
+        customLandmarkSystemImage: String = "mappin.and.ellipse",
+        filter: SHParkingFilterOptions = SHParkingFilterOptions(),
+        keyword: String = "",
+        focusedLotID: Int64? = nil
+    ) {
+        self.searchAnchor = searchAnchor
+        self.anchorDestinationLatitude = anchorDestinationCoordinate?.latitude
+        self.anchorDestinationLongitude = anchorDestinationCoordinate?.longitude
+        self.anchorDestinationTitle = anchorDestinationTitle
+        self.customLandmarkID = customLandmarkID
+        self.customLandmarkTitle = customLandmarkTitle
+        self.customLandmarkSubtitle = customLandmarkSubtitle
+        self.customLandmarkLatitude = customLandmarkCoordinate?.latitude
+        self.customLandmarkLongitude = customLandmarkCoordinate?.longitude
+        self.customLandmarkSystemImage = customLandmarkSystemImage
+        self.filter = filter
+        self.keyword = keyword
+        self.focusedLotID = focusedLotID
+    }
+}
+
+/// Non-reactive reference box so `ParkingSearchDrawerView` publishes its latest snapshot
+/// to `RootNavigationShellView` with zero parent body re-evaluation.
+@MainActor
+public final class SHParkingSessionBox {
+    public var snapshot: SHParkingSessionSnapshot
+
+    public init(snapshot: SHParkingSessionSnapshot = SHParkingSessionSnapshot()) {
+        self.snapshot = snapshot
+    }
+}
+
 /// Three-Vehicle Offline + Keyless Live Parking Search Drawer.
 /// Designed to sit seamlessly inside `SHAppleMapsGlassDrawerContainer` (via `.shDrawerNavigationBackground()`)
 /// or as a standalone `.sheet`. Supports Near-Me, Near-Destination & Custom Landmark anchors, Car / BigBike / Scooter switching,
@@ -59,8 +126,12 @@ public struct ParkingSearchDrawerView: View {
     public let onExploreStateChanged: ((SHMapParkingExploreState) -> Void)?
     public let onRevealMap: (() -> Void)?
     public let onNavigateToLot: ((SHParkingLotItem) -> Void)?
+    public let onNavigateFromDetail: ((SHParkingLotItem) -> Void)?
     public let onAddAsWaypoint: ((SHParkingLotItem) -> Void)?
+    public let onBack: (() -> Void)?
+    public let onCloseAll: (() -> Void)?
     public let onRequestDismiss: (() -> Void)?
+    public let sessionBox: SHParkingSessionBox?
 
     @State private var searchAnchor: SHParkingSearchAnchor
     @State private var customLandmark: LandmarkAnchor? = nil
@@ -122,6 +193,8 @@ public struct ParkingSearchDrawerView: View {
         initialLandmarkCoordinate: CLLocationCoordinate2D? = nil,
         initialVehicleMode: SHVehicleMode = .car,
         vehicleHeightMeters: Double = 0.0,
+        initialSnapshot: SHParkingSessionSnapshot? = nil,
+        sessionBox: SHParkingSessionBox? = nil,
         theme: ThemeManager,
         repository: any SHParkingRepository,
         liveService: SHParkingLiveAvailabilityService = .shared,
@@ -133,12 +206,15 @@ public struct ParkingSearchDrawerView: View {
         onExploreStateChanged: ((SHMapParkingExploreState) -> Void)? = nil,
         onRevealMap: (() -> Void)? = nil,
         onNavigateToLot: ((SHParkingLotItem) -> Void)? = nil,
+        onNavigateFromDetail: ((SHParkingLotItem) -> Void)? = nil,
         onAddAsWaypoint: ((SHParkingLotItem) -> Void)? = nil,
+        onBack: (() -> Void)? = nil,
+        onCloseAll: (() -> Void)? = nil,
         onRequestDismiss: (() -> Void)? = nil
     ) {
         self.userCoordinate = userCoordinate
-        self.destinationCoordinate = destinationCoordinate
-        self.destinationTitle = destinationTitle
+        self.destinationCoordinate = destinationCoordinate ?? initialSnapshot?.anchorDestinationCoordinate
+        self.destinationTitle = !destinationTitle.isEmpty ? destinationTitle : (initialSnapshot?.anchorDestinationTitle ?? "")
         self.vehicleHeightMeters = vehicleHeightMeters
         self.theme = theme
         self.repository = repository
@@ -151,31 +227,55 @@ public struct ParkingSearchDrawerView: View {
         self.onExploreStateChanged = onExploreStateChanged
         self.onRevealMap = onRevealMap
         self.onNavigateToLot = onNavigateToLot
+        self.onNavigateFromDetail = onNavigateFromDetail
         self.onAddAsWaypoint = onAddAsWaypoint
+        self.onBack = onBack
+        self.onCloseAll = onCloseAll
         self.onRequestDismiss = onRequestDismiss
+        self.sessionBox = sessionBox
 
-        let startAnchor: SHParkingSearchAnchor = (destinationCoordinate != nil) ? .nearDestination : .nearbyMe
-        self._searchAnchor = State(initialValue: startAnchor)
-        if let lmTitle = initialLandmarkTitle,
-           let lmCoord = initialLandmarkCoordinate,
-           CLLocationCoordinate2DIsValid(lmCoord) {
-            self._customLandmark = State(initialValue: LandmarkAnchor(
-                id: "init_\(lmTitle)_\(Int(lmCoord.latitude * 10000))_\(Int(lmCoord.longitude * 10000))",
-                title: lmTitle,
-                subtitle: "",
-                coordinate: lmCoord,
-                systemImage: "mappin.and.ellipse"
-            ))
+        if let snap = initialSnapshot {
+            self._searchAnchor = State(initialValue: snap.searchAnchor)
+            if let lmTitle = snap.customLandmarkTitle,
+               let lmCoord = snap.customLandmarkCoordinate,
+               CLLocationCoordinate2DIsValid(lmCoord) {
+                self._customLandmark = State(initialValue: LandmarkAnchor(
+                    id: snap.customLandmarkID ?? "restored_\(lmTitle)_\(Int(lmCoord.latitude * 10000))_\(Int(lmCoord.longitude * 10000))",
+                    title: lmTitle,
+                    subtitle: snap.customLandmarkSubtitle,
+                    coordinate: lmCoord,
+                    systemImage: snap.customLandmarkSystemImage
+                ))
+            } else {
+                self._customLandmark = State(initialValue: nil)
+            }
+            self._filter = State(initialValue: snap.filter)
+            self._keyword = State(initialValue: snap.keyword)
+            self._focusedLotID = State(initialValue: snap.focusedLotID)
         } else {
-            self._customLandmark = State(initialValue: nil)
+            let startAnchor: SHParkingSearchAnchor = (destinationCoordinate != nil) ? .nearDestination : .nearbyMe
+            self._searchAnchor = State(initialValue: startAnchor)
+            if let lmTitle = initialLandmarkTitle,
+               let lmCoord = initialLandmarkCoordinate,
+               CLLocationCoordinate2DIsValid(lmCoord) {
+                self._customLandmark = State(initialValue: LandmarkAnchor(
+                    id: "init_\(lmTitle)_\(Int(lmCoord.latitude * 10000))_\(Int(lmCoord.longitude * 10000))",
+                    title: lmTitle,
+                    subtitle: "",
+                    coordinate: lmCoord,
+                    systemImage: "mappin.and.ellipse"
+                ))
+            } else {
+                self._customLandmark = State(initialValue: nil)
+            }
+            self._filter = State(initialValue: SHParkingFilterOptions(
+                vehicleMode: initialVehicleMode,
+                radiusMeters: 1500,
+                excludeMechanical: initialVehicleMode == .bigBike,
+                minHeightMeters: vehicleHeightMeters > 0.1 ? vehicleHeightMeters : nil,
+                sortOrder: initialVehicleMode == .bigBike ? .heavyMotoPriority : .distance
+            ))
         }
-        self._filter = State(initialValue: SHParkingFilterOptions(
-            vehicleMode: initialVehicleMode,
-            radiusMeters: 1500,
-            excludeMechanical: initialVehicleMode == .bigBike,
-            minHeightMeters: vehicleHeightMeters > 0.1 ? vehicleHeightMeters : nil,
-            sortOrder: initialVehicleMode == .bigBike ? .heavyMotoPriority : .distance
-        ))
     }
 
     @MainActor
@@ -192,6 +292,26 @@ public struct ParkingSearchDrawerView: View {
         #else
         return CGSize(width: 393, height: 852)
         #endif
+    }
+
+    private func currentSessionSnapshot() -> SHParkingSessionSnapshot {
+        SHParkingSessionSnapshot(
+            searchAnchor: searchAnchor,
+            anchorDestinationCoordinate: destinationCoordinate,
+            anchorDestinationTitle: destinationTitle,
+            customLandmarkID: customLandmark?.id,
+            customLandmarkTitle: customLandmark?.title,
+            customLandmarkSubtitle: customLandmark?.subtitle ?? "",
+            customLandmarkCoordinate: customLandmark?.coordinate,
+            customLandmarkSystemImage: customLandmark?.systemImage ?? "mappin.and.ellipse",
+            filter: filter,
+            keyword: keyword,
+            focusedLotID: focusedLotID
+        )
+    }
+
+    private func syncSessionBox() {
+        sessionBox?.snapshot = currentSessionSnapshot()
     }
 
     private func dismissKeyboard() {
@@ -254,26 +374,61 @@ public struct ParkingSearchDrawerView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarLeading) {
-                    sortMenuButton
-                    Button {
-                        dismissKeyboard()
-                        #if canImport(UIKit)
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        #endif
-                        cameraFitMode = .overviewAll
-                        cameraFitTrigger &+= 1
-                        emitExploreState()
-                        onRevealMap?()
-                    } label: {
-                        Image(systemName: "viewfinder")
-                            .font(.body.weight(.semibold))
+                    if let onBack {
+                        Button {
+                            dismissKeyboard()
+                            onBack()
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "chevron.left")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(theme.tr("返回", "Back", "戻る"))
+                            }
+                        }
+                        .accessibilityLabel(theme.tr("返回上一頁", "Back to Previous Page", "前の画面に戻る"))
                     }
-                    .accessibilityLabel(theme.tr("在地圖全覽全部停車場", "Fit All Parking on Map", "地図で駐車場全体を表示"))
+                    sortMenuButton
+                    if onBack == nil {
+                        Button {
+                            dismissKeyboard()
+                            #if canImport(UIKit)
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            #endif
+                            cameraFitMode = .overviewAll
+                            cameraFitTrigger &+= 1
+                            emitExploreState()
+                            onRevealMap?()
+                        } label: {
+                            Image(systemName: "viewfinder")
+                                .font(.body.weight(.semibold))
+                        }
+                        .accessibilityLabel(theme.tr("在地圖全覽全部停車場", "Fit All Parking on Map", "地図で駐車場全体を表示"))
+                    }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if onBack != nil {
+                        Button {
+                            dismissKeyboard()
+                            #if canImport(UIKit)
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            #endif
+                            cameraFitMode = .overviewAll
+                            cameraFitTrigger &+= 1
+                            emitExploreState()
+                            onRevealMap?()
+                        } label: {
+                            Image(systemName: "viewfinder")
+                                .font(.body.weight(.semibold))
+                        }
+                        .accessibilityLabel(theme.tr("在地圖全覽全部停車場", "Fit All Parking on Map", "地図で駐車場全体を表示"))
+                    }
                     Button(theme.tr("關閉", "Close", "閉じる")) {
                         dismissKeyboard()
-                        closeDrawer()
+                        if let onCloseAll {
+                            onCloseAll()
+                        } else {
+                            closeDrawer()
+                        }
                     }
                     .bold()
                 }
@@ -297,11 +452,10 @@ public struct ParkingSearchDrawerView: View {
                 nav: nav,
                 mapVault: mapVault,
                 reportService: reportService,
-                onNavigateToLot: onNavigateToLot.map { _ in
-                    { chosen in
-                        pendingSheetAction = .navigate(chosen)
-                    }
-                },
+                showsBackButton: true,
+                onNavigateToLot: (onNavigateFromDetail != nil || onNavigateToLot != nil) ? { chosen in
+                    pendingSheetAction = .navigate(chosen)
+                } : nil,
                 onAddAsWaypoint: onAddAsWaypoint.map { _ in
                     { chosen in
                         pendingSheetAction = .addWaypoint(chosen)
@@ -342,7 +496,11 @@ public struct ParkingSearchDrawerView: View {
             }
         }
         .onAppear {
+            syncSessionBox()
             emitExploreState()
+        }
+        .onChange(of: currentSessionSnapshot()) { _, newSnap in
+            sessionBox?.snapshot = newSnap
         }
         .task(id: queryKey) {
             await performQuery(forceLiveRefresh: false)
@@ -812,14 +970,24 @@ public struct ParkingSearchDrawerView: View {
                     },
                     onQuickNavigate: onNavigateToLot.map { cb in
                         {
+                            focusedLotID = lot.id
+                            syncSessionBox()
+                            dismissKeyboard()
                             cb(lot)
-                            closeDrawer()
+                            if sessionBox == nil {
+                                closeDrawer()
+                            }
                         }
                     },
                     onQuickWaypoint: onAddAsWaypoint.map { cb in
                         {
+                            focusedLotID = lot.id
+                            syncSessionBox()
+                            dismissKeyboard()
                             cb(lot)
-                            closeDrawer()
+                            if sessionBox == nil {
+                                closeDrawer()
+                            }
                         }
                     }
                 )
@@ -991,11 +1159,25 @@ public struct ParkingSearchDrawerView: View {
         pendingSheetAction = nil
         switch action {
         case .navigate(let lot):
-            onNavigateToLot?(lot)
-            closeDrawer()
+            focusedLotID = lot.id
+            syncSessionBox()
+            dismissKeyboard()
+            if let onNavigateFromDetail {
+                onNavigateFromDetail(lot)
+            } else {
+                onNavigateToLot?(lot)
+                if sessionBox == nil {
+                    closeDrawer()
+                }
+            }
         case .addWaypoint(let lot):
+            focusedLotID = lot.id
+            syncSessionBox()
+            dismissKeyboard()
             onAddAsWaypoint?(lot)
-            closeDrawer()
+            if sessionBox == nil {
+                closeDrawer()
+            }
         }
     }
 

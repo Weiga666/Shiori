@@ -4,11 +4,74 @@ import CoreLocation
 import UIKit
 import ShioriMapCoreSwift
 
+/// Preserves `DualSearchSheetView` search session state across forward transitions
+/// (e.g., Search -> Route Preview / Parking -> Back) without triggering parent SwiftUI re-renders.
+public struct SHSearchSessionSnapshot: Equatable, Sendable {
+    public var activeTab: DualSearchSheetView.SearchTab
+    public var subMode: DualSearchSheetView.OfflineSubMode
+    public var queryText: String
+    public var crossRoadA: String
+    public var crossRoadB: String
+    public var selectedFolderFilter: String
+    public var lastGoogleSubmittedQuery: String
+    public var lastGoogleSubmittedURL: URL?
+    public var googleTabInitialLatitude: Double?
+    public var googleTabInitialLongitude: Double?
+
+    public var googleTabInitialCenter: CLLocationCoordinate2D? {
+        guard let lat = googleTabInitialLatitude, let lon = googleTabInitialLongitude else { return nil }
+        return CLLocationCoordinate2D(latitude: lat, longitude: lon)
+    }
+
+    public var prefersLargeDetentOnRestore: Bool {
+        if activeTab == .embeddedGoogle { return true }
+        if subMode == .intersection { return true }
+        if !queryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        if !crossRoadA.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        if !crossRoadB.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        return false
+    }
+
+    public init(
+        activeTab: DualSearchSheetView.SearchTab = .offlineTaiwan,
+        subMode: DualSearchSheetView.OfflineSubMode = .all,
+        queryText: String = "",
+        crossRoadA: String = "",
+        crossRoadB: String = "",
+        selectedFolderFilter: String = "全部",
+        lastGoogleSubmittedQuery: String = "",
+        lastGoogleSubmittedURL: URL? = nil,
+        googleTabInitialCenter: CLLocationCoordinate2D? = nil
+    ) {
+        self.activeTab = activeTab
+        self.subMode = subMode
+        self.queryText = queryText
+        self.crossRoadA = crossRoadA
+        self.crossRoadB = crossRoadB
+        self.selectedFolderFilter = selectedFolderFilter
+        self.lastGoogleSubmittedQuery = lastGoogleSubmittedQuery
+        self.lastGoogleSubmittedURL = lastGoogleSubmittedURL
+        self.googleTabInitialLatitude = googleTabInitialCenter?.latitude
+        self.googleTabInitialLongitude = googleTabInitialCenter?.longitude
+    }
+}
+
+/// Non-reactive reference box so `DualSearchSheetView` continuously publishes its latest
+/// `SHSearchSessionSnapshot` to `RootNavigationShellView` with zero parent body re-evaluation.
+@MainActor
+public final class SHSearchSessionBox {
+    public var snapshot: SHSearchSessionSnapshot
+
+    public init(snapshot: SHSearchSessionSnapshot = SHSearchSessionSnapshot()) {
+        self.snapshot = snapshot
+    }
+}
+
 /// New Req #4: Address-First Dual-Engine Place Search, Recent Search History,
 /// Folder-Organized & Renamable Favorites (preserving original address), Built-In Vehicle Switcher,
 /// and Compact Minimized Link-Paste Action.
 public struct DualSearchSheetView: View {
-    public enum SearchTab: String, CaseIterable, Identifiable {
+    public enum SearchTab: String, CaseIterable, Identifiable, Equatable, Sendable {
         case offlineTaiwan = "離線搜尋"
         case embeddedGoogle = "Google 地圖"
         public var id: String { rawValue }
@@ -30,7 +93,7 @@ public struct DualSearchSheetView: View {
     }
 
     /// Req #113 (v1.0.62): Unified Apple Maps search structure — Address & POI combined into one instant `all` search!
-    public enum OfflineSubMode: String, CaseIterable, Identifiable, Equatable {
+    public enum OfflineSubMode: String, CaseIterable, Identifiable, Equatable, Sendable {
         case all = "搜尋"
         case favorites = "常用收藏"
         case intersection = "交叉路口"
@@ -71,8 +134,12 @@ public struct DualSearchSheetView: View {
     public var onOpenParking: (() -> Void)?
     public var onToggleParkingLayer: (() -> Void)?
     public var onRequestDismiss: (() -> Void)?
+    public var onRequestCloseAll: (() -> Void)?
+    public var onBack: (() -> Void)?
+    public var onWillEnterRoutePreview: (() -> Void)?
     public var onOpenParkingNearPlace: ((_ title: String, _ coordinate: CLLocationCoordinate2D) -> Void)?
     public var onExpandDrawer: (() -> Void)?
+    public var sessionBox: SHSearchSessionBox?
 
     private enum SearchFieldFocus: Hashable {
         case mainQuery
@@ -155,26 +222,46 @@ public struct DualSearchSheetView: View {
         nav: NavSessionController,
         theme: ThemeManager,
         backup: BackupManager,
+        initialSnapshot: SHSearchSessionSnapshot? = nil,
+        sessionBox: SHSearchSessionBox? = nil,
         onOpenLiveStopEditor: (() -> Void)? = nil,
         onSelectPlaceDuringActiveNav: ((_ title: String, _ address: String, _ coordinate: CLLocationCoordinate2D, _ destinationHint: SHDestinationHint?) -> Void)? = nil,
         isParkingLayerVisible: Bool = false,
         onOpenParking: (() -> Void)? = nil,
         onToggleParkingLayer: (() -> Void)? = nil,
         onRequestDismiss: (() -> Void)? = nil,
+        onRequestCloseAll: (() -> Void)? = nil,
+        onBack: (() -> Void)? = nil,
+        onWillEnterRoutePreview: (() -> Void)? = nil,
         onOpenParkingNearPlace: ((_ title: String, _ coordinate: CLLocationCoordinate2D) -> Void)? = nil,
         onExpandDrawer: (() -> Void)? = nil
     ) {
         self.nav = nav
         self.theme = theme
         self.backup = backup
+        self.sessionBox = sessionBox
         self.onOpenLiveStopEditor = onOpenLiveStopEditor
         self.onSelectPlaceDuringActiveNav = onSelectPlaceDuringActiveNav
         self.isParkingLayerVisible = isParkingLayerVisible
         self.onOpenParking = onOpenParking
         self.onToggleParkingLayer = onToggleParkingLayer
         self.onRequestDismiss = onRequestDismiss
+        self.onRequestCloseAll = onRequestCloseAll
+        self.onBack = onBack
+        self.onWillEnterRoutePreview = onWillEnterRoutePreview
         self.onOpenParkingNearPlace = onOpenParkingNearPlace
         self.onExpandDrawer = onExpandDrawer
+        if let snap = initialSnapshot {
+            self._activeTab = State(initialValue: snap.activeTab)
+            self._subMode = State(initialValue: snap.subMode)
+            self._queryText = State(initialValue: snap.queryText)
+            self._crossRoadA = State(initialValue: snap.crossRoadA)
+            self._crossRoadB = State(initialValue: snap.crossRoadB)
+            self._selectedFolderFilter = State(initialValue: snap.selectedFolderFilter)
+            self._lastGoogleSubmittedQuery = State(initialValue: snap.lastGoogleSubmittedQuery)
+            self._lastGoogleSubmittedURL = State(initialValue: snap.lastGoogleSubmittedURL)
+            self._googleTabInitialCenter = State(initialValue: snap.googleTabInitialCenter)
+        }
     }
 
     @MainActor
@@ -204,12 +291,39 @@ public struct DualSearchSheetView: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
+    private func currentSessionSnapshot() -> SHSearchSessionSnapshot {
+        SHSearchSessionSnapshot(
+            activeTab: activeTab,
+            subMode: subMode,
+            queryText: queryText,
+            crossRoadA: crossRoadA,
+            crossRoadB: crossRoadB,
+            selectedFolderFilter: selectedFolderFilter,
+            lastGoogleSubmittedQuery: lastGoogleSubmittedQuery,
+            lastGoogleSubmittedURL: lastGoogleSubmittedURL,
+            googleTabInitialCenter: googleTabInitialCenter
+        )
+    }
+
+    private func syncSessionBox() {
+        sessionBox?.snapshot = currentSessionSnapshot()
+    }
+
     private func closeSheet() {
         dismissKeyboard()
         if let onRequestDismiss {
             onRequestDismiss()
         } else {
             dismiss()
+        }
+    }
+
+    private func closeAllFromToolbar() {
+        dismissKeyboard()
+        if let onRequestCloseAll {
+            onRequestCloseAll()
+        } else {
+            closeSheet()
         }
     }
 
@@ -392,17 +506,34 @@ public struct DualSearchSheetView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     if selectedCoord != nil {
-                        Button(theme.tr("返回", "Back", "戻る")) {
+                        Button {
                             selectedCoord = nil
                             selectedTitle = nil
                             selectedAddress = ""
                             selectedHint = nil
                             draftWaypoints = []
                             routeAlternatives = []
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "chevron.left")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(theme.tr("返回", "Back", "戻る"))
+                            }
+                        }
+                    } else if let onBack {
+                        Button {
+                            dismissKeyboard()
+                            onBack()
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "chevron.left")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(theme.tr("返回", "Back", "戻る"))
+                            }
                         }
                     } else {
                         Button(theme.tr("關閉", "Done", "閉じる")) {
-                            closeSheet()
+                            closeAllFromToolbar()
                         }
                         .bold()
                     }
@@ -504,6 +635,12 @@ public struct DualSearchSheetView: View {
                 if oldVal.isEmpty && !newVal.isEmpty {
                     expandContainingDrawerIfNeeded()
                 }
+            }
+            .onAppear {
+                syncSessionBox()
+            }
+            .onChange(of: currentSessionSnapshot()) { _, newSnap in
+                sessionBox?.snapshot = newSnap
             }
             .task(id: currentQueryTrigger) {
                 await performDebouncedOfflineQuery(trigger: currentQueryTrigger)
@@ -774,6 +911,7 @@ public struct DualSearchSheetView: View {
                 HStack(spacing: compact ? 6 : 8) {
                     if let onOpenParking {
                         Button {
+                            syncSessionBox()
                             dismissKeyboard()
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             onOpenParking()
@@ -940,6 +1078,7 @@ public struct DualSearchSheetView: View {
                                             .contextMenu {
                                                 if let onOpenParkingNearPlace {
                                                     Button {
+                                                        syncSessionBox()
                                                         dismissKeyboard()
                                                         onOpenParkingNearPlace(fav.title, fav.coordinate)
                                                     } label: {
@@ -1031,6 +1170,7 @@ public struct DualSearchSheetView: View {
                                     .contextMenu {
                                         if let onOpenParkingNearPlace {
                                             Button {
+                                                syncSessionBox()
                                                 dismissKeyboard()
                                                 onOpenParkingNearPlace(item.fullAddress, item.coordinate)
                                             } label: {
@@ -1218,6 +1358,7 @@ public struct DualSearchSheetView: View {
                             .contextMenu {
                                 if let onOpenParkingNearPlace {
                                     Button {
+                                        syncSessionBox()
                                         dismissKeyboard()
                                         onOpenParkingNearPlace(fav.title, fav.coordinate)
                                     } label: {
@@ -1390,6 +1531,7 @@ public struct DualSearchSheetView: View {
                     .contextMenu {
                         if let onOpenParkingNearPlace {
                             Button {
+                                syncSessionBox()
                                 dismissKeyboard()
                                 onOpenParkingNearPlace(rec.title, rec.coordinate)
                             } label: {
@@ -1462,6 +1604,7 @@ public struct DualSearchSheetView: View {
             if let onOpenParkingNearPlace {
                 let fullTitle = poi.branchName.isEmpty ? poi.name : "\(poi.name) (\(poi.branchName))"
                 Button {
+                    syncSessionBox()
                     dismissKeyboard()
                     onOpenParkingNearPlace(fullTitle, poi.coordinate)
                 } label: {
@@ -1597,6 +1740,13 @@ public struct DualSearchSheetView: View {
                     HStack(spacing: 8) {
                         Button {
                             if let openLive = onOpenLiveStopEditor {
+                                syncSessionBox()
+                                dismissKeyboard()
+                                if let onWillEnterRoutePreview {
+                                    onWillEnterRoutePreview()
+                                } else {
+                                    closeSheet()
+                                }
                                 nav.enterRoutePreview(
                                     destination: destination,
                                     title: title,
@@ -1607,7 +1757,6 @@ public struct DualSearchSheetView: View {
                                     initialWaypoints: draftWaypoints,
                                     destinationHint: selectedHint
                                 )
-                                closeSheet()
                                 openLive()
                             } else {
                                 showingDraftStopsSheet = true
@@ -1827,7 +1976,7 @@ public struct DualSearchSheetView: View {
                                             destinationHint: selectedHint
                                         )
                                         isStartingNavigation = false
-                                        closeSheet()
+                                        closeAllFromToolbar()
                                     }
                                 } label: {
                                     Text(theme.tr("開始導航", "Start", "ナビ開始"))
@@ -1843,6 +1992,13 @@ public struct DualSearchSheetView: View {
                                 .disabled(isStartingNavigation)
 
                                 Button {
+                                    syncSessionBox()
+                                    dismissKeyboard()
+                                    if let onWillEnterRoutePreview {
+                                        onWillEnterRoutePreview()
+                                    } else {
+                                        closeSheet()
+                                    }
                                     nav.enterRoutePreview(
                                         destination: destination,
                                         title: title,
@@ -1853,7 +2009,6 @@ public struct DualSearchSheetView: View {
                                         initialWaypoints: draftWaypoints,
                                         destinationHint: selectedHint
                                     )
-                                    closeSheet()
                                 } label: {
                                     Text(theme.tr("預覽路線", "Preview", "プレビュー"))
                                         .font(.subheadline.bold())
@@ -2040,7 +2195,11 @@ public struct DualSearchSheetView: View {
                 recordRecentSearch(title: title, address: address, coordinate: coordinate)
             }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            closeSheet()
+            syncSessionBox()
+            dismissKeyboard()
+            if onWillEnterRoutePreview == nil {
+                closeSheet()
+            }
             onSelectPlaceDuringActiveNav(title, address, coordinate, resolvedHint)
             return
         }
@@ -2053,7 +2212,13 @@ public struct DualSearchSheetView: View {
                 recordRecentSearch(title: title, address: address, coordinate: coordinate)
             }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            closeSheet()
+            syncSessionBox()
+            dismissKeyboard()
+            if let onWillEnterRoutePreview {
+                onWillEnterRoutePreview()
+            } else {
+                closeSheet()
+            }
             nav.enterRoutePreview(
                 destination: coordinate,
                 title: title,

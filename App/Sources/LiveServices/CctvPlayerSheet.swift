@@ -13,6 +13,7 @@ import ShioriMapCoreSwift
 public struct CctvPlayerSheet: View {
     public let centerCoordinate: CLLocationCoordinate2D
     public let theme: ThemeManager
+    public var onBack: (() -> Void)?
     public var onRequestDismiss: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
@@ -30,10 +31,12 @@ public struct CctvPlayerSheet: View {
     public init(
         centerCoordinate: CLLocationCoordinate2D,
         theme: ThemeManager,
+        onBack: (() -> Void)? = nil,
         onRequestDismiss: (() -> Void)? = nil
     ) {
         self.centerCoordinate = centerCoordinate
         self.theme = theme
+        self.onBack = onBack
         self.onRequestDismiss = onRequestDismiss
     }
 
@@ -49,6 +52,10 @@ public struct CctvPlayerSheet: View {
     }
 
     private func closeSheet() {
+        isSearchFocused = false
+        #if canImport(UIKit)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
         streamController.stop()
         if let onRequestDismiss {
             onRequestDismiss()
@@ -193,7 +200,24 @@ public struct CctvPlayerSheet: View {
             .navigationTitle(theme.tr("周邊國道／快速即時 CCTV", "Nearby Highway CCTV", "周辺高速ライブカメラ"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    if let onBack {
+                        Button {
+                            isSearchFocused = false
+                            #if canImport(UIKit)
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                            #endif
+                            streamController.stop()
+                            onBack()
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "chevron.left")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(theme.tr("返回", "Back", "戻る"))
+                            }
+                        }
+                        .accessibilityLabel(theme.tr("返回上一頁", "Back to Previous Page", "前の画面に戻る"))
+                    }
                     Button {
                         Task { await loadNearbyStations(forceRefresh: true) }
                     } label: {

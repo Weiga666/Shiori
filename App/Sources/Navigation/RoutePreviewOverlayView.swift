@@ -21,6 +21,7 @@ public struct RoutePreviewOverlayView: View {
     public var onStartSimulation: () -> Void
     public var onOpenWaypoints: () -> Void
     public var onOpenParking: (() -> Void)?
+    public var canReturnToPreviousPage: Bool = false
     public var onBottomOcclusionHeightChanged: ((CGFloat) -> Void)?
 
     @Environment(\.modelContext) private var modelContext
@@ -55,6 +56,7 @@ public struct RoutePreviewOverlayView: View {
         onStartSimulation: @escaping () -> Void,
         onOpenWaypoints: @escaping () -> Void = {},
         onOpenParking: (() -> Void)? = nil,
+        canReturnToPreviousPage: Bool = false,
         onBottomOcclusionHeightChanged: ((CGFloat) -> Void)? = nil
     ) {
         self.nav = nav
@@ -64,6 +66,7 @@ public struct RoutePreviewOverlayView: View {
         self.onStartSimulation = onStartSimulation
         self.onOpenWaypoints = onOpenWaypoints
         self.onOpenParking = onOpenParking
+        self.canReturnToPreviousPage = canReturnToPreviousPage
         self.onBottomOcclusionHeightChanged = onBottomOcclusionHeightChanged
     }
 
@@ -629,7 +632,11 @@ public struct RoutePreviewOverlayView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(theme.tr("退出路線預覽", "Exit Route Preview", "ルートプレビューを閉じる"))
+                .accessibilityLabel(
+                    canReturnToPreviousPage
+                        ? theme.tr("返回上一頁", "Back to Previous Page", "前の画面に戻る")
+                        : theme.tr("退出路線預覽", "Exit Route Preview", "ルートプレビューを閉じる")
+                )
 
                 // Tapping anywhere on the Origin -> Stops -> Destination chain opens the live draggable stop editor!
                 Button(action: onOpenWaypoints) {

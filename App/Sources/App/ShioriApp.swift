@@ -341,6 +341,27 @@ public struct RootNavigationShellView: View {
         var id: String { rawValue }
     }
 
+    private struct RoutePreviewRestoreSnapshot {
+        let destination: CLLocationCoordinate2D
+        let title: String
+        let address: String
+        let routes: [SHCalculatedRoute]
+        let selectedRouteID: UUID?
+        let weather: SHDestinationWeatherSummary?
+        let waypoints: [SHRouteWaypoint]
+        let destinationHint: SHDestinationHint?
+    }
+
+    private enum NavigationReturnStep {
+        case search(SHSearchSessionSnapshot)
+        case parking(SHParkingSessionSnapshot)
+        case parkingDetail(SHParkingLotItem, vehicleMode: SHVehicleMode)
+        case routePreview(RoutePreviewRestoreSnapshot)
+        case routePreviewOverlay
+        case placeActionCard(PendingLongPressPin)
+        case sheet(ActiveSheet)
+    }
+
     private struct PendingLongPressPin: Identifiable {
         let id = UUID()
         let coordinate: CLLocationCoordinate2D
@@ -403,6 +424,18 @@ public struct RootNavigationShellView: View {
     @State private var drawerLandscapeOcclusion: CGFloat = 0.0
     @State private var glassDrawerSnapshotCoordinate = CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468)
     @State private var hasGlassDrawerSnapshotCoordinate: Bool = false
+    @State private var navigationReturnStack: [NavigationReturnStep] = []
+    @State private var searchSessionBox = SHSearchSessionBox()
+    @State private var parkingSessionBox = SHParkingSessionBox()
+    @State private var pendingSearchRestoreSnapshot: SHSearchSessionSnapshot?
+    @State private var pendingParkingRestoreSnapshot: SHParkingSessionSnapshot?
+    @State private var parkingDetailVehicleModeOverride: SHVehicleMode?
+    @State private var currentSheetGeneration: Int = 0
+    @State private var suppressedAutoPopGeneration: Int?
+    @State private var currentGlassDrawerGeneration: Int = 0
+    @State private var suppressedGlassDrawerAutoPopGeneration: Int?
+    @State private var lastPresentedSheetID: String?
+    @State private var pendingDeferredBackPopTask: Task<Void, Never>?
 
     public init(
         modelContainer: ModelContainer,
@@ -435,7 +468,11 @@ public struct RootNavigationShellView: View {
             .onOpenURL { url in
                 handleIncomingURL(url)
             }
-            .fullScreenCover(isPresented: $showWindshieldHud) {
+            .fullScreenCover(isPresented: $showWindshieldHud, onDismiss: {
+                if activeSheet == nil && activeGlassDrawer == nil && !isEditingRouteStops {
+                    _ = popBackNavigation()
+                }
+            }) {
                 WindshieldHudMirrorView(
                     nav: nav,
                     theme: theme,
@@ -443,7 +480,7 @@ public struct RootNavigationShellView: View {
                 )
                 .shAdaptiveDynamicType(theme, maxHudSize: .accessibility2)
             }
-            .sheet(item: $activeSheet) { sheet in
+            .sheet(item: $activeSheet, onDismiss: handleSheetDismissed) { sheet in
                 activeSheetContainer(for: sheet)
                     .shAdaptiveDynamicType(theme)
                     .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
@@ -520,6 +557,7 @@ public struct RootNavigationShellView: View {
                     },
                     onDismissCompleted: {
                         guard activeGlassDrawer == drawer else { return }
+                        let dismissedGen = currentGlassDrawerGeneration
                         activeGlassDrawer = nil
                         if drawer == .parking {
                             parkingExploreState = nil
@@ -530,6 +568,13 @@ public struct RootNavigationShellView: View {
                         drawerLandscapeOcclusion = 0.0
                         drawerRequestedDetent = nil
                         hasGlassDrawerSnapshotCoordinate = false
+                        if suppressedGlassDrawerAutoPopGeneration == dismissedGen {
+                            suppressedGlassDrawerAutoPopGeneration = nil
+                            return
+                        }
+                        if activeSheet == nil && !showWindshieldHud && !isEditingRouteStops {
+                            _ = popBackNavigation()
+                        }
                     }
                 ) { requestDismiss in
                     activeGlassDrawerContent(for: drawer, requestDismiss: requestDismiss)
@@ -604,7 +649,12 @@ public struct RootNavigationShellView: View {
         rootShellBaseCanvas
             .onChange(of: appUpdate.isPresentingUpdateSheet) { _, show in
                 if show && hasCompletedWelcomeIntro && activeSheet == nil && activeGlassDrawer == nil {
-                    activeSheet = .appUpdateAvailable
+                    if nav.driveMode == .routePreview {
+                        pushReturnStep(.routePreviewOverlay)
+                    } else {
+                        navigationReturnStack.removeAll()
+                    }
+                    presentManagedSheet(.appUpdateAvailable)
                 }
             }
             .onChange(of: mapManager.lastAutoUpdateBannerMessage) { _, msg in
@@ -778,34 +828,340 @@ public struct RootNavigationShellView: View {
         }
     }
 
-    private func openGlassDrawer(_ drawer: ActiveGlassDrawer) {
+    private var canReturnFromPlaceActionCard: Bool {
+        guard let last = navigationReturnStack.last else { return false }
+        if case .search = last { return true }
+        return false
+    }
+
+    private func captureCurrentRoutePreviewSnapshot() -> RoutePreviewRestoreSnapshot? {
+        guard nav.driveMode == .routePreview, let dest = nav.destinationCoordinate else {
+            return nil
+        }
+        return RoutePreviewRestoreSnapshot(
+            destination: dest,
+            title: nav.destinationName,
+            address: nav.previewDestinationAddress,
+            routes: nav.previewRoutes,
+            selectedRouteID: nav.selectedPreviewRouteID,
+            weather: nav.destinationEtaWeather,
+            waypoints: nav.waypoints,
+            destinationHint: nav.destinationHint
+        )
+    }
+
+    private func pushReturnStep(_ step: NavigationReturnStep) {
+        if navigationReturnStack.count >= 16 {
+            navigationReturnStack.removeFirst(navigationReturnStack.count - 15)
+        }
+        navigationReturnStack.append(step)
+    }
+
+    private func upgradeRoutePreviewOverlayMarkerIfNeeded() {
+        guard let previewSnap = captureCurrentRoutePreviewSnapshot() else { return }
+        if let overlayIdx = navigationReturnStack.lastIndex(where: {
+            if case .routePreviewOverlay = $0 { return true }
+            return false
+        }) {
+            navigationReturnStack[overlayIdx] = .routePreview(previewSnap)
+        } else {
+            pushReturnStep(.routePreview(previewSnap))
+        }
+    }
+
+    private func presentManagedSheet(_ sheet: ActiveSheet, preferredDetent: PresentationDetent? = nil) {
+        pendingDeferredBackPopTask?.cancel()
+        pendingDeferredBackPopTask = nil
+        if activeGlassDrawer != nil {
+            suppressedGlassDrawerAutoPopGeneration = currentGlassDrawerGeneration
+            activeGlassDrawer = nil
+        }
+        if activeSheet != nil {
+            suppressedAutoPopGeneration = currentSheetGeneration
+        }
+        if let preferredDetent {
+            nativeMapDrawerDetent = preferredDetent
+        } else if sheet.id == ActiveSheet.search.id {
+            if nativeMapDrawerDetent != .medium && nativeMapDrawerDetent != .large {
+                nativeMapDrawerDetent = .medium
+            }
+        }
+        currentSheetGeneration &+= 1
+        lastPresentedSheetID = sheet.id
+        activeSheet = sheet
+    }
+
+    private func presentManagedGlassDrawer(_ drawer: ActiveGlassDrawer, requestedDetent: SHGlassDrawerDetent? = nil) {
+        pendingDeferredBackPopTask?.cancel()
+        pendingDeferredBackPopTask = nil
+        if activeSheet != nil {
+            suppressedAutoPopGeneration = currentSheetGeneration
+            activeSheet = nil
+        }
+        if activeGlassDrawer != nil {
+            suppressedGlassDrawerAutoPopGeneration = currentGlassDrawerGeneration
+        }
+        drawerRequestedDetent = requestedDetent
+        if requestedDetent != nil {
+            drawerRequestedDetentTrigger &+= 1
+        }
+        currentGlassDrawerGeneration &+= 1
+        activeGlassDrawer = drawer
+    }
+
+    private func dismissCurrentModalsProgrammatically() {
+        pendingDeferredBackPopTask?.cancel()
+        pendingDeferredBackPopTask = nil
+        if activeSheet != nil {
+            suppressedAutoPopGeneration = currentSheetGeneration
+            activeSheet = nil
+        }
+        if activeGlassDrawer != nil {
+            suppressedGlassDrawerAutoPopGeneration = currentGlassDrawerGeneration
+            activeGlassDrawer = nil
+            drawerPortraitOcclusion = 0.0
+            drawerLandscapeOcclusion = 0.0
+            drawerRequestedDetent = nil
+            hasGlassDrawerSnapshotCoordinate = false
+        }
+    }
+
+    private func dismissAllModalsToMapOrUnderlyingPreview(animatedDrawerDismiss: (() -> Void)? = nil) {
+        if nav.driveMode == .routePreview,
+           let overlayIdx = navigationReturnStack.lastIndex(where: {
+               if case .routePreviewOverlay = $0 { return true }
+               return false
+           }) {
+            navigationReturnStack.removeSubrange(overlayIdx..<navigationReturnStack.count)
+        } else {
+            navigationReturnStack.removeAll()
+        }
+        pendingSearchRestoreSnapshot = nil
+        pendingParkingRestoreSnapshot = nil
+        parkingDetailVehicleModeOverride = nil
+        pendingDeferredBackPopTask?.cancel()
+        pendingDeferredBackPopTask = nil
+        if activeSheet != nil {
+            suppressedAutoPopGeneration = currentSheetGeneration
+            activeSheet = nil
+        }
+        if activeGlassDrawer != nil {
+            suppressedGlassDrawerAutoPopGeneration = currentGlassDrawerGeneration
+            if let animatedDrawerDismiss {
+                animatedDrawerDismiss()
+            } else {
+                activeGlassDrawer = nil
+                drawerPortraitOcclusion = 0.0
+                drawerLandscapeOcclusion = 0.0
+                drawerRequestedDetent = nil
+                hasGlassDrawerSnapshotCoordinate = false
+            }
+        }
+    }
+
+    @discardableResult
+    private func popBackNavigation() -> Bool {
+        pendingDeferredBackPopTask?.cancel()
+        pendingDeferredBackPopTask = nil
+        guard let previous = navigationReturnStack.popLast() else {
+            return false
+        }
+        switch previous {
+        case .search(let snapshot):
+            openGlassDrawer(.search, resetReturnStack: false, restoreSearch: snapshot)
+            return true
+
+        case .parking(let snapshot):
+            parkingInitialLandmark = snapshot.customLandmarkCoordinate.flatMap { coord in
+                snapshot.customLandmarkTitle.map { ($0, coord) }
+            }
+            openGlassDrawer(.parking, resetReturnStack: false, restoreParking: snapshot)
+            return true
+
+        case .parkingDetail(let lot, let vehicleMode):
+            parkingDetailVehicleModeOverride = vehicleMode
+            presentManagedSheet(.parkingDetail(lot))
+            return true
+
+        case .routePreview(let snap):
+            dismissCurrentModalsProgrammatically()
+            isFollowingMapCamera = false
+            nav.enterRoutePreview(
+                destination: snap.destination,
+                title: snap.title,
+                address: snap.address,
+                routes: snap.routes,
+                selectedRouteID: snap.selectedRouteID,
+                weather: snap.weather,
+                initialWaypoints: snap.waypoints,
+                destinationHint: snap.destinationHint
+            )
+            return true
+
+        case .routePreviewOverlay:
+            dismissCurrentModalsProgrammatically()
+            return true
+
+        case .placeActionCard(let pin):
+            dismissCurrentModalsProgrammatically()
+            isFollowingMapCamera = false
+            nav.focusPreviewStep(pin.coordinate)
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                pendingLongPressPin = pin
+            }
+            return true
+
+        case .sheet(let sheet):
+            if case .parkingDetail = sheet {
+                // Keep existing vehicleMode override if any
+            } else {
+                parkingDetailVehicleModeOverride = nil
+            }
+            presentManagedSheet(sheet)
+            return true
+        }
+    }
+
+    private func handleSheetDismissed() {
+        let dismissedGen = currentSheetGeneration
+        let dismissedID = lastPresentedSheetID
+        if suppressedAutoPopGeneration == dismissedGen {
+            suppressedAutoPopGeneration = nil
+            return
+        }
+        guard activeSheet == nil,
+              activeGlassDrawer == nil,
+              !showWindshieldHud,
+              !isEditingRouteStops else {
+            return
+        }
+        guard !navigationReturnStack.isEmpty else { return }
+
+        // `EasterEggGuideSheetView` calls `dismiss()` before sleeping 240ms and invoking
+        // `onLaunchWindshieldHud` / `onLaunchParkedFinder` / `onLaunchEmergencyCard`.
+        // Defer auto-pop slightly so child launches cancel this restore cleanly.
+        if dismissedID == ActiveSheet.easterEggGuide.id {
+            pendingDeferredBackPopTask?.cancel()
+            pendingDeferredBackPopTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(320))
+                guard !Task.isCancelled,
+                      activeSheet == nil,
+                      activeGlassDrawer == nil,
+                      !showWindshieldHud,
+                      !isEditingRouteStops else { return }
+                _ = popBackNavigation()
+            }
+            return
+        }
+
+        _ = popBackNavigation()
+    }
+
+    private func openGlassDrawer(
+        _ drawer: ActiveGlassDrawer,
+        resetReturnStack: Bool = true,
+        restoreSearch: SHSearchSessionSnapshot? = nil,
+        restoreParking: SHParkingSessionSnapshot? = nil
+    ) {
+        if resetReturnStack {
+            navigationReturnStack.removeAll()
+            pendingSearchRestoreSnapshot = nil
+            pendingParkingRestoreSnapshot = nil
+            parkingDetailVehicleModeOverride = nil
+            if drawer == .search {
+                searchSessionBox.snapshot = SHSearchSessionSnapshot()
+            } else if drawer == .parking {
+                parkingSessionBox.snapshot = SHParkingSessionSnapshot()
+            }
+        } else {
+            if drawer == .search {
+                pendingSearchRestoreSnapshot = restoreSearch
+                if let restoreSearch {
+                    searchSessionBox.snapshot = restoreSearch
+                }
+            } else if drawer == .parking {
+                pendingParkingRestoreSnapshot = restoreParking
+                if let restoreParking {
+                    parkingSessionBox.snapshot = restoreParking
+                }
+            }
+        }
         if drawer == .parking || drawer == .cctvNearMe {
             glassDrawerSnapshotCoordinate = nav.currentCoordinate
             hasGlassDrawerSnapshotCoordinate = true
         }
         if shouldUseSidePanel(for: drawer) {
-            if activeSheet != nil {
-                activeSheet = nil
-            }
-            activeGlassDrawer = drawer
+            presentManagedGlassDrawer(drawer)
             return
         }
         // Use native SwiftUI .sheet (UISheetPresentationController) for all portrait iPhone drawers
         // and for Settings / CCTV on every device: 120Hz keyboard sync, guaranteed safe areas,
         // and authentic iOS 26 Liquid Glass / elevated dark modal material.
-        activeGlassDrawer = nil
         switch drawer {
         case .search:
-            nativeMapDrawerDetent = .medium
-            activeSheet = .search
+            let preferredDetent: PresentationDetent = (restoreSearch?.prefersLargeDetentOnRestore == true) ? .large : .medium
+            presentManagedSheet(.search, preferredDetent: preferredDetent)
         case .parking:
-            nativeMapDrawerDetent = .medium
-            activeSheet = .parking
+            presentManagedSheet(.parking, preferredDetent: .medium)
         case .cctvNearMe:
-            activeSheet = .cctvNearMe
+            presentManagedSheet(.cctvNearMe)
         case .settings:
-            activeSheet = .settings
+            presentManagedSheet(.settings)
         }
+    }
+
+    private func makeDualSearchDrawer(requestDismiss: @escaping () -> Void, animatedDrawerDismiss: (() -> Void)? = nil) -> some View {
+        let backAction: (() -> Void)? = !navigationReturnStack.isEmpty ? {
+            _ = popBackNavigation()
+        } : nil
+        return DualSearchSheetView(
+            nav: nav,
+            theme: theme,
+            backup: backup,
+            initialSnapshot: pendingSearchRestoreSnapshot,
+            sessionBox: searchSessionBox,
+            onOpenLiveStopEditor: {
+                openLiveRouteStopsEditor()
+            },
+            onSelectPlaceDuringActiveNav: { title, address, coord, hint in
+                pushReturnStep(.search(searchSessionBox.snapshot))
+                dismissCurrentModalsProgrammatically()
+                isFollowingMapCamera = false
+                nav.focusPreviewStep(coord)
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                    pendingLongPressPin = PendingLongPressPin(
+                        coordinate: coord,
+                        title: title,
+                        address: address,
+                        destinationHint: hint
+                    )
+                }
+            },
+            isParkingLayerVisible: showParkingMapLayer,
+            onOpenParking: {
+                pushReturnStep(.search(searchSessionBox.snapshot))
+                parkingInitialLandmark = nil
+                openGlassDrawer(.parking, resetReturnStack: false)
+            },
+            onToggleParkingLayer: {
+                toggleParkingMapLayerWithToast()
+            },
+            onRequestDismiss: requestDismiss,
+            onRequestCloseAll: {
+                dismissAllModalsToMapOrUnderlyingPreview(animatedDrawerDismiss: animatedDrawerDismiss)
+            },
+            onBack: backAction,
+            onWillEnterRoutePreview: {
+                upgradeRoutePreviewOverlayMarkerIfNeeded()
+                pushReturnStep(.search(searchSessionBox.snapshot))
+                dismissCurrentModalsProgrammatically()
+            },
+            onOpenParkingNearPlace: { title, coord in
+                pushReturnStep(.search(searchSessionBox.snapshot))
+                parkingInitialLandmark = (title, coord)
+                openGlassDrawer(.parking, resetReturnStack: false)
+            }
+        )
     }
 
     @ViewBuilder
@@ -815,48 +1171,19 @@ public struct RootNavigationShellView: View {
     ) -> some View {
         switch drawer {
         case .search:
-            DualSearchSheetView(
-                nav: nav,
-                theme: theme,
-                backup: backup,
-                onOpenLiveStopEditor: {
-                    openLiveRouteStopsEditor()
-                },
-                onSelectPlaceDuringActiveNav: { title, address, coord, hint in
-                    isFollowingMapCamera = false
-                    nav.focusPreviewStep(coord)
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                        pendingLongPressPin = PendingLongPressPin(
-                            coordinate: coord,
-                            title: title,
-                            address: address,
-                            destinationHint: hint
-                        )
-                    }
-                },
-                isParkingLayerVisible: showParkingMapLayer,
-                onOpenParking: {
-                    parkingInitialLandmark = nil
-                    openGlassDrawer(.parking)
-                },
-                onToggleParkingLayer: {
-                    toggleParkingMapLayerWithToast()
-                },
-                onRequestDismiss: requestDismiss,
-                onOpenParkingNearPlace: { title, coord in
-                    parkingInitialLandmark = (title, coord)
-                    openGlassDrawer(.parking)
-                }
-            )
+            makeDualSearchDrawer(requestDismiss: requestDismiss, animatedDrawerDismiss: requestDismiss)
         case .parking:
-            makeParkingSearchDrawer(requestDismiss: requestDismiss)
+            makeParkingSearchDrawer(requestDismiss: requestDismiss, animatedDrawerDismiss: requestDismiss)
         case .cctvNearMe:
             CctvPlayerSheet(
                 centerCoordinate: hasGlassDrawerSnapshotCoordinate
                     ? glassDrawerSnapshotCoordinate
                     : CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468),
                 theme: theme,
-                onRequestDismiss: requestDismiss
+                onBack: !navigationReturnStack.isEmpty ? { _ = popBackNavigation() } : nil,
+                onRequestDismiss: {
+                    dismissAllModalsToMapOrUnderlyingPreview(animatedDrawerDismiss: requestDismiss)
+                }
             )
         case .settings:
             SettingsAndThemeSheetView(
@@ -869,16 +1196,21 @@ public struct RootNavigationShellView: View {
                 appUpdate: appUpdate,
                 music: music,
                 onOpenEasterEggGuide: {
-                    activeSheet = .easterEggGuide
+                    pushReturnStep(.sheet(.settings))
+                    presentManagedSheet(.easterEggGuide)
                 },
                 onRequestDismiss: requestDismiss
             )
         }
     }
 
-    private func makeParkingSearchDrawer(requestDismiss: @escaping () -> Void) -> some View {
+    private func makeParkingSearchDrawer(
+        requestDismiss: @escaping () -> Void,
+        animatedDrawerDismiss: (() -> Void)? = nil
+    ) -> some View {
         let canAddStop = (nav.driveMode == .activeNavigation || nav.driveMode == .routePreview)
         let addWaypointClosure: ((SHParkingLotItem) -> Void)? = canAddStop ? { lot in
+            dismissAllModalsToMapOrUnderlyingPreview()
             addStopWithPreferredRouteReview(
                 title: lot.name,
                 address: lot.displayAddress,
@@ -887,16 +1219,25 @@ public struct RootNavigationShellView: View {
                 destinationHint: lot.destinationHint
             )
         } : nil
+        let resolvedDestCoord = nav.destinationCoordinate ?? pendingParkingRestoreSnapshot?.anchorDestinationCoordinate
+        let resolvedDestTitle = !nav.destinationName.isEmpty
+            ? nav.destinationName
+            : (pendingParkingRestoreSnapshot?.anchorDestinationTitle ?? "")
+        let backAction: (() -> Void)? = !navigationReturnStack.isEmpty ? {
+            _ = popBackNavigation()
+        } : nil
         return ParkingSearchDrawerView(
             userCoordinate: hasGlassDrawerSnapshotCoordinate
                 ? glassDrawerSnapshotCoordinate
                 : CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468),
-            destinationCoordinate: nav.destinationCoordinate,
-            destinationTitle: nav.destinationName,
+            destinationCoordinate: resolvedDestCoord,
+            destinationTitle: resolvedDestTitle,
             initialLandmarkTitle: parkingInitialLandmark?.title,
             initialLandmarkCoordinate: parkingInitialLandmark?.coordinate,
             initialVehicleMode: nav.preferences.vehicle,
             vehicleHeightMeters: nav.activeVehicleHeightMeters,
+            initialSnapshot: pendingParkingRestoreSnapshot,
+            sessionBox: parkingSessionBox,
             theme: theme,
             repository: parkingStore,
             nav: nav,
@@ -920,8 +1261,30 @@ public struct RootNavigationShellView: View {
                 }
             },
             onNavigateToLot: { lot in
+                upgradeRoutePreviewOverlayMarkerIfNeeded()
+                var snap = parkingSessionBox.snapshot
+                snap.focusedLotID = lot.id
+                pushReturnStep(.parking(snap))
                 parkingExploreState = nil
                 parkingInitialLandmark = nil
+                dismissCurrentModalsProgrammatically()
+                isFollowingMapCamera = false
+                nav.enterRoutePreview(
+                    destination: lot.navigationCoordinate,
+                    title: lot.name,
+                    address: lot.displayAddress,
+                    destinationHint: lot.destinationHint
+                )
+            },
+            onNavigateFromDetail: { lot in
+                upgradeRoutePreviewOverlayMarkerIfNeeded()
+                var snap = parkingSessionBox.snapshot
+                snap.focusedLotID = lot.id
+                pushReturnStep(.parking(snap))
+                pushReturnStep(.parkingDetail(lot, vehicleMode: snap.filter.vehicleMode))
+                parkingExploreState = nil
+                parkingInitialLandmark = nil
+                dismissCurrentModalsProgrammatically()
                 isFollowingMapCamera = false
                 nav.enterRoutePreview(
                     destination: lot.navigationCoordinate,
@@ -931,14 +1294,19 @@ public struct RootNavigationShellView: View {
                 )
             },
             onAddAsWaypoint: addWaypointClosure,
+            onBack: backAction,
+            onCloseAll: {
+                dismissAllModalsToMapOrUnderlyingPreview(animatedDrawerDismiss: animatedDrawerDismiss)
+            },
             onRequestDismiss: requestDismiss
         )
     }
 
     private func makeParkingDetailSheet(lot: SHParkingLotItem) -> some View {
         let canAddStop = (nav.driveMode == .activeNavigation || nav.driveMode == .routePreview)
+        let resolvedVehicleMode = parkingDetailVehicleModeOverride ?? nav.preferences.vehicle
         let addWaypointClosure: ((SHParkingLotItem) -> Void)? = canAddStop ? { selected in
-            activeSheet = nil
+            dismissAllModalsToMapOrUnderlyingPreview()
             addStopWithPreferredRouteReview(
                 title: selected.name,
                 address: selected.displayAddress,
@@ -947,16 +1315,23 @@ public struct RootNavigationShellView: View {
                 destinationHint: selected.destinationHint
             )
         } : nil
+        let hasParent = !navigationReturnStack.isEmpty
         return ParkingDetailSheetView(
             lot: lot,
-            vehicleMode: nav.preferences.vehicle,
+            vehicleMode: resolvedVehicleMode,
             vehicleHeightMeters: nav.activeVehicleHeightMeters,
             theme: theme,
             nav: nav,
             mapVault: mapManager,
             reportService: reportService,
+            showsBackButton: hasParent,
+            onBack: hasParent ? {
+                _ = popBackNavigation()
+            } : nil,
             onNavigateToLot: { selected in
-                activeSheet = nil
+                upgradeRoutePreviewOverlayMarkerIfNeeded()
+                pushReturnStep(.parkingDetail(selected, vehicleMode: resolvedVehicleMode))
+                dismissCurrentModalsProgrammatically()
                 isFollowingMapCamera = false
                 nav.enterRoutePreview(
                     destination: selected.navigationCoordinate,
@@ -1088,41 +1463,9 @@ public struct RootNavigationShellView: View {
     private func primarySheetContent(for sheet: ActiveSheet) -> some View {
         switch sheet {
         case .search:
-            DualSearchSheetView(
-                nav: nav,
-                theme: theme,
-                backup: backup,
-                onOpenLiveStopEditor: {
-                    openLiveRouteStopsEditor()
-                },
-                onSelectPlaceDuringActiveNav: { title, address, coord, hint in
-                    isFollowingMapCamera = false
-                    nav.focusPreviewStep(coord)
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                        pendingLongPressPin = PendingLongPressPin(
-                            coordinate: coord,
-                            title: title,
-                            address: address,
-                            destinationHint: hint
-                        )
-                    }
-                },
-                isParkingLayerVisible: showParkingMapLayer,
-                onOpenParking: {
-                    parkingInitialLandmark = nil
-                    openGlassDrawer(.parking)
-                },
-                onToggleParkingLayer: {
-                    toggleParkingMapLayerWithToast()
-                },
-                onRequestDismiss: {
-                    activeSheet = nil
-                },
-                onOpenParkingNearPlace: { title, coord in
-                    parkingInitialLandmark = (title, coord)
-                    openGlassDrawer(.parking)
-                }
-            )
+            makeDualSearchDrawer(requestDismiss: {
+                activeSheet = nil
+            })
         case .parking:
             makeParkingSearchDrawer(requestDismiss: {
                 activeSheet = nil
@@ -1135,8 +1478,9 @@ public struct RootNavigationShellView: View {
                     ? glassDrawerSnapshotCoordinate
                     : nav.currentCoordinate,
                 theme: theme,
+                onBack: !navigationReturnStack.isEmpty ? { _ = popBackNavigation() } : nil,
                 onRequestDismiss: {
-                    activeSheet = nil
+                    dismissAllModalsToMapOrUnderlyingPreview()
                 }
             )
         case .settings:
@@ -1150,7 +1494,8 @@ public struct RootNavigationShellView: View {
                 appUpdate: appUpdate,
                 music: music,
                 onOpenEasterEggGuide: {
-                    activeSheet = .easterEggGuide
+                    pushReturnStep(.sheet(.settings))
+                    presentManagedSheet(.easterEggGuide)
                 }
             )
         case .developerDebug:
@@ -1158,7 +1503,7 @@ public struct RootNavigationShellView: View {
                 nav: nav,
                 theme: theme,
                 onPickOriginOnMap: {
-                    activeSheet = nil
+                    dismissAllModalsToMapOrUnderlyingPreview()
                     nav.isPickingDebugOriginOnMap = true
                     showTransientToast(theme.tr(
                         "請在地圖上長按任意位置以設定虛擬起點",
@@ -1166,7 +1511,7 @@ public struct RootNavigationShellView: View {
                     ))
                 },
                 onExitAndRestoreRealGPS: {
-                    activeSheet = nil
+                    dismissAllModalsToMapOrUnderlyingPreview()
                     nav.exitDeveloperDebugMode()
                     isFollowingMapCamera = true
                     showTransientToast(theme.tr(
@@ -1208,13 +1553,22 @@ public struct RootNavigationShellView: View {
             EasterEggGuideSheetView(
                 theme: theme,
                 onLaunchWindshieldHud: {
+                    pendingDeferredBackPopTask?.cancel()
+                    pendingDeferredBackPopTask = nil
+                    pushReturnStep(.sheet(.easterEggGuide))
                     showWindshieldHud = true
                 },
                 onLaunchParkedFinder: {
-                    activeSheet = .parkedFinder
+                    pendingDeferredBackPopTask?.cancel()
+                    pendingDeferredBackPopTask = nil
+                    pushReturnStep(.sheet(.easterEggGuide))
+                    presentManagedSheet(.parkedFinder)
                 },
                 onLaunchEmergencyCard: {
-                    activeSheet = .emergencyCard
+                    pendingDeferredBackPopTask?.cancel()
+                    pendingDeferredBackPopTask = nil
+                    pushReturnStep(.sheet(.easterEggGuide))
+                    presentManagedSheet(.emergencyCard)
                 }
             )
         case .musicLibraryPicker:
@@ -1339,6 +1693,10 @@ public struct RootNavigationShellView: View {
                                 let parts = [snap?.adminDistrict ?? "", snap?.nearbyDoorplate ?? ""].filter { !$0.isEmpty }
                                 return parts.joined(separator: " ")
                             }()
+                            navigationReturnStack.removeAll()
+                            pendingSearchRestoreSnapshot = nil
+                            pendingParkingRestoreSnapshot = nil
+                            parkingDetailVehicleModeOverride = nil
                             nav.enterRoutePreview(
                                 destination: coord,
                                 title: resolvedTitle,
@@ -1357,7 +1715,13 @@ public struct RootNavigationShellView: View {
                         parkingDrawerExternalFocusTrigger &+= 1
                     } else {
                         wakeHudControls()
-                        activeSheet = .parkingDetail(lot)
+                        if activeSheet?.id == ActiveSheet.search.id || activeGlassDrawer == .search {
+                            pushReturnStep(.search(searchSessionBox.snapshot))
+                        } else if nav.driveMode == .routePreview {
+                            pushReturnStep(.routePreviewOverlay)
+                        }
+                        parkingDetailVehicleModeOverride = nil
+                        presentManagedSheet(.parkingDetail(lot))
                     }
                 },
                 onSelectRouteStep: { stepID in
@@ -1397,12 +1761,18 @@ public struct RootNavigationShellView: View {
                         isEditingRouteStops = false
                         previewBottomOcclusionHeight = 0.0
                         nav.exitRoutePreview()
-                        isFollowingMapCamera = true
-                        wakeHudControls()
+                        if !popBackNavigation() {
+                            isFollowingMapCamera = true
+                            wakeHudControls()
+                        }
                     },
                     onStartNavigation: {
                         isEditingRouteStops = false
                         previewBottomOcclusionHeight = 0.0
+                        navigationReturnStack.removeAll()
+                        pendingSearchRestoreSnapshot = nil
+                        pendingParkingRestoreSnapshot = nil
+                        parkingDetailVehicleModeOverride = nil
                         isFollowingMapCamera = true
                         wakeHudControls()
                         Task { await nav.startNavigationFromPreview() }
@@ -1410,6 +1780,10 @@ public struct RootNavigationShellView: View {
                     onStartSimulation: {
                         isEditingRouteStops = false
                         previewBottomOcclusionHeight = 0.0
+                        navigationReturnStack.removeAll()
+                        pendingSearchRestoreSnapshot = nil
+                        pendingParkingRestoreSnapshot = nil
+                        parkingDetailVehicleModeOverride = nil
                         isFollowingMapCamera = true
                         wakeHudControls()
                         Task { await nav.startSimulationFromPreview() }
@@ -1419,8 +1793,11 @@ public struct RootNavigationShellView: View {
                     },
                     onOpenParking: {
                         isEditingRouteStops = false
-                        openGlassDrawer(.parking)
+                        parkingInitialLandmark = nil
+                        pushReturnStep(.routePreviewOverlay)
+                        openGlassDrawer(.parking, resetReturnStack: false)
                     },
+                    canReturnToPreviousPage: !navigationReturnStack.isEmpty,
                     onBottomOcclusionHeightChanged: { height in
                         if Swift.abs(previewBottomOcclusionHeight - height) > 2.0 {
                             previewBottomOcclusionHeight = height
@@ -1456,11 +1833,13 @@ public struct RootNavigationShellView: View {
                         } else {
                             UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
                             nav.enterDeveloperDebugMode()
-                            activeSheet = .developerDebug
+                            navigationReturnStack.removeAll()
+                            presentManagedSheet(.developerDebug)
                         }
                     },
                     onOpenDeveloperDebug: {
-                        activeSheet = .developerDebug
+                        navigationReturnStack.removeAll()
+                        presentManagedSheet(.developerDebug)
                     },
                     onOpenWaypoints: {
                         openLiveRouteStopsEditor()
@@ -1470,7 +1849,8 @@ public struct RootNavigationShellView: View {
                             #if canImport(MediaPlayer)
                             let granted = await music.requestMediaLibraryPermission()
                             if granted {
-                                activeSheet = .musicLibraryPicker
+                                navigationReturnStack.removeAll()
+                                presentManagedSheet(.musicLibraryPicker)
                             } else {
                                 showTransientToast(theme.tr("請在 iOS 設定開啟 Apple Music 媒體庫權限", "Enable Apple Music access in iOS Settings"))
                             }
@@ -1479,6 +1859,7 @@ public struct RootNavigationShellView: View {
                     },
                     isParkingLayerVisible: showParkingMapLayer,
                     onOpenParking: {
+                        parkingInitialLandmark = nil
                         openGlassDrawer(.parking)
                     },
                     onToggleParkingLayer: {
@@ -1490,23 +1871,28 @@ public struct RootNavigationShellView: View {
                     },
                     onLongPressSpeedometer: {
                         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                        navigationReturnStack.removeAll()
                         showWindshieldHud = true
                     },
                     onLongPressVehicle: {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        activeSheet = .vehicleManager
+                        navigationReturnStack.removeAll()
+                        presentManagedSheet(.vehicleManager)
                     },
                     onLongPressCompass: {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        activeSheet = .parkedFinder
+                        navigationReturnStack.removeAll()
+                        presentManagedSheet(.parkedFinder)
                     },
                     onLongPressRoadFooter: {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        activeSheet = .emergencyCard
+                        navigationReturnStack.removeAll()
+                        presentManagedSheet(.emergencyCard)
                     },
                     onTripleTapRoadFooter: {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        activeSheet = .parkedFinder
+                        navigationReturnStack.removeAll()
+                        presentManagedSheet(.parkedFinder)
                     },
                     onToggleVoiceMute: { enabled in
                         showTransientToast(enabled
@@ -1546,10 +1932,30 @@ public struct RootNavigationShellView: View {
 
         VStack(alignment: .leading, spacing: compact ? 10 : 12) {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "mappin.circle.fill")
-                    .font(.title2)
-                    .foregroundStyle(.red)
-                    .padding(.top, 2)
+                if canReturnFromPlaceActionCard {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                            pendingLongPressPin = nil
+                        }
+                        _ = popBackNavigation()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: compact ? 13 : 14, weight: .bold))
+                            .foregroundStyle(.primary)
+                            .frame(width: compact ? 30 : 34, height: compact ? 30 : 34)
+                            .background(Color.primary.opacity(0.09), in: Circle())
+                            .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(theme.tr("返回搜尋結果", "Back to Search", "検索に戻る"))
+                } else {
+                    Image(systemName: "mappin.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(.red)
+                        .padding(.top, 2)
+                }
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(pin.title)
@@ -1575,11 +1981,12 @@ public struct RootNavigationShellView: View {
                 Button {
                     let chosen = pin
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    pushReturnStep(.placeActionCard(chosen))
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                         pendingLongPressPin = nil
                     }
                     parkingInitialLandmark = (chosen.title, chosen.coordinate)
-                    openGlassDrawer(.parking)
+                    openGlassDrawer(.parking, resetReturnStack: false)
                 } label: {
                     Image(systemName: "parkingsign.circle.fill")
                         .font(.title3)
@@ -1590,6 +1997,9 @@ public struct RootNavigationShellView: View {
                 .accessibilityLabel(theme.tr("搜尋此地點附近停車場", "Find Parking Nearby", "周辺の駐車場を探す"))
 
                 Button {
+                    if canReturnFromPlaceActionCard {
+                        _ = navigationReturnStack.popLast()
+                    }
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                         pendingLongPressPin = nil
                     }
@@ -1607,6 +2017,9 @@ public struct RootNavigationShellView: View {
                 // 1. Add as Intermediate Waypoint (go here first, then original destination) — with preferred route selection!
                 Button {
                     let chosen = pin
+                    if canReturnFromPlaceActionCard {
+                        _ = navigationReturnStack.popLast()
+                    }
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                         pendingLongPressPin = nil
                     }
@@ -1643,6 +2056,9 @@ public struct RootNavigationShellView: View {
                 // 2. Extend Final Destination (go to original destination first, then continue here) — with preferred route selection!
                 Button {
                     let chosen = pin
+                    if canReturnFromPlaceActionCard {
+                        _ = navigationReturnStack.popLast()
+                    }
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                         pendingLongPressPin = nil
                     }
@@ -1679,6 +2095,9 @@ public struct RootNavigationShellView: View {
                 // 3. Replace Destination (reroute directly here instead) — with preferred route selection!
                 Button {
                     let chosen = pin
+                    if canReturnFromPlaceActionCard {
+                        _ = navigationReturnStack.popLast()
+                    }
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                         pendingLongPressPin = nil
                     }
@@ -2176,7 +2595,14 @@ public struct RootNavigationShellView: View {
     }
 
     private func presentEnforcementDetail(_ item: SHEnforcementDetailItem) {
-        activeSheet = .enforcementDetail(item)
+        if activeSheet?.id == ActiveSheet.search.id || activeGlassDrawer == .search {
+            pushReturnStep(.search(searchSessionBox.snapshot))
+        } else if isParkingDrawerActive {
+            pushReturnStep(.parking(parkingSessionBox.snapshot))
+        } else if nav.driveMode == .routePreview {
+            pushReturnStep(.routePreviewOverlay)
+        }
+        presentManagedSheet(.enforcementDetail(item))
         let needsTechEnrich = item.cameraType == .aiEnforcement && item.enforcementLabel.isEmpty
         if item.cameraID != 0 && (item.roadName.isEmpty || (item.cameraType.isSection && item.sectionLengthMeters == 0) || needsTechEnrich) {
             Task {
@@ -2236,7 +2662,8 @@ public struct RootNavigationShellView: View {
             Task {
                 _ = try? await audio.importVoicePack(from: url)
                 hasCompletedWelcomeIntro = true
-                activeSheet = .voiceStudio
+                navigationReturnStack.removeAll()
+                presentManagedSheet(.voiceStudio)
             }
             return
         }
@@ -2244,7 +2671,8 @@ public struct RootNavigationShellView: View {
             Task {
                 await audio.voicevox.importVvmFile(from: url)
                 hasCompletedWelcomeIntro = true
-                activeSheet = .settings
+                navigationReturnStack.removeAll()
+                presentManagedSheet(.settings)
             }
             return
         }
@@ -2262,7 +2690,8 @@ public struct RootNavigationShellView: View {
                 audio.reloadInstalledPacks()
                 await recorder.refreshTrips()
                 hasCompletedWelcomeIntro = true
-                activeSheet = .settings
+                navigationReturnStack.removeAll()
+                presentManagedSheet(.settings)
             }
             return
         }

@@ -3,35 +3,48 @@ import UniformTypeIdentifiers
 import ShioriMapCoreSwift
 
 /// Dedicated Liquid Glass Map Version & Module Manager inside Settings.
-/// Supports manual local import from Files App (`.smap` full map packs, `alerts.sqlite` camera patches,
-/// `junctions.spack` custom junction illustration packs), instant RCU version switching & rollback, and cleanup.
+/// Supports online delta OTA updates, manual local import from Files App (`.smap`, `.pmtiles`, `.snet`,
+/// `alerts.sqlite`), instant RCU version switching & rollback, and cleanup.
+/// Legacy 2D static junction pack (`junctions.spack`) UI has been removed after OSM decoupling (D-09).
 public struct MapVersionManagerView: View {
     public let vault: ShioriMapVault
     @Bindable public var theme: ThemeManager
 
     @State private var showingMapImporter = false
     @State private var showingAlertsImporter = false
-    @State private var showingJunctionsImporter = false
     @State private var showingKeyImporter = false
     @State private var statusMessage: String?
     @State private var statusIsError: Bool = false
     @State private var pendingDeleteReleaseVersion: String?
     @State private var showingRemoveKeyConfirm: Bool = false
     @State private var showingClearAlertsOverrideConfirm: Bool = false
-    @State private var showingClearJunctionsOverrideConfirm: Bool = false
 
     public init(vault: ShioriMapVault, theme: ThemeManager) {
         self.vault = vault
         self.theme = theme
     }
 
+    private var infoHint: String {
+        theme.tr("說明", "Info", "説明")
+    }
+
+    private var canTriggerManualOnlineCheck: Bool {
+        guard vault.hasConfiguredPrivateFeed else { return false }
+        switch vault.onlineUpdateState {
+        case .checking, .downloading, .installing:
+            return false
+        case .idle, .upToDate, .available, .failed:
+            return true
+        }
+    }
+
     public var body: some View {
         Form {
-            // 0. Direct Online Delta OTA Map Updater
+            // 1. Direct Online Delta OTA Map Updater & Credential
             onlineDirectUpdateSection
 
-            // 1. Active Map Summary
-            Section(theme.tr("目前使用中圖資", "Active Map Pack", "使用中の地図パック")) {
+            // 2. Active Map Summary
+            Section(theme.tr("目前圖資", "Active Map", "使用中の地図")) {
                 switch vault.state {
                 case .ready(let info):
                     VStack(alignment: .leading, spacing: 6) {
@@ -42,7 +55,7 @@ public struct MapVersionManagerView: View {
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.75)
                             Spacer(minLength: 4)
-                            Text("RCU Live")
+                            Text(theme.tr("使用中", "Active", "使用中"))
                                 .font(.caption2.bold())
                                 .lineLimit(1)
                                 .fixedSize()
@@ -52,16 +65,16 @@ public struct MapVersionManagerView: View {
                                 .foregroundStyle(Color.green)
                         }
                         Text(theme.tr(
-                            "路網 \(info.roadLinks.formatted()) 條 • 門牌 \(info.doorplates.formatted()) • POI \(info.pois.formatted())",
-                            "\(info.roadLinks.formatted()) links • \(info.doorplates.formatted()) addresses • \(info.pois.formatted()) POIs",
-                            "道路 \(info.roadLinks.formatted()) • 住所 \(info.doorplates.formatted()) • POI \(info.pois.formatted())"
+                            "路網 \(info.roadLinks.formatted()) 條 • 門牌 \(info.doorplates.formatted())",
+                            "\(info.roadLinks.formatted()) links • \(info.doorplates.formatted()) addresses",
+                            "道路 \(info.roadLinks.formatted()) • 住所 \(info.doorplates.formatted())"
                         ))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         Text(theme.tr(
-                            "執法測速 \(info.speedCameras.formatted()) 處 • 自繪路口圖 \(info.junctionAssets.formatted()) 張",
-                            "\(info.speedCameras.formatted()) cameras • \(info.junctionAssets.formatted()) custom junction images",
-                            "取締ポイント \(info.speedCameras.formatted()) 件 • 交差点図 \(info.junctionAssets.formatted()) 枚"
+                            "地標 \(info.pois.formatted()) 處 • 執法測速 \(info.speedCameras.formatted()) 處",
+                            "\(info.pois.formatted()) POIs • \(info.speedCameras.formatted()) cameras",
+                            "スポット \(info.pois.formatted()) • 取締り \(info.speedCameras.formatted()) 件"
                         ))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -81,15 +94,15 @@ public struct MapVersionManagerView: View {
                 case .mounting:
                     HStack(spacing: 10) {
                         ProgressView()
-                        Text(theme.tr("正在無縫掛載圖資...", "Mounting map pack...", "地図をマウント中..."))
+                        Text(theme.tr("載入圖資中...", "Loading map...", "地図を読み込み中..."))
                             .font(.subheadline)
                     }
 
                 case .notInstalled:
                     Text(theme.tr(
-                        "尚未匯入圖資。請從下方選擇 .smap 圖資包，或直接透過「檔案」App 將檔案分享至 Shiori。",
-                        "No offline map installed. Import a .smap bundle below or share it from the Files app.",
-                        "地図パックが未導入です。下のボタンから .smap を読み込んでください。"
+                        "尚未安裝離線圖資，可於上方匯入憑證線上更新或從下方手動匯入 .smap。",
+                        "No offline map installed. Import a credential above for online updates or import a .smap file below.",
+                        "地図が未導入です。上の証明書でオンライン更新するか、下から .smap を読み込んでください。"
                     ))
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -101,9 +114,9 @@ public struct MapVersionManagerView: View {
                 }
             }
 
-            // 2. Detected Local Files in Documents / ShioriMaps
+            // 3. Detected Local Files in Documents / ShioriMaps
             if !vault.detectedImportFiles.isEmpty {
-                Section(theme.tr("偵測到本機待匯入檔案", "Detected Local Files", "検出されたローカルファイル")) {
+                Section(theme.tr("本機待匯入", "Detected Files", "検出ファイル")) {
                     ForEach(vault.detectedImportFiles, id: \.self) { fileURL in
                         Button {
                             Task {
@@ -135,13 +148,13 @@ public struct MapVersionManagerView: View {
                 }
             }
 
-            // 3. Manual Import via Files App
+            // 4. Manual Import via Files App
             Section {
                 Button {
                     showingMapImporter = true
                 } label: {
                     Label(
-                        theme.tr("匯入完整或差異更新包 (.smap / .pmtiles / .snet)", "Import Full or Delta Pack (.smap / .pmtiles / .snet)", "地図パック・差分パッチ読込 (.smap / .pmtiles)"),
+                        theme.tr("匯入圖資包", "Import Map Pack", "地図パック読込"),
                         systemImage: "map.fill"
                     )
                     .font(.subheadline.bold())
@@ -151,17 +164,22 @@ public struct MapVersionManagerView: View {
                     showingAlertsImporter = true
                 } label: {
                     Label(
-                        theme.tr("單獨更新測速與執法 (alerts.sqlite)", "Import Speed Camera Patch (alerts.sqlite)", "オービスDB単体更新 (alerts.sqlite)"),
+                        theme.tr("更新測速資料庫", "Import Camera DB", "オービスDB更新"),
                         systemImage: "camera.metering.spot"
                     )
                 }
 
                 Button {
-                    showingJunctionsImporter = true
+                    Task {
+                        await vault.checkAndMountExistingMap()
+                        applyVaultResultStatus(
+                            success: theme.tr("已完成本機圖資掃描", "Finished rescanning map folder", "地図フォルダの再スキャン完了")
+                        )
+                    }
                 } label: {
                     Label(
-                        theme.tr("單獨更新自繪路口圖 (junctions.spack)", "Import Custom Junction Pack (junctions.spack)", "交差点イラストパック読込 (.spack)"),
-                        systemImage: "photo.stack.fill"
+                        theme.tr("重新掃描資料夾", "Rescan Map Folder", "フォルダを再スキャン"),
+                        systemImage: "folder.badge.gearshape"
                     )
                 }
 
@@ -188,68 +206,46 @@ public struct MapVersionManagerView: View {
                     }
                 }
             } header: {
-                Text(theme.tr("離線手動匯入（支援差異包與單模組）", "Manual Offline Import (Delta & Single Module)", "オフライン手動インポート"))
-            } footer: {
-                Text(theme.tr(
-                    "除了直接線上更新外，也支援匯入精簡差異包（如僅含 basemap.pmtiles 的 .smap）或單獨匯入 .pmtiles / .snet / .sqlite / .spack。",
-                    "In addition to direct online updates, you can import compact delta .smap patches or single .pmtiles / .snet / .sqlite / .spack modules.",
-                    "オンライン更新のほか、差分 .smap パッチや単体 .pmtiles / .snet / .sqlite / .spack の手動読み込みにも対応しています。"
-                ))
+                SHSectionHeaderWithInfo(
+                    theme.tr("手動匯入", "Manual Import", "手動インポート"),
+                    infoMessage: theme.tr(
+                        "支援從「檔案」App 匯入完整／差異圖資包 (.smap)、向量底圖 (.pmtiles)、路網 (.snet) 或單獨更新測速執法資料庫 (alerts.sqlite)。",
+                        "Supports importing full or delta .smap packs, .pmtiles basemaps, .snet road graphs, or standalone alerts.sqlite camera databases from Files.",
+                        "ファイルアプリから .smap パック、.pmtiles、.snet、または alerts.sqlite 単体更新を読み込めます。"
+                    ),
+                    accessibilityHintLabel: infoHint
+                )
             }
 
-            // 4. Independent Module Overrides
-            if vault.activeAlertsOverrideFile != nil || vault.activeJunctionsOverrideFile != nil {
-                Section(theme.tr("跨版本覆寫模組", "Active Module Overrides", "モジュール上書き適用中")) {
-                    if let ov = vault.activeAlertsOverrideFile {
-                        HStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(theme.tr("測速執法覆寫", "Alerts Override", "オービス上書き"))
-                                    .font(.subheadline.bold())
-                                Text(ov)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                            Spacer(minLength: 6)
-                            Button(theme.tr("還原預設", "Reset", "戻す"), role: .destructive) {
-                                showingClearAlertsOverrideConfirm = true
-                            }
-                            .font(.caption.bold())
-                            .lineLimit(1)
-                            .fixedSize()
-                            .buttonStyle(.borderless)
-                            .frame(minHeight: SHLayout.minTouchTarget)
+            // 5. Independent Alerts Module Override (legacy junctions.spack override removed)
+            if let ov = vault.activeAlertsOverrideFile {
+                Section(theme.tr("模組覆寫", "Active Override", "上書き適用中")) {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(theme.tr("測速執法覆寫", "Alerts Override", "オービス上書き"))
+                                .font(.subheadline.bold())
+                            Text(ov)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
-                    }
-                    if let ov = vault.activeJunctionsOverrideFile {
-                        HStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(theme.tr("路口圖包覆寫", "Junctions Override", "交差点図上書き"))
-                                    .font(.subheadline.bold())
-                                Text(ov)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                            Spacer(minLength: 6)
-                            Button(theme.tr("還原預設", "Reset", "戻す"), role: .destructive) {
-                                showingClearJunctionsOverrideConfirm = true
-                            }
-                            .font(.caption.bold())
-                            .lineLimit(1)
-                            .fixedSize()
-                            .buttonStyle(.borderless)
-                            .frame(minHeight: SHLayout.minTouchTarget)
+                        Spacer(minLength: 6)
+                        Button(theme.tr("還原預設", "Reset", "戻す"), role: .destructive) {
+                            showingClearAlertsOverrideConfirm = true
                         }
+                        .font(.caption.bold())
+                        .lineLimit(1)
+                        .fixedSize()
+                        .buttonStyle(.borderless)
+                        .frame(minHeight: SHLayout.minTouchTarget)
                     }
                 }
             }
 
-            // 5. Installed Releases & 1-Tap Rollback
+            // 6. Installed Releases & 1-Tap Rollback
             if !vault.installedReleases.isEmpty {
-                Section(theme.tr("已安裝版本（支援一鍵切換／回退）", "Installed Versions (Instant Switch / Rollback)", "導入済みバージョン（切替・ロールバック）")) {
+                Section {
                     ForEach(vault.installedReleases) { rel in
                         let isActive = (rel.version == vault.activeReleaseVersion)
                         HStack(spacing: 12) {
@@ -288,13 +284,23 @@ public struct MapVersionManagerView: View {
                             }
                         }
                     }
+                } header: {
+                    SHSectionHeaderWithInfo(
+                        theme.tr("已安裝版本", "Installed Versions", "導入済みバージョン"),
+                        infoMessage: theme.tr(
+                            "可一鍵切換或回退已安裝的離線圖資版本；左滑非使用中的版本可刪除釋放空間。",
+                            "Switch or roll back between installed map versions in one tap. Swipe left on an inactive version to delete it.",
+                            "導入済みの地図バージョンをワンタップで切替できます。未使用の版は左スワイプで削除可能です。"
+                        ),
+                        accessibilityHintLabel: infoHint
+                    )
                 }
             }
         }
         .scrollContentBackground(.hidden)
         .contentMargins(.bottom, 24, for: .scrollContent)
         .shDrawerNavigationBackground()
-        .navigationTitle(theme.tr("圖資版本管理", "Map Versions", "地図バージョン管理"))
+        .navigationTitle(theme.tr("離線圖資與憑證", "Offline Maps", "オフライン地図"))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             vault.refreshCatalog()
@@ -321,15 +327,6 @@ public struct MapVersionManagerView: View {
             Button(theme.tr("取消", "Cancel", "キャンセル"), role: .cancel) {}
             Button(theme.tr("還原", "Reset", "戻す"), role: .destructive) {
                 Task { await vault.clearAlertsOverride() }
-            }
-        }
-        .alert(
-            theme.tr("還原預設路口圖包？", "Reset junctions override?", "交差点図上書きを戻しますか？"),
-            isPresented: $showingClearJunctionsOverrideConfirm
-        ) {
-            Button(theme.tr("取消", "Cancel", "キャンセル"), role: .cancel) {}
-            Button(theme.tr("還原", "Reset", "戻す"), role: .destructive) {
-                Task { await vault.clearJunctionsOverride() }
             }
         }
         .alert(
@@ -384,21 +381,6 @@ public struct MapVersionManagerView: View {
             }
             #endif
         }
-        .sheet(isPresented: $showingJunctionsImporter) {
-            #if canImport(UIKit)
-            SHDocumentPickerSheet(contentTypes: [.item, .data]) { url in
-                showingJunctionsImporter = false
-                Task {
-                    await vault.importJunctionPack(from: url)
-                    applyVaultResultStatus(
-                        success: theme.tr("已更新路口圖包：\(url.lastPathComponent)", "Imported junctions: \(url.lastPathComponent)", "交差点図パックを更新しました：\(url.lastPathComponent)")
-                    )
-                }
-            } onCancel: {
-                showingJunctionsImporter = false
-            }
-            #endif
-        }
         .sheet(isPresented: $showingKeyImporter) {
             #if canImport(UIKit)
             SHDocumentPickerSheet(contentTypes: [.item, .data]) { url in
@@ -439,9 +421,9 @@ public struct MapVersionManagerView: View {
                 Text(
                     vault.hasConfiguredPrivateFeed
                         ? (vault.mapFeedCredentialLabel.isEmpty
-                           ? theme.tr("已綁定單機加密憑證", "Device-Bound Credential Active", "端末専用証明書を設定済み")
-                           : theme.tr("已綁定單機憑證（\(vault.mapFeedCredentialLabel)）", "Bound Credential (\(vault.mapFeedCredentialLabel))", "端末専用証明書（\(vault.mapFeedCredentialLabel)）"))
-                        : theme.tr("尚未匯入更新憑證 (.skey)", "No Credential Imported (.skey)", "証明書 (.skey) 未導入")
+                           ? theme.tr("已綁定更新憑證", "Credential Active", "証明書を設定済み")
+                           : theme.tr("更新憑證（\(vault.mapFeedCredentialLabel)）", "Credential (\(vault.mapFeedCredentialLabel))", "証明書（\(vault.mapFeedCredentialLabel)）"))
+                        : theme.tr("尚未匯入更新憑證", "No Credential (.skey)", "証明書未導入")
                 )
                 .font(.subheadline.bold())
                 .lineLimit(2)
@@ -464,9 +446,9 @@ public struct MapVersionManagerView: View {
             } label: {
                 Label(
                     theme.tr(
-                        vault.hasConfiguredPrivateFeed ? "更換加密憑證 (.skey)" : "匯入加密憑證 (.skey)",
+                        vault.hasConfiguredPrivateFeed ? "更換憑證 (.skey)" : "匯入憑證 (.skey)",
                         vault.hasConfiguredPrivateFeed ? "Replace Credential (.skey)" : "Import Credential (.skey)",
-                        vault.hasConfiguredPrivateFeed ? "証明書を変更 (.skey)" : "証明書を読み込む (.skey)"
+                        vault.hasConfiguredPrivateFeed ? "証明書を変更 (.skey)" : "証明書を読込 (.skey)"
                     ),
                     systemImage: "key.fill"
                 )
@@ -602,24 +584,39 @@ public struct MapVersionManagerView: View {
                     .foregroundStyle(.red)
             }
 
+            if canTriggerManualOnlineCheck {
+                Button {
+                    Task {
+                        await vault.checkForOnlineMapUpdate(silent: false, autoInstallIfSmall: false)
+                    }
+                } label: {
+                    Label(
+                        theme.tr("檢查圖資更新", "Check Map Updates", "地図更新を確認"),
+                        systemImage: "arrow.clockwise"
+                    )
+                    .font(.subheadline)
+                }
+            }
+
             if vault.hasConfiguredPrivateFeed {
                 Toggle(
-                    theme.tr("開啟時自動更新圖資（不限大小）", "Auto-Update Maps on Launch (No Size Limit)", "起動時に地図を自動更新（サイズ制限なし）"),
+                    theme.tr("啟動時自動更新", "Auto-Update on Launch", "起動時に自動更新"),
                     isOn: Binding(
                         get: { vault.autoSilentUpdateEnabled },
                         set: { vault.autoSilentUpdateEnabled = $0 }
                     )
                 )
-                .font(.caption)
             }
         } header: {
-            Text(theme.tr("線上自動更新", "Online Auto-Update", "オンライン自動更新"))
-        } footer: {
-            Text(theme.tr(
-                "開啟自動更新後，不限檔案大小皆會於啟動時背景更新，且更新完成後會自動刪除舊版圖資以節省空間。",
-                "When enabled, updates of any size download automatically on launch and older map packs are automatically removed after activation.",
-                "自動更新を有効にするとサイズ制限なく起動時に自動更新され、完了後に古い地図データは自動削除されます。"
-            ))
+            SHSectionHeaderWithInfo(
+                theme.tr("線上更新與憑證", "Online Updates", "オンライン更新"),
+                infoMessage: theme.tr(
+                    "匯入單機加密憑證 (.skey) 即可直接線上增量更新圖資。開啟「啟動時自動更新」後，不限檔案大小皆會於背景自動更新，完成後自動刪除舊版節省空間。",
+                    "Import a .skey credential to enable online delta map updates. With Auto-Update enabled, updates download automatically on launch and older versions are cleaned up after activation.",
+                    ".skey 証明書を導入すると差分オンライン更新が可能になります。自動更新オン時は起動時に自動ダウンロードされ、完了後に古い版を自動削除します。"
+                ),
+                accessibilityHintLabel: infoHint
+            )
         }
     }
 }

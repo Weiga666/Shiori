@@ -174,16 +174,19 @@ public struct DeveloperDebugSheetView: View {
                         }
                     }
                 } header: {
-                    Text(theme.tr("自由起點定位（所有導航／巡航／搜尋功能皆以起點執行）", "Virtual Origin (used for all nav/cruise/search)"))
-                } footer: {
-                    Text(theme.tr(
-                        "提示：設定虛擬起點後關閉面板，即可直接搜尋目的地、長按地圖規劃路線、啟動模擬導航或測試巡航測速。再次長按主畫面「設定鍵」即可立即退出並回到真實 GPS 定位點。",
-                        "Tip: Close this sheet to search, route, or simulate from your virtual origin. Long-press Settings again to exit and return to real GPS."
-                    ))
+                    SHSectionHeaderWithInfo(
+                        theme.tr("虛擬起點", "Virtual Origin", "仮想出発地"),
+                        infoMessage: theme.tr(
+                            "設定虛擬起點後關閉面板，所有導航、巡航與搜尋皆會以該點執行。再次長按主畫面「設定鍵」即可立即退出並回到真實 GPS 定位點。",
+                            "Close this sheet after setting a virtual origin to search, route, or simulate from there. Long-press Settings again to exit and return to real GPS.",
+                            "仮想出発地を設定してパネルを閉じると、全ナビ・検索がその地点から動作します。設定ボタン再長押しで実GPSへ復帰します。"
+                        ),
+                        accessibilityHintLabel: theme.tr("說明", "Info", "説明")
+                    )
                 }
 
                 // 2. Offline Search to Set Origin
-                Section(theme.tr("搜尋地址／地標設為虛擬起點", "Search Address / Place as Origin")) {
+                Section(theme.tr("搜尋起點", "Search Origin", "出発地を検索")) {
                     HStack {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(.secondary)
@@ -281,7 +284,7 @@ public struct DeveloperDebugSheetView: View {
                 }
 
                 // 3. Taiwan Field-Test Quick Presets
-                Section(theme.tr("台灣實測熱點一鍵傳送", "Taiwan Field-Test Presets")) {
+                Section(theme.tr("台灣實測熱點", "Field-Test Presets", "テスト地点")) {
                     ForEach(Self.taiwanPresets) { preset in
                         let presetTitle = theme.tr(preset.titleZh, preset.titleEn)
                         let presetSub = theme.tr(preset.subtitleZh, preset.subtitleEn)
@@ -314,7 +317,7 @@ public struct DeveloperDebugSheetView: View {
                 }
 
                 // 4. Virtual Heading, Speed & Free-Drive Cruise
-                Section(theme.tr("虛擬方向、車速與自由巡航", "Virtual Kinematics & Simulation")) {
+                Section(theme.tr("方向與模擬車速", "Heading & Speed", "方位・模擬速度")) {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text(theme.tr("車頭方位角", "Heading"))
@@ -389,16 +392,24 @@ public struct DeveloperDebugSheetView: View {
 
                     // Bug #93 (v1.0.27): Dedicated Simulation Navigation Speed (km/h) & Multiplier controls (always accessible!)
                     VStack(alignment: .leading, spacing: 8) {
-                        Toggle(isOn: Binding(
-                            get: { nav.simulationUseCustomSpeed },
-                            set: { nav.setSimulationCustomSpeed(enabled: $0) }
-                        )) {
-                            Label(theme.tr("模擬導航自訂車速", "Custom Simulation Speed"), systemImage: "speedometer")
-                        }
+                        SHInfoToggleRow(
+                            theme.tr("模擬自訂車速", "Custom Sim Speed", "模擬速度を指定"),
+                            systemImage: "speedometer",
+                            isOn: Binding(
+                                get: { nav.simulationUseCustomSpeed },
+                                set: { nav.setSimulationCustomSpeed(enabled: $0) }
+                            ),
+                            infoMessage: theme.tr(
+                                "關閉時自動依道路速限行駛（市區約 48 km/h、高架／快速約 85 km/h）；開啟後可自由設定 10–140 km/h 實測測速與超速提醒。",
+                                "When off, simulation follows road speed limits (~48 km/h city, ~85 km/h expressway). Enable to test 10–140 km/h speed & camera alerts.",
+                                "オフ時は道路制限速度に従います。オンにすると10–140 km/hで自由にテストできます。"
+                            ),
+                            accessibilityHintLabel: theme.tr("說明", "Info", "説明")
+                        )
 
                         if nav.simulationUseCustomSpeed {
                             HStack {
-                                Text(theme.tr("模擬目標車速", "Target Sim Speed"))
+                                Text(theme.tr("模擬目標車速", "Target Sim Speed", "目標速度"))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                 Spacer()
@@ -427,13 +438,6 @@ public struct DeveloperDebugSheetView: View {
                                 }
                             }
                             .scrollIndicators(.hidden)
-                        } else {
-                            Text(theme.tr(
-                                "目前為「自動依道路速限」模式（市區約 48 km/h、高架／快速約 85 km/h）。開啟後可自由設定 10–140 km/h 實測測速與超速提醒。",
-                                "Auto road-limit mode (~48 km/h city, ~85 km/h expressway). Enable to test 10–140 km/h speed & camera alerts."
-                            ))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
@@ -455,7 +459,7 @@ public struct DeveloperDebugSheetView: View {
                 }
 
                 // 5. Live Telemetry & Voice State-Machine Diagnostics
-                Section(theme.tr("即時遙測與語音狀態機診斷", "Live Telemetry & Voice FSM")) {
+                Section(theme.tr("即時遙測與語音診斷", "Live Telemetry & Voice FSM", "計測・音声診断")) {
                     LabeledContent(theme.tr("路網匹配 Link", "Snapped Link")) {
                         Text(snap.snappedLinkID.map { "#\($0)" } ?? theme.tr("無匹配", "None"))
                             .monospacedDigit()
