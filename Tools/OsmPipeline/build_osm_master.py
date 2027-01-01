@@ -5245,6 +5245,10 @@ _JG_ROAD_CLASS_PRIORITY = {
 _JG_PAREN_RE = re.compile(r"[（(][^）)]*[）)]")
 _JG_SECTION_RE = re.compile(r"[一二三四五六七八九十\d]+段")
 _JG_LANE_SUFFIX_RE = re.compile(r"(?:快車道|慢車道|側車道|機車道|公車專用道|平面車道|平面道路|平面|主線|北上|南下|東行|西行)$")
+# Opt-in flag for matching perpendicular same-base-name median openings after v44 name backfill.
+# Default False to preserve v46 auto-clustering behavior: enabling on v37 produces +2,875/-209
+# (incl. 46 merged_multiple <=26/28m groups) that must be manually spot-checked before turning on.
+ENABLE_PERP_SAME_BASE_MEDIAN = False
 
 
 def base_junction_road_name(name: str) -> str:
@@ -5445,6 +5449,7 @@ def build_junction_groups(
     nodes: list[tuple] | dict[int, tuple[float, float, float, float]],
     links: list[dict],
     updated_at: str = "",
+    enable_perp_same_base: bool | None = None,
 ) -> tuple[list[dict], dict]:
     """
     Island-wide automatic topological clustering of compound intersections (`junction_groups`).
@@ -5456,6 +5461,7 @@ def build_junction_groups(
     t0 = time.time()
     if not updated_at:
         updated_at = datetime.date.today().strftime("%Y-%m-%d")
+    use_perp_same_base = ENABLE_PERP_SAME_BASE_MEDIAN if enable_perp_same_base is None else bool(enable_perp_same_base)
 
     if isinstance(nodes, dict):
         node_map = nodes
@@ -5588,8 +5594,9 @@ def build_junction_groups(
         rc = l.get("road_class", "")
         if rc not in _JG_EXCLUDED_ROAD_CLASSES:
             return False
-        # Allow surface-level expressway on/off ramps inside under-viaduct medians (e.g. 建國高架 長安東路/辛亥路匝道)
-        if rc == "expressway" and int(l.get("is_ramp", 0)) == 1 and int(l.get("is_elevated", 0)) == 0 and int(l.get("is_tunnel", 0)) == 0:
+        # Allow surface-level expressway/freeway on/off ramps inside under-viaduct medians
+        # (e.g. 建國高架 長安東路/辛亥路匝道, 台64 中正路×建康路 中和交流道平面匝道)
+        if rc in ("expressway", "freeway") and int(l.get("is_ramp", 0)) == 1 and int(l.get("is_elevated", 0)) == 0 and int(l.get("is_tunnel", 0)) == 0:
             return False
         return True
 
@@ -5637,7 +5644,14 @@ def build_junction_groups(
         dir_cache[ck] = res
         return res
 
-    def _matches_cond_a_bases(u: int, v: int, dir_e: tuple[float, float], exclude_lids: set[int], exclude_bases: set[str]) -> set[str]:
+    def _matches_cond_a_bases(
+        u: int,
+        v: int,
+        dir_e: tuple[float, float],
+        exclude_lids: set[int],
+        exclude_bases: set[str],
+        allow_perp_same_base: bool = False,
+    ) -> set[str]:
         inc_u = [
             a for a in node_inc_clean.get(u, ())
             if int(a["link_id"]) not in exclude_lids
@@ -5653,11 +5667,11 @@ def build_junction_groups(
         if not inc_v:
             return set()
 
-        # Group by non-empty base name != exclude_bases
+        # Group by non-empty base name (allow same base only for strictly perpendicular median openings after v44 name backfill)
         by_base_u: dict[str, list[dict]] = collections.defaultdict(list)
         for a in inc_u:
             ba = _base(a.get("name", ""))
-            if ba and ba not in exclude_bases:
+            if ba and (ba not in exclude_bases or allow_perp_same_base):
                 by_base_u[ba].append(a)
         if not by_base_u:
             return set()
@@ -5696,6 +5710,11 @@ def build_junction_groups(
                 if dot_ea > 0.88:
                     continue
                 dot_ab = da[0] * db[0] + da[1] * db[1]
+                if bb in exclude_bases:
+                    if not (a_ow and b_ow and abs(dot_ab) >= 0.75 and dot_ea <= 0.45 and dot_eb <= 0.45):
+                        continue
+                    matched.add(bb)
+                    break
                 if a_ow and b_ow:
                     if dot_ab <= -0.5 and dot_ea <= 0.75 and dot_eb <= 0.75:
                         matched.add(bb)
@@ -5754,8 +5773,9 @@ def build_junction_groups(
     # Two-Traffic-Light / Under-Viaduct Separation Rules:
     #   1. NEVER widen under-viaduct bridges beyond standard 42m (reverts af71513 wide under-viaduct merge).
     #   2. Under-Viaduct Separation: if a bridge passes directly beneath an overhead viaduct (e.g. 建國高架, 台64, 台65,
-    #      台61, 台74, 台88, 新生高架, 國1/3/4/5/10) with total span >= 26m (or chord >= 26m), DO NOT merge u and v —
+    #      台61, 台74, 台88, 新生高架, 國1/3/4/5/10) with total span >= 26m (or chord >= 26m), DO NOT auto-merge u and v —
     #      each side of the viaduct remains its own independent compound junction (drivers stop for 2 separate lights).
+    #      Verified single-signal narrow crossings (e.g. 台64 中和景平路/中正路) are merged explicitly via `custom_overrides.json`.
     #   3. General Two-Signal Separation: even without an overhead viaduct, if a bridge connecting two deg>=3
     #      intersections (u, v) has total span >= 28m (or chord >= 28m) AND drivers traversing straight across u->...->v
     #      (or v->...->u) encounter TWO sequential traffic lights (an external collinear approach entering u has a
@@ -5857,7 +5877,7 @@ def build_junction_groups(
         # Condition A (median crossing <= 42m)
         be = _base(e.get("name", ""))
         excl_bases = {be} if be else set()
-        if _matches_cond_a(u, v, de, {int(e["link_id"])}, excl_bases):
+        if _matches_cond_a_bases(u, v, de, {int(e["link_id"])}, excl_bases, allow_perp_same_base=(use_perp_same_base and lm <= 26)):
             candidates.append((lm, 1, (u, v)))
             cond_hits["A"] += 1
             continue
@@ -5941,7 +5961,7 @@ def build_junction_groups(
                 continue
             excl_lids = {int(e1["link_id"]), int(e2["link_id"])}
             excl_bases = {b for b in (_base(e1.get("name", "")), _base(e2.get("name", ""))) if b}
-            if _matches_cond_a(u, v, dir_uv, excl_lids, excl_bases):
+            if _matches_cond_a_bases(u, v, dir_uv, excl_lids, excl_bases, allow_perp_same_base=(use_perp_same_base and tot_lm <= 28)):
                 nt = (u, m, v) if u < v else (v, m, u)
                 if nt not in seen_c_tuples:
                     seen_c_tuples.add(nt)
@@ -6000,7 +6020,7 @@ def build_junction_groups(
                     continue
                 excl_lids = {int(e1["link_id"]), int(e2["link_id"])}
                 excl_bases = {b for b in (b1, b2) if b}
-                matched_av = _matches_cond_a_bases(u, v, dir_uv, excl_lids, excl_bases)
+                matched_av = _matches_cond_a_bases(u, v, dir_uv, excl_lids, excl_bases, allow_perp_same_base=(use_perp_same_base and tot_lm <= 28))
                 if not matched_av:
                     continue
                 if not _is_valid_median_node(m, excl_lids, dir_uv, matched_av):
@@ -6088,7 +6108,7 @@ def build_junction_groups(
                         cond_hits["blocked_two_sig"] += 1
                         continue
                     chain_lids = {int(e1["link_id"]), int(e2["link_id"]), lid3}
-                    matched_av = _matches_cond_a_bases(u, v, dir_uv, chain_lids, excl_bases)
+                    matched_av = _matches_cond_a_bases(u, v, dir_uv, chain_lids, excl_bases, allow_perp_same_base=(use_perp_same_base and tot_lm <= 28))
                     if not matched_av:
                         continue
                     if not (

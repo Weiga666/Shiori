@@ -1029,18 +1029,21 @@ class TestJunctionGroupsPartB(unittest.TestCase):
             self._mk_link(56, 52, 53, "次要路", [(121.49515, 25.01500), (121.49530, 25.01500)], ow="both", length_m=15),
             self._mk_link(57, 52, 56, "國道聯絡線", [(121.49515, 25.01500), (121.49515, 25.01570)], ow="forward", rc="freeway", length_m=77),
         ]
-        groups, _ = bom.build_junction_groups(nodes, links, updated_at="2026-12-28")
+        groups, _ = bom.build_junction_groups(nodes, links, updated_at="2027-01-01")
         node_sets = {g["node_ids"] for g in groups}
-        self.assertEqual(node_sets, {"1,2,3", "21,22,23,24"}, f"Unexpected groups: {groups}")
-        # Ramp naming deprioritization: Site A must prefer '民樂路' over '台64線匝道'
-        site_a = next(g for g in groups if g["node_ids"] == "1,2,3")
-        self.assertIn("民樂路", site_a["name"])
-        self.assertNotIn("匝道", site_a["name"])
+        # Strict nationwide hardlines: UNDER_VIADUCT_SEPARATE_M=26, TWO_SIGNAL_SEPARATE_M=28 ->
+        # Site A (32m double-signaled two-way 民樂路) stays unmerged without override, while Site B (31m one-way chain without
+        # opposing external signal in this synthetic fixture) still clusters.
+        self.assertEqual(node_sets, {"21,22,23,24"}, f"Unexpected groups at strict 26/28m guard: {groups}")
 
     def test_wide_under_viaduct_crossings_cluster_only_beneath_overhead_viaduct(self):
-        # Simulates 建國高架下 wide crossings (55m between SB and NB 建國南路):
-        # - Site A (with overhead expressway_viaduct 建國快速道路): MUST cluster into a single compound group
-        # - Site B (identical 55m crossing WITHOUT overhead viaduct): MUST NOT merge (prevents false chaining)
+        # Strict nationwide hardline UNDER_VIADUCT_SEPARATE_M = 26m / TWO_SIGNAL_SEPARATE_M = 28m:
+        # - Site A (55m under 建國快速道路): MUST stay unmerged
+        # - Site B (55m without overhead viaduct): MUST stay unmerged
+        # - Site C (30m narrow under-viaduct without override): MUST stay unmerged automatically,
+        #   and ONLY merge when explicitly listed in custom_overrides.json!
+        import json
+        import tempfile
         nodes = {
             # Site A: 市民大道 x 建國南路 (55m E-W under 建國快速道路)
             1: self._mk_node(121.53636, 25.04478),  # West SB
@@ -1058,26 +1061,99 @@ class TestJunctionGroupsPartB(unittest.TestCase):
             24: self._mk_node(121.54500, 25.04530),
             25: self._mk_node(121.54555, 25.04420),
             26: self._mk_node(121.54555, 25.04530),
+            # Site C: 30m narrow under-viaduct (台64線 under 景平路 x 安平路 style)
+            31: self._mk_node(121.50886, 24.99290),
+            32: self._mk_node(121.50886, 24.99317),  # ~30m N-S
+            33: self._mk_node(121.50820, 24.99290),
+            34: self._mk_node(121.50950, 24.99290),
+            35: self._mk_node(121.50820, 24.99317),
+            36: self._mk_node(121.50950, 24.99317),
+            37: self._mk_node(121.50820, 24.99303),
+            38: self._mk_node(121.50950, 24.99303),
         }
         links = [
-            # Site A surface + overhead viaduct
+            # Site A surface + overhead viaduct (55m -> MUST stay unmerged)
             self._mk_link(1, 4, 1, "建國南路一段", [(121.53636, 25.04530), (121.53636, 25.04478)], ow="forward", rf="under_viaduct", length_m=58, sf=1),
             self._mk_link(2, 1, 3, "建國南路一段", [(121.53636, 25.04478), (121.53636, 25.04420)], ow="forward", rf="under_viaduct", length_m=64),
             self._mk_link(3, 5, 2, "建國南路一段", [(121.53691, 25.04420), (121.53691, 25.04478)], ow="forward", rf="under_viaduct", length_m=64, sf=1),
             self._mk_link(4, 2, 6, "建國南路一段", [(121.53691, 25.04478), (121.53691, 25.04530)], ow="forward", rf="under_viaduct", length_m=58),
             self._mk_link(5, 1, 2, "市民大道三段", [(121.53636, 25.04478), (121.53691, 25.04478)], ow="both", rf="fast_lane", length_m=55, sf=1, sb=1),
             self._mk_link(6, 7, 8, "建國快速道路", [(121.53663, 25.04400), (121.53663, 25.04550)], ow="forward", rc="expressway", rf="expressway_viaduct", elev=1, length_m=166),
-            # Site B negative control (no overhead viaduct)
+            # Site B negative control (no overhead viaduct -> MUST stay unmerged)
             self._mk_link(21, 24, 21, "普通大道", [(121.54500, 25.04530), (121.54500, 25.04478)], ow="forward", length_m=58, sf=1),
             self._mk_link(22, 21, 23, "普通大道", [(121.54500, 25.04478), (121.54500, 25.04420)], ow="forward", length_m=64),
             self._mk_link(23, 25, 22, "普通大道", [(121.54555, 25.04420), (121.54555, 25.04478)], ow="forward", length_m=64, sf=1),
             self._mk_link(24, 22, 26, "普通大道", [(121.54555, 25.04478), (121.54555, 25.04530)], ow="forward", length_m=58),
             self._mk_link(25, 21, 22, "橫街", [(121.54500, 25.04478), (121.54555, 25.04478)], ow="both", length_m=55, sf=1, sb=1),
+            # Site C narrow single-deck viaduct (30m -> MUST merge!)
+            self._mk_link(31, 33, 31, "景平路", [(121.50820, 24.99290), (121.50886, 24.99290)], ow="forward", rf="under_viaduct", length_m=66, sf=1),
+            self._mk_link(32, 31, 34, "景平路", [(121.50886, 24.99290), (121.50950, 24.99290)], ow="forward", rf="under_viaduct", length_m=64),
+            self._mk_link(33, 36, 32, "景平路", [(121.50950, 24.99317), (121.50886, 24.99317)], ow="forward", rf="under_viaduct", length_m=64, sf=1),
+            self._mk_link(34, 32, 35, "景平路", [(121.50886, 24.99317), (121.50820, 24.99317)], ow="forward", rf="under_viaduct", length_m=66),
+            self._mk_link(35, 31, 32, "安平路", [(121.50886, 24.99290), (121.50886, 24.99317)], ow="both", length_m=30, sf=1, sb=1),
+            self._mk_link(36, 37, 38, "台64線", [(121.50820, 24.99303), (121.50950, 24.99303)], ow="forward", rc="expressway", rf="expressway_viaduct", elev=1, length_m=130),
         ]
-        groups, _ = bom.build_junction_groups(nodes, links, updated_at="2026-12-30")
+        groups, _ = bom.build_junction_groups(nodes, links, updated_at="2027-01-01")
         node_sets = {g["node_ids"] for g in groups}
-        self.assertEqual(node_sets, {"1,2"}, f"Expected only under-viaduct Site A to cluster, got {groups}")
-        self.assertEqual(groups[0]["internal_link_ids"], "5")
+        self.assertEqual(node_sets, set(), f"Expected strict 26m under-viaduct guard to keep A, B, and C unmerged without override, got {groups}")
+        # Explicit override MUST merge verified single-signal narrow crossing Site C (31,32) only
+        cfg = {
+            "junction_groups": [{
+                "id": "jg_test_narrow_t64", "enabled": True, "action": "group",
+                "name": "景平路 × 安平路",
+                "node_anchors": [
+                    {"lat": 24.99290, "lon": 121.50886, "node_id_hint": 31},
+                    {"lat": 24.99317, "lon": 121.50886, "node_id_hint": 32},
+                ],
+                "radius_m": 12.0,
+            }]
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+            json.dump(cfg, tf, ensure_ascii=False)
+            ov = tf.name
+        try:
+            g_after, ov_st, _ = bom.apply_junction_group_overrides(ov, nodes, links, groups, updated_at="2027-01-01")
+            self.assertEqual(ov_st["grouped"], 1)
+            self.assertEqual({g["node_ids"] for g in g_after}, {"31,32"})
+            self.assertEqual(g_after[0]["internal_link_ids"], "35")
+            self.assertEqual(g_after[0]["source"], "custom_override")
+        finally:
+            os.remove(ov)
+
+    def test_v44_name_backfilled_perp_median_opening_clusters(self):
+        # After v44 name backfill, short median openings carry the parent boulevard name.
+        # Perpendicular openings (<=26m 1-hop) MUST cluster, while longitudinal same-name links MUST NOT chain.
+        nodes = {
+            1: self._mk_node(121.5000, 25.00000),
+            2: self._mk_node(121.5000, 25.00010),  # 11m perpendicular median opening
+            3: self._mk_node(121.4992, 25.00000),
+            4: self._mk_node(121.5008, 25.00000),
+            5: self._mk_node(121.4992, 25.00010),
+            6: self._mk_node(121.5008, 25.00010),
+            # Negative control: longitudinal 12m segment along the same divided road MUST NOT chain
+            11: self._mk_node(121.5050, 25.00000),
+            12: self._mk_node(121.50512, 25.00000),
+            13: self._mk_node(121.5042, 25.00000),
+            14: self._mk_node(121.5058, 25.00000),
+        }
+        links = [
+            self._mk_link(1, 3, 1, "中豐路二段", [(121.4992, 25.00000), (121.5000, 25.00000)], ow="forward", length_m=80),
+            self._mk_link(2, 1, 4, "中豐路二段", [(121.5000, 25.00000), (121.5008, 25.00000)], ow="forward", length_m=80),
+            self._mk_link(3, 6, 2, "中豐路二段", [(121.5008, 25.00010), (121.5000, 25.00010)], ow="forward", length_m=80),
+            self._mk_link(4, 2, 5, "中豐路二段", [(121.5000, 25.00010), (121.4992, 25.00010)], ow="forward", length_m=80),
+            self._mk_link(5, 1, 2, "中豐路二段", [(121.5000, 25.00000), (121.5000, 25.00010)], ow="both", length_m=11),
+            # Longitudinal negative control
+            self._mk_link(11, 13, 11, "中豐路二段", [(121.5042, 25.00000), (121.5050, 25.00000)], ow="forward", length_m=80),
+            self._mk_link(12, 11, 12, "中豐路二段", [(121.5050, 25.00000), (121.50512, 25.00000)], ow="forward", length_m=12),
+            self._mk_link(13, 12, 14, "中豐路二段", [(121.50512, 25.00000), (121.5058, 25.00000)], ow="forward", length_m=68),
+        ]
+        # Default (ENABLE_PERP_SAME_BASE_MEDIAN=False) preserves v46 behavior (no same-base match)
+        self.assertFalse(bom.ENABLE_PERP_SAME_BASE_MEDIAN)
+        groups_default, _ = bom.build_junction_groups(nodes, links, updated_at="2027-01-01")
+        self.assertEqual({g["node_ids"] for g in groups_default}, set(), f"Default flag off should match v46: {groups_default}")
+        # Opt-in (enable_perp_same_base=True): perpendicular median opening clusters; longitudinal link does not chain
+        groups_on, _ = bom.build_junction_groups(nodes, links, updated_at="2027-01-01", enable_perp_same_base=True)
+        self.assertEqual({g["node_ids"] for g in groups_on}, {"1,2"}, f"Unexpected groups when enabled: {groups_on}")
 
     def test_oblique_crossing_and_solid_median_signal_pairing_with_antichaining(self):
         # 1) Oblique 35° crossing (17m) + staggered 3rd signal (15m across solid median) -> single 3-node group {1,2,3}

@@ -6018,16 +6018,36 @@ extension SHJunction3DMath {
             var maxAlA: Float = -.greatestFiniteMagnitude
             var minLatA: Float = .greatestFiniteMagnitude
             var maxLatA: Float = -.greatestFiniteMagnitude
-            for q in rb.points {
-                let dx = Float(q.x - forkAnchor.x)
-                let dy = Float(q.y - forkAnchor.y)
-                let al = dx * uAx + dy * uAy
-                let lt = dx * nAx + dy * nAy
-                if Swift.abs(al) <= 36.0 && Swift.abs(lt) <= 44.0 {
-                    minAlA = min(minAlA, al)
-                    maxAlA = max(maxAlA, al)
-                    minLatA = min(minLatA, lt - w * 0.5)
-                    maxLatA = max(maxLatA, lt + w * 0.5)
+            for pi in 0..<(rb.points.count - 1) {
+                let dx0 = Float(rb.points[pi].x - forkAnchor.x)
+                let dy0 = Float(rb.points[pi].y - forkAnchor.y)
+                let dx1 = Float(rb.points[pi + 1].x - forkAnchor.x)
+                let dy1 = Float(rb.points[pi + 1].y - forkAnchor.y)
+                let x0 = dx0 * uAx + dy0 * uAy, y0 = dx0 * nAx + dy0 * nAy
+                let x1 = dx1 * uAx + dy1 * uAy, y1 = dx1 * nAx + dy1 * nAy
+                let ddx = x1 - x0, ddy = y1 - y0
+                var t0: Float = 0.0, t1: Float = 1.0
+                func clip(_ p: Float, _ q: Float) -> Bool {
+                    if Swift.abs(p) < 1e-6 { return q >= 0.0 }
+                    let r = q / p
+                    if p < 0.0 {
+                        if r > t1 { return false }
+                        if r > t0 { t0 = r }
+                    } else {
+                        if r < t0 { return false }
+                        if r < t1 { t1 = r }
+                    }
+                    return true
+                }
+                if clip(-ddx, x0 + 36.0) && clip(ddx, 36.0 - x0) && clip(-ddy, y0 + 44.0) && clip(ddy, 44.0 - y0) {
+                    for t in [t0, t1] {
+                        let al = x0 + t * ddx
+                        let lt = y0 + t * ddy
+                        minAlA = min(minAlA, al)
+                        maxAlA = max(maxAlA, al)
+                        minLatA = min(minLatA, lt - w * 0.5)
+                        maxLatA = max(maxLatA, lt + w * 0.5)
+                    }
                 }
             }
             if minAlA == .greatestFiniteMagnitude { continue }
@@ -6149,10 +6169,26 @@ extension SHJunction3DMath {
             var bMin: Float = .greatestFiniteMagnitude
             var bMax: Float = -.greatestFiniteMagnitude
             for ca in clA.chosen {
-                for q in ca.rb.points {
-                    let dx = Float(q.x - forkAnchor.x), dy = Float(q.y - forkAnchor.y)
-                    if Swift.abs(dx * uAx + dy * uAy) <= 28.0 {
-                        let lb = dx * nBx + dy * nBy
+                let pts = ca.rb.points
+                guard pts.count >= 2 else { continue }
+                for pi in 0..<(pts.count - 1) {
+                    let dx0 = Float(pts[pi].x - forkAnchor.x), dy0 = Float(pts[pi].y - forkAnchor.y)
+                    let dx1 = Float(pts[pi + 1].x - forkAnchor.x), dy1 = Float(pts[pi + 1].y - forkAnchor.y)
+                    let a0 = dx0 * uAx + dy0 * uAy, a1 = dx1 * uAx + dy1 * uAy
+                    let da = a1 - a0
+                    var t0: Float = 0.0, t1: Float = 1.0
+                    if Swift.abs(da) < 1e-6 {
+                        if Swift.abs(a0) > 28.0 { continue }
+                    } else {
+                        var r0 = (-28.0 - a0) / da
+                        var r1 = (28.0 - a0) / da
+                        if r0 > r1 { swap(&r0, &r1) }
+                        t0 = max(0.0, r0)
+                        t1 = min(1.0, r1)
+                        if t0 > t1 { continue }
+                    }
+                    for t in [t0, t1] {
+                        let lb = (dx0 + t * (dx1 - dx0)) * nBx + (dy0 + t * (dy1 - dy0)) * nBy
                         bMin = min(bMin, lb - ca.w * 0.5)
                         bMax = max(bMax, lb + ca.w * 0.5)
                     }
