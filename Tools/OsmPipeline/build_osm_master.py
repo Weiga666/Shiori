@@ -4665,62 +4665,8 @@ def apply_custom_overrides(
         applied += 1
     hooks_out = [(lid, d, src) for (lid, d), src in sorted(hook_map.items())]
 
-    # 7. Turn restriction removals
+    # 7. Turn restriction helpers (shared by Step 7 removals & Step 8 additions)
     tr_work = list(turn_restrictions)
-    for rule in cfg.get("turn_restriction_removals", []):
-        if not rule.get("enabled", True):
-            continue
-        pts = rule.get("links")
-        if pts and len(pts) >= 2:
-            matched_tokens = []
-            for p in pts:
-                px, py = wgs84_to_twd97(float(p["lon"]), float(p["lat"]))
-                mp = sidx.match_link(px, py, float(p["heading_deg"]), max_dist_m=40.0, max_angle_deg=45.0)
-                if not mp:
-                    matched_tokens = []
-                    break
-                matched_tokens.append(f"{'+' if mp[1] == 'forward' else '-'}{mp[0]}")
-            if matched_tokens:
-                target_path = ",".join(matched_tokens)
-                before = len(tr_work)
-                tr_work = [r for r in tr_work if r[1] != target_path]
-                if len(tr_work) < before:
-                    applied += 1
-        elif "from_lon" in rule and "to_lon" in rule:
-            fx, fy = wgs84_to_twd97(float(rule["from_lon"]), float(rule["from_lat"]))
-            tx, ty = wgs84_to_twd97(float(rule["to_lon"]), float(rule["to_lat"]))
-            mf = sidx.match_link(fx, fy, float(rule["from_heading_deg"]), max_dist_m=40.0, max_angle_deg=45.0)
-            mt = sidx.match_link(tx, ty, float(rule["to_heading_deg"]), max_dist_m=40.0, max_angle_deg=45.0)
-            if mf and mt:
-                ftok = f"{'+' if mf[1] == 'forward' else '-'}{mf[0]}"
-                ttok = f"{'+' if mt[1] == 'forward' else '-'}{mt[0]}"
-                before = len(tr_work)
-                tr_work = [r for r in tr_work if not (r[1].startswith(ftok + ",") and r[1].endswith("," + ttok))]
-                if len(tr_work) < before:
-                    applied += 1
-
-    # 8. Turn restrictions (2-link or multi-hop + optional time windows + R5 adjacency repair)
-    tw_lookup: dict[tuple[str, str, str, str], int] = {}
-    next_tw_id = 0
-    if time_windows is not None:
-        for wid, df, dt, tf, tt in time_windows:
-            tw_lookup[(df, dt, tf, tt)] = int(wid)
-            if int(wid) >= next_tw_id:
-                next_tw_id = int(wid) + 1
-
-    def _intern_time_window(df: str, dt: str, tf: str, tt: str) -> str:
-        nonlocal next_tw_id
-        if time_windows is None:
-            return ""
-        key = (df, dt, tf, tt)
-        if key in tw_lookup:
-            return str(tw_lookup[key])
-        wid = next_tw_id
-        next_tw_id += 1
-        tw_lookup[key] = wid
-        time_windows.append((wid, df, dt, tf, tt))
-        return str(wid)
-
     link_by_id_tr: dict[int, dict] | None = None
     tr_dir_adj: dict[int, list[tuple[int, bool, int, float]]] | None = None
 
@@ -4743,6 +4689,119 @@ def apply_custom_overrides(
                 if ow in ("both", "backward"):
                     adj_map[v].append((lid, False, u, lm))
             tr_dir_adj = adj_map
+
+    def _match_tr_point(p: dict) -> tuple[int, bool] | None:
+        px, py = wgs84_to_twd97(float(p["lon"]), float(p["lat"]))
+        hdg = float(p["heading_deg"])
+        hint = p.get("link_id_hint")
+        if hint is not None:
+            _ensure_tr_adj()
+            assert link_by_id_tr is not None
+            cand = link_by_id_tr.get(int(hint))
+            if cand is not None and cand.get("pts97"):
+                dist, _off, brg_fwd = sidx._project_point_to_link(px, py, cand["pts97"])
+                if dist <= 40.0:
+                    ow = cand.get("oneway", "both")
+                    ad_f = angle_diff_deg(hdg, brg_fwd) if ow in ("both", "forward") else 999.0
+                    ad_b = angle_diff_deg(hdg, (brg_fwd + 180.0) % 360.0) if ow in ("both", "backward") else 999.0
+                    if min(ad_f, ad_b) <= 45.0:
+                        return (int(hint), ad_f <= ad_b)
+        mp = sidx.match_link(px, py, hdg, max_dist_m=40.0, max_angle_deg=45.0)
+        if not mp:
+            return None
+        return (int(mp[0]), mp[1] == "forward")
+
+    # 7b. Turn restriction removals (O(N) batch filter; supports link_id_hint & optional source_filter)
+    exact_rm_all: set[str] = set()
+    exact_rm_src: dict[str, set[str]] = collections.defaultdict(set)
+    pair_rm_rules: list[tuple[str, str, set[str] | None]] = []
+    for rule in cfg.get("turn_restriction_removals", []):
+        if not rule.get("enabled", True):
+            continue
+        raw_sf = rule.get("source_filter")
+        sf_set: set[str] | None = None
+        if isinstance(raw_sf, str) and raw_sf.strip():
+            sf_set = {raw_sf.strip()}
+        elif isinstance(raw_sf, (list, tuple, set)) and raw_sf:
+            sf_set = {str(x).strip() for x in raw_sf if str(x).strip()}
+        pts = rule.get("links")
+        if pts and len(pts) >= 2:
+            matched_tokens = []
+            for p in pts:
+                mp = _match_tr_point(p)
+                if not mp:
+                    matched_tokens = []
+                    break
+                matched_tokens.append(f"{'+' if mp[1] else '-'}{mp[0]}")
+            if matched_tokens:
+                target_path = ",".join(matched_tokens)
+                if sf_set is None:
+                    exact_rm_all.add(target_path)
+                else:
+                    exact_rm_src[target_path].update(sf_set)
+        elif "from_lon" in rule and "to_lon" in rule:
+            mf = _match_tr_point({
+                "lon": rule["from_lon"], "lat": rule["from_lat"],
+                "heading_deg": rule["from_heading_deg"],
+                "link_id_hint": rule.get("from_link_id_hint"),
+            })
+            mt = _match_tr_point({
+                "lon": rule["to_lon"], "lat": rule["to_lat"],
+                "heading_deg": rule["to_heading_deg"],
+                "link_id_hint": rule.get("to_link_id_hint"),
+            })
+            if mf and mt:
+                ftok = f"{'+' if mf[1] else '-'}{mf[0]}"
+                ttok = f"{'+' if mt[1] else '-'}{mt[0]}"
+                pair_rm_rules.append((ftok, ttok, sf_set))
+
+    if exact_rm_all or exact_rm_src or pair_rm_rules:
+        kept_tr: list[tuple] = []
+        matched_exact_hits: set[tuple[str, str | None]] = set()
+        matched_pair_hits: set[int] = set()
+        for r in tr_work:
+            rp = r[1]
+            rsrc = r[7] if len(r) > 7 else ""
+            if rp in exact_rm_all:
+                matched_exact_hits.add((rp, None))
+                continue
+            sf_hit = exact_rm_src.get(rp)
+            if sf_hit is not None and rsrc in sf_hit:
+                matched_exact_hits.add((rp, rsrc))
+                continue
+            drop_pair = False
+            for idx_p, (ftok, ttok, sf_p) in enumerate(pair_rm_rules):
+                if rp.startswith(ftok + ",") and rp.endswith("," + ttok):
+                    if sf_p is None or rsrc in sf_p:
+                        drop_pair = True
+                        matched_pair_hits.add(idx_p)
+                        break
+            if not drop_pair:
+                kept_tr.append(r)
+        applied += len(matched_exact_hits) + len(matched_pair_hits)
+        tr_work = kept_tr
+
+    # 8. Turn restrictions (2-link or multi-hop + optional time windows + R5 adjacency repair)
+    tw_lookup: dict[tuple[str, str, str, str], int] = {}
+    next_tw_id = 0
+    if time_windows is not None:
+        for wid, df, dt, tf, tt in time_windows:
+            tw_lookup[(df, dt, tf, tt)] = int(wid)
+            if int(wid) >= next_tw_id:
+                next_tw_id = int(wid) + 1
+
+    def _intern_time_window(df: str, dt: str, tf: str, tt: str) -> str:
+        nonlocal next_tw_id
+        if time_windows is None:
+            return ""
+        key = (df, dt, tf, tt)
+        if key in tw_lookup:
+            return str(tw_lookup[key])
+        wid = next_tw_id
+        next_tw_id += 1
+        tw_lookup[key] = wid
+        time_windows.append((wid, df, dt, tf, tt))
+        return str(wid)
 
     def _is_tr_chain_connected(chain: list[tuple[int, bool]]) -> bool:
         if len(chain) < 2:
@@ -4816,27 +4875,7 @@ def apply_custom_overrides(
                 heapq.heappush(pq, (n_mid, n_hops, nxt_node, cur_path + [(olid, ofwd)]))
         return None
 
-    def _match_tr_point(p: dict) -> tuple[int, bool] | None:
-        px, py = wgs84_to_twd97(float(p["lon"]), float(p["lat"]))
-        hdg = float(p["heading_deg"])
-        hint = p.get("link_id_hint")
-        if hint is not None:
-            _ensure_tr_adj()
-            assert link_by_id_tr is not None
-            cand = link_by_id_tr.get(int(hint))
-            if cand is not None and cand.get("pts97"):
-                dist, _off, brg_fwd = sidx._project_point_to_link(px, py, cand["pts97"])
-                if dist <= 40.0:
-                    ow = cand.get("oneway", "both")
-                    ad_f = angle_diff_deg(hdg, brg_fwd) if ow in ("both", "forward") else 999.0
-                    ad_b = angle_diff_deg(hdg, (brg_fwd + 180.0) % 360.0) if ow in ("both", "backward") else 999.0
-                    if min(ad_f, ad_b) <= 45.0:
-                        return (int(hint), ad_f <= ad_b)
-        mp = sidx.match_link(px, py, hdg, max_dist_m=40.0, max_angle_deg=45.0)
-        if not mp:
-            return None
-        return (int(mp[0]), mp[1] == "forward")
-
+    existing_tr_keys = {(r[0], r[1], int(r[2]), int(r[3]), int(r[4]), str(r[5]), str(r[6])) for r in tr_work}
     tr_repaired = 0
     tr_repair_failed = 0
     for rule in cfg.get("turn_restrictions", []):
@@ -4907,7 +4946,7 @@ def apply_custom_overrides(
             if wid_s:
                 tw_ids_list.append(wid_s)
         tw_ids_str = ",".join(tw_ids_list) if tw_ids_list else str(rule.get("time_window_ids", ""))
-        tr_work.append((
+        tr_row = (
             str(rule.get("rule_type", "no_turn")),
             path,
             int(rule.get("applies_car", 1)),
@@ -4915,9 +4954,13 @@ def apply_custom_overrides(
             int(rule.get("applies_scooter", 1)),
             str(rule.get("days", "all")),
             tw_ids_str,
-            "custom_override",
-        ))
-        applied += 1
+            str(rule.get("source") or "custom_override"),
+        )
+        tr_key = tr_row[:7]
+        if tr_key not in existing_tr_keys:
+            existing_tr_keys.add(tr_key)
+            tr_work.append(tr_row)
+            applied += 1
 
     print(
         f"[Overrides] Applied {applied} active rules from {overrides_path}"

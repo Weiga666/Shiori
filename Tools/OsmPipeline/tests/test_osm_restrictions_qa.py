@@ -1603,5 +1603,85 @@ class TestDeg2SignalDedup(unittest.TestCase):
         self.assertEqual(links_other[0]["signal_fwd"], 0, "Should clear when same JG has another signaled node")
 
 
+class TestV49TurnRestrictionOverrides(unittest.TestCase):
+    """Regression suite for v49 turn_restriction_removals source_filter/link_id_hint & source preservation."""
+
+    def _mk_link(self, lid, u, v, coords, ow="both"):
+        pts97 = [bom.wgs84_to_twd97(lon, lat) for lon, lat in coords]
+        return {
+            "link_id": lid, "from_node": u, "to_node": v,
+            "name": f"road_{lid}", "route_ref": "", "road_class": "local", "road_form": "normal",
+            "oneway": ow, "length_m": 50,
+            "allow_car": 1, "allow_bigbike": 1, "allow_scooter": 1,
+            "coords": coords, "pts97": pts97,
+        }
+
+    def test_source_filter_removal_and_source_preserved_dedup_restore(self):
+        import json, tempfile
+        links = [
+            self._mk_link(0, 1, 2, [(121.5000, 25.0000), (121.5000, 25.0005)]),
+            self._mk_link(1, 2, 3, [(121.5000, 25.0005), (121.5005, 25.0005)]),
+            self._mk_link(2, 2, 4, [(121.5000, 25.0005), (121.4995, 25.0005)]),
+        ]
+        sidx = bom.OsmSpatialIndex(links, cell_m=100.0)
+        trs = [
+            ("no_path", "+0,+1", 1, 1, 1, "all", "26", "migrated_v45"),
+            ("no_path", "+0,+1", 1, 1, 1, "all", "26", "osm"),
+        ]
+        cfg = {
+            "turn_restriction_removals": [
+                {
+                    "id": "rm_v45_only",
+                    "enabled": True,
+                    "source_filter": "migrated_v45",
+                    "links": [
+                        {"lat": 25.00025, "lon": 121.5000, "heading_deg": 0.0, "link_id_hint": 0},
+                        {"lat": 25.0005, "lon": 121.50025, "heading_deg": 90.0, "link_id_hint": 1},
+                    ],
+                }
+            ],
+            "turn_restrictions": [
+                {
+                    "id": "v49_restore_1",
+                    "enabled": True,
+                    "source": "migrated_v49_restore",
+                    "rule_type": "no_path",
+                    "links": [
+                        {"lat": 25.00025, "lon": 121.5000, "heading_deg": 0.0, "link_id_hint": 0},
+                        {"lat": 25.0005, "lon": 121.49975, "heading_deg": 270.0, "link_id_hint": 2},
+                    ],
+                    "applies_car": 1, "applies_bigbike": 1, "applies_scooter": 1,
+                    "days": "all", "time_window_ids": "26",
+                },
+                {
+                    "id": "v49_restore_1_dup",
+                    "enabled": True,
+                    "source": "migrated_v49_restore",
+                    "rule_type": "no_path",
+                    "links": [
+                        {"lat": 25.00025, "lon": 121.5000, "heading_deg": 0.0, "link_id_hint": 0},
+                        {"lat": 25.0005, "lon": 121.49975, "heading_deg": 270.0, "link_id_hint": 2},
+                    ],
+                    "applies_car": 1, "applies_bigbike": 1, "applies_scooter": 1,
+                    "days": "all", "time_window_ids": "26",
+                },
+            ],
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as tf:
+            json.dump(cfg, tf)
+            ov_path = tf.name
+        try:
+            _, tr_out, applied = bom.apply_custom_overrides(
+                ov_path, links, sidx, [], trs, nodes=None, time_windows=[(26, "01-01", "12-31", "00:00", "24:00")]
+            )
+        finally:
+            os.remove(ov_path)
+        self.assertEqual(applied, 2)
+        self.assertEqual(len(tr_out), 2)
+        self.assertIn(("no_path", "+0,+1", 1, 1, 1, "all", "26", "osm"), tr_out)
+        self.assertNotIn(("no_path", "+0,+1", 1, 1, 1, "all", "26", "migrated_v45"), tr_out)
+        self.assertIn(("no_path", "+0,+2", 1, 1, 1, "all", "26", "migrated_v49_restore"), tr_out)
+
+
 if __name__ == "__main__":
     unittest.main()
