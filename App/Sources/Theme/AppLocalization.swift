@@ -110,13 +110,14 @@ public enum SHAppLocalizer {
 
     public static func laneGuidanceHint(laneCount: Int, mask: UInt8, lang: SHAppLanguage) -> String? {
         guard laneCount >= 2, mask != 0 else { return nil }
-        let fullMask = UInt8((1 << min(laneCount, 8)) - 1)
+        let clamped = min(laneCount, 8)
+        let fullMask = UInt8((1 << clamped) - 1)
         let active = mask & fullMask
         guard active != 0, active != fullMask else { return nil }
 
         let count = active.nonzeroBitCount
         let leftBit: UInt8 = 1
-        let rightBit: UInt8 = UInt8(1 << (laneCount - 1))
+        let rightBit: UInt8 = UInt8(1 << (clamped - 1))
         let hasLeft = (active & leftBit) != 0
         let hasRight = (active & rightBit) != 0
 

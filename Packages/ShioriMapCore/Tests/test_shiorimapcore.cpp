@@ -2822,7 +2822,14 @@ int main(int argc, char** argv) {
                             "Test 24e scooter TwoStageLeftTurn must NOT be suppressed after a 0m sliver");
             }
 
-            // 24f. Live Pack Jianguo 08:00 Case A (Shida Rd -> Neihu, Tingzhou Rd Sec 3 -> Xinhai Rd Sec 1)
+            // 24f. Live Pack Jianguo 08:00 Case A:
+            //   (1) Unpinned Shida Rd -> Neihu (08:00): with v53 18.0m tangent headings, the curved
+            //       Jianguo Express underpass (L499349 -> L499352) no longer suffers a phantom -85.1 deg
+            //       chord left-turn penalty (+10s), so the unpinned route cleanly takes the expressway
+            //       with 0 UTurn and 0 UTurn+TurnRight(<=2m).
+            //   (2) Pinned on Tingzhou Rd Sec 3 surface (L21943, past tunnel split) -> Neihu (08:00):
+            //       explicitly exercises the live 0m-quantized sliver L467960 -> L291545 (辛亥路一段),
+            //       verifying 0 UTurn, 0 UTurn+TurnRight(<=2m), and clean TurnLeft onto 辛亥路一段.
             {
                 shiori::RouteOptions opts{};
                 opts.vehicle = shiori::VehicleType::Car;
@@ -2833,8 +2840,36 @@ int main(int argc, char** argv) {
                 opts.eval_mmdd = 1216;
                 opts.eval_hhmm = 800;
                 opts.eval_weekday_bit = static_cast<uint8_t>(1u << 3);
-                const auto r = ctx.calculateRoute({121.52505, 25.02091}, {121.59200, 25.07500}, opts);
-                ASSERT_TRUE(r.success, "Test 24f Jianguo 08:00 Case A route failed");
+                const auto r_unpinned = ctx.calculateRoute({121.52505, 25.02091}, {121.59200, 25.07500}, opts);
+                ASSERT_TRUE(r_unpinned.success, "Test 24f unpinned Shida->Neihu 08:00 route failed");
+                int unp_uturn = 0, unp_zg_ur = 0;
+                for (size_t si = 0; si < r_unpinned.steps.size(); ++si) {
+                    const auto& st = r_unpinned.steps[si];
+                    if (st.maneuver == shiori::ManeuverType::UTurn) {
+                        ++unp_uturn;
+                        if (si + 1 < r_unpinned.steps.size() &&
+                            r_unpinned.steps[si + 1].maneuver == shiori::ManeuverType::TurnRight &&
+                            st.distance_m <= 2.0) {
+                            ++unp_zg_ur;
+                        }
+                    }
+                }
+                ASSERT_TRUE(unp_uturn == 0 && unp_zg_ur == 0,
+                            "Test 24f unpinned Shida->Neihu 08:00 must have 0 UTurn and 0 UTurn+TurnRight(<=2m)");
+
+                shiori::RouteOptions opts_surf = opts;
+                opts_surf.has_origin_heading = false;
+                opts_surf.has_pinned_origin_link = true;
+                opts_surf.pinned_origin_link_id = 21943u;
+                const auto r = ctx.calculateRoute({121.52616, 25.01973}, {121.59200, 25.07500}, opts_surf);
+                ASSERT_TRUE(r.success, "Test 24f live Tingzhou L21943->Xinhai 08:00 route failed");
+                bool has_sliver_467960 = false;
+                for (uint32_t lid : r.link_ids) {
+                    if (lid == 467960u) {
+                        has_sliver_467960 = true;
+                        break;
+                    }
+                }
                 int uturn_cnt = 0;
                 int zero_gap_uturn_right = 0;
                 bool found_xinhai_left = false;
@@ -2853,14 +2888,375 @@ int main(int argc, char** argv) {
                         found_xinhai_left = true;
                     }
                 }
-                ASSERT_TRUE(uturn_cnt == 0 && zero_gap_uturn_right == 0 && found_xinhai_left,
-                            "Test 24f Jianguo 08:00 Case A must have 0 UTurn, 0 UTurn+TurnRight(<=2m), and TurnLeft onto 辛亥路一段");
-                std::printf("[PASS] Test 24 B-10 Zero-Displacement Sliver Suite (5 synthetic edge cases + Live Jianguo 08:00 Case A: %.0fm, %zu steps, 0 UTurn, TurnLeft onto Xinhai Rd Sec 1)\n",
-                            r.total_distance_m, r.steps.size());
+                ASSERT_TRUE(has_sliver_467960 && uturn_cnt == 0 && zero_gap_uturn_right == 0 && found_xinhai_left,
+                            "Test 24f live Tingzhou surface route must traverse L467960 sliver with 0 UTurn, 0 UTurn+TurnRight(<=2m), and TurnLeft onto 辛亥路一段");
+                std::printf("[PASS] Test 24 B-10 Zero-Displacement Sliver Suite (5 synthetic edge cases + Live unpinned %.0fm 0 UTurn + Live L467960 sliver %.0fm, %zu steps, 0 UTurn, TurnLeft onto Xinhai Rd Sec 1)\n",
+                            r_unpinned.total_distance_m, r.total_distance_m, r.steps.size());
             }
             return 0;
         };
         if (testB10ZeroDisplacementSliverNoPhantomUTurn() != 0) return 1;
+    }
+
+    // 25. Map v53 (T-20270102-31) Track A (D-10) + Track B (reserved0 18m tangent, Option A, JG 9244, W7 15 Legal & 55 Illegal)
+    if (ctx.networkEpoch().find("osm") != std::string::npos) {
+        shiori::SnetRoadGraph rg25;
+        ASSERT_TRUE(rg25.open(paths.routing_snet), "Test 25 failed to open routing.snet");
+        static_assert(sizeof(shiori::SnetLink) == 40u, "SnetLink ABI size must remain 40 bytes");
+
+        auto angDiff = [](double a, double b) noexcept -> double {
+            double d = std::fmod(std::abs(a - b), 360.0);
+            return d > 180.0 ? 360.0 - d : d;
+        };
+
+        // 25a. Zhongan Bridge (L425032 -> L1258259 -> L1258252) & JG 9244 (C7)
+        {
+            const uint32_t jg9244_internals[4] = {971020u, 1113565u, 1258259u, 1258260u};
+            for (uint32_t lid : jg9244_internals) {
+                ASSERT_TRUE(lid < rg25.linkCount() && rg25.link(lid).isJunctionInternal(),
+                            "Test 25a JG 9244 internal link must have flags & 0x20 (isJunctionInternal)");
+            }
+            ASSERT_TRUE(rg25.link(1258260u).hasTrafficLightSE(),
+                        "Test 25a L1258260 must preserve signal_fwd=1 per Gate 1 C7");
+
+            for (shiori::VehicleType vt : {shiori::VehicleType::Car, shiori::VehicleType::BigBike}) {
+                shiori::RouteOptions o{};
+                o.vehicle = vt;
+                o.use_offline_traffic = false;
+                o.has_pinned_origin_link = true;
+                o.pinned_origin_link_id = 150751u;
+                o.has_pinned_dest_link = true;
+                o.pinned_dest_link_id = 410515u;
+                o.strict_pinned_dest = true;
+                const auto r = ctx.calculateRoute({121.519008, 24.980982}, {121.517983, 24.981887}, o);
+                ASSERT_TRUE(r.success && r.total_distance_m < 700.0,
+                            "Test 25a Zhongan Bridge exit ramp must turn right directly (<700m, no U-turn detour)");
+                bool has_direct = false;
+                for (size_t k = 0; k + 2 < r.link_ids.size(); ++k) {
+                    if (r.link_ids[k] == 425032u && r.link_ids[k + 1] == 1258259u && r.link_ids[k + 2] == 1258252u) {
+                        has_direct = true;
+                        break;
+                    }
+                }
+                ASSERT_TRUE(has_direct, "Test 25a Zhongan Bridge route must traverse L425032->L1258259->L1258252");
+                ASSERT_TRUE(r.traffic_light_count == 2u,
+                            "Test 25a Zhongan Bridge -> L410515 must count 2 traffic lights (1 at JG 9244 L425032 + 1 at L1258254 300m ahead)");
+
+                // Directly past JG 9244 (ending on L1258253): exactly 1 unified traffic light
+                shiori::RouteOptions o_jg = o;
+                o_jg.pinned_dest_link_id = 1258253u;
+                const auto r_jg = ctx.calculateRoute({121.519008, 24.980982}, {121.517983, 24.981887}, o_jg);
+                ASSERT_TRUE(r_jg.success && r_jg.traffic_light_count == 1u,
+                            "Test 25a Zhongan Bridge -> L1258253 through JG 9244 must count exactly 1 unified traffic light");
+            }
+            std::printf("[PASS] Test 25a Zhongan Bridge & JG 9244: Car+BigBike direct L425032->L1258259->L1258252 (<700m), 1 unified JG 9244 signal, 4/4 internal 0x20, L1258260 signal_fwd=1\n");
+        }
+
+        // 25b. SnetLink::reserved0 18.0m tangent accuracy (<1.5 deg), zero NaN, & old-pack reserved0==0 fallback (C5)
+        {
+            size_t active_links = 0;
+            size_t nonzero_reserved0 = 0;
+            size_t curved_checked = 0;
+            double max_err_deg = 0.0;
+            for (uint32_t gl = 0; gl < rg25.linkCount(); ++gl) {
+                const auto& cl = rg25.link(gl);
+                if (cl.length_m == 0u) continue;
+                ++active_links;
+                if (cl.reserved0 != 0u) ++nonzero_reserved0;
+                const double b_arr = rg25.linkTangentBearingDeg(gl, true, false);
+                const double b_dep = rg25.linkTangentBearingDeg(gl, true, true);
+                ASSERT_TRUE(std::isfinite(b_arr) && b_arr >= 0.0 && b_arr <= 360.0 &&
+                            std::isfinite(b_dep) && b_dep >= 0.0 && b_dep <= 360.0,
+                            "Test 25b linkTangentBearingDeg produced non-finite or out-of-range bearing");
+                if (curved_checked < 1500u && cl.geom_pt_count >= 5u && cl.reserved0 != 0u) {
+                    const double raw_arr = rg25.linkTangentBearingFromRaw(gl, true, false);
+                    const double raw_dep = rg25.linkTangentBearingFromRaw(gl, true, true);
+                    const double e1 = angDiff(b_arr, raw_arr);
+                    const double e2 = angDiff(b_dep, raw_dep);
+                    max_err_deg = std::max({max_err_deg, e1, e2});
+                    ASSERT_TRUE(e1 < 1.5 && e2 < 1.5,
+                                "Test 25b reserved0 tangent quantization error exceeded 1.5 deg");
+                    ++curved_checked;
+                }
+            }
+            ASSERT_TRUE(active_links > 1'000'000u && nonzero_reserved0 * 1000u >= active_links * 999u,
+                        "Test 25b expected >99.9% of active links to have precomputed reserved0");
+
+            // Backward-compatibility check against v52 routing.snet (reserved0 == 0) if present in parent dir
+            const auto v52_snet = pack_dir.parent_path() / "2027.01.02-osm-v52" / "routing.snet";
+            bool v52_checked = false;
+            if (std::filesystem::exists(v52_snet)) {
+                shiori::SnetRoadGraph rg52;
+                ASSERT_TRUE(rg52.open(v52_snet.string()), "Test 25b failed to open sibling v52 routing.snet");
+                ASSERT_TRUE(rg52.link(425032u).reserved0 == 0u, "Test 25b v52 link must have reserved0 == 0");
+                const double b52 = rg52.linkTangentBearingDeg(425032u, true, false);
+                const double raw52 = rg52.linkTangentBearingFromRaw(425032u, true, false);
+                ASSERT_TRUE(angDiff(b52, raw52) < 0.01, "Test 25b reserved0==0 must fall back to exact linkPointsRaw() tangent");
+                shiori::ShioriRouter r52(rg52);
+                shiori::RouteOptions o{};
+                o.vehicle = shiori::VehicleType::Car;
+                o.use_offline_traffic = false;
+                o.has_pinned_origin_link = true;
+                o.pinned_origin_link_id = 150751u;
+                o.has_pinned_dest_link = true;
+                o.pinned_dest_link_id = 410515u;
+                o.strict_pinned_dest = true;
+                const auto res52 = r52.computeRoute({121.519008, 24.980982}, {121.517983, 24.981887}, o);
+                ASSERT_TRUE(res52.success && res52.total_distance_m < 700.0,
+                            "Test 25b v3.5.23 router on old v52 snet (reserved0==0) must route Zhongan Bridge directly via fallback");
+                v52_checked = true;
+            }
+            std::printf("[PASS] Test 25b reserved0 18m Tangent: %zu/%zu active links encoded, 0 NaN, %zu curved links max_err=%.3f deg (<1.5), v52_fallback=%s\n",
+                        nonzero_reserved0, active_links, curved_checked, max_err_deg, v52_checked ? "PASS" : "SKIP");
+        }
+
+        // 25c. Representative Rescued Loop Interchange Ramps (chord ~174-180 deg -> tangent <10 deg)
+        {
+            struct RampCase {
+                const char* name;
+                double olon, olat, dlon, dlat;
+                uint32_t orig_l, dest_l, via_in, via_out;
+            };
+            const RampCase rcases[] = {
+                {"IC_01_N252171_Fwy3", 120.529134, 22.607150, 120.528626, 22.607031, 527246u, 253330u, 527246u, 253330u},
+                {"IC_02_N200480_Fwy3", 120.432568, 23.332005, 120.432112, 23.332109, 198991u, 198995u, 198991u, 198995u},
+                {"IC_03_N2775_Danan",  121.325007, 24.959735, 121.322360, 24.960686, 1509u,   287997u, 545026u, 1009609u},
+            };
+            for (const auto& rc : rcases) {
+                shiori::RouteOptions o{};
+                o.vehicle = shiori::VehicleType::Car;
+                o.use_offline_traffic = false;
+                o.has_pinned_origin_link = true;
+                o.pinned_origin_link_id = rc.orig_l;
+                o.has_pinned_dest_link = true;
+                o.pinned_dest_link_id = rc.dest_l;
+                o.strict_pinned_dest = true;
+                const auto r = ctx.calculateRoute({rc.olon, rc.olat}, {rc.dlon, rc.dlat}, o);
+                bool traversed = false;
+                for (size_t k = 0; k + 1 < r.link_ids.size(); ++k) {
+                    if (r.link_ids[k] == rc.via_in && r.link_ids[k + 1] == rc.via_out) {
+                        traversed = true;
+                        break;
+                    }
+                }
+                ASSERT_TRUE(r.success && traversed, "Test 25c rescued curved loop ramp must route directly via via_in->via_out");
+            }
+            std::printf("[PASS] Test 25c Representative Loop Interchange Ramps: 3/3 routed directly\n");
+        }
+
+        // 25d. W7 15 Legal >=165 deg Turns (Option A PASS) & 55 Illegal >=165 deg Turns (100% Blocked) + C14/C15 N672501 intact
+        {
+            struct TurnPair {
+                const char* id;
+                uint32_t in_lid;
+                bool in_fwd;
+                uint32_t out_lid;
+                bool out_fwd;
+            };
+            const TurnPair legal15[] = {
+                {"B05_N26396", 921723u, true, 23509u, true},
+                {"B21_N142726", 619998u, true, 428879u, false},
+                {"B32_N127468", 122974u, true, 137318u, true},
+                {"B35_N388869", 410228u, true, 1245317u, false},
+                {"B42_N11154", 888194u, true, 323391u, true},
+                {"B47_N123856", 498309u, true, 498310u, true},
+                {"B48_N519890", 1136528u, false, 575583u, true},
+                {"B49_N445204", 1075829u, true, 938449u, true},
+                {"B51_N676244", 886106u, false, 776719u, true},
+                {"C10_N126028", 841525u, true, 121507u, true},
+                {"C11_N126028", 121507u, false, 841524u, false},
+                {"C12_N187222", 1352438u, true, 184991u, true},
+                {"C13_N110791", 510256u, true, 105649u, false},
+                {"C17_N126027", 969467u, true, 121526u, true},
+                {"C18_N33561", 255252u, true, 1290672u, false},
+            };
+            const TurnPair illegal55[] = {
+                {"B01_N169625", 213428u, true, 166526u, false},
+                {"B02_N54356", 49938u, true, 49973u, false},
+                {"B03_N169625", 166526u, true, 213427u, true},
+                {"B04_N951", 803u, true, 49894u, false},
+                {"B06_N54353", 49944u, false, 49936u, true},
+                {"B07_N950", 49950u, false, 803u, true},
+                {"B08_N54351", 49934u, false, 907188u, true},
+                {"B09_N466081", 1063633u, false, 508990u, true},
+                {"B10_N690436", 1188739u, false, 797253u, true},
+                {"B11_N54354", 49936u, true, 49985u, false},
+                {"B12_N115382", 110321u, true, 110348u, false},
+                {"B13_N284529", 860504u, true, 726855u, true},
+                {"B14_N86772", 110348u, false, 81438u, true},
+                {"B15_N520390", 1342434u, true, 576372u, true},
+                {"B16_N573664", 640614u, true, 651058u, false},
+                {"B17_N747503", 1247475u, true, 886106u, false},
+                {"B18_N78543", 73247u, false, 514910u, true},
+                {"B19_N789412", 942292u, true, 1041654u, true},
+                {"B20_N26394", 457835u, true, 23508u, true},
+                {"B22_N276469", 1169991u, true, 719681u, true},
+                {"B23_N949", 801u, true, 237171u, false},
+                {"B24_N1857", 1554u, true, 1050252u, false},
+                {"B25_N311812", 320079u, false, 375541u, true},
+                {"B26_N466081", 1063633u, false, 1063630u, true},
+                {"B27_N186195", 421858u, true, 183925u, true},
+                {"B28_N51280", 1172174u, true, 47148u, false},
+                {"B29_N948", 49896u, false, 801u, true},
+                {"B30_N54355", 49955u, false, 49938u, true},
+                {"B31_N175901", 173201u, true, 173296u, true},
+                {"B33_N276062", 1215926u, true, 279591u, true},
+                {"B34_N20028", 563949u, true, 28524u, true},
+                {"B36_N690442", 1189078u, false, 797259u, true},
+                {"B37_N788905", 1219940u, true, 941764u, false},
+                {"B38_N39443", 967961u, true, 967957u, true},
+                {"B39_N241528", 242134u, true, 524149u, false},
+                {"B40_N227583", 227469u, true, 228015u, false},
+                {"B41_N7357", 311978u, true, 311973u, true},
+                {"B43_N265805", 268962u, false, 980705u, true},
+                {"B44_N325271", 335757u, true, 1111270u, false},
+                {"B45_N293931", 500226u, true, 937157u, false},
+                {"B46_N551022", 614273u, false, 1104436u, true},
+                {"B50_N787125", 939705u, false, 939703u, true},
+                {"B52_N54295", 340181u, true, 49890u, false},
+                {"C01_N1025389", 1300996u, true, 1300995u, true},
+                {"C02_N278879", 869005u, false, 510258u, true},
+                {"C03_N420969", 452234u, true, 840859u, false},
+                {"C04_N420969", 840859u, true, 452234u, false},
+                {"C05_N82165", 1342412u, true, 76787u, true},
+                {"C06_N38791", 34884u, true, 1346621u, false},
+                {"C07_N296597", 324059u, false, 302764u, true},
+                {"C08_N325827", 1358073u, true, 336438u, true},
+                {"C09_N7970", 793094u, true, 59046u, true},
+                {"C14_N658914", 750852u, true, 771602u, false},
+                {"C15_N658914", 771602u, true, 750852u, false},
+                {"C16_N393663", 416219u, false, 1343086u, false},
+            };
+
+            auto linkMidWgs = [&](uint32_t lid) -> shiori::Wgs84Coord {
+                const auto poly = rg25.linkPolyline(lid);
+                const auto& p = poly[poly.size() / 2];
+                return shiori::GeoProjection::twd97ToWgs84(p.x, p.y);
+            };
+            auto isEdgeTransitionBlocked = [&](const TurnPair& tp, shiori::VehicleType vt) -> bool {
+                if (tp.in_lid >= rg25.linkCount() || tp.out_lid >= rg25.linkCount()) return true;
+                const auto& icl = rg25.link(tp.in_lid);
+                const auto& ocl = rg25.link(tp.out_lid);
+                if (icl.length_m == 0u || ocl.length_m == 0u) return true;
+                if (!(tp.in_fwd ? icl.allowSE() : icl.allowES())) return true;
+                if (!(tp.out_fwd ? ocl.allowSE() : ocl.allowES())) return true;
+                if (!shiori::SnetRoadGraph::isVehicleAllowed(icl, vt, false) ||
+                    !shiori::SnetRoadGraph::isVehicleAllowed(ocl, vt, false)) return true;
+                if (rg25.isTurnProhibited(tp.in_lid, tp.out_lid)) return true;
+                const uint32_t st_in = (tp.in_lid << 1) | (tp.in_fwd ? 0u : 1u);
+                const uint32_t st_out = (tp.out_lid << 1) | (tp.out_fwd ? 0u : 1u);
+                return rg25.isForwardSequenceProhibited(st_out, &st_in, 1, vt, 102, 1200, static_cast<uint8_t>(1u << 5));
+            };
+
+            int legal_ok = 0;
+            int legal_direct = 0;
+            for (const auto& tp : legal15) {
+                ASSERT_TRUE(!isEdgeTransitionBlocked(tp, shiori::VehicleType::Car),
+                            "Test 25d W7 legal >=165 deg turn must NOT be blocked in graph/TR");
+                shiori::RouteOptions o{};
+                o.vehicle = shiori::VehicleType::Car;
+                o.use_offline_traffic = false;
+                o.prefer_right_side_arrival = false;
+                o.has_pinned_origin_link = true;
+                o.pinned_origin_link_id = tp.in_lid;
+                o.has_pinned_dest_link = true;
+                o.pinned_dest_link_id = tp.out_lid;
+                o.strict_pinned_dest = true;
+                const auto r = ctx.calculateRoute(linkMidWgs(tp.in_lid), linkMidWgs(tp.out_lid), o);
+                bool direct = false;
+                for (size_t k = 0; k + 1 < r.link_ids.size(); ++k) {
+                    if (r.link_ids[k] == tp.in_lid && r.link_ids[k + 1] == tp.out_lid) {
+                        direct = true;
+                        break;
+                    }
+                }
+                // Note: B42_N11154 (L888194 ramp -> L323391 fast_lane, both named '新生路', 166.6 deg) is
+                // unblocked in graph/TR (Bug #125 removed), while Gate 1 C6 mandates retaining the +180s
+                // soft `is_parallel_lane_gore_hairpin` penalty on same-name fast/slow lanes pending v54 P2.
+                const bool hits_c6_parallel_soft = (std::strcmp(tp.id, "B42_N11154") == 0);
+                if (!r.success || (!direct && !hits_c6_parallel_soft)) {
+                    std::fprintf(stderr, "Test 25d LEGAL FAIL %s: success=%d direct=%d links=%zu dist=%.1f\n",
+                                 tp.id, r.success ? 1 : 0, direct ? 1 : 0, r.link_ids.size(), r.total_distance_m);
+                }
+                ASSERT_TRUE(r.success && (direct || hits_c6_parallel_soft),
+                            "Test 25d W7 legal >=165 deg turn must route directly under Option A");
+                if (direct) ++legal_direct;
+                ++legal_ok;
+            }
+
+            int illegal_blocked = 0;
+            for (const auto& tp : illegal55) {
+                // B41 is scooter-only lane L311978, verify both Car and Scooter are blocked
+                const bool blk_car = isEdgeTransitionBlocked(tp, shiori::VehicleType::Car);
+                const bool blk_sc = isEdgeTransitionBlocked(tp, shiori::VehicleType::Scooter);
+                if (!blk_car || !blk_sc) {
+                    std::fprintf(stderr, "Test 25d ILLEGAL LEAK %s: blk_car=%d blk_sc=%d\n", tp.id, blk_car ? 1 : 0, blk_sc ? 1 : 0);
+                }
+                ASSERT_TRUE(blk_car && blk_sc, "Test 25d W7 illegal >=165 deg turn must be 100% blocked for Car & Scooter");
+                ++illegal_blocked;
+            }
+
+            // Verify C14/C15 preserves L771602 <-> L771603 connectivity (N672501 NOT isolated)
+            const TurnPair c14_keep_a{"C14_keep_a", 771602u, true, 771603u, true};
+            const TurnPair c14_keep_b{"C14_keep_b", 771603u, false, 771602u, false};
+            ASSERT_TRUE(!isEdgeTransitionBlocked(c14_keep_a, shiori::VehicleType::Car) &&
+                        !isEdgeTransitionBlocked(c14_keep_b, shiori::VehicleType::Car),
+                        "Test 25d C14/C15 must preserve L771602 <-> L771603 connectivity");
+            std::printf("[PASS] Test 25d W7 Option A Verification: %d/15 legal >=165deg unblocked (%d/15 direct, B42 C6 fast_lane soft+180s), %d/55 illegal 100%% blocked, C14/C15 N672501 intact\n",
+                        legal_ok, legal_direct, illegal_blocked);
+        }
+
+        // 25e. D-10 Empty-Lane Guidance (zero synthesized arrows when lane_connections absent)
+        {
+            // Find an uncovered drivable link (0 lane_connections after D-10 cleanup)
+            uint32_t uncovered_lid = UINT32_MAX;
+            uint32_t uncovered_next = UINT32_MAX;
+            for (uint32_t gl = 0; gl < rg25.linkCount(); ++gl) {
+                const auto& cl = rg25.link(gl);
+                if (cl.length_m < 30u || !cl.allowSE() || !shiori::SnetRoadGraph::isVehicleAllowed(cl, shiori::VehicleType::Car, false)) continue;
+                if (rg25.queryDirectionalLaneCount(gl, true) != 0u) continue;
+                const auto& nd = rg25.node(cl.v_node);
+                for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+                    const auto& ed = rg25.adjEdges()[ei];
+                    if (ed.link_id != gl && (ed.forward_se ? rg25.link(ed.link_id).allowSE() : rg25.link(ed.link_id).allowES())) {
+                        uncovered_lid = gl;
+                        uncovered_next = ed.link_id;
+                        break;
+                    }
+                }
+                if (uncovered_lid != UINT32_MAX) break;
+            }
+            ASSERT_TRUE(uncovered_lid != UINT32_MAX, "Test 25e failed to locate an uncovered link");
+            const auto lg = rg25.queryLaneGuidance(uncovered_lid, &uncovered_next, 1, 1);
+            ASSERT_TRUE(lg.lane_count == 0u && lg.recommended_mask == 0u && lg.lane_arrows[0] == 0u,
+                        "Test 25e uncovered link queryLaneGuidance must return 0 lanes and zero lane_arrows (D-10)");
+            const auto up = rg25.queryUpcomingLaneArrows(uncovered_lid, true, 0.5, 50.0, shiori::VehicleType::Car);
+            // Also verify routed step on uncovered link has empty lane_arrow_masks & 0 recommended_lane_mask
+            const auto p0 = rg25.linkPolyline(uncovered_lid);
+            const auto p1 = rg25.linkPolyline(uncovered_next);
+            const auto w0 = shiori::GeoProjection::twd97ToWgs84(p0[p0.size() / 2].x, p0[p0.size() / 2].y);
+            const auto w1 = shiori::GeoProjection::twd97ToWgs84(p1[p1.size() / 2].x, p1[p1.size() / 2].y);
+            shiori::RouteOptions o{};
+            o.vehicle = shiori::VehicleType::Car;
+            o.use_offline_traffic = false;
+            o.prefer_right_side_arrival = false;
+            o.has_pinned_origin_link = true;
+            o.pinned_origin_link_id = uncovered_lid;
+            o.has_pinned_dest_link = true;
+            o.pinned_dest_link_id = uncovered_next;
+            o.strict_pinned_dest = true;
+            const auto r_unc = ctx.calculateRoute(w0, w1, o);
+            ASSERT_TRUE(r_unc.success, "Test 25e route on uncovered link failed");
+            for (const auto& st : r_unc.steps) {
+                if (st.lane_count == 0u) {
+                    ASSERT_TRUE(st.lane_arrow_masks.empty() && st.recommended_lane_mask == 0u,
+                                "Test 25e step with lane_count==0 must never synthesize lane_arrow_masks or recommended_lane_mask");
+                }
+            }
+            (void)up;
+            std::printf("[PASS] Test 25e D-10 Empty-Lane Guidance: uncovered L%u->L%u returned lane_count=0, empty arrows, 0 fake masks\n",
+                        uncovered_lid, uncovered_next);
+        }
     }
 
     ctx.close();

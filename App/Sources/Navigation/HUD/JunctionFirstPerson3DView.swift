@@ -4968,6 +4968,22 @@ extension SHJunction3DMath {
         return (CGFloat(clamped) + 0.5 - CGFloat(n) * 0.5) * laneW
     }
 
+    /// Returns the lateral center of the forward carriageway when real lane guidance data is absent (D-10 / Gate 1 C3):
+    /// - On undivided two-way roads (`isDividedCenter == true`), returns the exact center of the forward half-carriageway
+    ///   (`+R` side of the double-yellow centerline) so the guidance ribbon NEVER rides on the double-yellow line.
+    /// - On one-way, physically divided, or shared-alley roads, returns `0.0`.
+    public static func forwardCarriagewayCenterOffset(
+        deckWidth: Float,
+        twoWaySpec: UndividedTwoWayLayout?
+    ) -> Float {
+        if let spec = twoWaySpec, spec.isDividedCenter, spec.totalLanes > 0 {
+            let effDeckW = (deckWidth.isFinite && deckWidth > 0.1) ? deckWidth : Float(spec.deckWidth)
+            let laneW = effDeckW / Float(spec.totalLanes)
+            return ((Float(spec.oppLanes) + Float(spec.fwdLanes) * 0.5) - Float(spec.totalLanes) * 0.5) * laneW
+        }
+        return 0.0
+    }
+
     /// Normalizes a segment's `onewayFlags`: when `ow == 2` (reverse one-way), reverses both `points` and `zValues`
     /// and sets `normalizedOneway = 1` so `+T` ALWAYS points in the legal forward driving direction.
     public static func normalizeSegmentOnewayDirection(
@@ -7418,6 +7434,7 @@ private enum SHJunction3DSceneBuilder {
         var points: [CGPoint]
         var zValues: [Float]
         var inferredLanes: Int
+        var explicitLanes: Int
         let sideSign: Float
         let minForkVertDist: Float
         let divergenceAngleDeg: Float
@@ -8215,7 +8232,8 @@ private enum SHJunction3DSceneBuilder {
             }
         }
 
-        let laneW = SHJunction3DMath.standardLaneWidthMeters
+        let laneW = laneWidthOverride ?? SHJunction3DMath.standardLaneWidthMeters
+        guard laneW.isFinite, laneW > 0.1 else { return }
         for divIdx in 1..<lanes {
             let lat = centerOffset + (Float(divIdx) - Float(lanes) * 0.5) * laneW
             var dCursor = sStart
@@ -8899,7 +8917,7 @@ private enum SHJunction3DSceneBuilder {
             var activeHasElevated: Bool = false
             var activePostForkIsRamp: Bool = false
             var isActiveFreewayMainline: Bool = false
-            var downstreamMerges: [(dAfterFork: Float, lanes: Int)] = []
+            var downstreamMerges: [(dAfterFork: Float, lanes: Int, hasExplicitLanes: Bool)] = []
             var appTwoWayM: Float = 0.0
             var appAlleyM: Float = 0.0
             var appOneWayM: Float = 0.0
@@ -8958,7 +8976,7 @@ private enum SHJunction3DSceneBuilder {
                         }
                     }
                     if minS >= sExitProbeStart + 16.0 && minS <= sExitProbeStart + 95.0 {
-                        downstreamMerges.append((dAfterFork: minS - sExitProbeStart, lanes: segLanes))
+                        downstreamMerges.append((dAfterFork: minS - sExitProbeStart, lanes: segLanes, hasExplicitLanes: seg.laneCount > 0))
                     }
                 } else if seg.isRamp {
                     activePostForkIsRamp = true
@@ -9243,6 +9261,7 @@ private enum SHJunction3DSceneBuilder {
                 var zValues: [Float]
                 let width: Float
                 let lanes: Int
+                let explicitLanes: Int
                 let frc: UInt8
                 let roadForm: UInt8
                 let isRamp: Bool
@@ -9339,11 +9358,13 @@ private enum SHJunction3DSceneBuilder {
                         } else if Swift.abs(recAppOffsetHint) > 0.15 {
                             compSide = recAppOffsetHint <= 0.0 ? 1.0 : -1.0
                         }
+                        let segExplicitLanes = seg.laneCount > 0 ? max(1, min(6, Int(seg.laneCount))) : 0
                         forwardCompetingCandidates.append(
                             ForwardCompetingCandidate(
                                 points: compPts,
                                 zValues: compZ,
                                 inferredLanes: segLanes,
+                                explicitLanes: segExplicitLanes,
                                 sideSign: compSide,
                                 minForkVertDist: minForkVertDist,
                                 divergenceAngleDeg: divAngleDeg,
@@ -9357,6 +9378,7 @@ private enum SHJunction3DSceneBuilder {
                     }
                 }
 
+                let segExplicitLanes = seg.laneCount > 0 ? max(1, min(6, Int(seg.laneCount))) : 0
                 let segIsTwoWay = ((seg.onewayFlags & 3) == 3 || (seg.onewayFlags & 3) == 0) && !seg.isRamp && seg.roadForm != 1
                 let segIsSharedAlley = segIsTwoWay && seg.frc >= 7 && seg.widthDecimeters <= 1 && segLanes <= 1
                 rawContextSegments.append(
@@ -9366,6 +9388,7 @@ private enum SHJunction3DSceneBuilder {
                         zValues: segZ,
                         width: segWidth,
                         lanes: segLanes,
+                        explicitLanes: segExplicitLanes,
                         frc: seg.frc,
                         roadForm: seg.roadForm,
                         isRamp: seg.isRamp,
@@ -9469,6 +9492,7 @@ private enum SHJunction3DSceneBuilder {
                         consumedCompIdxs.insert(bestCompIdx)
                         let chosen = forwardCompetingCandidates[bestCompIdx]
                         forwardCompetingCandidates[fcIdx].inferredLanes = max(forwardCompetingCandidates[fcIdx].inferredLanes, chosen.inferredLanes)
+                        forwardCompetingCandidates[fcIdx].explicitLanes = max(forwardCompetingCandidates[fcIdx].explicitLanes, chosen.explicitLanes)
                         let addPts = bestRev ? Array(chosen.points.reversed()) : chosen.points
                         let addZ = bestRev ? Array(chosen.zValues.reversed()) : chosen.zValues
                         let rsAdd = Self.resamplePolyline3D(points: addPts, zValues: addZ, maxStepMeters: 2.5)
@@ -9478,6 +9502,7 @@ private enum SHJunction3DSceneBuilder {
                         }
                     } else if let chosen = bestCtxSeg {
                         consumedCtxIds.insert(chosen.segIdx)
+                        forwardCompetingCandidates[fcIdx].explicitLanes = max(forwardCompetingCandidates[fcIdx].explicitLanes, chosen.explicitLanes)
                         let addPts = bestRev ? Array(chosen.points.reversed()) : chosen.points
                         let addZ = bestRev ? Array(chosen.zValues.reversed()) : chosen.zValues
                         let rsAdd = Self.resamplePolyline3D(points: addPts, zValues: addZ, maxStepMeters: 2.5)
@@ -9688,6 +9713,7 @@ private enum SHJunction3DSceneBuilder {
                 let s0: Float
                 let s1: Float
                 let lanes: Int
+                let explicitLanes: Int
                 let frc: UInt8
                 let roadForm: UInt8
             }
@@ -9706,6 +9732,7 @@ private enum SHJunction3DSceneBuilder {
                 let isRoundabout: Bool
                 let isClosedLoop: Bool
                 var dominantLanes: Int
+                var dominantExplicitLanes: Int
                 var laneW: Float
                 let isTwoWay: Bool
                 var twoWaySpec: SHJunction3DMath.UndividedTwoWayLayout?
@@ -9857,7 +9884,7 @@ private enum SHJunction3DSceneBuilder {
                                 cZ.append(lk.zs[k])
                             }
                         }
-                        intervals.append(ChainInterval(s0: startS, s1: accLen, lanes: lk.lanes, frc: lk.seg.frc, roadForm: lk.seg.roadForm))
+                        intervals.append(ChainInterval(s0: startS, s1: accLen, lanes: lk.lanes, explicitLanes: lk.seg.explicitLanes, frc: lk.seg.frc, roadForm: lk.seg.roadForm))
                     }
                     guard cPts.count >= 2, cPts.count == cZ.count else { continue }
 
@@ -9916,8 +9943,22 @@ private enum SHJunction3DSceneBuilder {
                     let fTot = max(Float(1e-3), fCum.last ?? 1.0)
                     let scaleS: Float = accLen > 1e-3 ? (accLen / fTot) : 1.0
                     var laneWeightMap: [Int: Float] = [:]
-                    for iv in intervals { laneWeightMap[iv.lanes, default: 0.0] += max(Float(1.0), iv.s1 - iv.s0) }
+                    var explicitLaneWeightMap: [Int: Float] = [:]
+                    var explicitWeightTotal: Float = 0.0
+                    var totalIntervalWeight: Float = 0.0
+                    for iv in intervals {
+                        let w = max(Float(1.0), iv.s1 - iv.s0)
+                        laneWeightMap[iv.lanes, default: 0.0] += w
+                        totalIntervalWeight += w
+                        if iv.explicitLanes > 0 {
+                            explicitLaneWeightMap[iv.explicitLanes, default: 0.0] += w
+                            explicitWeightTotal += w
+                        }
+                    }
                     let dominantLanes = laneWeightMap.max(by: { $0.value < $1.value })?.key ?? (intervals.first?.lanes ?? 2)
+                    let dominantExplicitLanes: Int = (explicitWeightTotal >= totalIntervalWeight * 0.5)
+                        ? (explicitLaneWeightMap.max(by: { $0.value < $1.value })?.key ?? 0)
+                        : 0
 
                     let isAllRampChain = links.allSatisfy { $0.seg.isRamp }
                     let minChainFrc = links.map { $0.seg.frc }.min() ?? seed.frc
@@ -9956,6 +9997,7 @@ private enum SHJunction3DSceneBuilder {
                             isRoundabout: isRbMode,
                             isClosedLoop: isClosedLoop,
                             dominantLanes: dominantLanes,
+                            dominantExplicitLanes: dominantExplicitLanes,
                             laneW: chainLaneW,
                             isTwoWay: isTwoWayMode,
                             twoWaySpec: chainTwoWaySpec,
@@ -10107,6 +10149,7 @@ private enum SHJunction3DSceneBuilder {
             var splitExWArr: [Float] = []
             var splitExNorms: [(rx: Float, ry: Float)] = []
             var splitExMaxLanes: Int = layout.exitLanes
+            var splitExMaxHasExplicitLanes: Bool = false
             var renderRoutePts = fullPts
             var renderRouteZ = fullZ
             var renderRouteCum = fullCum
@@ -10146,6 +10189,9 @@ private enum SHJunction3DSceneBuilder {
                         dsMergeD = dm.dAfterFork
                         dsTargetW = Float(dm.lanes) * SHJunction3DMath.standardLaneWidthMeters
                         splitExMaxLanes = max(splitExMaxLanes, dm.lanes)
+                        if dm.hasExplicitLanes {
+                            splitExMaxHasExplicitLanes = true
+                        }
                     }
                 }
                 splitExWArr = exCumTmp.map { d in
@@ -11125,7 +11171,7 @@ private enum SHJunction3DSceneBuilder {
                             exclusionCorridors: otherCorridors,
                             ignoreParallelCorridors: true
                         )
-                        if tw.totalLanes >= 3 {
+                        if ch.dominantExplicitLanes >= 2 && tw.totalLanes >= 3 {
                             Self.addLaneDividerDashItems(
                                 to: &renderItems,
                                 materials: &materials,
@@ -11145,7 +11191,7 @@ private enum SHJunction3DSceneBuilder {
                             )
                         }
                     } else if ch.minFrc <= 4 {
-                        for iv in ch.intervals where iv.lanes >= 2 && iv.frc <= 4 && iv.roadForm != 1 {
+                        for iv in ch.intervals where iv.explicitLanes >= 2 && iv.lanes >= 2 && iv.frc <= 4 && iv.roadForm != 1 {
                             let sA = iv.s0 / ch.scaleS
                             let sB = iv.s1 / ch.scaleS
                             Self.addLaneDividerDashItems(
@@ -11288,7 +11334,7 @@ private enum SHJunction3DSceneBuilder {
                 ) {
                     renderItems.append(PreparedRoadRenderItem(geometry: .mesh(compDeck), materialKey: pureAsphaltMatKey, renderingOrder: 2))
                 }
-                if compLanes >= 2 && !isOneLaneExpansion && cand.roadForm != 1 {
+                if cand.explicitLanes >= 2 && compLanes >= 2 && !isOneLaneExpansion && cand.roadForm != 1 {
                     Self.addLaneDividerDashItems(
                         to: &renderItems,
                         materials: &materials,
@@ -11384,7 +11430,7 @@ private enum SHJunction3DSceneBuilder {
                     ) {
                         renderItems.append(PreparedRoadRenderItem(geometry: .mesh(appDeck), materialKey: pureAsphaltMatKey, renderingOrder: 2))
                     }
-                    if layout.approachLanes >= 2 {
+                    if hasKnownLaneData && layout.approachLanes >= 2 {
                         Self.addLaneDividerDashItems(
                             to: &renderItems,
                             materials: &materials,
@@ -11458,25 +11504,6 @@ private enum SHJunction3DSceneBuilder {
                             guidanceBandPts: splitGuideTraj.bandPts,
                             guidanceHalfClear: splitGuideTraj.baseBandW * 0.5 + 0.58
                         )
-                    } else if rbSys == nil {
-                        Self.addDirectionalFlowArrowItems(
-                            to: &renderItems,
-                            materials: &materials,
-                            points: splitAppPts,
-                            zValues: splitAppZ,
-                            totalLanes: layout.approachLanes,
-                            oppLanes: 0,
-                            roadWidth: layout.approachWidth,
-                            startArc: 4.0,
-                            endArc: max(5.0, sFork - 3.5),
-                            isDark: isDark,
-                            camXY: camXY,
-                            exclusionQuad: plazaExclQuad,
-                            exclusionCorridors: connectedCrossCorridors,
-                            guidanceBandPts: splitGuideTraj.bandPts,
-                            guidanceHalfClear: splitGuideTraj.baseBandW * 0.5 + 0.62,
-                            arrowTip: splitGuideTraj.bandPts.last
-                        )
                     }
 
                     let exMaxW = splitExWArr.max() ?? layout.exitWidth
@@ -11541,7 +11568,7 @@ private enum SHJunction3DSceneBuilder {
                     ) {
                         renderItems.append(PreparedRoadRenderItem(geometry: .mesh(exDeck), materialKey: pureAsphaltMatKey, renderingOrder: 2))
                     }
-                    if layout.exitLanes >= 2 {
+                    if explicitExitSegLanes >= 2 && layout.exitLanes >= 2 {
                         let widenIdx = splitExWArr.firstIndex(where: { $0 > layout.exitWidth + 0.2 })
                         let endInitDash: Float? = (splitExMaxLanes > layout.exitLanes)
                             ? widenIdx.map { max(Float(2.0), exCum[$0] - 1.0) }
@@ -11561,7 +11588,7 @@ private enum SHJunction3DSceneBuilder {
                             exclusionCorridors: connectedCrossCorridors
                         )
                     }
-                    if splitExMaxLanes > layout.exitLanes && splitExMaxLanes >= 2,
+                    if splitExMaxHasExplicitLanes && splitExMaxLanes > layout.exitLanes && splitExMaxLanes >= 2,
                        let wideIdx = splitExWArr.firstIndex(where: { $0 >= Float(splitExMaxLanes) * SHJunction3DMath.standardLaneWidthMeters - 0.15 }),
                        wideIdx < exCum.count {
                         Self.addLaneDividerDashItems(
@@ -11578,34 +11605,17 @@ private enum SHJunction3DSceneBuilder {
                             exclusionCorridors: connectedCrossCorridors
                         )
                     }
-                    // Add subtle 3D directional flow arrows on split exit & competing forks (suppressed under cyan ribbon)
-                    Self.addDirectionalFlowArrowItems(
-                        to: &renderItems,
-                        materials: &materials,
-                        points: splitExPts,
-                        zValues: splitExZ,
-                        totalLanes: layout.exitLanes,
-                        oppLanes: 0,
-                        roadWidth: layout.exitWidth,
-                        startArc: 4.0,
-                        isDark: isDark,
-                        camXY: camXY,
-                        exclusionQuad: plazaExclQuad,
-                        exclusionCorridors: connectedCrossCorridors,
-                        guidanceBandPts: splitGuideTraj.bandPts,
-                        guidanceHalfClear: splitGuideTraj.baseBandW * 0.5 + 0.58,
-                        arrowTip: splitGuideTraj.bandPts.last
-                    )
-                    for compBuilt in builtCompList {
+                    // Add subtle 3D directional flow arrows on split exit, competing forks & context roads ONLY when real lane data exists (D-10 / F-1)
+                    if shouldDrawPavementArrows {
                         Self.addDirectionalFlowArrowItems(
                             to: &renderItems,
                             materials: &materials,
-                            points: compBuilt.points,
-                            zValues: compBuilt.zValues,
-                            totalLanes: compBuilt.compLanes,
+                            points: splitExPts,
+                            zValues: splitExZ,
+                            totalLanes: layout.exitLanes,
                             oppLanes: 0,
-                            roadWidth: compBuilt.nominalWidth,
-                            startArc: 5.0,
+                            roadWidth: layout.exitWidth,
+                            startArc: 4.0,
                             isDark: isDark,
                             camXY: camXY,
                             exclusionQuad: plazaExclQuad,
@@ -11614,29 +11624,48 @@ private enum SHJunction3DSceneBuilder {
                             guidanceHalfClear: splitGuideTraj.baseBandW * 0.5 + 0.58,
                             arrowTip: splitGuideTraj.bandPts.last
                         )
-                    }
-                    for ch in stitchedChains where !liftedChainIds.contains(ch.id) && ch.points.count >= 2 && ch.dominantLanes >= 1 {
-                        let tw = ch.twoWaySpec
-                        let effLanes = (tw != nil && tw!.isDividedCenter) ? tw!.totalLanes : ch.dominantLanes
-                        let effOpp = (tw != nil && tw!.isDividedCenter) ? tw!.oppLanes : 0
-                        Self.addDirectionalFlowArrowItems(
-                            to: &renderItems,
-                            materials: &materials,
-                            points: ch.points,
-                            zValues: ch.zValues,
-                            totalLanes: effLanes,
-                            oppLanes: effOpp,
-                            roadWidth: ch.maxWidth,
-                            startArc: 9.0,
-                            endArc: max(10.0, (ch.cum.last ?? 0.0) - 5.0),
-                            isDark: isDark,
-                            camXY: camXY,
-                            maxCamDist: ch.isRoundabout ? 162.0 : 92.0,
-                            exclusionQuad: plazaExclQuad,
-                            guidanceBandPts: splitGuideTraj.bandPts,
-                            guidanceHalfClear: splitGuideTraj.baseBandW * 0.5 + 0.70,
-                            arrowTip: splitGuideTraj.bandPts.last
-                        )
+                        for compBuilt in builtCompList {
+                            Self.addDirectionalFlowArrowItems(
+                                to: &renderItems,
+                                materials: &materials,
+                                points: compBuilt.points,
+                                zValues: compBuilt.zValues,
+                                totalLanes: compBuilt.compLanes,
+                                oppLanes: 0,
+                                roadWidth: compBuilt.nominalWidth,
+                                startArc: 5.0,
+                                isDark: isDark,
+                                camXY: camXY,
+                                exclusionQuad: plazaExclQuad,
+                                exclusionCorridors: connectedCrossCorridors,
+                                guidanceBandPts: splitGuideTraj.bandPts,
+                                guidanceHalfClear: splitGuideTraj.baseBandW * 0.5 + 0.58,
+                                arrowTip: splitGuideTraj.bandPts.last
+                            )
+                        }
+                        for ch in stitchedChains where !liftedChainIds.contains(ch.id) && ch.points.count >= 2 && ch.dominantLanes >= 1 {
+                            let dividedTw = ch.twoWaySpec.flatMap { $0.isDividedCenter ? $0 : nil }
+                            let effLanes = dividedTw?.totalLanes ?? ch.dominantLanes
+                            let effOpp = dividedTw?.oppLanes ?? 0
+                            Self.addDirectionalFlowArrowItems(
+                                to: &renderItems,
+                                materials: &materials,
+                                points: ch.points,
+                                zValues: ch.zValues,
+                                totalLanes: effLanes,
+                                oppLanes: effOpp,
+                                roadWidth: ch.maxWidth,
+                                startArc: 9.0,
+                                endArc: max(10.0, (ch.cum.last ?? 0.0) - 5.0),
+                                isDark: isDark,
+                                camXY: camXY,
+                                maxCamDist: ch.isRoundabout ? 162.0 : 92.0,
+                                exclusionQuad: plazaExclQuad,
+                                guidanceBandPts: splitGuideTraj.bandPts,
+                                guidanceHalfClear: splitGuideTraj.baseBandW * 0.5 + 0.70,
+                                arrowTip: splitGuideTraj.bandPts.last
+                            )
+                        }
                     }
                     if let compBuilt = primaryCompetingBuilt,
                        let exFirstPt = splitExPts.first,
@@ -12016,6 +12045,7 @@ private enum SHJunction3DSceneBuilder {
                         roadW: Float,
                         twSpec: SHJunction3DMath.UndividedTwoWayLayout?,
                         isApproachLeg: Bool,
+                        hasKnownLanes: Bool,
                         explicitArrowsDone: Bool
                     ) {
                         guard sEnd > sStart + 1.5 else { return }
@@ -12035,7 +12065,7 @@ private enum SHJunction3DSceneBuilder {
                                 exclusionCorridors: connectedCrossCorridors,
                                 ignoreParallelCorridors: true
                             )
-                            if tw.totalLanes >= 3 {
+                            if hasKnownLanes && tw.totalLanes >= 3 {
                                 Self.addLaneDividerDashItems(
                                     to: &renderItems,
                                     materials: &materials,
@@ -12055,29 +12085,31 @@ private enum SHJunction3DSceneBuilder {
                                     ignoreParallelCorridors: true
                                 )
                             }
-                            Self.addDirectionalFlowArrowItems(
-                                to: &renderItems,
-                                materials: &materials,
-                                points: legPts,
-                                zValues: legZ,
-                                totalLanes: tw.totalLanes,
-                                oppLanes: tw.oppLanes,
-                                roadWidth: Float(tw.deckWidth),
-                                startArc: isApproachLeg ? (sStart + 3.0) : (sStart + 5.5),
-                                endArc: max(sStart + 4.0, sEnd - 2.5),
-                                isDark: isDark,
-                                camXY: camXY,
-                                exclusionQuad: plazaExclQuad,
-                                exclusionCorridors: connectedCrossCorridors,
-                                guidanceBandPts: contGuideTraj.bandPts,
-                                guidanceHalfClear: contGuideTraj.baseBandW * 0.5 + 0.65,
-                                arrowTip: contGuideTraj.bandPts.last,
-                                skipForwardLanes: explicitArrowsDone
-                            )
+                            if shouldDrawPavementArrows {
+                                Self.addDirectionalFlowArrowItems(
+                                    to: &renderItems,
+                                    materials: &materials,
+                                    points: legPts,
+                                    zValues: legZ,
+                                    totalLanes: tw.totalLanes,
+                                    oppLanes: tw.oppLanes,
+                                    roadWidth: Float(tw.deckWidth),
+                                    startArc: isApproachLeg ? (sStart + 3.0) : (sStart + 5.5),
+                                    endArc: max(sStart + 4.0, sEnd - 2.5),
+                                    isDark: isDark,
+                                    camXY: camXY,
+                                    exclusionQuad: plazaExclQuad,
+                                    exclusionCorridors: connectedCrossCorridors,
+                                    guidanceBandPts: contGuideTraj.bandPts,
+                                    guidanceHalfClear: contGuideTraj.baseBandW * 0.5 + 0.65,
+                                    arrowTip: contGuideTraj.bandPts.last,
+                                    skipForwardLanes: explicitArrowsDone
+                                )
+                            }
                         } else {
                             let effLanes = twSpec?.totalLanes ?? dirLanes
                             let effLW = roadW / Float(max(1, effLanes))
-                            if effLanes >= 2 && sEnd > sStart + 2.5 {
+                            if hasKnownLanes && effLanes >= 2 && sEnd > sStart + 2.5 {
                                 Self.addLaneDividerDashItems(
                                     to: &renderItems,
                                     materials: &materials,
@@ -12096,7 +12128,7 @@ private enum SHJunction3DSceneBuilder {
                                     ignoreParallelCorridors: true
                                 )
                             }
-                            if !explicitArrowsDone {
+                            if shouldDrawPavementArrows && !explicitArrowsDone {
                                 Self.addDirectionalFlowArrowItems(
                                     to: &renderItems,
                                     materials: &materials,
@@ -12119,6 +12151,8 @@ private enum SHJunction3DSceneBuilder {
                         }
                     }
 
+                    let hasKnownAppDashLanes = hasKnownLaneData && layout.approachLanes >= 2
+                    let hasKnownExitDashLanes = explicitExitSegLanes >= 2
                     var arrowStopS = max(Float(0.0), min(plazaDeckSFork - 3.5, deckTransLo - 1.0))
                     if let quad = plazaExclQuad {
                         var sc = max(Float(0.0), plazaDeckSFork - 36.0)
@@ -12146,10 +12180,10 @@ private enum SHJunction3DSceneBuilder {
                             )
                         }
                         let preDashEnd = max(Float(0.0), aTot - max(Float(3.5), trueExitWidth * 0.5 + 1.2))
-                        addActiveLegMarkingsAndFlow(legPts: tA.pts, legZ: tA.zs, legNorms: nil, sStart: 0.0, sEnd: preDashEnd, dirLanes: layout.approachLanes, roadW: layout.approachWidth, twSpec: appTwoWaySpec, isApproachLeg: true, explicitArrowsDone: shouldDrawPavementArrows && rbSys == nil)
+                        addActiveLegMarkingsAndFlow(legPts: tA.pts, legZ: tA.zs, legNorms: nil, sStart: 0.0, sEnd: preDashEnd, dirLanes: layout.approachLanes, roadW: layout.approachWidth, twSpec: appTwoWaySpec, isApproachLeg: true, hasKnownLanes: hasKnownAppDashLanes, explicitArrowsDone: shouldDrawPavementArrows && rbSys == nil)
                         let eTot = tE.cum.last ?? 0.0
                         let postDashStart = max(Float(4.5), layout.approachWidth * 0.5 + 1.5)
-                        addActiveLegMarkingsAndFlow(legPts: tE.pts, legZ: tE.zs, legNorms: nil, sStart: postDashStart, sEnd: eTot, dirLanes: trueExitLanes, roadW: trueExitWidth, twSpec: exitTwoWaySpec, isApproachLeg: false, explicitArrowsDone: false)
+                        addActiveLegMarkingsAndFlow(legPts: tE.pts, legZ: tE.zs, legNorms: nil, sStart: postDashStart, sEnd: eTot, dirLanes: trueExitLanes, roadW: trueExitWidth, twSpec: exitTwoWaySpec, isApproachLeg: false, hasKnownLanes: hasKnownExitDashLanes, explicitArrowsDone: false)
                     } else if let uA = uTurnAppLeg, let uO = uTurnOppLeg {
                         let aTot = uA.cum.last ?? 0.0
                         let uArrowStopS = max(Float(0.0), aTot - 3.5)
@@ -12164,9 +12198,9 @@ private enum SHJunction3DSceneBuilder {
                                 guidanceBandPts: contGuideTraj.bandPts, guidanceHalfClear: contGuideTraj.baseBandW * 0.5 + 0.58
                             )
                         }
-                        addActiveLegMarkingsAndFlow(legPts: uA.pts, legZ: uA.zs, legNorms: uA.normals, sStart: 0.0, sEnd: uArrowStopS, dirLanes: layout.approachLanes, roadW: layout.approachWidth, twSpec: nil, isApproachLeg: true, explicitArrowsDone: shouldDrawPavementArrows && rbSys == nil)
+                        addActiveLegMarkingsAndFlow(legPts: uA.pts, legZ: uA.zs, legNorms: uA.normals, sStart: 0.0, sEnd: uArrowStopS, dirLanes: layout.approachLanes, roadW: layout.approachWidth, twSpec: nil, isApproachLeg: true, hasKnownLanes: hasKnownAppDashLanes, explicitArrowsDone: shouldDrawPavementArrows && rbSys == nil)
                         let oTot = uO.cum.last ?? 0.0
-                        addActiveLegMarkingsAndFlow(legPts: uO.pts, legZ: uO.zs, legNorms: uO.normals, sStart: 3.0, sEnd: oTot, dirLanes: trueExitLanes, roadW: trueExitWidth, twSpec: nil, isApproachLeg: false, explicitArrowsDone: false)
+                        addActiveLegMarkingsAndFlow(legPts: uO.pts, legZ: uO.zs, legNorms: uO.normals, sStart: 3.0, sEnd: oTot, dirLanes: trueExitLanes, roadW: trueExitWidth, twSpec: nil, isApproachLeg: false, hasKnownLanes: hasKnownExitDashLanes, explicitArrowsDone: false)
                     } else {
                         if shouldDrawPavementArrows && rbSys == nil {
                             Self.addPavementLaneArrowItems(
@@ -12192,34 +12226,36 @@ private enum SHJunction3DSceneBuilder {
                         }
                         let pauseAtCenter = (solidPlaza != nil) || (rbSys != nil) || !connectedCrossCorridors.isEmpty || rawTurnAngleDeg >= 25.0 || Swift.abs(trueExitWidth - layout.approachWidth) > 0.1 || ((appTwoWaySpec != nil) != (exitTwoWaySpec != nil))
                         let preDashEnd: Float = rbSys.map { max(0.0, $0.sInnerEntry - 3.0) } ?? (pauseAtCenter ? max(0.0, deckTransLo - 2.0) : deckTot)
-                        addActiveLegMarkingsAndFlow(legPts: plazaDeckPts, legZ: plazaDeckZ, legNorms: plazaDeckNormals, sStart: 0.0, sEnd: preDashEnd, dirLanes: layout.approachLanes, roadW: layout.approachWidth, twSpec: appTwoWaySpec, isApproachLeg: true, explicitArrowsDone: shouldDrawPavementArrows && rbSys == nil)
+                        addActiveLegMarkingsAndFlow(legPts: plazaDeckPts, legZ: plazaDeckZ, legNorms: plazaDeckNormals, sStart: 0.0, sEnd: preDashEnd, dirLanes: layout.approachLanes, roadW: layout.approachWidth, twSpec: appTwoWaySpec, isApproachLeg: true, hasKnownLanes: hasKnownAppDashLanes, explicitArrowsDone: shouldDrawPavementArrows && rbSys == nil)
                         let postDashStart: Float = rbSys.map { min(deckTot, $0.sInnerExit + 3.0) } ?? min(deckTot, deckTransHi + 1.5)
                         if pauseAtCenter && deckTot > postDashStart + 2.0 {
-                            addActiveLegMarkingsAndFlow(legPts: plazaDeckPts, legZ: plazaDeckZ, legNorms: plazaDeckNormals, sStart: postDashStart, sEnd: deckTot, dirLanes: trueExitLanes, roadW: trueExitWidth, twSpec: exitTwoWaySpec, isApproachLeg: false, explicitArrowsDone: false)
+                            addActiveLegMarkingsAndFlow(legPts: plazaDeckPts, legZ: plazaDeckZ, legNorms: plazaDeckNormals, sStart: postDashStart, sEnd: deckTot, dirLanes: trueExitLanes, roadW: trueExitWidth, twSpec: exitTwoWaySpec, isApproachLeg: false, hasKnownLanes: hasKnownExitDashLanes, explicitArrowsDone: false)
                         }
                     }
-                    for ch in stitchedChains where !liftedChainIds.contains(ch.id) && ch.points.count >= 2 && ch.dominantLanes >= 1 {
-                        let tw = ch.twoWaySpec
-                        let effLanes = (tw != nil && tw!.isDividedCenter) ? tw!.totalLanes : ch.dominantLanes
-                        let effOpp = (tw != nil && tw!.isDividedCenter) ? tw!.oppLanes : 0
-                        Self.addDirectionalFlowArrowItems(
-                            to: &renderItems,
-                            materials: &materials,
-                            points: ch.points,
-                            zValues: ch.zValues,
-                            totalLanes: effLanes,
-                            oppLanes: effOpp,
-                            roadWidth: ch.maxWidth,
-                            startArc: 9.0,
-                            endArc: max(10.0, (ch.cum.last ?? 0.0) - 5.0),
-                            isDark: isDark,
-                            camXY: camXY,
-                            maxCamDist: ch.isRoundabout ? 162.0 : 92.0,
-                            exclusionQuad: plazaExclQuad,
-                            guidanceBandPts: contGuideTraj.bandPts,
-                            guidanceHalfClear: contGuideTraj.baseBandW * 0.5 + 0.70,
-                            arrowTip: contGuideTraj.bandPts.last
-                        )
+                    if shouldDrawPavementArrows {
+                        for ch in stitchedChains where !liftedChainIds.contains(ch.id) && ch.points.count >= 2 && ch.dominantLanes >= 1 {
+                            let dividedTw = ch.twoWaySpec.flatMap { $0.isDividedCenter ? $0 : nil }
+                            let effLanes = dividedTw?.totalLanes ?? ch.dominantLanes
+                            let effOpp = dividedTw?.oppLanes ?? 0
+                            Self.addDirectionalFlowArrowItems(
+                                to: &renderItems,
+                                materials: &materials,
+                                points: ch.points,
+                                zValues: ch.zValues,
+                                totalLanes: effLanes,
+                                oppLanes: effOpp,
+                                roadWidth: ch.maxWidth,
+                                startArc: 9.0,
+                                endArc: max(10.0, (ch.cum.last ?? 0.0) - 5.0),
+                                isDark: isDark,
+                                camXY: camXY,
+                                maxCamDist: ch.isRoundabout ? 162.0 : 92.0,
+                                exclusionQuad: plazaExclQuad,
+                                guidanceBandPts: contGuideTraj.bandPts,
+                                guidanceHalfClear: contGuideTraj.baseBandW * 0.5 + 0.70,
+                                arrowTip: contGuideTraj.bandPts.last
+                            )
+                        }
                     }
                     if routeElevated {
                         if let slabData = Self.makeDeckSideSkirtData(points: plazaDeckPts, zValues: plazaDeckZ, zOffset: pass1StructureZOffset, width: layout.approachWidth, thickness: 0.65, widths: deckWidths, otherElevatedDecks: allElevDecks, selfDeckId: "act_full") {
@@ -12600,44 +12636,63 @@ private enum SHJunction3DSceneBuilder {
                 }
             }()
 
+            let hasKnownLaneData = SHJunction3DMath.shouldDrawLaneDividers(payloadLaneCount: laneCount)
+            let hasExplicitLaneGuidance = hasKnownLaneData || recommendedLaneMask != 0 || !(arrowMasks?.isEmpty ?? true)
+
             // 1. Split Y-Fork: single physical lane on approach -> single physical lane on exit
+            //    When real lane data is absent (D-10 / Gate 1 C3), center on the forward carriageway
+            //    (NEVER on double-yellow centerline) and widen the smooth transition window to 28m.
             if isSplit && splitAppPts.count >= 2 && splitExPts.count >= 2 {
-                let appSideSign: Float = layout.exitCenterOffset >= 0.0 ? 1.0 : -1.0
-                let appLaneIdx = SHJunction3DMath.pickSinglePhysicalLaneIndex(
-                    laneCount: layout.approachLanes,
-                    recommendedLaneMask: recommendedLaneMask,
-                    arrowMasks: arrowMasks,
-                    turnBiasSign: appSideSign
-                )
-                let appLat = SHJunction3DMath.singlePhysicalLaneOffset(
-                    laneCount: layout.approachLanes,
-                    laneIdx: appLaneIdx,
-                    roadWidth: layout.approachWidth
-                )
-                let exLanes = max(1, layout.exitLanes)
-                let exLaneIdx: Int = {
-                    if exLanes <= 1 { return 0 }
-                    let exLaneW = layout.exitWidth / Float(exLanes)
-                    guard exLaneW > 0.1 else { return 0 }
-                    let relLat = appLat - layout.exitCenterOffset
-                    let ratio = relLat / exLaneW + Float(exLanes) * 0.5 - 0.5
-                    guard ratio.isFinite else { return 0 }
-                    let clampedRatio = max(Float(0.0), min(Float(exLanes - 1), ratio))
-                    return Int(round(clampedRatio))
-                }()
-                let exLat = SHJunction3DMath.singlePhysicalLaneOffset(
-                    laneCount: exLanes,
-                    laneIdx: exLaneIdx,
-                    roadWidth: layout.exitWidth
-                )
+                let appLat: Float
+                let exLat: Float
+                if hasExplicitLaneGuidance {
+                    let appSideSign: Float = layout.exitCenterOffset >= 0.0 ? 1.0 : -1.0
+                    let appLaneIdx = SHJunction3DMath.pickSinglePhysicalLaneIndex(
+                        laneCount: layout.approachLanes,
+                        recommendedLaneMask: recommendedLaneMask,
+                        arrowMasks: arrowMasks,
+                        turnBiasSign: appSideSign
+                    )
+                    appLat = SHJunction3DMath.singlePhysicalLaneOffset(
+                        laneCount: layout.approachLanes,
+                        laneIdx: appLaneIdx,
+                        roadWidth: layout.approachWidth
+                    )
+                    let exLanes = max(1, layout.exitLanes)
+                    let exLaneIdx: Int = {
+                        if exLanes <= 1 { return 0 }
+                        let exLaneW = layout.exitWidth / Float(exLanes)
+                        guard exLaneW > 0.1 else { return 0 }
+                        let relLat = appLat - layout.exitCenterOffset
+                        let ratio = relLat / exLaneW + Float(exLanes) * 0.5 - 0.5
+                        guard ratio.isFinite else { return 0 }
+                        let clampedRatio = max(Float(0.0), min(Float(exLanes - 1), ratio))
+                        return Int(round(clampedRatio))
+                    }()
+                    exLat = SHJunction3DMath.singlePhysicalLaneOffset(
+                        laneCount: exLanes,
+                        laneIdx: exLaneIdx,
+                        roadWidth: layout.exitWidth
+                    )
+                } else {
+                    appLat = SHJunction3DMath.forwardCarriagewayCenterOffset(
+                        deckWidth: layout.approachWidth,
+                        twoWaySpec: appTwoWaySpec
+                    )
+                    exLat = SHJunction3DMath.forwardCarriagewayCenterOffset(
+                        deckWidth: layout.exitWidth,
+                        twoWaySpec: exitTwoWaySpec
+                    )
+                }
                 let appCum = SHJunction3DMath.cumulativeArcLengths(splitAppPts)
                 let appLen = appCum.last ?? 0.0
                 var pts: [CGPoint] = []
                 var zs: [Float] = []
                 let targetAppEndLat = layout.exitCenterOffset + exLat
+                let transitionWindow: Float = hasExplicitLaneGuidance ? 16.0 : 28.0
                 for i in 0..<splitAppPts.count where i < appCum.count && i < splitAppZ.count {
                     let s = appCum[i]
-                    let ts = max(Float(0.0), appLen - 16.0)
+                    let ts = max(Float(0.0), appLen - transitionWindow)
                     let u: Float = s <= ts ? 0.0 : min(1.0, max(0.0, (s - ts) / max(1.0, appLen - ts)))
                     let lat = appLat + (targetAppEndLat - appLat) * (u * u * (3.0 - 2.0 * u))
                     let n = i < splitAppNorms.count ? splitAppNorms[i] : (rx: Float(1.0), ry: Float(0.0))
@@ -12678,56 +12733,69 @@ private enum SHJunction3DSceneBuilder {
                 )
             }
 
-            let appLaneIdx = SHJunction3DMath.pickSinglePhysicalLaneIndex(
-                laneCount: max(1, layout.approachLanes),
-                recommendedLaneMask: recommendedLaneMask,
-                arrowMasks: arrowMasks,
-                turnBiasSign: turnSideSign
-            )
-            let appLat = Float(SHJunction3DMath.forwardPhysicalLaneCenterOnDeck(
-                fwdLaneIdx: appLaneIdx,
-                fwdLanes: max(1, layout.approachLanes),
-                deckWidth: CGFloat(layout.approachWidth),
-                twoWaySpec: appTwoWaySpec
-            ))
-            let isUTurnExit = (maneuver == .uTurn || Swift.abs(signedTurn) >= 138.0)
-            let exLaneIdx: Int = {
-                let exN = max(1, trueExitLanes)
-                if exN <= 1 { return 0 }
-                if isUTurnExit {
+            let appLat: Float
+            let exLat: Float
+            if hasExplicitLaneGuidance {
+                let appLaneIdx = SHJunction3DMath.pickSinglePhysicalLaneIndex(
+                    laneCount: max(1, layout.approachLanes),
+                    recommendedLaneMask: recommendedLaneMask,
+                    arrowMasks: arrowMasks,
+                    turnBiasSign: turnSideSign
+                )
+                appLat = Float(SHJunction3DMath.forwardPhysicalLaneCenterOnDeck(
+                    fwdLaneIdx: appLaneIdx,
+                    fwdLanes: max(1, layout.approachLanes),
+                    deckWidth: CGFloat(layout.approachWidth),
+                    twoWaySpec: appTwoWaySpec
+                ))
+                let isUTurnExit = (maneuver == .uTurn || Swift.abs(signedTurn) >= 138.0)
+                let exLaneIdx: Int = {
+                    let exN = max(1, trueExitLanes)
+                    if exN <= 1 { return 0 }
+                    if isUTurnExit {
+                        return SHJunction3DMath.pickSinglePhysicalLaneIndex(
+                            laneCount: exN,
+                            recommendedLaneMask: 0,
+                            arrowMasks: nil,
+                            turnBiasSign: -turnSideSign
+                        )
+                    }
+                    if Swift.abs(signedTurn) < 12.0 && turnSideSign == 0.0 {
+                        if exN == max(1, layout.approachLanes) {
+                            return max(0, min(exN - 1, appLaneIdx))
+                        }
+                        let laneW = trueExitWidth / Float(exN)
+                        if laneW > 0.1 {
+                            let ratio = appLat / laneW + Float(exN) * 0.5 - 0.5
+                            if ratio.isFinite {
+                                let clampedRatio = max(Float(0.0), min(Float(exN - 1), ratio))
+                                return Int(round(clampedRatio))
+                            }
+                        }
+                    }
                     return SHJunction3DMath.pickSinglePhysicalLaneIndex(
                         laneCount: exN,
                         recommendedLaneMask: 0,
                         arrowMasks: nil,
-                        turnBiasSign: -turnSideSign
+                        turnBiasSign: turnSideSign
                     )
-                }
-                if Swift.abs(signedTurn) < 12.0 && turnSideSign == 0.0 {
-                    if exN == max(1, layout.approachLanes) {
-                        return max(0, min(exN - 1, appLaneIdx))
-                    }
-                    let laneW = trueExitWidth / Float(exN)
-                    if laneW > 0.1 {
-                        let ratio = appLat / laneW + Float(exN) * 0.5 - 0.5
-                        if ratio.isFinite {
-                            let clampedRatio = max(Float(0.0), min(Float(exN - 1), ratio))
-                            return Int(round(clampedRatio))
-                        }
-                    }
-                }
-                return SHJunction3DMath.pickSinglePhysicalLaneIndex(
-                    laneCount: exN,
-                    recommendedLaneMask: 0,
-                    arrowMasks: nil,
-                    turnBiasSign: turnSideSign
+                }()
+                exLat = Float(SHJunction3DMath.forwardPhysicalLaneCenterOnDeck(
+                    fwdLaneIdx: exLaneIdx,
+                    fwdLanes: max(1, trueExitLanes),
+                    deckWidth: CGFloat(trueExitWidth),
+                    twoWaySpec: exitTwoWaySpec
+                ))
+            } else {
+                appLat = SHJunction3DMath.forwardCarriagewayCenterOffset(
+                    deckWidth: layout.approachWidth,
+                    twoWaySpec: appTwoWaySpec
                 )
-            }()
-            let exLat = Float(SHJunction3DMath.forwardPhysicalLaneCenterOnDeck(
-                fwdLaneIdx: exLaneIdx,
-                fwdLanes: max(1, trueExitLanes),
-                deckWidth: CGFloat(trueExitWidth),
-                twoWaySpec: exitTwoWaySpec
-            ))
+                exLat = SHJunction3DMath.forwardCarriagewayCenterOffset(
+                    deckWidth: trueExitWidth,
+                    twoWaySpec: exitTwoWaySpec
+                )
+            }
 
             // 2. Strict-window median U-turn horseshoe semicircle (`rSemi = max(1.6, halfSpan)`, zero bulb)
             if rbSys == nil && Swift.abs(signedTurn) >= 28.0 && rawPts.count >= 2, let rTot = rawCum.last, rTot > rawSFork + 4.0 {

@@ -2976,20 +2976,37 @@ def build_osm_lanes_and_signposts(
         ow = l["oneway"]
         pts = l["pts97"]
 
-        # 1. Lane connections from OSM turn:lanes (v50 B-03 #2: NEVER apply undirected turn:lanes onto undivided oneway=='both'!)
-        tl_str = l["turn_lanes_fwd"] or (l["turn_lanes"] if ow == "forward" else "")
-        if tl_str and ow in ("forward", "both"):
+        # 1. Lane connections from OSM turn:lanes* (v50 B-03 #2 + v53 C2):
+        #    NEVER apply undirected `turn:lanes` onto undivided `oneway=='both'`!
+        #    Per OSM Wiki spec, `turn:lanes:backward` is ALREADY ordered left-to-right from the
+        #    backward driver's perspective — NEVER reverse the array!
+        dir_specs: list[tuple[str, int, float]] = []
+        tl_fwd_str = l.get("turn_lanes_fwd") or (l.get("turn_lanes") if ow == "forward" else "")
+        if tl_fwd_str and ow in ("forward", "both") and len(pts) >= 2:
+            dir_specs.append((
+                tl_fwd_str,
+                l["to_node"],
+                bearing_deg(pts[-2][0], pts[-2][1], pts[-1][0], pts[-1][1]),
+            ))
+        tl_bwd_str = l.get("turn_lanes_bwd") or (l.get("turn_lanes") if ow == "backward" else "")
+        if tl_bwd_str and ow in ("backward", "both") and len(pts) >= 2:
+            dir_specs.append((
+                tl_bwd_str,
+                l["from_node"],
+                bearing_deg(pts[1][0], pts[1][1], pts[0][0], pts[0][1]),
+            ))
+        for tl_str, end_node, in_brg in dir_specs:
             raw_lanes = [x.strip() for x in tl_str.split("|")]
             if 1 <= len(raw_lanes) <= 8:
                 arrows = [_osm_lane_token_to_arrows(t) for t in raw_lanes]
-                end_node = l["to_node"]
-                in_brg = bearing_deg(pts[-2][0], pts[-2][1], pts[-1][0], pts[-1][1])
                 outs = [o for o in adj.get(end_node, ()) if o[0] != lid]
                 if outs:
                     # Group outgoing links by turn direction relative to in_brg
                     by_dir = {"L": [], "S": [], "R": [], "U": []}
+                    delta_by_olid = {}
                     for olid, _, _, obrg in outs:
                         delta = (obrg - in_brg + 540.0) % 360.0 - 180.0
+                        delta_by_olid[olid] = delta
                         if abs(delta) <= 35.0:
                             by_dir["S"].append(olid)
                         elif -145.0 <= delta < -35.0:
@@ -2998,11 +3015,29 @@ def build_osm_lanes_and_signposts(
                             by_dir["R"].append(olid)
                         else:
                             by_dir["U"].append(olid)
+                    # Shallow Y-fork / freeway gore split resolution (v53):
+                    # If OSM turn:lanes explicitly specifies R (e.g. slight_right) or L (slight_left)
+                    # while >=2 outgoing links fell inside +-35 deg ("S"), assign the rightmost/leftmost
+                    # diverging branch to R/L so real off-ramps are never misclassified as straight!
+                    has_r_arrow = any("R" in a for a in arrows)
+                    has_l_arrow = any("L" in a for a in arrows)
+                    if has_r_arrow and not by_dir["R"] and len(by_dir["S"]) >= 2:
+                        s_sorted = sorted(set(by_dir["S"]), key=lambda x: delta_by_olid[x])
+                        rmost = s_sorted[-1]
+                        if delta_by_olid[rmost] > delta_by_olid[s_sorted[0]] + 2.0:
+                            by_dir["S"] = [x for x in by_dir["S"] if x != rmost]
+                            by_dir["R"].append(rmost)
+                    if has_l_arrow and not by_dir["L"] and len(by_dir["S"]) >= 2:
+                        s_sorted = sorted(set(by_dir["S"]), key=lambda x: delta_by_olid[x])
+                        lmost = s_sorted[0]
+                        if delta_by_olid[lmost] < delta_by_olid[s_sorted[-1]] - 2.0:
+                            by_dir["S"] = [x for x in by_dir["S"] if x != lmost]
+                            by_dir["L"].append(lmost)
                     arrows_str = "|".join(arrows)
                     all_tgts = sorted({o[0] for o in outs})
                     # Emit one clean row per single outgoing target link (to_link_ids is a sequential path in SNET, NOT sibling CSV!)
                     emitted_dir = False
-                    for dir_code in ("L", "S", "R"):
+                    for dir_code in ("L", "S", "R", "U"):
                         tgts = by_dir[dir_code]
                         if not tgts:
                             continue
@@ -9406,11 +9441,27 @@ def migrate_lane_connections_from_legacy(
         migrated_lanes = len(lanes_out)
         hwy_gore_aligned_cnt += hwy_phase_b_recovered
 
-    # Append OSM turn:lanes strictly as fallback ONLY for links with zero legacy lane connections (with full topology/oneway/TR/gap hygiene!)
+    # Append OSM turn:lanes strictly as fallback ONLY for directed approaches `(flid, exit_node)`
+    # with zero legacy lane connections (v53 C2: keyed by `(flid, exit_node)` so two-way links
+    # do not shadow opposite-direction real OSM `turn:lanes:forward/backward`, with full topology/oneway/TR/gap/lateral hygiene!)
+    legacy_lane_approaches: set[tuple[int, int]] = set()
+    for row in lanes_out:
+        flid_l = int(row[0])
+        t0_s = str(row[4] or "").split(",")[0].strip()
+        if 0 <= flid_l < n_links and t0_s.isdigit():
+            t0_id = int(t0_s)
+            if 0 <= t0_id < n_links:
+                fl_l = links[flid_l]
+                tl_l = links[t0_id]
+                if fl_l["to_node"] == tl_l["from_node"] or fl_l["to_node"] == tl_l["to_node"]:
+                    legacy_lane_approaches.add((flid_l, fl_l["to_node"]))
+                elif fl_l["from_node"] == tl_l["from_node"] or fl_l["from_node"] == tl_l["to_node"]:
+                    legacy_lane_approaches.add((flid_l, fl_l["from_node"]))
+
     osm_fb_by_app: dict[tuple[int, int], list[tuple[int, int, str, int]]] = collections.defaultdict(list)
     for row in osm_fallback_lanes:
         flid, fl_i, cnt_i, arr_s, tgt_str = int(row[0]), int(row[1]), int(row[2]), str(row[3] or ""), str(row[4] or "")
-        if flid in legacy_lane_links or flid < 0 or flid >= n_links or not tgt_str.isdigit():
+        if flid < 0 or flid >= n_links or not tgt_str.isdigit():
             continue
         tid = int(tgt_str)
         if tid < 0 or tid >= n_links or tid == flid:
@@ -9429,6 +9480,8 @@ def migrate_lane_connections_from_legacy(
             exn = fl_r["from_node"]
         else:
             continue
+        if (flid, exn) in legacy_lane_approaches:
+            continue
         if not _is_oneway_allowed(fl_r, ffwd):
             continue
         tfwd = (exn == tl_r["from_node"])
@@ -9444,11 +9497,17 @@ def migrate_lane_connections_from_legacy(
     for (flid, exn), rows_fb in osm_fb_by_app.items():
         ml_fb = max(r[0] + r[1] - 1 for r in rows_fb)
         if ml_fb >= 2:
-            cov_fb = [False] * (ml_fb + 1)
-            for fl_i, cnt_i, _, _ in rows_fb:
-                for k in range(fl_i, fl_i + cnt_i):
-                    cov_fb[k] = True
-            if not all(cov_fb[1 : ml_fb + 1]):
+            arr_bits = [0] * ml_fb
+            for fl_i, cnt_i, arr_i, _ in rows_fb:
+                parts = arr_i.split("|")
+                for k in range(min(cnt_i, len(parts))):
+                    b = (1 if "L" in parts[k] else 0) | (2 if "S" in parts[k] else 0) | (4 if "R" in parts[k] else 0) | (8 if "U" in parts[k] else 0)
+                    arr_bits[fl_i - 1 + k] |= b
+            if any(b == 0 for b in arr_bits):
+                continue
+            all_r = all(b == 4 for b in arr_bits)
+            all_l = all(b == 1 for b in arr_bits)
+            if (arr_bits[0] == 4 and not all_r) or (arr_bits[-1] == 1 and not all_l):
                 continue
         for fl_i, cnt_i, arr_i, tid in rows_fb:
             lkey = (flid, fl_i, cnt_i, arr_i, str(tid))
@@ -22697,39 +22756,13 @@ def harden_v38_in_gpkg(
                 if "U" in parts[i]: b |= 8
                 arrs[flane - 1 + i] |= b
 
-        # Check gap
+        # Check gap (Permanent Rule D-10, Map v53 C2: NEVER synthesize `harden_v38_gap` `"S"` rows — always purge incomplete gapped approaches!)
         missing_slots = [i for i in range(ml) if arrs[i] == 0]
         if missing_slots:
-            # Try to find a straight continuation outgoing link at exit_nd not yet in rows
-            la = links[flid]
-            entry_nd = la[0] if exit_nd == la[1] else la[1]
-            in_brg = _bearing_deg(nodes[entry_nd][0], nodes[entry_nd][1], nodes[exit_nd][0], nodes[exit_nd][1]) if (entry_nd in nodes and exit_nd in nodes) else None
-            best_straight = None
-            best_ang = 30.0
-            if in_brg is not None:
-                for olid, onode, ofwd in node_inc[exit_nd]:
-                    if olid == flid:
-                        continue
-                    ol = links[olid]
-                    if (ofwd and ol[6] == "backward") or (not ofwd and ol[6] == "forward") or ol[10] == 0:
-                        continue
-                    if onode in nodes:
-                        ob = _bearing_deg(nodes[exit_nd][0], nodes[exit_nd][1], nodes[onode][0], nodes[onode][1])
-                        ang = _adiff(in_brg, ob)
-                        if ang < best_ang:
-                            best_ang = ang
-                            best_straight = olid
-            if best_straight is not None:
-                # Fill each contiguous missing slot run with 'S' -> best_straight
-                for slot in missing_slots:
-                    lc_inserts.append((flid, slot + 1, 1, "S", str(best_straight), "harden_v38_gap"))
-                    arrs[slot] |= 2
-                p1_gapped_repaired += 1
-            else:
-                for r in rows:
-                    lc_delete_ids.append(r[0])
-                p1_gapped_purged += 1
-                continue
+            for r in rows:
+                lc_delete_ids.append(r[0])
+            p1_gapped_purged += 1
+            continue
 
         # Check true mixed lateral inversion (lane 0 pure R while not all R, OR rightmost pure L while not all L)
         all_r = all(x == 4 for x in arrs)
@@ -22765,47 +22798,9 @@ def harden_v38_in_gpkg(
                     lc_delete_ids.extend(rem_ids)
                 p1_latinv_purged += 1
 
-    # 1F: Backfill missing freeway/expressway mainline->(mainline + off-ramp) split lane_connections
+    # 1F DISABLED (Permanent Rule D-10, Map v53 C2):
+    # Never hardcode/synthesize 3-lane `harden_v38_hwy_split` rows on uncovered highway splits.
     p1_hwy_splits_added = 0
-    for lid, l in links.items():
-        u, v, name, rref, rclass, rform, ow, lm, sf, sb, acar, abig, asco, elev, tun, rmp = l
-        if rclass not in ("freeway", "expressway") or rmp == 1 or acar == 0:
-            continue
-        for fwd in (True, False):
-            if (fwd and ow == "backward") or (not fwd and ow == "forward") or ow == "closed":
-                continue
-            exit_nd = v if fwd else u
-            entry_nd = u if fwd else v
-            if (lid, exit_nd) in app_rows or entry_nd not in nodes or exit_nd not in nodes:
-                continue
-            outs = []
-            for olid, onode, ofwd in node_inc[exit_nd]:
-                if olid == lid:
-                    continue
-                ol = links[olid]
-                if (ofwd and ol[6] == "backward") or (not ofwd and ol[6] == "forward") or ol[10] == 0:
-                    continue
-                if onode in nodes:
-                    outs.append((olid, onode, ol))
-            if len(outs) != 2:
-                continue
-            mains = [o for o in outs if o[2][15] == 0 and o[2][4] in ("freeway", "expressway")]
-            ramps = [o for o in outs if o[2][15] == 1]
-            if len(mains) == 1 and len(ramps) == 1:
-                main_id, main_nd, _ = mains[0]
-                ramp_id, ramp_nd, _ = ramps[0]
-                b_main = _bearing_deg(nodes[exit_nd][0], nodes[exit_nd][1], nodes[main_nd][0], nodes[main_nd][1])
-                b_ramp = _bearing_deg(nodes[exit_nd][0], nodes[exit_nd][1], nodes[ramp_nd][0], nodes[ramp_nd][1])
-                sd = _sdelta(b_main, b_ramp)
-                if sd >= 0.0:
-                    # Right off-ramp: 3-lane standard highway split [S][S][S|R] (lanes 1-2 mainline, lane 3 ramp+straight)
-                    lc_inserts.append((lid, 1, 2, "S|S", str(main_id), "harden_v38_hwy_split"))
-                    lc_inserts.append((lid, 3, 1, "R", str(ramp_id), "harden_v38_hwy_split"))
-                else:
-                    # Left off-ramp: [L][S][S]
-                    lc_inserts.append((lid, 1, 1, "L", str(ramp_id), "harden_v38_hwy_split"))
-                    lc_inserts.append((lid, 2, 2, "S|S", str(main_id), "harden_v38_hwy_split"))
-                p1_hwy_splits_added += 1
 
     # =========================================================================
     # PILLAR 2: Enforcement Camera Binding & Section Speed Consistency Repair

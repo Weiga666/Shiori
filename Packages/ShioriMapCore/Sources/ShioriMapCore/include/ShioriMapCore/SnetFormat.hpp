@@ -144,7 +144,7 @@ struct SnetLink {
     uint16_t geom_pt_count = 0;
     uint16_t length_m = 0;
     uint16_t allow_mask = 0;      // kAccessCar | kAccessBigBike | kAccessScooter
-    uint16_t reserved0 = 0;
+    uint16_t reserved0 = 0;       // Packed 18.0m tangent headings: low byte = u->v depart @u (1..255), high byte = u->v arrive @v (1..255); 0 = unset (fallback to linkPointsRaw)
     uint16_t height_limit_cm = 0; // Overhead clearance in cm (0 = unlimited)
     uint16_t weight_limit_dt = 0; // Weight limit in 0.1 tons (0 = unlimited)
     uint8_t speed_se = 0;
@@ -176,6 +176,11 @@ struct SnetLink {
     bool isUnderViaduct() const noexcept { return form() == SnetRoadForm::UnderViaduct; }
     bool isFreewayConnected() const noexcept { return (link_flags & 0x01u) != 0; }
     bool isFreewayOrFreewayRamp() const noexcept { return frc == 0 || isFreewayConnected(); }
+    uint8_t departTangentCodeU() const noexcept { return static_cast<uint8_t>(reserved0 & 0xFFu); }
+    uint8_t arriveTangentCodeV() const noexcept { return static_cast<uint8_t>((reserved0 >> 8) & 0xFFu); }
+    static constexpr uint16_t packTangentCodes(uint8_t depart_u, uint8_t arrive_v) noexcept {
+        return static_cast<uint16_t>(depart_u) | static_cast<uint16_t>(static_cast<uint16_t>(arrive_v) << 8);
+    }
 };
 static_assert(sizeof(SnetLink) == 40);
 

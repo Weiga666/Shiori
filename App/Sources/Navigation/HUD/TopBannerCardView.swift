@@ -165,7 +165,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
             let maxLaneDisplayMeters: Double = (step.roadFRC <= 1) ? 800.0 : 400.0
             let showLaneGuidance = (step.maneuver != .depart && step.maneuver != .arrive &&
                 nav.distanceToNextManeuverMeters <= maxLaneDisplayMeters &&
-                (!step.laneArrowMasks.isEmpty || step.recommendedLaneMask != 0))
+                (!step.laneArrowMasks.isEmpty && step.laneCount > 0))
             let hasSignpost = (step.signpostText?.isEmpty == false)
             // Apple HIG HUD Vertical Density Budget: prevent simultaneous signpost + lanes + section timer + 2 cameras
             // from eating half the driving viewport; show the 1 closest highest-priority camera when secondary rows are busy or in landscape.

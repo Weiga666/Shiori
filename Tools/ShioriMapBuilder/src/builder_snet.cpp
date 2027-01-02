@@ -315,6 +315,84 @@ bool buildRoutingSnet(sqlite3* db, const std::filesystem::path& out_snet, BuildS
                     shape_pts.push_back({static_cast<int32_t>(std::llround(p97.x)),
                                          static_cast<int32_t>(std::llround(p97.y))});
                 }
+                // Precompute 18.0m departure (@u) and arrival (@v) tangent headings into SnetLink::reserved0 (C5):
+                // low byte = u->v depart @u (1..255), high byte = u->v arrive @v (1..255), 0 = unset/degenerate sliver.
+                auto encodeHeadingU8 = [](double deg) noexcept -> uint8_t {
+                    if (!std::isfinite(deg) || deg < 0.0) return 0u;
+                    double d = std::fmod(deg, 360.0);
+                    if (d < 0.0) d += 360.0;
+                    const int bin = static_cast<int>(std::floor(d * (255.0 / 360.0) + 0.5)) % 255;
+                    return static_cast<uint8_t>(bin + 1);
+                };
+                constexpr double kLookM = 18.0;
+                constexpr double kMinDispM = 0.25;
+                const shiori::SnetPoint97* pts = shape_pts.data() + cl.geom_pt_begin;
+                const size_t npts = cl.geom_pt_count;
+                uint8_t dep_u_code = 0u;
+                uint8_t arr_v_code = 0u;
+                if (npts >= 2u) {
+                    // Departure tangent at u (pts[0] -> point at 18.0m arc length, clamped to pts[n-1])
+                    {
+                        const double p0x = static_cast<double>(pts[0].x);
+                        const double p0y = static_cast<double>(pts[0].y);
+                        double acc = 0.0;
+                        bool found = false;
+                        for (size_t i = 0; i + 1 < npts; ++i) {
+                            const double ax = static_cast<double>(pts[i].x), ay = static_cast<double>(pts[i].y);
+                            const double bx = static_cast<double>(pts[i + 1].x), by = static_cast<double>(pts[i + 1].y);
+                            const double seg = std::hypot(bx - ax, by - ay);
+                            if (acc + seg >= kLookM && seg > 1e-6) {
+                                const double f = (kLookM - acc) / seg;
+                                const double qx = ax + f * (bx - ax);
+                                const double qy = ay + f * (by - ay);
+                                if (std::hypot(qx - p0x, qy - p0y) >= kMinDispM) {
+                                    dep_u_code = encodeHeadingU8(shiori::GeoProjection::planarBearingDeg(p0x, p0y, qx, qy));
+                                    found = true;
+                                }
+                                break;
+                            }
+                            acc += seg;
+                        }
+                        if (!found) {
+                            const double ex = static_cast<double>(pts[npts - 1].x);
+                            const double ey = static_cast<double>(pts[npts - 1].y);
+                            if (std::hypot(ex - p0x, ey - p0y) >= kMinDispM) {
+                                dep_u_code = encodeHeadingU8(shiori::GeoProjection::planarBearingDeg(p0x, p0y, ex, ey));
+                            }
+                        }
+                    }
+                    // Arrival tangent at v (point 18.0m before pts[n-1] -> pts[n-1], clamped to pts[0])
+                    {
+                        const double p1x = static_cast<double>(pts[npts - 1].x);
+                        const double p1y = static_cast<double>(pts[npts - 1].y);
+                        double acc = 0.0;
+                        bool found = false;
+                        for (size_t i = npts - 1; i > 0; --i) {
+                            const double ax = static_cast<double>(pts[i].x), ay = static_cast<double>(pts[i].y);
+                            const double bx = static_cast<double>(pts[i - 1].x), by = static_cast<double>(pts[i - 1].y);
+                            const double seg = std::hypot(bx - ax, by - ay);
+                            if (acc + seg >= kLookM && seg > 1e-6) {
+                                const double f = (kLookM - acc) / seg;
+                                const double qx = ax + f * (bx - ax);
+                                const double qy = ay + f * (by - ay);
+                                if (std::hypot(p1x - qx, p1y - qy) >= kMinDispM) {
+                                    arr_v_code = encodeHeadingU8(shiori::GeoProjection::planarBearingDeg(qx, qy, p1x, p1y));
+                                    found = true;
+                                }
+                                break;
+                            }
+                            acc += seg;
+                        }
+                        if (!found) {
+                            const double sx = static_cast<double>(pts[0].x);
+                            const double sy = static_cast<double>(pts[0].y);
+                            if (std::hypot(p1x - sx, p1y - sy) >= kMinDispM) {
+                                arr_v_code = encodeHeadingU8(shiori::GeoProjection::planarBearingDeg(sx, sy, p1x, p1y));
+                            }
+                        }
+                    }
+                }
+                cl.reserved0 = shiori::SnetLink::packTangentCodes(dep_u_code, arr_v_code);
             }
         }
         sqlite3_finalize(st);

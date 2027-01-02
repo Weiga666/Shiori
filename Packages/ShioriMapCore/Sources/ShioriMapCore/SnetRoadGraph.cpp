@@ -163,6 +163,97 @@ std::span<const SnetPoint97> SnetRoadGraph::linkPointsRaw(uint32_t link_id) cons
     return shape_pts_.subspan(lnk.geom_pt_begin, lnk.geom_pt_count);
 }
 
+uint8_t SnetRoadGraph::encodeHeadingU8(double deg) noexcept {
+    if (!std::isfinite(deg) || deg < 0.0) return 0u;
+    double d = std::fmod(deg, 360.0);
+    if (d < 0.0) d += 360.0;
+    const int bin = static_cast<int>(std::floor(d * (255.0 / 360.0) + 0.5)) % 255;
+    return static_cast<uint8_t>(bin + 1);
+}
+
+double SnetRoadGraph::decodeHeadingU8(uint8_t code) noexcept {
+    if (code == 0u) return -1.0;
+    return static_cast<double>(code - 1u) * (360.0 / 255.0);
+}
+
+double SnetRoadGraph::linkTangentBearingFromRaw(uint32_t link_id, bool forward_se, bool at_start, double look_m) const noexcept {
+    if (link_id >= links_.size()) return 0.0;
+    const auto& lnk = links_[link_id];
+    const auto raw = linkPointsRaw(link_id);
+    if (raw.size() >= 2) {
+        const bool near_u = (forward_se == at_start);
+        if (near_u) {
+            const double p0x = static_cast<double>(raw.front().x);
+            const double p0y = static_cast<double>(raw.front().y);
+            double acc = 0.0;
+            for (size_t i = 0; i + 1 < raw.size(); ++i) {
+                const double ax = static_cast<double>(raw[i].x), ay = static_cast<double>(raw[i].y);
+                const double bx = static_cast<double>(raw[i + 1].x), by = static_cast<double>(raw[i + 1].y);
+                const double seg = std::hypot(bx - ax, by - ay);
+                if (acc + seg >= look_m && seg > 1e-6) {
+                    const double f = (look_m - acc) / seg;
+                    const double qx = ax + f * (bx - ax);
+                    const double qy = ay + f * (by - ay);
+                    if (std::hypot(qx - p0x, qy - p0y) >= 0.25) {
+                        const double b = GeoProjection::planarBearingDeg(p0x, p0y, qx, qy);
+                        return forward_se ? b : (b >= 180.0 ? b - 180.0 : b + 180.0);
+                    }
+                    break;
+                }
+                acc += seg;
+            }
+            const double ex = static_cast<double>(raw.back().x), ey = static_cast<double>(raw.back().y);
+            if (std::hypot(ex - p0x, ey - p0y) >= 0.25) {
+                const double b = GeoProjection::planarBearingDeg(p0x, p0y, ex, ey);
+                return forward_se ? b : (b >= 180.0 ? b - 180.0 : b + 180.0);
+            }
+        } else {
+            const double p1x = static_cast<double>(raw.back().x);
+            const double p1y = static_cast<double>(raw.back().y);
+            double acc = 0.0;
+            for (size_t i = raw.size() - 1; i > 0; --i) {
+                const double ax = static_cast<double>(raw[i].x), ay = static_cast<double>(raw[i].y);
+                const double bx = static_cast<double>(raw[i - 1].x), by = static_cast<double>(raw[i - 1].y);
+                const double seg = std::hypot(bx - ax, by - ay);
+                if (acc + seg >= look_m && seg > 1e-6) {
+                    const double f = (look_m - acc) / seg;
+                    const double qx = ax + f * (bx - ax);
+                    const double qy = ay + f * (by - ay);
+                    if (std::hypot(p1x - qx, p1y - qy) >= 0.25) {
+                        const double b = GeoProjection::planarBearingDeg(qx, qy, p1x, p1y);
+                        return forward_se ? b : (b >= 180.0 ? b - 180.0 : b + 180.0);
+                    }
+                    break;
+                }
+                acc += seg;
+            }
+            const double sx = static_cast<double>(raw.front().x), sy = static_cast<double>(raw.front().y);
+            if (std::hypot(p1x - sx, p1y - sy) >= 0.25) {
+                const double b = GeoProjection::planarBearingDeg(sx, sy, p1x, p1y);
+                return forward_se ? b : (b >= 180.0 ? b - 180.0 : b + 180.0);
+            }
+        }
+    }
+    const auto& n0 = nodes_[forward_se ? lnk.u_node : lnk.v_node];
+    const auto& n1 = nodes_[forward_se ? lnk.v_node : lnk.u_node];
+    if (std::hypot(static_cast<double>(n1.x - n0.x), static_cast<double>(n1.y - n0.y)) < 1e-4) {
+        return 0.0;
+    }
+    return GeoProjection::planarBearingDeg(n0.x, n0.y, n1.x, n1.y);
+}
+
+double SnetRoadGraph::linkTangentBearingDeg(uint32_t link_id, bool forward_se, bool at_start, double look_m) const noexcept {
+    if (link_id >= links_.size()) return 0.0;
+    const auto& lnk = links_[link_id];
+    const bool near_u = (forward_se == at_start);
+    const uint8_t code = near_u ? lnk.departTangentCodeU() : lnk.arriveTangentCodeV();
+    if (code != 0u) {
+        const double b = decodeHeadingU8(code);
+        return forward_se ? b : (b >= 180.0 ? b - 180.0 : b + 180.0);
+    }
+    return linkTangentBearingFromRaw(link_id, forward_se, at_start, look_m);
+}
+
 std::vector<Twd97Coord> SnetRoadGraph::linkPolyline(uint32_t link_id) const {
     std::vector<Twd97Coord> out;
     if (link_id >= links_.size()) return out;
@@ -1500,24 +1591,6 @@ std::vector<uint16_t> SnetRoadGraph::queryUpcomingLaneArrows(
     return fallback_straight;
 }
 
-std::vector<uint16_t> SnetRoadGraph::resolveLaneArrowMasks(
-    uint8_t lane_count, uint8_t recommended_mask, uint8_t maneuver_raw) const {
-    const uint8_t total = std::min<uint8_t>(lane_count, 6u);
-    if (total < 2u || recommended_mask == 0u) return {};
-    uint16_t turn_bit = kLaneMaskStraight;
-    switch (maneuver_raw) {
-        case 2: case 3: case 4: case 10: turn_bit = kLaneMaskRight; break;
-        case 5: case 6: case 7: case 13: turn_bit = kLaneMaskLeft; break;
-        case 8: turn_bit = kLaneMaskUTurn; break;
-        default: turn_bit = kLaneMaskStraight; break;
-    }
-    std::vector<uint16_t> out(total, kLaneMaskStraight);
-    for (uint8_t idx = 0; idx < total; ++idx) {
-        if ((recommended_mask & static_cast<uint8_t>(1u << idx)) != 0) out[idx] = turn_bit;
-    }
-    return out;
-}
-
 std::optional<SignpostMatch> SnetRoadGraph::findSignpostForRouteStep(
     const std::vector<uint32_t>& state_seq, size_t step_idx) const {
     if (signpost_by_first_.empty() || step_idx == 0 || step_idx >= state_seq.size()) return std::nullopt;
@@ -1647,8 +1720,7 @@ double SnetRoadGraph::lookupMileageKm(uint32_t link_id, double fraction_along_li
             vis.insert(g);
             const auto& l = links_[g];
             const uint32_t head = se ? l.v_node : l.u_node;
-            const uint32_t tail = se ? l.u_node : l.v_node;
-            const double brg = GeoProjection::planarBearingDeg(nodes_[tail].x, nodes_[tail].y, nodes_[head].x, nodes_[head].y);
+            const double brg = linkTangentBearingDeg(g, se, /*at_start=*/false);
             const auto& nd = nodes_[head];
             uint32_t next_g = UINT32_MAX;
             bool next_se = true;
@@ -1658,7 +1730,7 @@ double SnetRoadGraph::lookupMileageKm(uint32_t link_id, double fraction_along_li
                 if (ed.link_id == g || vis.count(ed.link_id) > 0) continue;
                 const auto& ncl = links_[ed.link_id];
                 if (ncl.isRamp() || ncl.frc > 2) continue;
-                const double ad = angleDiffDeg(brg, GeoProjection::planarBearingDeg(nd.x, nd.y, nodes_[ed.to_node].x, nodes_[ed.to_node].y));
+                const double ad = angleDiffDeg(brg, linkTangentBearingDeg(ed.link_id, ed.forward_se != 0, /*at_start=*/true));
                 if (ad < best_d) { best_d = ad; next_g = ed.link_id; next_se = (ed.forward_se != 0); }
             }
             if (next_g == UINT32_MAX) break;
@@ -1866,8 +1938,7 @@ std::optional<RoadkillMatch> SnetRoadGraph::findRoadkillAhead(
         accum_m += (1.0 - vfrac) * static_cast<double>(cl.length_m);
         if (accum_m > lookahead_m) break;
         const uint32_t head = cur_se ? cl.v_node : cl.u_node;
-        const uint32_t tail = cur_se ? cl.u_node : cl.v_node;
-        const double brg = GeoProjection::planarBearingDeg(nodes_[tail].x, nodes_[tail].y, nodes_[head].x, nodes_[head].y);
+        const double brg = linkTangentBearingDeg(cur_gl, cur_se, /*at_start=*/false);
         const auto& nd = nodes_[head];
         uint32_t best_next = UINT32_MAX; bool best_se = true; double best_ang = 45.0;
         for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
@@ -1875,7 +1946,7 @@ std::optional<RoadkillMatch> SnetRoadGraph::findRoadkillAhead(
             if (ed.link_id == cur_gl) continue;
             const auto& ncl = links_[ed.link_id];
             if (!(ed.forward_se ? ncl.allowSE() : ncl.allowES())) continue;
-            const double ad = angleDiffDeg(brg, GeoProjection::planarBearingDeg(nd.x, nd.y, nodes_[ed.to_node].x, nodes_[ed.to_node].y));
+            const double ad = angleDiffDeg(brg, linkTangentBearingDeg(ed.link_id, ed.forward_se != 0, /*at_start=*/true));
             if (ad < best_ang) { best_ang = ad; best_next = ed.link_id; best_se = (ed.forward_se != 0); }
         }
         if (best_next == UINT32_MAX) break;
@@ -1899,9 +1970,7 @@ std::optional<HighwayFacilityMatch> SnetRoadGraph::findUpcomingHighwayFacility(
         const double vfrac = (hop == 0) ? (cur_se ? std::clamp(fraction_along_link, 0.0, 1.0)
                                                   : std::clamp(1.0 - fraction_along_link, 0.0, 1.0)) : 0.0;
         const uint32_t head = cur_se ? cl.v_node : cl.u_node;
-        const uint32_t tail = cur_se ? cl.u_node : cl.v_node;
         const auto& hnd = nodes_[head];
-        const auto& tnd = nodes_[tail];
         const double dist_to_head = accum_m + (1.0 - vfrac) * static_cast<double>(cl.length_m);
 
         if (dist_to_head >= 80.0 && dist_to_head <= lookahead_m) {
@@ -1916,14 +1985,14 @@ std::optional<HighwayFacilityMatch> SnetRoadGraph::findUpcomingHighwayFacility(
         }
         accum_m = dist_to_head;
         if (accum_m > lookahead_m) break;
-        const double brg = GeoProjection::planarBearingDeg(tnd.x, tnd.y, hnd.x, hnd.y);
+        const double brg = linkTangentBearingDeg(cur_gl, cur_se, /*at_start=*/false);
         uint32_t best_next = UINT32_MAX; bool best_se = true; double best_ang = 40.0;
         for (uint32_t ei = hnd.adj_begin; ei < hnd.adj_end; ++ei) {
             const auto& ed = adj_edges_[ei];
             if (ed.link_id == cur_gl) continue;
             const auto& ncl = links_[ed.link_id];
             if (!(ed.forward_se ? ncl.allowSE() : ncl.allowES()) || ncl.frc > 1 || ncl.isRamp()) continue;
-            const double ad = angleDiffDeg(brg, GeoProjection::planarBearingDeg(hnd.x, hnd.y, nodes_[ed.to_node].x, nodes_[ed.to_node].y));
+            const double ad = angleDiffDeg(brg, linkTangentBearingDeg(ed.link_id, ed.forward_se != 0, /*at_start=*/true));
             if (ad < best_ang) { best_ang = ad; best_next = ed.link_id; best_se = (ed.forward_se != 0); }
         }
         if (best_next == UINT32_MAX) break;
@@ -2081,9 +2150,7 @@ std::optional<RoadSnapResult> SnetRoadGraph::snapToRoad(
         if (prev_cl.allowSE() && !prev_cl.allowES()) { prev_fwd_se = true; prev_dir_known = true; }
         else if (prev_cl.allowES() && !prev_cl.allowSE()) { prev_fwd_se = false; prev_dir_known = true; }
         else if (heading_deg.has_value()) {
-            const auto& nu = nodes_[prev_cl.u_node];
-            const auto& nv = nodes_[prev_cl.v_node];
-            const double brg_se = GeoProjection::planarBearingDeg(nu.x, nu.y, nv.x, nv.y);
+            const double brg_se = linkTangentBearingDeg(*previous_link_id, /*forward_se=*/true, /*at_start=*/false);
             prev_fwd_se = (angleDiffDeg(*heading_deg, brg_se) <= angleDiffDeg(*heading_deg, std::fmod(brg_se + 180.0, 360.0)));
             prev_dir_known = true;
         }

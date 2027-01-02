@@ -293,6 +293,79 @@ class TestV50PipelineGuardrails(unittest.TestCase):
             self.assertEqual(app3, 1)
             self.assertEqual(hooks3, [(1, "forward", "custom_override")])
 
+    def test_v53_c2_osm_turn_lanes_backward_no_reverse_and_b03_guard(self):
+        # Two-way N-S link 0: from_node=10 (south, y=0) -> to_node=20 (north, y=100).
+        # Backward driver travels north->south (20 -> 10, in_brg=180 deg).
+        # From backward driver's perspective facing south:
+        #   - left turn goes EAST (bearing 90 deg) -> link 1 (10 -> 11)
+        #   - straight goes SOUTH (bearing 180 deg) -> link 2 (10 -> 12)
+        #   - right turn goes WEST (bearing 270 deg) -> link 3 (10 -> 13)
+        # Per OSM Wiki, turn:lanes:backward="left|through|right" is ALREADY left-to-right from backward driver's
+        # perspective (lane 1=L -> link 1, lane 2=S -> link 2, lane 3=R -> link 3). MUST NOT reverse!
+        links = [
+            {
+                "link_id": 0, "from_node": 10, "to_node": 20, "oneway": "both",
+                "pts97": [(0.0, 0.0), (0.0, 100.0)],
+                "turn_lanes": "left|through|right",  # undirected on both -> MUST be ignored (B-03 #2)
+                "turn_lanes_fwd": "",
+                "turn_lanes_bwd": "left|through|right",
+                "dest": "", "is_ramp": 0, "road_class": "arterial", "junction_ref": "",
+            },
+            {
+                "link_id": 1, "from_node": 10, "to_node": 11, "oneway": "both",
+                "pts97": [(0.0, 0.0), (100.0, 0.0)],  # East = Left for SB driver
+                "turn_lanes": "", "turn_lanes_fwd": "", "turn_lanes_bwd": "",
+                "dest": "", "is_ramp": 0, "road_class": "arterial", "junction_ref": "",
+            },
+            {
+                "link_id": 2, "from_node": 10, "to_node": 12, "oneway": "both",
+                "pts97": [(0.0, 0.0), (0.0, -100.0)],  # South = Straight for SB driver
+                "turn_lanes": "", "turn_lanes_fwd": "", "turn_lanes_bwd": "",
+                "dest": "", "is_ramp": 0, "road_class": "arterial", "junction_ref": "",
+            },
+            {
+                "link_id": 3, "from_node": 10, "to_node": 13, "oneway": "both",
+                "pts97": [(0.0, 0.0), (-100.0, 0.0)],  # West = Right for SB driver
+                "turn_lanes": "", "turn_lanes_fwd": "", "turn_lanes_bwd": "",
+                "dest": "", "is_ramp": 0, "road_class": "arterial", "junction_ref": "",
+            },
+            {
+                "link_id": 4, "from_node": 20, "to_node": 21, "oneway": "both",
+                "pts97": [(0.0, 100.0), (0.0, 200.0)],  # North exit at node 20 (should receive ZERO rows from undirected turn:lanes!)
+                "turn_lanes": "", "turn_lanes_fwd": "", "turn_lanes_bwd": "",
+                "dest": "", "is_ramp": 0, "road_class": "arterial", "junction_ref": "",
+            },
+        ]
+        adj = {
+            10: [(1, True, 11, 90.0), (2, True, 12, 180.0), (3, True, 13, 270.0), (0, True, 20, 0.0)],
+            20: [(4, True, 21, 0.0), (0, False, 10, 180.0)],
+        }
+        lane_rows, _ = bom.build_osm_lanes_and_signposts(links, adj)
+        # Expect ONLY backward rows at node 10: lane 1 L -> link 1, lane 2 S -> link 2, lane 3 R -> link 3
+        expected = [
+            (0, 1, 1, "L", "1", "osm"),
+            (0, 2, 1, "S", "2", "osm"),
+            (0, 3, 1, "R", "3", "osm"),
+        ]
+        self.assertEqual(lane_rows, expected)
+
+        # Shallow freeway gore Y-fork (+12 deg off-ramp) with real OSM `through|through|slight_right`:
+        # MUST assign lanes 1-2 S|S to mainline and lane 3 R to the +12 deg off-ramp (no truncation to 2 lanes!)
+        fwy_links = [
+            {
+                "link_id": 0, "from_node": 1, "to_node": 2, "oneway": "forward",
+                "pts97": [(0.0, 0.0), (0.0, 100.0)],
+                "turn_lanes": "through|through|slight_right", "turn_lanes_fwd": "", "turn_lanes_bwd": "",
+                "dest": "", "is_ramp": 0, "road_class": "freeway", "junction_ref": "",
+            },
+        ]
+        fwy_adj = {2: [(10, True, 3, 0.0), (11, True, 4, 12.0)]}
+        fwy_rows, _ = bom.build_osm_lanes_and_signposts(fwy_links, fwy_adj)
+        self.assertEqual(fwy_rows, [
+            (0, 1, 2, "S|S", "10", "osm"),
+            (0, 3, 1, "R", "11", "osm"),
+        ])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

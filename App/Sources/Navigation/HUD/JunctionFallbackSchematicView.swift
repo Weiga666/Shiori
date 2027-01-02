@@ -634,7 +634,8 @@ public struct JunctionFallbackSchematicView: View {
     private func firstPerson3DCard(geom: SHJunctionLocalGeometry) -> some View {
         let isDark = theme.effectiveDarkMapMode
         let hasOtherLayer = geom.segments.contains { $0.isOtherVerticalLayer }
-        let hasBottomLeftBadge = payload.laneCount > 0 || hasOtherLayer
+        let hasLaneArrows = payload.laneCount > 0 && !payload.laneArrowMasks.isEmpty
+        let hasBottomLeftBadge = hasLaneArrows || hasOtherLayer
         return ZStack {
             // Static fork camera: omit live GPS props so high-frequency ticks only update SwiftUI distance badge
             JunctionFirstPerson3DView(
@@ -654,7 +655,7 @@ public struct JunctionFallbackSchematicView: View {
                     viewSize: proxy.size,
                     isLandscape: isLandscape,
                     hasBottomLeftBadge: hasBottomLeftBadge,
-                    laneCount: payload.laneCount
+                    laneCount: hasLaneArrows ? payload.laneCount : 0
                 )
                 ZStack {
                     ForEach(labels) { label in
@@ -701,7 +702,7 @@ public struct JunctionFallbackSchematicView: View {
 
                 if hasBottomLeftBadge {
                     HStack(alignment: .center, spacing: 8) {
-                        if payload.laneCount > 0 {
+                        if hasLaneArrows {
                             compactLaneStrip(lightGlass: !isDark)
                         } else if hasOtherLayer && !isUltraShortViewport {
                             HStack(spacing: 4) {
@@ -837,7 +838,7 @@ public struct JunctionFallbackSchematicView: View {
 
                     Spacer(minLength: 0)
 
-                    if payload.laneCount > 0 {
+                    if payload.laneCount > 0 && !payload.laneArrowMasks.isEmpty {
                         compactLaneStrip()
                     } else if hasOtherLayer {
                         HStack(spacing: 4) {
@@ -1621,7 +1622,7 @@ public struct JunctionFallbackSchematicView: View {
                 Spacer(minLength: 0)
 
                 HStack {
-                    if payload.laneCount > 0 {
+                    if payload.laneCount > 0 && !payload.laneArrowMasks.isEmpty {
                         compactLaneStrip()
                     }
                     Spacer()
@@ -1664,15 +1665,14 @@ public struct JunctionFallbackSchematicView: View {
     }
 
     private func compactLaneStrip(lightGlass: Bool = false) -> some View {
-        let count = Int(min(payload.laneCount, 8))
+        let count = min(Int(payload.laneCount), min(payload.laneArrowMasks.count, 8))
         let isDense = count >= 6
         let boxW: CGFloat = isDense ? 17 : 20
         let boxH: CGFloat = isDense ? 20 : 22
         return HStack(spacing: isDense ? 2.5 : 4) {
             ForEach(0..<count, id: \.self) { idx in
                 let isRec = ((payload.recommendedLaneMask >> idx) & 1) != 0
-                // Lane arrow mask straight bit is 0x02 (NOT 1!)
-                let mask: UInt16 = idx < payload.laneArrowMasks.count ? payload.laneArrowMasks[idx] : 0x02
+                let mask: UInt16 = payload.laneArrowMasks[idx]
                 SHLaneArrowSymbolView(
                     mask: mask,
                     tint: isRec

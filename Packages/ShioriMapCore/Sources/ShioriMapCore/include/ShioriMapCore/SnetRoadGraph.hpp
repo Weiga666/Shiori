@@ -181,6 +181,14 @@ public:
     std::vector<Twd97Coord> linkPolyline(uint32_t link_id) const;
     std::span<const SnetPoint97> linkPointsRaw(uint32_t link_id) const noexcept;
 
+    // 18.0m tangent heading encoding/decoding (SnetLink::reserved0: 1..255 => 0..360 deg, 0 => unset)
+    static uint8_t encodeHeadingU8(double deg) noexcept;
+    static double decodeHeadingU8(uint8_t code) noexcept;
+    // O(1) 18.0m tangent bearing via packed reserved0 with automatic linkPointsRaw() fallback when 0.
+    // `at_start == true`: departure tangent leaving entry node; `at_start == false`: arrival tangent entering exit node.
+    double linkTangentBearingDeg(uint32_t link_id, bool forward_se, bool at_start, double look_m = 18.0) const noexcept;
+    double linkTangentBearingFromRaw(uint32_t link_id, bool forward_se, bool at_start, double look_m = 18.0) const noexcept;
+
     // ALT Landmark triangle-inequality lower bound in seconds (O(L), ~20ns)
     float altLowerBoundSec(uint32_t u_node, uint32_t v_node) const noexcept;
 
@@ -229,7 +237,6 @@ public:
                                                   double lookahead_m = 350.0,
                                                   VehicleType vt = VehicleType::Car,
                                                   bool unlock_bigbike_freeway = false) const;
-    std::vector<uint16_t> resolveLaneArrowMasks(uint8_t lane_count, uint8_t recommended_mask, uint8_t maneuver_raw) const;
     std::optional<SignpostMatch> findSignpostForRouteStep(const std::vector<uint32_t>& state_seq, size_t step_idx) const;
     std::vector<RouteJunctionMatch> findAllJunctionMatchesForRoute(const std::vector<uint32_t>& route_links) const;
     std::optional<RealImageMatch> findRealImage(uint32_t in_link, uint32_t out_link) const;

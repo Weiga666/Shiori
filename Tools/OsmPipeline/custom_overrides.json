@@ -23182,6 +23182,310 @@
         "allow_bigbike": 0,
         "allow_scooter": 1
       }
+    },
+    {
+      "id": "v53_c8_ow_B02_T88_L49973",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 台88線大寮交流道西行入口匝道 L49973 改單行 forward",
+      "lat": 22.5873279,
+      "lon": 120.4003457,
+      "heading_deg": 283.4,
+      "radius_m": 15.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 49973,
+      "require_road_form": "interchange_ramp",
+      "require_is_ramp": true,
+      "set": {
+        "oneway": "forward"
+      }
+    },
+    {
+      "id": "v53_c8_ow_B04_T88_L49894",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 台88線大發交流道東行入口匝道 L49894 改單行 forward",
+      "lat": 22.592528,
+      "lon": 120.4343335,
+      "heading_deg": 81.2,
+      "radius_m": 15.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 49894,
+      "require_road_form": "interchange_ramp",
+      "require_is_ramp": true,
+      "set": {
+        "oneway": "forward"
+      }
+    },
+    {
+      "id": "v53_c8_ow_B06_T88_L49944",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 台88線大發交流道西行出口匝道 L49944 改單行 forward",
+      "lat": 22.5927105,
+      "lon": 120.4343082,
+      "heading_deg": 268.0,
+      "radius_m": 15.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 49944,
+      "require_road_form": "interchange_ramp",
+      "require_is_ramp": true,
+      "set": {
+        "oneway": "forward"
+      }
+    },
+    {
+      "id": "v53_c8_ow_B07_T88_L49950",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 台88線大發交流道東行出口匝道 L49950 改單行 forward",
+      "lat": 22.5919437,
+      "lon": 120.425563,
+      "heading_deg": 89.5,
+      "radius_m": 15.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 49950,
+      "require_road_form": "interchange_ramp",
+      "require_is_ramp": true,
+      "set": {
+        "oneway": "forward"
+      }
+    },
+    {
+      "id": "v53_c8_ow_B08_T88_L49934",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 台88線大寮交流道西行出口匝道 L49934 改單行 forward",
+      "lat": 22.5867516,
+      "lon": 120.4035817,
+      "heading_deg": 277.6,
+      "radius_m": 15.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 49934,
+      "require_road_form": "interchange_ramp",
+      "require_is_ramp": true,
+      "set": {
+        "oneway": "forward"
+      }
+    },
+    {
+      "id": "v53_c8_ow_B11_T88_L49985",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 台88線大發交流道西行入口匝道 L49985 改單行 forward",
+      "lat": 22.5922198,
+      "lon": 120.4255093,
+      "heading_deg": 269.8,
+      "radius_m": 15.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 49985,
+      "require_road_form": "interchange_ramp",
+      "require_is_ramp": true,
+      "set": {
+        "oneway": "forward"
+      }
+    },
+    {
+      "id": "v53_c8_ow_B23_T88_L237171",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 台88線大寮交流道東行入口匝道 L237171 改單行 forward",
+      "lat": 22.5863658,
+      "lon": 120.4093039,
+      "heading_deg": 90.4,
+      "radius_m": 15.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 237171,
+      "require_road_form": "interchange_ramp",
+      "require_is_ramp": true,
+      "set": {
+        "oneway": "forward"
+      }
+    },
+    {
+      "id": "v53_c8_ow_B29_T88_L49896",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 台88線大寮交流道東行出口匝道 L49896 改單行 forward",
+      "lat": 22.5867801,
+      "lon": 120.4016677,
+      "heading_deg": 103.1,
+      "radius_m": 15.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 49896,
+      "require_road_form": "interchange_ramp",
+      "require_is_ramp": true,
+      "set": {
+        "oneway": "forward"
+      }
+    },
+    {
+      "id": "v53_c8_ow_B30_T88_L49955",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 台88線大寮交流道西行出口匝道 L49955 改單行 forward",
+      "lat": 22.5866219,
+      "lon": 120.409174,
+      "heading_deg": 271.3,
+      "radius_m": 15.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 49955,
+      "require_road_form": "interchange_ramp",
+      "require_is_ramp": true,
+      "set": {
+        "oneway": "forward"
+      }
+    },
+    {
+      "id": "v53_c8_ow_B52_T88_L49890",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 台88線大寮交流道西行出口匝道 L49890 改單行 forward",
+      "lat": 22.5866724,
+      "lon": 120.4062063,
+      "heading_deg": 271.2,
+      "radius_m": 15.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 49890,
+      "require_road_form": "interchange_ramp",
+      "require_is_ramp": true,
+      "set": {
+        "oneway": "forward"
+      }
+    },
+    {
+      "id": "v53_c8_ow_B09_B26_SuhuaBus_L1063633",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 蘇花改南向大客車車道 L1063633 改單行 forward",
+      "lat": 24.5912444,
+      "lon": 121.8479249,
+      "heading_deg": 117.9,
+      "radius_m": 15.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 1063633,
+      "require_road_form": "interchange_ramp",
+      "require_is_ramp": true,
+      "set": {
+        "oneway": "forward"
+      }
+    },
+    {
+      "id": "v53_c8_ow_B12_B14_T61_Houlong_L110348",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 台61線後龍交流道高架匝道 L110348 改單行 forward",
+      "lat": 24.6120469,
+      "lon": 120.7612534,
+      "heading_deg": 228.7,
+      "radius_m": 15.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 110348,
+      "require_road_form": "interchange_ramp",
+      "require_is_ramp": true,
+      "set": {
+        "oneway": "forward"
+      }
+    },
+    {
+      "id": "v53_c8_ow_B27_Miaoli119_L421858",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 苗栗銅鑼市道119線南向分隔車道 L421858 改單行 backward",
+      "lat": 24.4939289,
+      "lon": 120.785926,
+      "heading_deg": 347.2,
+      "radius_m": 15.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 421858,
+      "require_road_form": "normal",
+      "require_is_ramp": false,
+      "set": {
+        "oneway": "backward"
+      }
+    },
+    {
+      "id": "v53_c8_ow_B28_XizhiRamp_L47148",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 汐止聯絡道北上高架匝道 L47148 改單行 forward",
+      "lat": 25.0697963,
+      "lon": 121.6550889,
+      "heading_deg": 330.0,
+      "radius_m": 15.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 47148,
+      "require_road_form": "freeway_ramp",
+      "require_is_ramp": true,
+      "set": {
+        "oneway": "forward"
+      }
+    },
+    {
+      "id": "v53_c8_ow_B43_WuguLevee_L268962",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 五股六號越堤道分流支線 L268962 改單行 forward",
+      "lat": 25.0704641,
+      "lon": 121.465866,
+      "heading_deg": 297.1,
+      "radius_m": 15.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 268962,
+      "require_road_form": "normal",
+      "require_is_ramp": false,
+      "set": {
+        "oneway": "forward"
+      }
+    },
+    {
+      "id": "v53_c8_ow_B50_N10_Weigh_L939705",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 國道10號燕巢/旗山端西行地磅匝道 L939705 改單行 forward",
+      "lat": 22.800175,
+      "lon": 120.4858673,
+      "heading_deg": 267.6,
+      "radius_m": 15.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 939705,
+      "require_road_form": "normal",
+      "require_is_ramp": false,
+      "set": {
+        "oneway": "forward"
+      }
+    },
+    {
+      "id": "v53_c8_ow_S53_XizhiCont_B28_L379122",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 汐止聯絡道高架續接匝道 L379122 改單行 forward",
+      "lat": 25.0706367,
+      "lon": 121.6545926,
+      "heading_deg": 331.8,
+      "radius_m": 15.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 379122,
+      "require_road_form": "freeway_ramp",
+      "require_is_ramp": true,
+      "set": {
+        "oneway": "forward"
+      }
+    },
+    {
+      "id": "v53_c8_ow_S53_WuguLevee_B43_L268961",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 五股六號越堤道主線 L268961 改單行 forward",
+      "lat": 25.0701755,
+      "lon": 121.4665388,
+      "heading_deg": 291.8,
+      "radius_m": 15.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 268961,
+      "require_road_form": "normal",
+      "require_is_ramp": false,
+      "set": {
+        "oneway": "forward"
+      }
+    },
+    {
+      "id": "v53_c8_ow_S53_Suhua_B17_B51_L886106",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 蘇花改南澳/東澳端北上匝道 L886106 改單行 backward",
+      "lat": 24.4621095,
+      "lon": 121.7915348,
+      "heading_deg": 201.9,
+      "radius_m": 15.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 886106,
+      "require_road_form": "interchange_ramp",
+      "require_is_ramp": true,
+      "set": {
+        "oneway": "backward"
+      }
     }
   ],
   "two_stage_left_turns": [
@@ -42028,6 +42332,1020 @@
       "applies_scooter": 1,
       "days": "all",
       "time_window_ids": "26"
+    },
+    {
+      "id": "v53_w7_B01_N169625",
+      "enabled": true,
+      "note": "v53 W7 P1 audit B01_N169625 (柑園大橋 -> 柑園橋, 178.08deg): 新北樹林柑園大橋高架匝道 L213428 匯入雙向橋面 L166526（178.1°）；NLSC z20 航照顯示匝道與橋面間為連續實體水泥橋梁護欄與槽化鼻端，無法銳角折返。建議補雙向車輛皆適用之 no_path。",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.9673756,
+          "lon": 121.3940127,
+          "heading_deg": 164.3,
+          "link_id_hint": 213428
+        },
+        {
+          "lat": 24.9678953,
+          "lon": 121.3939926,
+          "heading_deg": 348.8,
+          "link_id_hint": 166526
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_B03_N169625",
+      "enabled": true,
+      "note": "v53 W7 P1 audit B03_N169625 (柑園橋 -> 柑園大橋, 176.75deg): 新北樹林柑園大橋雙向橋面 L166526 欲 176.8° 銳角折返進入高架匝道 L213427；NLSC z20 航照顯示橋面與匝道間為實體水泥護欄與槽化鼻端（與 B01 共點 N169625）。建議補 no_path。",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.9678953,
+          "lon": 121.3939926,
+          "heading_deg": 168.8,
+          "link_id_hint": 166526
+        },
+        {
+          "lat": 24.9674145,
+          "lon": 121.3941803,
+          "heading_deg": 353.9,
+          "link_id_hint": 213427
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_B16_N573664",
+      "enabled": true,
+      "note": "v53 W7 P1 audit B16_N573664 (古坑交流道 -> 朝陽路, 171.38deg): 雲林古坑交流道聯絡道匯入朝陽路（L640614 -> -L651058, 171.4°）；街景清楚顯示朝陽路中央為連續雙黃實線並銜接黃色槽化分隔帶，禁止跨越雙黃線作 171° 銳角折返。",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 23.6462504,
+          "lon": 120.573458,
+          "heading_deg": 34.0,
+          "link_id_hint": 640614
+        },
+        {
+          "lat": 23.6464557,
+          "lon": 120.5738238,
+          "heading_deg": 264.4,
+          "link_id_hint": 651058
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_B17_N747503",
+      "enabled": true,
+      "note": "v53 W7 P1 audit B17_N747503 (蘇花路二段 -> , 171.13deg): 宜蘭蘇花路二段 L1247475 欲 171.1° 銳角折返進 L886106；街景顯示現場有明顯黃黑緣石槽化島、大面積白色槽化線與連續雙黃實線完全阻隔西行折返東北。（附註次要 oneway 缺陷：由 B51 街景確認 L886106 [6",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.4619354,
+          "lon": 121.7915866,
+          "heading_deg": 251.7,
+          "link_id_hint": 1247475
+        },
+        {
+          "lat": 24.4621095,
+          "lon": 121.7915348,
+          "heading_deg": 21.9,
+          "link_id_hint": 886106
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_B18_N78543",
+      "enabled": true,
+      "note": "v53 W7 P1 audit B18_N78543 (中山四路(貨櫃專用道) -> 基隆港入口匝道, 170.92deg): 基隆中山四路貨櫃專用道（L73247，街景雙黃線確認為雙向道路）欲 170.9° 折返進基隆港入口匝道 L514910；街景清楚可見黃黑斜紋實體水泥分隔島及紅底白槓「禁止進入」標誌完全阻隔。",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 25.1489508,
+          "lon": 121.7459105,
+          "heading_deg": 126.4,
+          "link_id_hint": 73247
+        },
+        {
+          "lat": 25.1477638,
+          "lon": 121.7473632,
+          "heading_deg": 326.7,
+          "link_id_hint": 514910
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_B19_N789412",
+      "enabled": true,
+      "note": "v53 W7 P1 audit B19_N789412 (楊梅交流道 -> 中山北路一段526巷, 170.87deg): 桃園楊梅交流道西行出口匝道 L942292 與僅 2m 寬之工廠側道中山北路一段526巷 L1041654（170.9°）；街景證實兩者沿線以W型鋼板護欄、石砌駁坎及路口白色槽化線隔離，禁止由匝道 171° 銳角折返進入526巷。",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.9094097,
+          "lon": 121.1623573,
+          "heading_deg": 246.0,
+          "link_id_hint": 942292
+        },
+        {
+          "lat": 24.9094319,
+          "lon": 121.1622641,
+          "heading_deg": 65.2,
+          "link_id_hint": 1041654
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_B20_N26394",
+      "enabled": true,
+      "note": "v53 W7 P1 audit B20_N26394 (吉豐路五段 -> 吉豐路五段, 170.73deg): 花蓮吉豐路五段 L457835 欲 170.7° 銳角折返至東北向 L23508；街景清楚顯示兩者間為實體混凝土矮牆、白色槽化線及紅框禁制標誌完全隔離。",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 23.9417509,
+          "lon": 121.5458976,
+          "heading_deg": 237.6,
+          "link_id_hint": 457835
+        },
+        {
+          "lat": 23.9420072,
+          "lon": 121.5461803,
+          "heading_deg": 45.7,
+          "link_id_hint": 23508
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_B22_N276469",
+      "enabled": true,
+      "note": "v53 W7 P1 audit B22_N276469 (南津路 -> 南津路, 170.61deg): 宜蘭南津路（L1169991 -> L719681, 170.6°）；街景證實南津路中央為連續不中斷之雙黃實線，依標線禁止跨越雙黃線作 171° 銳角左轉折返。",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.7184047,
+          "lon": 121.764718,
+          "heading_deg": 102.5,
+          "link_id_hint": 1169991
+        },
+        {
+          "lat": 24.7184327,
+          "lon": 121.7647326,
+          "heading_deg": 292.0,
+          "link_id_hint": 719681
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_B24_N1857",
+      "enabled": true,
+      "note": "v53 W7 P1 audit B24_N1857 (國道5號匝道 -> 青雲路一段, 170.33deg): 宜蘭國道5號頭城交流道匝道 L1554 與 1.5m 寬側邊青雲路一段便道 L1050252（170.3°）；街景顯示兩者間由連續水泥紐澤西護欄一路延伸至號誌燈桿與斑馬線處，禁止由匝道 170° 折返進入側道。",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.8379973,
+          "lon": 121.791139,
+          "heading_deg": 351.0,
+          "link_id_hint": 1554
+        },
+        {
+          "lat": 24.8377855,
+          "lon": 121.7912279,
+          "heading_deg": 159.0,
+          "link_id_hint": 1050252
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_B25_N311812",
+      "enabled": true,
+      "note": "v53 W7 P1 audit B25_N311812 (東湖路 -> 桃園路, 169.96deg): 金門東湖路（L320079，雙黃線確認為雙向道路）匯入桃園路 L375541（170.0°）；街景顯示東湖路出口繪有強制左轉箭頭（↰）與「停」字，右側與桃園路間為超大面積黃色斜紋槽化島，明確禁止 170° 右轉折返。",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.4297286,
+          "lon": 118.3410769,
+          "heading_deg": 304.2,
+          "link_id_hint": 320079
+        },
+        {
+          "lat": 24.4297862,
+          "lon": 118.3411944,
+          "heading_deg": 85.1,
+          "link_id_hint": 375541
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_B33_N276062",
+      "enabled": true,
+      "note": "v53 W7 P1 audit B33_N276062 (至學路 -> 至學路, 168.27deg): 高雄大寮高68鄉道至學路槽化右轉專用道 L1215926 匯入至學路東行處（168.3°），欲跨越雙黃實線端頭 168° 銳角左轉折返至學路西行 L279591；航照與街景（2026-05）確認該匝道為槽化右轉匯流道（已有 TR#64755",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 22.6113444,
+          "lon": 120.4137267,
+          "heading_deg": 97.0,
+          "link_id_hint": 1215926
+        },
+        {
+          "lat": 22.611419,
+          "lon": 120.413756,
+          "heading_deg": 294.2,
+          "link_id_hint": 279591
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_B37_N788905",
+      "enabled": true,
+      "note": "v53 W7 P1 audit B37_N788905 (三鶯交流道 -> 復興路480巷, 167.92deg): 新北三峽三鶯交流道西北行出口匝道 L1219940 與平行巷道復興路480巷 L941764（167.9°）；街景（2025-07）清楚顯示兩者間由加高鋪磚人行道、連續綠色欄杆護欄與匯流鼻端水泥紐澤西護欄完全隔絕，禁止由匝道 168° 銳角",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.9398766,
+          "lon": 121.3579312,
+          "heading_deg": 302.2,
+          "link_id_hint": 1219940
+        },
+        {
+          "lat": 24.9399347,
+          "lon": 121.3578942,
+          "heading_deg": 110.1,
+          "link_id_hint": 941764
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_B38_N39443",
+      "enabled": true,
+      "note": "v53 W7 P1 audit B38_N39443 (中興路 -> 中興路, 167.88deg): 新北汐止中興路槽化右轉匯流道 L967961 欲 167.9° 銳角左轉折返中興路南行 L967957；街景清楚顯示匯流鼻端設有突起三角形草皮水泥島與大面積白色楔形槽化線，前方並銜接雙黃線及實體分隔島，禁止跨越槽化島鼻端銳角折返。",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 25.0590964,
+          "lon": 121.637498,
+          "heading_deg": 291.8,
+          "link_id_hint": 967961
+        },
+        {
+          "lat": 25.0591144,
+          "lon": 121.637349,
+          "heading_deg": 140.9,
+          "link_id_hint": 967957
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_B39_N241528",
+      "enabled": true,
+      "note": "v53 W7 P1 audit B39_N241528 (中和交流道 -> 中義路, 167.52deg): 嘉義台82線中和交流道南行出口匝道 L242134 匯入嘉175鄉道中義路（167.5°）；街景（2026-11）確認中義路中央為連續不斷開之雙黃實線，禁止跨越雙黃線 168° 左轉北上（註：現有 TR#68281 為 3-link +24",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 23.4241302,
+          "lon": 120.4317315,
+          "heading_deg": 192.0,
+          "link_id_hint": 242134
+        },
+        {
+          "lat": 23.4241194,
+          "lon": 120.431786,
+          "heading_deg": 21.8,
+          "link_id_hint": 524149
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_B40_N227583",
+      "enabled": true,
+      "note": "v53 W7 P1 audit B40_N227583 (四維路1巷 -> 水漾路三段, 167.39deg): 新北五股四維路1巷（L227469, oneway=forward）與水漾路三段堤防側車道（L228015, 167.4°）；街景（2025-04）與航照顯示兩側車道以黑黃斜紋緣石植栽分隔島隔開，匯流缺口處並設有面向側道之紅框圓形管制標誌，",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 25.0713713,
+          "lon": 121.4644598,
+          "heading_deg": 299.3,
+          "link_id_hint": 227469
+        },
+        {
+          "lat": 25.0711385,
+          "lon": 121.4647566,
+          "heading_deg": 126.6,
+          "link_id_hint": 228015
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_B41_N7357",
+      "enabled": true,
+      "note": "v53 W7 P1 audit B41_N7357 (機車專用道(往楠梓、燕巢方向) -> 楠梓新路, 167.11deg): 高雄楠梓新路機車專用道 L311978（allow=0/0/1）與主線 L311973 間設有實體水泥分隔島（167.1°）；GPKG 已有 TR#9438（+311978,+311973, 0/0/1）阻擋機車，建議擴充為全車種 1/1/",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 22.7238252,
+          "lon": 120.3232784,
+          "heading_deg": 29.0,
+          "link_id_hint": 311978
+        },
+        {
+          "lat": 22.7235266,
+          "lon": 120.3230216,
+          "heading_deg": 209.1,
+          "link_id_hint": 311973
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_B44_N325271",
+      "enabled": true,
+      "note": "v53 W7 P1 audit B44_N325271 (永福橋 -> 永福橋, 166.31deg): 新北永和／台北永福橋引道匝道 L335757 匯入以單中心線雙向建模之永福橋主橋面 L1111270（166.3°）；NLSC z20 航照確認主橋中央設有實體水泥分隔島阻隔跨往對向西南行折返，需補 no_path。",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 25.0085588,
+          "lon": 121.5255377,
+          "heading_deg": 328.5,
+          "link_id_hint": 335757
+        },
+        {
+          "lat": 25.0095556,
+          "lon": 121.5260377,
+          "heading_deg": 221.9,
+          "link_id_hint": 1111270
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_B45_N293931",
+      "enabled": true,
+      "note": "v53 W7 P1 audit B45_N293931 ( -> 成泰路三段, 166.13deg): 新北五股成泰路三段（成德陸橋下）南行匯流匝道 L500226 欲 166.1° 折返北上成泰路三段 L937157；街景（2025-12）證實成泰路三段中央為連續雙黃實線禁止跨越（註：現有 TR#62477 為 3-link +500226",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 25.1039929,
+          "lon": 121.4526674,
+          "heading_deg": 182.0,
+          "link_id_hint": 500226
+        },
+        {
+          "lat": 25.1033438,
+          "lon": 121.4526671,
+          "heading_deg": 20.6,
+          "link_id_hint": 937157
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_B46_N551022",
+      "enabled": true,
+      "note": "v53 W7 P1 audit B46_N551022 (中山路150巷 -> 豐原交流道, 166.07deg): 台中豐原／神岡台10線中山路分流口（N551022），外側巷道中山路150巷 L614273 緊鄰豐原交流道西行匝道 L1104436（路面印「高速公路」，166.1°）；街景（2025-10）與航照顯示台10線該側全線為單向西行分流口並設",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.2487561,
+          "lon": 120.6950152,
+          "heading_deg": 127.7,
+          "link_id_hint": 614273
+        },
+        {
+          "lat": 24.2485894,
+          "lon": 120.6951865,
+          "heading_deg": 296.1,
+          "link_id_hint": 1104436
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_C07_N296597",
+      "enabled": true,
+      "note": "v53 W7 P1 audit C07_N296597 (知本路二段 -> 知本陸橋, 172.25deg): 台東台11線知本陸橋（L302764, forward, e=1）與北側廠房平面側道知本路二段（L324059, both, e=0, 172.3°）；街景（2026-07）與航照顯示兩者於橋腳匯流處以大面積白色斜紋槽化線隔開，主線中央並為",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 22.7087657,
+          "lon": 121.0632795,
+          "heading_deg": 72.7,
+          "link_id_hint": 324059
+        },
+        {
+          "lat": 22.7076015,
+          "lon": 121.0606702,
+          "heading_deg": 245.0,
+          "link_id_hint": 302764
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_C08_N325827",
+      "enabled": true,
+      "note": "v53 W7 P1 audit C08_N325827 (明德二路 -> 明德二路, 171.96deg): 基隆七堵明德二路（台5線）西南行高架橋引道 L336438（forward, e=1）與右側低位平面停車側道 L1358073（both, e=0, 172.0°）；街景（2024-01）證實兩者間以 W 型鋼板護欄與明顯高低差隔離，於路口",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 25.0831719,
+          "lon": 121.7040668,
+          "heading_deg": 44.8,
+          "link_id_hint": 1358073
+        },
+        {
+          "lat": 25.0821499,
+          "lon": 121.7032884,
+          "heading_deg": 216.3,
+          "link_id_hint": 336438
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_C09_N7970",
+      "enabled": true,
+      "note": "v53 W7 P1 audit C09_N7970 (中山東路一段 -> 中山東路一段, 170.08deg): 桃園中壢中原陸橋（L793094, e=1）下橋東南行欲 170.1° 銳角左轉折返進入東北側低位平面側道 L59046（e=0）；街景（2026-05）確認橋面中央為連續雙黃實線、兩側為實體水泥護欄＋高差及橋腳黃黑防撞護欄，禁止 170°",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.9563716,
+          "lon": 121.2347544,
+          "heading_deg": 138.5,
+          "link_id_hint": 793094
+        },
+        {
+          "lat": 24.9559203,
+          "lon": 121.2352477,
+          "heading_deg": 321.5,
+          "link_id_hint": 59046
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_w7_C16_N393663",
+      "enabled": true,
+      "note": "v53 W7 P1 audit C16_N393663 (筆石橋 -> , 166.35deg): 南投信義台21線筆石橋南下（-L416219, e=1）欲 166.4° 銳角右轉折返進入西側舊路 L1343086（e=0）；街景（2026-09）清楚顯示橋頭與西側小路之間繪有實體白色斜紋槽化線（槽化區依法禁止跨越），且 GPKG 已有",
+      "source": "T-20270102-29_aerial_sv_audit",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 23.6450221,
+          "lon": 120.8827796,
+          "heading_deg": 156.5,
+          "link_id_hint": 416219
+        },
+        {
+          "lat": 23.6435004,
+          "lon": 120.8832335,
+          "heading_deg": 343.7,
+          "link_id_hint": 1343086
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_c8_B15_N520390",
+      "enabled": true,
+      "note": "C8 SCC阻擋改寫 B15: L1342434 維持 both，於 N520390 禁 172° 折返上彰化東外環道匝道 L576372",
+      "source": "v53_gate1_c8_c9",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.0635962,
+          "lon": 120.5927091,
+          "heading_deg": 19.1,
+          "link_id_hint": 1342434
+        },
+        {
+          "lat": 24.0630719,
+          "lon": 120.5924918,
+          "heading_deg": 205.1,
+          "link_id_hint": 576372
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_c8_C05_N82165",
+      "enabled": true,
+      "note": "C8 SCC阻擋改寫 C05: L1342412 維持 both 保護70巷/16弄連通，於 N82165 禁 178° 折返上金馬陸橋 L76787",
+      "source": "v53_gate1_c8_c9",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.0942359,
+          "lon": 120.5670395,
+          "heading_deg": 121.4,
+          "link_id_hint": 1342412
+        },
+        {
+          "lat": 24.0952489,
+          "lon": 120.5650088,
+          "heading_deg": 298.8,
+          "link_id_hint": 76787
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_c8_C06_N38791",
+      "enabled": true,
+      "note": "C8 SCC阻擋改寫 C06: 保留 L1346621 防孤立住宅巷網，於 N38791 禁馬蘭二橋 L34884 178° 折返進 L1346621",
+      "source": "v53_gate1_c8_c9",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 23.552092,
+          "lon": 121.3781745,
+          "heading_deg": 194.0,
+          "link_id_hint": 34884
+        },
+        {
+          "lat": 23.551432,
+          "lon": 121.3779685,
+          "heading_deg": 9.8,
+          "link_id_hint": 1346621
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_c9_B10_N690436_a",
+      "enabled": true,
+      "note": "C9 圍籬隔離 B10 (N690436): 國3古坑匝道 L797252 禁入農路 L1188739",
+      "source": "v53_gate1_c8_c9",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 23.6299752,
+          "lon": 120.5682966,
+          "heading_deg": 215.9,
+          "link_id_hint": 797252
+        },
+        {
+          "lat": 23.6281714,
+          "lon": 120.5668858,
+          "heading_deg": 215.9,
+          "link_id_hint": 1188739
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_c9_B10_N690436_b",
+      "enabled": true,
+      "note": "C9 圍籬隔離 B10 (N690436): 農路 L1188739 禁入國3古坑匝道 L797253",
+      "source": "v53_gate1_c8_c9",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 23.6281714,
+          "lon": 120.5668858,
+          "heading_deg": 35.9,
+          "link_id_hint": 1188739
+        },
+        {
+          "lat": 23.6286635,
+          "lon": 120.5672098,
+          "heading_deg": 222.4,
+          "link_id_hint": 797253
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_c9_B13_N284529_a",
+      "enabled": true,
+      "note": "C9 圍籬隔離 B13 (N284529): 國3三峽/土城匝道 L288638 禁入公務維護場區 L860504",
+      "source": "v53_gate1_c8_c9",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.9517228,
+          "lon": 121.3957942,
+          "heading_deg": 265.6,
+          "link_id_hint": 288638
+        },
+        {
+          "lat": 24.951824,
+          "lon": 121.3933438,
+          "heading_deg": 273.2,
+          "link_id_hint": 860504
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_c9_B13_N284529_b",
+      "enabled": true,
+      "note": "C9 圍籬隔離 B13 (N284529): 公務維護場區 L860504 禁入國3匝道 L726855",
+      "source": "v53_gate1_c8_c9",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.951824,
+          "lon": 121.3933438,
+          "heading_deg": 93.2,
+          "link_id_hint": 860504
+        },
+        {
+          "lat": 24.9516821,
+          "lon": 121.3933429,
+          "heading_deg": 273.6,
+          "link_id_hint": 726855
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_c9_B31_N175901_a",
+      "enabled": true,
+      "note": "C9 圍籬隔離 B31 (N175901): 國1新營南向地磅匝道 L173295 禁入外側便道 L173201",
+      "source": "v53_gate1_c8_c9",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 23.359629,
+          "lon": 120.3394733,
+          "heading_deg": 216.3,
+          "link_id_hint": 173295
+        },
+        {
+          "lat": 23.3578249,
+          "lon": 120.3371909,
+          "heading_deg": 231.3,
+          "link_id_hint": 173201
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_c9_B31_N175901_b",
+      "enabled": true,
+      "note": "C9 圍籬隔離 B31 (N175901): 外側便道 L173201 禁入國1新營匝道 L173296",
+      "source": "v53_gate1_c8_c9",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 23.3578249,
+          "lon": 120.3371909,
+          "heading_deg": 51.3,
+          "link_id_hint": 173201
+        },
+        {
+          "lat": 23.3580969,
+          "lon": 120.3379087,
+          "heading_deg": 225.9,
+          "link_id_hint": 173296
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_c9_B34_N20028_a",
+      "enabled": true,
+      "note": "C9 圍籬隔離 B34 (N20028): 竹南聯絡道 L17826 禁入外側農路 L563949",
+      "source": "v53_gate1_c8_c9",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.6766629,
+          "lon": 120.8452234,
+          "heading_deg": 118.5,
+          "link_id_hint": 17826
+        },
+        {
+          "lat": 24.6749354,
+          "lon": 120.8467809,
+          "heading_deg": 177.3,
+          "link_id_hint": 563949
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_c9_B34_N20028_b",
+      "enabled": true,
+      "note": "C9 圍籬隔離 B34 (N20028): 外側農路 L563949 禁入竹南聯絡道 L17827",
+      "source": "v53_gate1_c8_c9",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.6749354,
+          "lon": 120.8467809,
+          "heading_deg": 357.3,
+          "link_id_hint": 563949
+        },
+        {
+          "lat": 24.6760108,
+          "lon": 120.846547,
+          "heading_deg": 118.0,
+          "link_id_hint": 17827
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_c9_B34_N20028_c",
+      "enabled": true,
+      "note": "C9 圍籬隔離 B34 (N20028): 外側農路 L563949 禁入竹南交流道匝道 L28524",
+      "source": "v53_gate1_c8_c9",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.6749354,
+          "lon": 120.8467809,
+          "heading_deg": 357.3,
+          "link_id_hint": 563949
+        },
+        {
+          "lat": 24.675727,
+          "lon": 120.8467258,
+          "heading_deg": 157.8,
+          "link_id_hint": 28524
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_c9_B36_N690442_a",
+      "enabled": true,
+      "note": "C9 圍籬隔離 B36 (N690442): 國3古坑匝道 L797258 禁入外側便道 L1189078",
+      "source": "v53_gate1_c8_c9",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 23.6227026,
+          "lon": 120.5636711,
+          "heading_deg": 47.6,
+          "link_id_hint": 797258
+        },
+        {
+          "lat": 23.6241233,
+          "lon": 120.5652694,
+          "heading_deg": 43.7,
+          "link_id_hint": 1189078
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_c9_B36_N690442_b",
+      "enabled": true,
+      "note": "C9 圍籬隔離 B36 (N690442): 外側便道 L1189078 禁入國3古坑匝道 L797259",
+      "source": "v53_gate1_c8_c9",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 23.6241233,
+          "lon": 120.5652694,
+          "heading_deg": 223.7,
+          "link_id_hint": 1189078
+        },
+        {
+          "lat": 23.6236135,
+          "lon": 120.5648093,
+          "heading_deg": 58.1,
+          "link_id_hint": 797259
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_c9_C14_N658914_a",
+      "enabled": true,
+      "note": "C9 護欄隔離 C14 (N658914): 烏來彩虹橋 L750852 禁入橋側林道 L771602 (保留 L771602↔新烏路四段 L771603 連通)",
+      "source": "v53_gate1_c8_c9",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.8864654,
+          "lon": 121.5515496,
+          "heading_deg": 198.1,
+          "link_id_hint": 750852
+        },
+        {
+          "lat": 24.8859007,
+          "lon": 121.5516281,
+          "heading_deg": 344.4,
+          "link_id_hint": 771602
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
+    },
+    {
+      "id": "v53_c9_C15_N658914_b",
+      "enabled": true,
+      "note": "C9 護欄隔離 C15 (N658914): 橋側林道 L771602 禁入烏來彩虹橋 L750852 (保留 L771602↔新烏路四段 L771603 連通)",
+      "source": "v53_gate1_c8_c9",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.8859007,
+          "lon": 121.5516281,
+          "heading_deg": 164.4,
+          "link_id_hint": 771602
+        },
+        {
+          "lat": 24.8864654,
+          "lon": 121.5515496,
+          "heading_deg": 18.1,
+          "link_id_hint": 750852
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": ""
     }
   ],
   "split_links": [
@@ -69598,6 +70916,51 @@
       "max_length_m": 45,
       "require_road_form": "normal",
       "link_id_hint": 1334885,
+      "remove_from_graph": true
+    },
+    {
+      "id": "v53_c8_del_C01_N1025389_L1300996",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 彰化金馬陸橋重疊幽靈線段 L1300996 (18m, e=0)",
+      "lat": 24.0951148,
+      "lon": 120.5650725,
+      "heading_deg": 299.6,
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 1300996,
+      "require_road_form": "under_viaduct",
+      "min_length_m": 13,
+      "max_length_m": 23,
+      "remove_from_graph": true
+    },
+    {
+      "id": "v53_c8_del_C02_N278879_L869005",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 台東新大鳥橋廢棄南迴舊線重疊線段 L869005",
+      "lat": 22.39579,
+      "lon": 120.918899,
+      "heading_deg": 235.3,
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 869005,
+      "require_road_form": "normal",
+      "min_length_m": 153,
+      "max_length_m": 163,
+      "remove_from_graph": true
+    },
+    {
+      "id": "v53_c8_del_C03_C04_N420969_L840859",
+      "enabled": true,
+      "note": "v53 W7/Gate1 C8: 花蓮荖溪橋懸空重疊線段 L840859 (deg=1 端點 N718234)",
+      "lat": 23.8906129,
+      "lon": 121.510204,
+      "heading_deg": 333.6,
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "link_id_hint": 840859,
+      "require_road_form": "normal",
+      "min_length_m": 53,
+      "max_length_m": 63,
       "remove_from_graph": true
     }
   ],
@@ -231683,6 +233046,118 @@
           "link_id_hint": 48384
         }
       ]
+    },
+    {
+      "id": "v53_rm_tr33269_L886106_bwd",
+      "enabled": true,
+      "note": "C8: L886106 改 oneway=backward 後逆向失效 TR#33269 (+886106,-1247475)",
+      "source_filter": "migrated",
+      "links": [
+        {
+          "lat": 24.4621095,
+          "lon": 121.7915348,
+          "heading_deg": 201.9,
+          "link_id_hint": 886106
+        },
+        {
+          "lat": 24.4619354,
+          "lon": 121.7915866,
+          "heading_deg": 71.7,
+          "link_id_hint": 1247475
+        }
+      ]
+    },
+    {
+      "id": "v53_rm_tr64840_del_L1300996",
+      "enabled": true,
+      "note": "C8: 刪除重疊鬼線 L1300996 後淘汰懸空 TR#64840 (+1300995,+1300996)",
+      "source_filter": "migrated_v45",
+      "links": [
+        {
+          "lat": 24.0951148,
+          "lon": 120.5650726,
+          "heading_deg": 119.7,
+          "link_id_hint": 1300995
+        },
+        {
+          "lat": 24.0951148,
+          "lon": 120.5650725,
+          "heading_deg": 299.6,
+          "link_id_hint": 1300996
+        }
+      ]
+    },
+    {
+      "id": "v53_rm_tr9438_upgrade_B41",
+      "enabled": true,
+      "note": "C9: B41 (+311978,+311973) 升級為全車種全時段 no_path 前淘汰白牌限定 TR#9438",
+      "source_filter": "migrated",
+      "links": [
+        {
+          "lat": 22.7238252,
+          "lon": 120.3232784,
+          "heading_deg": 29.0,
+          "link_id_hint": 311978
+        },
+        {
+          "lat": 22.7235266,
+          "lon": 120.3230216,
+          "heading_deg": 209.1,
+          "link_id_hint": 311973
+        }
+      ]
+    },
+    {
+      "id": "v53_rm_tr68281_upgrade_B39",
+      "enabled": true,
+      "note": "C9: B39 (+242134,-524149) 升級為 2-link 全車種全時段前淘汰窄範圍 3-link TR#68281",
+      "source_filter": "migrated_v45",
+      "links": [
+        {
+          "lat": 23.4255026,
+          "lon": 120.4315862,
+          "heading_deg": 122.5,
+          "link_id_hint": 242133
+        },
+        {
+          "lat": 23.4241302,
+          "lon": 120.4317315,
+          "heading_deg": 192.0,
+          "link_id_hint": 242134
+        },
+        {
+          "lat": 23.4241194,
+          "lon": 120.431786,
+          "heading_deg": 21.8,
+          "link_id_hint": 524149
+        }
+      ]
+    },
+    {
+      "id": "v53_rm_tr62477_upgrade_B45",
+      "enabled": true,
+      "note": "C9: B45 (+500226,-937157) 升級為 2-link 全車種全時段前淘汰窄範圍 3-link TR#62477",
+      "source_filter": "migrated_v44",
+      "links": [
+        {
+          "lat": 25.1039929,
+          "lon": 121.4526674,
+          "heading_deg": 182.0,
+          "link_id_hint": 500226
+        },
+        {
+          "lat": 25.1033438,
+          "lon": 121.4526671,
+          "heading_deg": 20.6,
+          "link_id_hint": 937157
+        },
+        {
+          "lat": 25.1036109,
+          "lon": 121.4527786,
+          "heading_deg": 20.6,
+          "link_id_hint": 937156
+        }
+      ]
     }
   ],
   "camera_overrides": [
@@ -239434,6 +240909,39 @@
         }
       ],
       "note": "v52 B-02 PASS B65 (orig_idx_101=98) single-signal compound junction"
+    },
+    {
+      "id": "v53_c7_zhongan_jg9244_merge_n400932",
+      "enabled": true,
+      "action": "group",
+      "name": "安和路三段 × 環河東路六段",
+      "has_signal": 1,
+      "center_lon": 121.5167503,
+      "center_lat": 24.9794258,
+      "radius_m": 12.0,
+      "note": "v53 Gate1 C7 / W7 Part A: 中安大橋出口匝道 N400932 及內部短邊 L971020/L1258259/L1258260 併入 JG 9244（保留 L1258260 signal_fwd=1）",
+      "node_anchors": [
+        {
+          "lon": 121.5167633,
+          "lat": 24.9793088,
+          "node_id_hint": 154481
+        },
+        {
+          "lon": 121.5167393,
+          "lat": 24.9794078,
+          "node_id_hint": 400932
+        },
+        {
+          "lon": 121.5167033,
+          "lat": 24.9794956,
+          "node_id_hint": 420601
+        },
+        {
+          "lon": 121.5167952,
+          "lat": 24.9794912,
+          "node_id_hint": 906697
+        }
+      ]
     }
   ]
 }

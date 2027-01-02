@@ -1332,23 +1332,18 @@ double realisticEdgeTravelSeconds(const SnetRoadGraph& net, uint32_t global_link
     return sec;
 }
 
-// Fast O(1) planar bearing of a directed link using endpoint nodes (zero geometry decompression in A* loop!)
-inline double linkChordBearingDeg(const SnetRoadGraph& net, const SnetLink& cl, bool forward_se) noexcept {
-    const auto& n0 = net.node(forward_se ? cl.u_node : cl.v_node);
-    const auto& n1 = net.node(forward_se ? cl.v_node : cl.u_node);
-    return GeoProjection::planarBearingDeg(n0.x, n0.y, n1.x, n1.y);
-}
-
 // Market-mainstream turn & hierarchy transition cost (Valhalla / OSRM style, in real driving seconds).
-// Clean, physically interpretable costs without stacked defensive magic multipliers.
+// Uses O(1) precomputed 18.0m tangent headings (SnetLink::reserved0, with linkPointsRaw() fallback)
+// so curved ramps & loops never suffer from chord-bearing distortion.
 inline float turnTransitionPenaltySec(const SnetRoadGraph& net,
                                       uint32_t in_gl,
                                       const SnetLink& in_cl, bool in_se,
+                                      uint32_t out_gl,
                                       const SnetLink& out_cl, bool out_se,
                                       const RouteOptions& opts,
                                       float* out_real_turn_sec = nullptr) noexcept {
-    const double b_in = linkChordBearingDeg(net, in_cl, in_se);
-    const double b_out = linkChordBearingDeg(net, out_cl, out_se);
+    const double b_in = net.linkTangentBearingDeg(in_gl, in_se, /*at_start=*/false);
+    const double b_out = net.linkTangentBearingDeg(out_gl, out_se, /*at_start=*/true);
     double delta = b_out - b_in;
     while (delta > 180.0) delta -= 360.0;
     while (delta < -180.0) delta += 360.0;
@@ -1360,14 +1355,15 @@ inline float turnTransitionPenaltySec(const SnetRoadGraph& net,
         real_turn = 14.0f;
         // Standard mainstream U-turn deterrence (~30s normal, ~49s on reroute)
         routing_extra = opts.is_reroute ? 35.0f : 16.0f;
-        // Deter geometrically implausible >=150° parallel fast<->slow or layer gore hairpin spikes
-        const bool is_layer_gore_hairpin = (in_cl.isElevated() != out_cl.isElevated()) && abs_d >= 135.0;
+        // Map v53 Gate 1 C6 (Option A): `is_layer_gore_hairpin` removed (true elevation/ramp gores are
+        // enforced via audited `turn_restrictions` + 18.0m tangent headings). Retain `is_parallel_lane_gore_hairpin`
+        // for unaudited fast<->slow parallel lane dividers pending v54 P2 Street View verification.
         const bool is_parallel_lane_gore_hairpin = abs_d >= 150.0 && (
             (in_cl.isFastLane() && out_cl.isSlowLane()) ||
             (in_cl.isSlowLane() && out_cl.isFastLane()) ||
             ((in_cl.isFastLane() || in_cl.isSlowLane() || out_cl.isFastLane() || out_cl.isSlowLane()) &&
              in_cl.name_str_off != 0u && in_cl.name_str_off == out_cl.name_str_off));
-        if (is_layer_gore_hairpin || is_parallel_lane_gore_hairpin) {
+        if (is_parallel_lane_gore_hairpin) {
             routing_extra += 180.0f;
         }
     } else if (abs_d >= 122.0) {
@@ -2153,7 +2149,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             if (!(ed.forward_se ? cand_cl.allowSE() : cand_cl.allowES())) continue;
             if (!SnetRoadGraph::isVehicleAllowed(cand_cl, opts.vehicle, opts.unlock_bigbike_freeway)) continue;
             if (net_.isTurnProhibited(in_gl, ed.link_id)) continue;
-            const double out_brg = linkChordBearingDeg(net_, cand_cl, ed.forward_se);
+            const double out_brg = net_.linkTangentBearingDeg(ed.link_id, ed.forward_se != 0, /*at_start=*/true);
             if (std::abs(signedAngleDeltaDeg(in_brg, out_brg)) < 35.0) {
                 return true;
             }
@@ -2164,12 +2160,12 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
     // Hard-block degree-2 dead-end T-junction triangle hairpin spikes (e.g. two <=35m one-way stubs
     // forming a 100..180 deg V-spike at a degree-2 node whose base endpoints are directly connected).
     auto isDeadEndTriangleHairpin = [&](const SnetNode& jnd,
-                                        const SnetLink& in_cl, bool in_se,
-                                        const SnetLink& out_cl, bool out_se) noexcept -> bool {
+                                        uint32_t in_gl, const SnetLink& in_cl, bool in_se,
+                                        uint32_t out_gl, const SnetLink& out_cl, bool out_se) noexcept -> bool {
         if ((jnd.adj_end - jnd.adj_begin) != 2u) return false;
         if (in_cl.length_m > 35u || out_cl.length_m > 35u) return false;
-        const double b_in = linkChordBearingDeg(net_, in_cl, in_se);
-        const double b_out = linkChordBearingDeg(net_, out_cl, out_se);
+        const double b_in = net_.linkTangentBearingDeg(in_gl, in_se, /*at_start=*/false);
+        const double b_out = net_.linkTangentBearingDeg(out_gl, out_se, /*at_start=*/true);
         if (angleDiffDeg(b_in, b_out) < 100.0) return false;
         const uint32_t u_base = in_se ? in_cl.u_node : in_cl.v_node;
         const uint32_t v_base = out_se ? out_cl.v_node : out_cl.u_node;
@@ -2259,8 +2255,8 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                     const uint32_t nxt_gl = nxt >> 1;
                     const bool nxt_se = ((nxt & 1u) == 0);
                     const auto& nxt_cl = net_.link(nxt_gl);
-                    const double cur_brg = linkChordBearingDeg(net_, cur_cl, cur_se);
-                    const double nxt_brg = linkChordBearingDeg(net_, nxt_cl, nxt_se);
+                    const double cur_brg = net_.linkTangentBearingDeg(cur_gl, cur_se, /*at_start=*/false);
+                    const double nxt_brg = net_.linkTangentBearingDeg(nxt_gl, nxt_se, /*at_start=*/true);
                     const double vs_origin = angleDiffDeg(opts.origin_heading_deg, nxt_brg);
                     const double turn_abs = std::abs(signedAngleDeltaDeg(cur_brg, nxt_brg));
                     if (vs_origin >= 120.0) {
@@ -2388,7 +2384,8 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                      cur_dist_f < static_cast<float>(opts.reroute_buffer_m));
                 const bool in_initial_departure_zone =
                     in_reroute_runway || (opts.has_origin_heading && prev_cnt <= 3 && base_g <= 28.0f);
-                const double start_in_brg = in_initial_departure_zone ? linkChordBearingDeg(net_, in_cl, in_se) : 0.0;
+                const double start_in_brg = in_initial_departure_zone
+                    ? net_.linkTangentBearingDeg(in_gl, in_se, /*at_start=*/false) : 0.0;
                 const bool has_straight_continuation =
                     in_initial_departure_zone && hasStraightContinuationAt(in_gl, head_node, start_in_brg);
 
@@ -2400,13 +2397,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                     if (!(ed.forward_se ? out_cl.allowSE() : out_cl.allowES())) continue;
                     if (!SnetRoadGraph::isVehicleAllowed(out_cl, opts.vehicle, opts.unlock_bigbike_freeway)) continue;
                     if (net_.isTurnProhibited(in_gl, out_gl)) continue;
-                    // Bug #125 (v1.0.54): Hard-block impossible >=150° acute hairpin V-reversals at ramp gores
-                    if ((in_cl.isRamp() || out_cl.isRamp()) && (nd.adj_end - nd.adj_begin) >= 3u) {
-                        const double b_in_h = linkChordBearingDeg(net_, in_cl, in_se);
-                        const double b_out_h = linkChordBearingDeg(net_, out_cl, ed.forward_se);
-                        if (angleDiffDeg(b_in_h, b_out_h) >= 150.0) continue;
-                    }
-                    if (isDeadEndTriangleHairpin(nd, in_cl, in_se, out_cl, ed.forward_se)) continue;
+                    if (isDeadEndTriangleHairpin(nd, in_gl, in_cl, in_se, out_gl, out_cl, ed.forward_se != 0)) continue;
                     if (formsForwardBoxLoop(ed.to_node, out_cl.length_m, rev_prev, prev_cnt)) continue;
 
                     const uint32_t st_next = (out_gl << 1) | (ed.forward_se ? 0u : 1u);
@@ -2414,9 +2405,9 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                             st_next, rev_prev, prev_cnt, opts.vehicle, eval_mmdd, eval_hhmm, eval_wday_bit)) {
                         continue;
                     }
-                    float turn_pen = turnTransitionPenaltySec(net_, in_gl, in_cl, in_se, out_cl, ed.forward_se, opts);
+                    float turn_pen = turnTransitionPenaltySec(net_, in_gl, in_cl, in_se, out_gl, out_cl, ed.forward_se != 0, opts);
                     if (in_reroute_runway) {
-                        const double out_brg = linkChordBearingDeg(net_, out_cl, ed.forward_se);
+                        const double out_brg = net_.linkTangentBearingDeg(out_gl, ed.forward_se != 0, /*at_start=*/true);
                         const double turn_abs = std::abs(signedAngleDeltaDeg(start_in_brg, out_brg));
                         const double vs_origin = angleDiffDeg(opts.origin_heading_deg, out_brg);
                         if (vs_origin >= 120.0) {
@@ -2467,13 +2458,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                     if (!(real_in_se ? in_cl.allowSE() : in_cl.allowES())) continue;
                     if (!SnetRoadGraph::isVehicleAllowed(in_cl, opts.vehicle, opts.unlock_bigbike_freeway)) continue;
                     if (net_.isTurnProhibited(in_gl, out_gl)) continue;
-                    // Bug #125 (v1.0.54): Hard-block impossible >=150° acute hairpin V-reversals at ramp gores
-                    if ((in_cl.isRamp() || out_cl.isRamp()) && (nd.adj_end - nd.adj_begin) >= 3u) {
-                        const double b_in_h = linkChordBearingDeg(net_, in_cl, real_in_se);
-                        const double b_out_h = linkChordBearingDeg(net_, out_cl, out_se);
-                        if (angleDiffDeg(b_in_h, b_out_h) >= 150.0) continue;
-                    }
-                    if (isDeadEndTriangleHairpin(nd, in_cl, real_in_se, out_cl, out_se)) continue;
+                    if (isDeadEndTriangleHairpin(nd, in_gl, in_cl, real_in_se, out_gl, out_cl, out_se)) continue;
                     if (formsBackwardBoxLoop(ed.to_node, in_cl.length_m, fwd_next, next_cnt)) continue;
 
                     const uint32_t st_prev = (in_gl << 1) | (real_in_se ? 0u : 1u);
@@ -2481,7 +2466,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                             st_prev, fwd_next, next_cnt, opts.vehicle, eval_mmdd, eval_hhmm, eval_wday_bit)) {
                         continue;
                     }
-                    const float turn_pen = turnTransitionPenaltySec(net_, in_gl, in_cl, real_in_se, out_cl, out_se, opts);
+                    const float turn_pen = turnTransitionPenaltySec(net_, in_gl, in_cl, real_in_se, out_gl, out_cl, out_se, opts);
                     const float cand = base_gb + turn_pen + fullStateCost(st_prev);
                     if (cand < ws.getGb(st_prev)) {
                         ws.setB(st_prev, cand, st_v, ws.getDestIdxB(st_v));
@@ -2591,20 +2576,14 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                         if (!(ed.forward_se ? out_cl.allowSE() : out_cl.allowES())) continue;
                         if (!SnetRoadGraph::isVehicleAllowed(out_cl, opts.vehicle, opts.unlock_bigbike_freeway)) continue;
                         if (net_.isTurnProhibited(in_gl, out_gl)) continue;
-                    // Bug #125 (v1.0.54): Hard-block impossible >=150° acute hairpin V-reversals at ramp gores
-                    if ((in_cl.isRamp() || out_cl.isRamp()) && (nd.adj_end - nd.adj_begin) >= 3u) {
-                        const double b_in_h = linkChordBearingDeg(net_, in_cl, in_se);
-                        const double b_out_h = linkChordBearingDeg(net_, out_cl, ed.forward_se);
-                        if (angleDiffDeg(b_in_h, b_out_h) >= 150.0) continue;
-                    }
-                    if (isDeadEndTriangleHairpin(nd, in_cl, in_se, out_cl, ed.forward_se)) continue;
-                    if (formsForwardBoxLoop(ed.to_node, out_cl.length_m, rev_prev, prev_cnt)) continue;
+                        if (isDeadEndTriangleHairpin(nd, in_gl, in_cl, in_se, out_gl, out_cl, ed.forward_se != 0)) continue;
+                        if (formsForwardBoxLoop(ed.to_node, out_cl.length_m, rev_prev, prev_cnt)) continue;
                         const uint32_t st_next = (out_gl << 1) | (ed.forward_se ? 0u : 1u);
                         if (net_.isForwardSequenceProhibited(
                                 st_next, rev_prev, prev_cnt, opts.vehicle, eval_mmdd, eval_hhmm, eval_wday_bit)) {
                             continue;
                         }
-                        const float turn_pen = turnTransitionPenaltySec(net_, in_gl, in_cl, in_se, out_cl, ed.forward_se, opts);
+                        const float turn_pen = turnTransitionPenaltySec(net_, in_gl, in_cl, in_se, out_gl, out_cl, ed.forward_se != 0, opts);
                         const float cand = base_g + turn_pen + fullStateCost(st_next);
                         if (cand < ws.getGf(st_next)) {
                             ws.setF(st_next, cand, st_u, ws.getDistF(st_u) + static_cast<float>(out_cl.length_m));
@@ -2641,20 +2620,14 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                         if (!(real_in_se ? in_cl.allowSE() : in_cl.allowES())) continue;
                         if (!SnetRoadGraph::isVehicleAllowed(in_cl, opts.vehicle, opts.unlock_bigbike_freeway)) continue;
                         if (net_.isTurnProhibited(in_gl, out_gl)) continue;
-                    // Bug #125 (v1.0.54): Hard-block impossible >=150° acute hairpin V-reversals at ramp gores
-                    if ((in_cl.isRamp() || out_cl.isRamp()) && (nd.adj_end - nd.adj_begin) >= 3u) {
-                        const double b_in_h = linkChordBearingDeg(net_, in_cl, real_in_se);
-                        const double b_out_h = linkChordBearingDeg(net_, out_cl, out_se);
-                        if (angleDiffDeg(b_in_h, b_out_h) >= 150.0) continue;
-                    }
-                    if (isDeadEndTriangleHairpin(nd, in_cl, real_in_se, out_cl, out_se)) continue;
-                    if (formsBackwardBoxLoop(ed.to_node, in_cl.length_m, fwd_next, next_cnt)) continue;
+                        if (isDeadEndTriangleHairpin(nd, in_gl, in_cl, real_in_se, out_gl, out_cl, out_se)) continue;
+                        if (formsBackwardBoxLoop(ed.to_node, in_cl.length_m, fwd_next, next_cnt)) continue;
                         const uint32_t st_prev = (in_gl << 1) | (real_in_se ? 0u : 1u);
                         if (net_.isBackwardSequenceProhibited(
                                 st_prev, fwd_next, next_cnt, opts.vehicle, eval_mmdd, eval_hhmm, eval_wday_bit)) {
                             continue;
                         }
-                        const float turn_pen = turnTransitionPenaltySec(net_, in_gl, in_cl, real_in_se, out_cl, out_se, opts);
+                        const float turn_pen = turnTransitionPenaltySec(net_, in_gl, in_cl, real_in_se, out_gl, out_cl, out_se, opts);
                         const float cand = base_gb + turn_pen + fullStateCost(st_prev);
                         if (cand < ws.getGb(st_prev)) {
                             ws.setB(st_prev, cand, st_v, ws.getDestIdxB(st_v));
@@ -2811,7 +2784,7 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
             const uint32_t prev_gl_cost = prev_st >> 1;
             const auto& prev_cl = net_.link(prev_gl_cost);
             float real_turn_sec = 0.0f;
-            (void)turnTransitionPenaltySec(net_, prev_gl_cost, prev_cl, (prev_st & 1u) == 0, cl, forward_se, opts, &real_turn_sec);
+            (void)turnTransitionPenaltySec(net_, prev_gl_cost, prev_cl, (prev_st & 1u) == 0, gl_id, cl, forward_se, opts, &real_turn_sec);
             seg_dur += static_cast<double>(real_turn_sec);
         }
 
@@ -3924,9 +3897,8 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                 ri_day = ri->day_name;
                 ri_night = ri->night_name;
             }
-            auto lane_arrows = !step_lg.arrow_masks.empty()
-                                   ? std::move(step_lg.arrow_masks)
-                                   : net_.resolveLaneArrowMasks(step_lanes, step_lane_mask, static_cast<uint8_t>(mtype));
+            // Map v53 Gate 1 C4 (Permanent Rule D-10): never synthesize lane arrow masks from maneuver_raw.
+            auto lane_arrows = std::move(step_lg.arrow_masks);
             uint8_t phys_lanes = step_lanes;
             if (i >= 1u) {
                 const bool p1_fwd = ((state_seq[i - 1] & 1u) == 0u);
