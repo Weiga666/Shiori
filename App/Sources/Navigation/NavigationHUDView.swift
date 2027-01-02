@@ -1200,10 +1200,8 @@ private struct EdgeActionIconRailView: View {
                 isVehicleDrawerExpanded.toggle()
             }
         } label: {
-            Image(systemName: nav.preferences.vehicle.sfSymbolName)
-                .font(.system(size: 19 * btnScale, weight: .medium))
+            SHVehicleModeGlyph(mode: nav.preferences.vehicle, style: .orb, iconSize: 19 * btnScale)
                 .foregroundStyle(.primary)
-                .contentTransition(.symbolEffect(.replace))
                 .frame(width: orbSize, height: orbSize)
                 .shAppleMapsOrbGlass(theme, highlightedTint: isVehicleDrawerExpanded ? .blue : nil)
                 .contentShape(Rectangle())
@@ -1233,20 +1231,11 @@ private struct EdgeActionIconRailView: View {
                         isVehicleDrawerExpanded = false
                     }
                 } label: {
-                    HStack(spacing: 8) {
-                        Text(mode.localizedName(theme.appLanguage))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .fixedSize()
-                        Image(systemName: mode.sfSymbolName)
-                            .font(.system(size: 16 * btnScale, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .frame(width: 22 * btnScale)
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(minWidth: SHLayout.minTouchTarget, minHeight: max(SHLayout.minTouchTarget, 44 * btnScale))
-                    .shAppleMapsCapsuleGlass(theme, interactive: false)
-                    .contentShape(Rectangle())
+                    SHVehicleModeGlyph(mode: mode, style: .drawerItem, iconSize: 19 * btnScale)
+                        .foregroundStyle(.primary)
+                        .frame(width: orbSize, height: orbSize)
+                        .shAppleMapsOrbGlass(theme)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(SHOrbPressButtonStyle(onPressDown: onHudInteraction))
                 .accessibilityLabel(theme.tr(

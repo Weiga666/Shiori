@@ -84,7 +84,7 @@ public struct TripHistoryView: View {
                 }
             } message: { rec in
                 Text(theme.tr(
-                    "刪除「\(rec.destinationTitle ?? theme.tr("純巡航電子狗守護行程", "Cruise Camera Guard Trip", "クルーズ・オービス監視走行"))」將永久移除軌跡與測速紀錄。",
+                    "刪除「\(rec.destinationTitle ?? theme.tr("自由巡航行程", "Free Cruise Trip", "フリークルーズ走行"))」將永久移除軌跡與測速紀錄。",
                     "Deleting this trip permanently removes its 1 Hz track and camera logs.",
                     "この走行の軌跡・オービス記録が完全に削除されます。"
                 ))
@@ -144,7 +144,7 @@ public struct TripHistoryView: View {
                                     .lineLimit(1)
                                     .fixedSize()
                             }
-                            Text(summary.destinationTitle ?? theme.tr("純巡航電子狗守護行程", "Cruise Camera Guard Trip", "クルーズ・オービス監視走行"))
+                            Text(summary.destinationTitle ?? theme.tr("自由巡航行程", "Free Cruise Trip", "フリークルーズ走行"))
                                 .font(.headline)
                                 .lineLimit(2)
                             ViewThatFits(in: .horizontal) {

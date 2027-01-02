@@ -612,24 +612,18 @@ public struct ParkingSearchDrawerView: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: mode.sfSymbolName)
-                            .font(.caption.bold())
-                        Text(localizedVehicleLabel(mode))
-                            .font(.caption.bold())
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                    }
-                    .padding(.horizontal, 6)
-                    .foregroundStyle(isSelected ? .white : .primary)
-                    .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
-                    .background(
-                        isSelected ? vehicleAccent(mode) : Color.primary.opacity(0.08),
-                        in: Capsule(style: .continuous)
-                    )
-                    .contentShape(Rectangle())
+                    SHVehicleModeGlyph(mode: mode, style: .segmented)
+                        .padding(.horizontal, 6)
+                        .foregroundStyle(isSelected ? .white : .primary)
+                        .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
+                        .background(
+                            isSelected ? vehicleAccent(mode) : Color.primary.opacity(0.08),
+                            in: Capsule(style: .continuous)
+                        )
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(localizedVehicleLabel(mode))
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }

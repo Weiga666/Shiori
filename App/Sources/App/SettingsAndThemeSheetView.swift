@@ -483,8 +483,8 @@ public struct SettingsAndThemeSheetView: View {
                             }
                         }
                     } label: {
-                        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.5.23"
-                        let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "79"
+                        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.5.24"
+                        let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "80"
                         let versionText = versionTapCount > 0
                             ? theme.tr(
                                 "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",

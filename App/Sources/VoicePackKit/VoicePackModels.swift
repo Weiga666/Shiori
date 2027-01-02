@@ -2482,6 +2482,17 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                         }
                     }
 
+                    // If no `manifest.json` was found and the archive wraps files in a single subfolder (e.g. Finder zip), descend once.
+                    if manifestURL == nil {
+                        let topEntries = ((try? fm.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? [])
+                            .filter { $0.lastPathComponent != "__MACOSX" }
+                        if topEntries.count == 1,
+                           let only = topEntries.first,
+                           (try? only.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                            contentRoot = only
+                        }
+                    }
+
                     // Strict single naming rule: each recording must be `<slotKey>.<ext>` directly in the pack root,
                     // where the stem equals a slot key exactly (lowercase). One file per slot key; the slot map is
                     // derived from filenames only (`slotFiles` in manifest.json is ignored).
@@ -2678,14 +2689,16 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                         // (only split very long multi-clause chains >= 24 chars with zero artificial sleep gap).
                         if currentClause.count >= 24 {
                             flushClause(pauseAfterSec: 0.0)
-                        } else if !currentClause.hasSuffix("、") && !currentClause.hasSuffix("。") && !currentClause.hasSuffix("！") {
+                        } else if token.slotID != "connector_then" &&
+                                  !currentClause.hasSuffix("、") && !currentClause.hasSuffix("。") && !currentClause.hasSuffix("！") {
                             currentClause.append("、")
                             if !currentSystemFallbackClause.isEmpty && !currentSystemFallbackClause.hasSuffix("、") {
                                 currentSystemFallbackClause.append("、")
                             }
                         }
                     } else if isJapanese {
-                        if !currentClause.hasSuffix("、") && !currentClause.hasSuffix("。") && !currentClause.hasSuffix("！") {
+                        if token.slotID != "connector_then" &&
+                           !currentClause.hasSuffix("、") && !currentClause.hasSuffix("。") && !currentClause.hasSuffix("！") {
                             currentClause.append("、")
                         }
                     } else if isEnglish {
@@ -2994,9 +3007,9 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    /// Safety/enforcement slots (speed cameras, speed limits, AI enforcement items, slow-down warning).
+    /// Safety/enforcement slots (speed cameras, section speed, speed limits, AI enforcement items, slow-down warning).
     static func isSafetySlotKey(_ key: String) -> Bool {
-        key.hasPrefix("cam_") || key.hasPrefix("limit_") || key.hasPrefix("ai_") || key == "slow_down"
+        key.hasPrefix("cam_") || key.hasPrefix("limit_") || key.hasPrefix("section_") || key.hasPrefix("ai_") || key == "slow_down"
     }
 
     public func enqueueTrafficLightTurnPrompt(turnSlotID: String, turnSpeechText: String, urgent: Bool = false) {

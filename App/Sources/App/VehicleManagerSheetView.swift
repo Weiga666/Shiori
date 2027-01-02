@@ -386,11 +386,11 @@ public struct VehicleManagerSheetView: View {
                 // Active driving mode quick selector
                 Section {
                     HStack(spacing: 12) {
-                        Image(systemName: nav.preferences.vehicle.sfSymbolName)
-                            .font(.title2.weight(.semibold))
+                        SHVehicleModeGlyph(mode: nav.preferences.vehicle, style: .badge, iconSize: 20)
                             .foregroundStyle(theme.routeGlowForegroundColor)
-                            .frame(width: 44, height: 44)
+                            .frame(width: 46, height: 46)
                             .background(theme.routeGlowColor.gradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .accessibilityHidden(true)
 
                         VStack(alignment: .leading, spacing: 3) {
                             Text(theme.tr("目前使用車種", "Active Vehicle Mode", "現在の車種"))
@@ -403,30 +403,46 @@ public struct VehicleManagerSheetView: View {
                     }
                     .padding(.vertical, 4)
 
-                    Picker(
-                        theme.tr("快速切換車種", "Quick Switch", "車種切替"),
-                        selection: Binding(
-                            get: { nav.preferences.vehicle },
-                            set: { mode in
-                                nav.setVehicleMode(mode)
-                                if let matched = profiles.first(where: { $0.id == activeProfileID && $0.vehicleMode == mode })
-                                    ?? profiles.first(where: { $0.vehicleMode == mode }) {
-                                    activeProfileID = matched.id
-                                    applyRoutingRules(for: matched)
-                                } else {
-                                    activeProfileID = nil
-                                }
-                                saveProfiles()
-                                syncActivePuckForSelection()
-                                refreshShowcaseScene()
-                            }
-                        )
-                    ) {
+                    HStack(spacing: 8) {
                         ForEach(SHVehicleMode.allCases) { mode in
-                            Text(mode.localizedName(theme.appLanguage)).tag(mode)
+                            let isSelected = (nav.preferences.vehicle == mode)
+                            Button {
+                                #if canImport(UIKit)
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                #endif
+                                withAnimation(.spring(duration: 0.24)) {
+                                    nav.setVehicleMode(mode)
+                                    if let matched = profiles.first(where: { $0.id == activeProfileID && $0.vehicleMode == mode })
+                                        ?? profiles.first(where: { $0.vehicleMode == mode }) {
+                                        activeProfileID = matched.id
+                                        applyRoutingRules(for: matched)
+                                    } else {
+                                        activeProfileID = nil
+                                    }
+                                    saveProfiles()
+                                    syncActivePuckForSelection()
+                                    refreshShowcaseScene()
+                                }
+                            } label: {
+                                SHVehicleModeGlyph(mode: mode, style: .segmented)
+                                    .foregroundStyle(isSelected ? theme.routeGlowForegroundColor : Color.primary)
+                                    .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
+                                    .background(
+                                        isSelected ? theme.routeGlowColor : Color.secondary.opacity(0.14),
+                                        in: Capsule(style: .continuous)
+                                    )
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(theme.tr(
+                                "切換車種：\(mode.localizedName(theme.appLanguage))",
+                                "Switch vehicle: \(mode.localizedName(theme.appLanguage))",
+                                "車種切替：\(mode.localizedName(theme.appLanguage))"
+                            ))
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
                         }
                     }
-                    .pickerStyle(.segmented)
+                    .padding(.vertical, 2)
                 } header: {
                     Text(theme.tr("目前車輛狀態", "Current Mode", "現在のステータス"))
                 }
@@ -474,30 +490,30 @@ public struct VehicleManagerSheetView: View {
                                         Image(uiImage: puckImg)
                                             .resizable()
                                             .scaledToFit()
-                                            .frame(width: 36, height: 36)
+                                            .frame(width: 40, height: 40)
                                             .background(
                                                 isSelected ? theme.routeGlowColor.opacity(0.24) : Color.secondary.opacity(0.14),
                                                 in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                                             )
                                     } else {
-                                        Image(systemName: profile.vehicleMode.sfSymbolName)
-                                            .font(.system(size: 18, weight: .semibold))
+                                        SHVehicleModeGlyph(mode: profile.vehicleMode, style: .badge, iconSize: 16)
                                             .foregroundStyle(isSelected ? theme.routeGlowForegroundColor : Color.primary)
-                                            .frame(width: 36, height: 36)
+                                            .frame(width: 40, height: 40)
                                             .background(
                                                 isSelected ? theme.routeGlowColor : Color.secondary.opacity(0.16),
                                                 in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                                             )
+                                            .accessibilityHidden(true)
                                     }
                                     #else
-                                    Image(systemName: profile.vehicleMode.sfSymbolName)
-                                        .font(.system(size: 18, weight: .semibold))
+                                    SHVehicleModeGlyph(mode: profile.vehicleMode, style: .badge, iconSize: 16)
                                         .foregroundStyle(isSelected ? theme.routeGlowForegroundColor : Color.primary)
-                                        .frame(width: 36, height: 36)
+                                        .frame(width: 40, height: 40)
                                         .background(
                                             isSelected ? theme.routeGlowColor : Color.secondary.opacity(0.16),
                                             in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                                         )
+                                        .accessibilityHidden(true)
                                     #endif
 
                                     VStack(alignment: .leading, spacing: 3) {

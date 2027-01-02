@@ -149,7 +149,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             trafficLightsAheadCount: { _ in 1 }
         )
         XCTAssertEqual(emA?.priority, .p2PreManeuver)
-        XCTAssertEqual(emA?.renderedDefaultText, "在紅綠燈左轉，然後，前方路口右轉")
+        XCTAssertEqual(emA?.renderedDefaultText, "在紅綠燈左轉，然後，右轉")
         XCTAssertEqual(engine.state, .waitComplete)
 
         // Complete A -> advances to B (60m < D_close): POST_MANEUVER substitutes P2 chaining B -> C and skips PRE_MANEUVER!
@@ -159,7 +159,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             trafficLightsAheadCount: { _ in 0 }
         )
         XCTAssertEqual(emB?.priority, .p2PreManeuver)
-        XCTAssertEqual(emB?.renderedDefaultText, "前方路口右轉，然後，在紅綠燈左轉")
+        XCTAssertEqual(emB?.renderedDefaultText, "前方路口右轉，然後，左轉")
         XCTAssertEqual(engine.state, .waitComplete)
         XCTAssertTrue(engine.steps[1].preAnnounced)
 
@@ -257,7 +257,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             priority: .p2PreManeuver,
             tokens: NavVoiceGuidanceEngine.buildPreAnnouncement(step: turnRight, nextStep: enterExpy, dCloseMeters: 100)
         )
-        XCTAssertEqual(s16Pre.renderedDefaultText, "在紅綠燈右轉，然後，前方進入快速道路")
+        XCTAssertEqual(s16Pre.renderedDefaultText, "在紅綠燈右轉，然後，進入快速道路")
     }
 
     /// S12 & S13: Destination side prompt + arrival P1.
@@ -469,7 +469,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             trafficLightsAheadCount: { _ in 1 }
         )
         XCTAssertEqual(emChain?.priority, .p2PreManeuver)
-        XCTAssertEqual(emChain?.renderedDefaultText, "在紅綠燈右轉，然後，前方路口左轉")
+        XCTAssertEqual(emChain?.renderedDefaultText, "在紅綠燈右轉，然後，左轉")
     }
 
     /// Req #62 (v1.0.28): Verifies POST_MANEUVER 3 distance bands at urban 40 km/h
@@ -7082,5 +7082,217 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             XCTAssertNotNil(SHJunction3DMath.insetConvexCCWQuad(plaza.quad, inset: SHJunction3DMath.borderWidthMeters))
             XCTAssertTrue(plaza.gx.isFinite && plaza.gy.isFinite)
         }
+    }
+
+    // MARK: - T-20270102-36: Chained Maneuver Prefix Removal, Full Lane Bitmask Coverage & Catalog Integrity
+
+    /// Verifies that chained follow-up maneuvers (depth >= 1 after `connector_then`) NEVER repeat
+    /// spatial prefixes (`prefix_at_signal` / `prefix_next_junction` / `prefix_ahead`) across zh-TW, en-US, and ja-JP.
+    func testChainedManeuverOmitsSpatialPrefixInAllLanguages() {
+        let forbiddenChainedPrefixes: Set<String> = ["prefix_at_signal", "prefix_next_junction", "prefix_ahead"]
+
+        let turnLeftAtSignal = makeStep(
+            routeIdx: 1, distFromPrev: 400, atSignal: true,
+            actionSlot: "turn_left", actionText: "左轉"
+        )
+        let slightRightUnsig = makeStep(
+            routeIdx: 2, distFromPrev: 45, atSignal: false,
+            actionSlot: "turn_slight_right", actionText: "微右轉"
+        )
+        let turnRightAtSignal = makeStep(
+            routeIdx: 2, distFromPrev: 50, atSignal: true,
+            actionSlot: "turn_right", actionText: "右轉"
+        )
+        let enterRamp = makeStep(
+            routeIdx: 2, distFromPrev: 60, category: .rampOrHighway, atSignal: false,
+            actionSlot: "ramp_keep_right", actionText: "靠右上匝道"
+        )
+
+        // 1. P3 Preview (zh-TW): "300 公尺後，在紅綠燈左轉，然後，微右轉" (no "前方路口"!)
+        let p3Zh = NavVoiceGuidanceEngine.buildPreviewAnnouncement(
+            step: turnLeftAtSignal,
+            nextStep: slightRightUnsig,
+            remainingMeters: 300,
+            nearPreviousSignal: false,
+            dCloseMeters: 110,
+            language: .traditionalChinese
+        )
+        let emP3Zh = SHVoiceGuidanceEmission(priority: .p3Preview, tokens: p3Zh)
+        XCTAssertEqual(emP3Zh.renderedDefaultText, "300 公尺後，在紅綠燈左轉，然後，微右轉")
+        XCTAssertFalse(emP3Zh.renderedDefaultText.contains("前方路口"))
+
+        // 2. P3 Preview (en-US): "In 300 meters" + "turn left" + "at the traffic light" + "then" + "bear right"
+        let p3En = NavVoiceGuidanceEngine.buildPreviewAnnouncement(
+            step: turnLeftAtSignal,
+            nextStep: slightRightUnsig,
+            remainingMeters: 300,
+            nearPreviousSignal: false,
+            dCloseMeters: 110,
+            language: .english
+        )
+        XCTAssertEqual(p3En.map(\.text), ["In 300 meters", "turn left", "at the traffic light", "then", "bear right"])
+
+        // 3. P3 Preview (ja-JP): "300メートル先" + "信号で" + "左折です" + "そのあとすぐ" + "斜め右方向です"
+        let p3Ja = NavVoiceGuidanceEngine.buildPreviewAnnouncement(
+            step: turnLeftAtSignal,
+            nextStep: slightRightUnsig,
+            remainingMeters: 300,
+            nearPreviousSignal: false,
+            dCloseMeters: 110,
+            language: .japanese
+        )
+        XCTAssertEqual(p3Ja.map(\.text), ["300メートル先", "信号で", "左折です", "そのあとすぐ", "斜め右方向です"])
+
+        // 4. Exhaustive check: after `connector_then`, ZERO spatial prefixes across all 3 languages & follow-up categories
+        for lang in SHVoiceLanguage.allCases {
+            for follow in [slightRightUnsig, turnRightAtSignal, enterRamp] {
+                for tokens in [
+                    NavVoiceGuidanceEngine.buildPreviewAnnouncement(
+                        step: turnLeftAtSignal, nextStep: follow, remainingMeters: 300,
+                        nearPreviousSignal: false, dCloseMeters: 110, language: lang
+                    ),
+                    NavVoiceGuidanceEngine.buildPreAnnouncement(
+                        step: turnLeftAtSignal, nextStep: follow, dCloseMeters: 110, language: lang
+                    )
+                ] {
+                    guard let thenIdx = tokens.firstIndex(where: { $0.slotID == "connector_then" }) else {
+                        XCTFail("Expected connector_then for lang=\(lang), follow=\(follow.actionSlotID)")
+                        continue
+                    }
+                    let tailSlots = tokens[(thenIdx + 1)...].compactMap(\.slotID)
+                    for bad in forbiddenChainedPrefixes {
+                        XCTAssertFalse(tailSlots.contains(bad), "Forbidden spatial prefix \(bad) appeared after connector_then in \(lang)")
+                    }
+                    XCTAssertTrue(tailSlots.contains(follow.actionSlotID))
+                }
+            }
+        }
+
+        // 5. Short (< 35m) chained follow-up suppresses redundant lane prompt; >= 35m retains it
+        let shortNextWithLane = makeStep(
+            routeIdx: 2, distFromPrev: 22, atSignal: false,
+            actionSlot: "turn_right", actionText: "右轉",
+            laneSlot: "lane_rightmost", laneText: "請行駛最右側車道"
+        )
+        let shortToks = NavVoiceGuidanceEngine.buildPreAnnouncement(
+            step: turnLeftAtSignal, nextStep: shortNextWithLane, dCloseMeters: 110
+        )
+        XCTAssertEqual(SHVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: shortToks).renderedDefaultText, "在紅綠燈左轉，然後，右轉")
+
+        let wideNextWithLane = makeStep(
+            routeIdx: 2, distFromPrev: 60, atSignal: false,
+            actionSlot: "turn_right", actionText: "右轉",
+            laneSlot: "lane_rightmost", laneText: "請行駛最右側車道"
+        )
+        let wideToks = NavVoiceGuidanceEngine.buildPreAnnouncement(
+            step: turnLeftAtSignal, nextStep: wideNextWithLane, dCloseMeters: 110
+        )
+        XCTAssertEqual(SHVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: wideToks).renderedDefaultText, "在紅綠燈左轉，然後，請行駛最右側車道，右轉")
+    }
+
+    /// Verifies D-10 compliance and full contiguous / non-contiguous 2..8 lane bitmask mapping
+    /// across `NavVoiceGuidanceEngine.laneTokenInfo` and `NavSessionController.laneGuidanceText`.
+    func testLaneTokenInfoComprehensiveBitmasks() {
+        // D-10: empty / 1-lane / full-mask MUST return nil
+        XCTAssertNil(NavVoiceGuidanceEngine.laneTokenInfo(laneCount: 0, mask: 0))
+        XCTAssertNil(NavVoiceGuidanceEngine.laneTokenInfo(laneCount: 1, mask: 0b1))
+        XCTAssertNil(NavVoiceGuidanceEngine.laneTokenInfo(laneCount: 3, mask: 0))
+        XCTAssertNil(NavVoiceGuidanceEngine.laneTokenInfo(laneCount: 2, mask: 0b11))
+        XCTAssertNil(NavVoiceGuidanceEngine.laneTokenInfo(laneCount: 4, mask: 0b1111))
+        XCTAssertNil(NavVoiceGuidanceEngine.laneTokenInfo(laneCount: 8, mask: 0xFF))
+
+        let expectations: [(UInt8, UInt8, String, String)] = [
+            // 2-lane
+            (2, 0b01, "lane_left", "請行駛左側車道"),
+            (2, 0b10, "lane_right", "請行駛右側車道"),
+            // 3-lane contiguous & split outer
+            (3, 0b001, "lane_leftmost", "請行駛最左側車道"),
+            (3, 0b010, "lane_middle", "請行駛中間車道"),
+            (3, 0b100, "lane_rightmost", "請行駛最右側車道"),
+            (3, 0b011, "lane_left_two", "請行駛左側兩車道"),
+            (3, 0b110, "lane_right_two", "請行駛右側兩車道"),
+            (3, 0b101, "lane_outer_two", "請行駛左右兩側車道"),
+            // 4-lane: left/right three, second from left/right, middle two, split outer/side
+            (4, 0b0001, "lane_leftmost", "請行駛最左側車道"),
+            (4, 0b0010, "lane_second_from_left", "請行駛左起第二車道"),
+            (4, 0b0100, "lane_second_from_right", "請行駛右起第二車道"),
+            (4, 0b1000, "lane_rightmost", "請行駛最右側車道"),
+            (4, 0b0110, "lane_middle_two", "請行駛中間兩車道"),
+            (4, 0b0111, "lane_left_three", "請行駛左側三車道"),
+            (4, 0b1110, "lane_right_three", "請行駛右側三車道"),
+            (4, 0b1001, "lane_outer_two", "請行駛左右兩側車道"),
+            (4, 0b0101, "lane_left", "請行駛左側車道"),
+            (4, 0b1010, "lane_right", "請行駛右側車道"),
+            // 5-lane: exact center, second-from-left/right, middle three, 4-lane fallback
+            (5, 0b00100, "lane_middle", "請行駛中間車道"),
+            (5, 0b00010, "lane_second_from_left", "請行駛左起第二車道"),
+            (5, 0b01000, "lane_second_from_right", "請行駛右起第二車道"),
+            (5, 0b01110, "lane_middle_three", "請行駛中間三車道"),
+            (5, 0b00111, "lane_left_three", "請行駛左側三車道"),
+            (5, 0b11100, "lane_right_three", "請行駛右側三車道"),
+            (5, 0b01111, "lane_left", "請行駛左側車道"),
+            (5, 0b11110, "lane_right", "請行駛右側車道"),
+            (5, 0b01010, "lane_middle", "請行駛中間車道"),
+            // 6..8 lane wide highway fallbacks
+            (6, 0b000100, "lane_middle", "請行駛中間車道"),
+            (6, 0b011110, "lane_middle", "請行駛中間車道"),
+            (8, 0b00001111, "lane_left", "請行駛左側車道"),
+            (8, 0b11110000, "lane_right", "請行駛右側車道"),
+            (8, 0b10000001, "lane_outer_two", "請行駛左右兩側車道")
+        ]
+
+        for (lanes, mask, expectedSlot, expectedText) in expectations {
+            let info = NavVoiceGuidanceEngine.laneTokenInfo(laneCount: lanes, mask: mask)
+            XCTAssertEqual(info?.0, expectedSlot, "Mismatch slot for lanes=\(lanes) mask=0b\(String(mask, radix: 2))")
+            XCTAssertEqual(info?.1, expectedText, "Mismatch text for lanes=\(lanes) mask=0b\(String(mask, radix: 2))")
+            XCTAssertEqual(NavSessionController.laneGuidanceText(laneCount: lanes, mask: mask), expectedText)
+            XCTAssertTrue(SHVoiceSlotCatalog.allSlotKeys.contains(expectedSlot))
+        }
+
+        // Verify side-biased opposite fork pull pairs include new 3-lane & 2nd-from-side slots
+        let keepRightFork = makeStep(routeIdx: 1, distFromPrev: 300, category: .rampOrHighway, actionSlot: "keep_right", actionText: "靠右行駛")
+        for leftSlot in ["lane_left_three", "lane_second_from_left"] {
+            let nextKeep = SHVoiceGuidanceStep(
+                routeStepIndex: 2, polylineVertexIndex: 20, distanceFromPrevMeters: 120,
+                category: .rampOrHighway, isDestination: false, destinationSide: .ahead,
+                atSignal: false, isFirstIntersectionAfterSignal: false,
+                roundaboutExitNumber: 0, isRoundaboutExit: false, roadFRC: 1,
+                actionSlotID: "go_straight", actionText: "繼續行駛",
+                laneSlotID: leftSlot, laneText: SHVoiceSlotCatalog.defaultText(for: leftSlot),
+                laneEntrySlotID: nil, laneEntryText: nil, isStraightLaneKeep: true
+            )
+            XCTAssertTrue(NavVoiceGuidanceEngine.isOppositeForkPullPair(from: keepRightFork, to: nextKeep))
+        }
+    }
+
+    /// Verifies 100% alignment between `SHVoiceSlotCatalog.allSlots` and `allSlotKeys`, unique slot numbers,
+    /// and non-empty zh-TW / en-US / ja-JP / VOICEVOX texts for every slot.
+    func testVoiceSlotCatalogCompletenessAndLocalization() {
+        let slotIDs = SHVoiceSlotCatalog.allSlots.map(\.id)
+        let slotIDSet = Set(slotIDs)
+        XCTAssertEqual(slotIDs.count, slotIDSet.count, "Duplicate slot ID found in SHVoiceSlotCatalog.allSlots")
+        XCTAssertEqual(slotIDSet, SHVoiceSlotCatalog.allSlotKeys, "SHVoiceSlotCatalog.allSlots and allSlotKeys must match 100%")
+        XCTAssertEqual(SHVoiceSlotCatalog.allSlots.count, 159)
+
+        let slotNumbers = SHVoiceSlotCatalog.allSlots.map(\.slotNumber)
+        XCTAssertEqual(slotNumbers.count, Set(slotNumbers).count, "Duplicate slotNumber found in SHVoiceSlotCatalog.allSlots")
+
+        for slot in SHVoiceSlotCatalog.allSlots {
+            XCTAssertFalse(slot.teleprompterLine.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Empty zh-TW for \(slot.id)")
+            for lang in SHVoiceLanguage.allCases {
+                let txt = SHVoiceSlotCatalog.defaultText(for: slot.id, language: lang)
+                XCTAssertFalse(txt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Empty \(lang) text for \(slot.id)")
+            }
+            let vvNeutral = SHVoiceSlotCatalog.voicevoxDefaultText(for: slot.id, characterName: "四国めたん", useZundamonTone: false)
+            let vvZunda = SHVoiceSlotCatalog.voicevoxDefaultText(for: slot.id, characterName: "ずんだもん", useZundamonTone: true)
+            XCTAssertFalse(vvNeutral.isEmpty, "Empty VOICEVOX neutral text for \(slot.id)")
+            XCTAssertFalse(vvZunda.isEmpty, "Empty VOICEVOX Zundamon text for \(slot.id)")
+        }
+
+        // Verify natural Japanese connector_then & new lane slots
+        XCTAssertEqual(SHVoiceSlotCatalog.defaultText(for: "connector_then", language: .japanese), "そのあとすぐ")
+        XCTAssertEqual(SHVoiceSlotCatalog.defaultText(for: "lane_left_three", language: .japanese), "左側3車線を走行してください")
+        XCTAssertEqual(SHVoiceSlotCatalog.defaultText(for: "lane_outer_two", language: .japanese), "両側の車線を走行してください")
+        XCTAssertEqual(SHVoiceSlotCatalog.voicevoxDefaultText(for: "lane_second_from_left", characterName: "ずんだもん", useZundamonTone: true), "左から2番目の車線を走るのだ")
     }
 }

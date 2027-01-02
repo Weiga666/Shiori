@@ -3,21 +3,17 @@ import UniformTypeIdentifiers
 import ShioriMapCoreSwift
 
 /// Dedicated Liquid Glass Map Version & Module Manager inside Settings.
-/// Supports online delta OTA updates, manual local import from Files App (`.smap`, `.pmtiles`, `.snet`,
-/// `alerts.sqlite`), instant RCU version switching & rollback, and cleanup.
-/// Legacy 2D static junction pack (`junctions.spack`) UI has been removed after OSM decoupling (D-09).
+/// Supports online delta OTA updates via encrypted `.skey` credentials, instant RCU version switching & rollback, and cleanup.
+/// Manual local import UI (`.smap`, `alerts.sqlite`, `junctions.spack`) has been removed; maps are managed via online updates.
 public struct MapVersionManagerView: View {
     public let vault: ShioriMapVault
     @Bindable public var theme: ThemeManager
 
-    @State private var showingMapImporter = false
-    @State private var showingAlertsImporter = false
     @State private var showingKeyImporter = false
     @State private var statusMessage: String?
     @State private var statusIsError: Bool = false
     @State private var pendingDeleteReleaseVersion: String?
     @State private var showingRemoveKeyConfirm: Bool = false
-    @State private var showingClearAlertsOverrideConfirm: Bool = false
 
     public init(vault: ShioriMapVault, theme: ThemeManager) {
         self.vault = vault
@@ -100,9 +96,9 @@ public struct MapVersionManagerView: View {
 
                 case .notInstalled:
                     Text(theme.tr(
-                        "尚未安裝離線圖資，可於上方匯入憑證線上更新或從下方手動匯入 .smap。",
-                        "No offline map installed. Import a credential above for online updates or import a .smap file below.",
-                        "地図が未導入です。上の証明書でオンライン更新するか、下から .smap を読み込んでください。"
+                        "尚未安裝離線圖資，請於上方匯入 .skey 憑證進行線上更新下載。",
+                        "No offline map installed. Import a .skey credential above to download map updates online.",
+                        "オフライン地図が未導入です。上から .skey 証明書を読み込み、オンライン更新でダウンロードしてください。"
                     ))
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -114,136 +110,7 @@ public struct MapVersionManagerView: View {
                 }
             }
 
-            // 3. Detected Local Files in Documents / ShioriMaps
-            if !vault.detectedImportFiles.isEmpty {
-                Section(theme.tr("本機待匯入", "Detected Files", "検出ファイル")) {
-                    ForEach(vault.detectedImportFiles, id: \.self) { fileURL in
-                        Button {
-                            Task {
-                                await vault.importFile(from: fileURL)
-                                applyVaultResultStatus(
-                                    success: theme.tr("已匯入：\(fileURL.lastPathComponent)", "Imported: \(fileURL.lastPathComponent)", "読込完了：\(fileURL.lastPathComponent)")
-                                )
-                            }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "tray.and.arrow.down.fill")
-                                    .foregroundStyle(.green)
-                                Text(fileURL.lastPathComponent)
-                                    .font(.subheadline.bold())
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                    .minimumScaleFactor(0.85)
-                                Spacer(minLength: 6)
-                                Text(theme.tr("匯入", "Import", "読込"))
-                                    .font(.caption.bold())
-                                    .lineLimit(1)
-                                    .fixedSize()
-                                    .foregroundStyle(.green)
-                            }
-                            .frame(minHeight: SHLayout.minTouchTarget)
-                            .contentShape(Rectangle())
-                        }
-                    }
-                }
-            }
-
-            // 4. Manual Import via Files App
-            Section {
-                Button {
-                    showingMapImporter = true
-                } label: {
-                    Label(
-                        theme.tr("匯入圖資包", "Import Map Pack", "地図パック読込"),
-                        systemImage: "map.fill"
-                    )
-                    .font(.subheadline.bold())
-                }
-
-                Button {
-                    showingAlertsImporter = true
-                } label: {
-                    Label(
-                        theme.tr("更新測速資料庫", "Import Camera DB", "オービスDB更新"),
-                        systemImage: "camera.metering.spot"
-                    )
-                }
-
-                Button {
-                    Task {
-                        await vault.checkAndMountExistingMap()
-                        applyVaultResultStatus(
-                            success: theme.tr("已完成本機圖資掃描", "Finished rescanning map folder", "地図フォルダの再スキャン完了")
-                        )
-                    }
-                } label: {
-                    Label(
-                        theme.tr("重新掃描資料夾", "Rescan Map Folder", "フォルダを再スキャン"),
-                        systemImage: "folder.badge.gearshape"
-                    )
-                }
-
-                if let msg = statusMessage {
-                    HStack(spacing: 8) {
-                        Image(systemName: statusIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(statusIsError ? Color.red : Color.green)
-                        Text(msg)
-                            .font(.caption.bold())
-                            .foregroundStyle(statusIsError ? Color.red : Color.green)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Button {
-                            statusMessage = nil
-                            statusIsError = false
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .shMinimumTouchTarget()
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(theme.tr("關閉提示", "Dismiss", "閉じる"))
-                    }
-                }
-            } header: {
-                SHSectionHeaderWithInfo(
-                    theme.tr("手動匯入", "Manual Import", "手動インポート"),
-                    infoMessage: theme.tr(
-                        "支援從「檔案」App 匯入完整／差異圖資包 (.smap)、向量底圖 (.pmtiles)、路網 (.snet) 或單獨更新測速執法資料庫 (alerts.sqlite)。",
-                        "Supports importing full or delta .smap packs, .pmtiles basemaps, .snet road graphs, or standalone alerts.sqlite camera databases from Files.",
-                        "ファイルアプリから .smap パック、.pmtiles、.snet、または alerts.sqlite 単体更新を読み込めます。"
-                    ),
-                    accessibilityHintLabel: infoHint
-                )
-            }
-
-            // 5. Independent Alerts Module Override (legacy junctions.spack override removed)
-            if let ov = vault.activeAlertsOverrideFile {
-                Section(theme.tr("模組覆寫", "Active Override", "上書き適用中")) {
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(theme.tr("測速執法覆寫", "Alerts Override", "オービス上書き"))
-                                .font(.subheadline.bold())
-                            Text(ov)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                        Spacer(minLength: 6)
-                        Button(theme.tr("還原預設", "Reset", "戻す"), role: .destructive) {
-                            showingClearAlertsOverrideConfirm = true
-                        }
-                        .font(.caption.bold())
-                        .lineLimit(1)
-                        .fixedSize()
-                        .buttonStyle(.borderless)
-                        .frame(minHeight: SHLayout.minTouchTarget)
-                    }
-                }
-            }
-
-            // 6. Installed Releases & 1-Tap Rollback
+            // 3. Installed Releases & 1-Tap Rollback
             if !vault.installedReleases.isEmpty {
                 Section {
                     ForEach(vault.installedReleases) { rel in
@@ -321,15 +188,6 @@ public struct MapVersionManagerView: View {
             ))
         }
         .alert(
-            theme.tr("還原預設測速資料庫？", "Reset alerts override?", "オービス上書きを戻しますか？"),
-            isPresented: $showingClearAlertsOverrideConfirm
-        ) {
-            Button(theme.tr("取消", "Cancel", "キャンセル"), role: .cancel) {}
-            Button(theme.tr("還原", "Reset", "戻す"), role: .destructive) {
-                Task { await vault.clearAlertsOverride() }
-            }
-        }
-        .alert(
             theme.tr("確定要刪除此離線圖資版本？", "Delete this offline map version?", "この地図バージョンを削除しますか？"),
             isPresented: Binding(
                 get: { pendingDeleteReleaseVersion != nil },
@@ -346,40 +204,10 @@ public struct MapVersionManagerView: View {
             }
         } message: { version in
             Text(theme.tr(
-                "刪除版本「\(version)」後無法復原，如需使用需重新下載或匯入。",
-                "Deleting \"\(version)\" cannot be undone. Re-download or re-import to use it again.",
-                "「\(version)」を削除すると元に戻せません。"
+                "刪除版本「\(version)」後無法復原，如需使用需透過線上更新重新下載。",
+                "Deleting \"\(version)\" cannot be undone. You can download it again via online updates.",
+                "「\(version)」を削除すると元に戻せません。再度利用する場合はオンライン更新からダウンロードしてください。"
             ))
-        }
-        .sheet(isPresented: $showingMapImporter) {
-            #if canImport(UIKit)
-            SHDocumentPickerSheet(contentTypes: [.item, .data, .zip]) { url in
-                showingMapImporter = false
-                Task {
-                    await vault.importFile(from: url)
-                    applyVaultResultStatus(
-                        success: theme.tr("已匯入：\(url.lastPathComponent)", "Imported: \(url.lastPathComponent)", "読込完了：\(url.lastPathComponent)")
-                    )
-                }
-            } onCancel: {
-                showingMapImporter = false
-            }
-            #endif
-        }
-        .sheet(isPresented: $showingAlertsImporter) {
-            #if canImport(UIKit)
-            SHDocumentPickerSheet(contentTypes: [.item, .data]) { url in
-                showingAlertsImporter = false
-                Task {
-                    await vault.importAlertsPatch(from: url)
-                    applyVaultResultStatus(
-                        success: theme.tr("已更新測速資料庫：\(url.lastPathComponent)", "Imported alerts: \(url.lastPathComponent)", "オービスDBを更新しました：\(url.lastPathComponent)")
-                    )
-                }
-            } onCancel: {
-                showingAlertsImporter = false
-            }
-            #endif
         }
         .sheet(isPresented: $showingKeyImporter) {
             #if canImport(UIKit)
@@ -399,16 +227,6 @@ public struct MapVersionManagerView: View {
                 showingKeyImporter = false
             }
             #endif
-        }
-    }
-
-    private func applyVaultResultStatus(success: String) {
-        if case .failed(let msg) = vault.state {
-            statusIsError = true
-            statusMessage = msg
-        } else {
-            statusIsError = false
-            statusMessage = success
         }
     }
 
@@ -454,6 +272,29 @@ public struct MapVersionManagerView: View {
                 )
                 .font(.subheadline.bold())
                 .foregroundStyle(theme.routeGlowColor)
+            }
+
+            if let msg = statusMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: statusIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(statusIsError ? Color.red : Color.green)
+                    Text(msg)
+                        .font(.caption.bold())
+                        .foregroundStyle(statusIsError ? Color.red : Color.green)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        statusMessage = nil
+                        statusIsError = false
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .shMinimumTouchTarget()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(theme.tr("關閉提示", "Dismiss", "閉じる"))
+                }
             }
 
             switch vault.onlineUpdateState {

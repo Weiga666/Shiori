@@ -3602,37 +3602,9 @@ public final class NavSessionController {
     }
 
     /// Generates natural Taiwan lane-guidance phrases for upcoming multi-lane maneuvers.
-    public static func laneGuidanceText(laneCount: UInt8, mask: UInt8) -> String? {
-        guard laneCount >= 2, mask != 0 else { return nil }
-        let total = Int(min(laneCount, 8))
-        var activeIndices: [Int] = []
-        for idx in 0..<total {
-            if (mask & UInt8(1 << idx)) != 0 {
-                activeIndices.append(idx)
-            }
-        }
-        guard !activeIndices.isEmpty, activeIndices.count < total else { return nil }
-        let firstIdx = activeIndices.first!
-        let lastIdx = activeIndices.last!
-        let count = activeIndices.count
-
-        if firstIdx == 0 {
-            switch count {
-            case 1: return total >= 3 ? "行駛最左側車道" : "行駛左側車道"
-            case 2: return "行駛左側兩個車道"
-            case 3: return "行駛左側三個車道"
-            default: return "行駛左側車道"
-            }
-        } else if lastIdx == total - 1 {
-            switch count {
-            case 1: return total >= 3 ? "行駛最右側車道" : "行駛右側車道"
-            case 2: return "行駛右側兩個車道"
-            case 3: return "行駛右側三個車道"
-            default: return "行駛右側車道"
-            }
-        } else {
-            return count >= 2 ? "行駛中間兩個車道" : "行駛中間車道"
-        }
+    /// Delegates directly to `NavVoiceGuidanceEngine.laneTokenInfo` so every voice path shares one D-10 source of truth.
+    nonisolated public static func laneGuidanceText(laneCount: UInt8, mask: UInt8) -> String? {
+        NavVoiceGuidanceEngine.laneTokenInfo(laneCount: laneCount, mask: mask)?.1
     }
 
     private static func turnActionSpeechText(for step: SHRouteStep) -> String {

@@ -705,11 +705,11 @@ public struct SHVehicleCatalogPickerSheet: View {
                                         dismiss()
                                     } label: {
                                         HStack(spacing: 10) {
-                                            Image(systemName: entry.vehicleMode.sfSymbolName)
-                                                .font(.subheadline.weight(.semibold))
+                                            SHVehicleModeGlyph(mode: entry.vehicleMode, style: .badge, iconSize: 15)
                                                 .foregroundStyle(theme.routeGlowColor)
-                                                .frame(width: 30, height: 30)
-                                                .background(theme.routeGlowColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                                .frame(width: 38, height: 38)
+                                                .background(theme.routeGlowColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                                .accessibilityLabel(entry.vehicleMode.localizedName(theme.appLanguage))
 
                                             VStack(alignment: .leading, spacing: 2) {
                                                 HStack(spacing: 6) {
@@ -773,14 +773,26 @@ public struct SHVehicleCatalogPickerSheet: View {
                 selectedBrandFilter = nil
             }
         } label: {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(active ? Color.blue : Color.secondary.opacity(0.14), in: Capsule())
-                .foregroundStyle(active ? Color.white : Color.primary)
+            Group {
+                if let m = mode {
+                    SHVehicleModeGlyph(mode: m, style: .segmented)
+                        .padding(.horizontal, 12)
+                        .frame(minWidth: 56, minHeight: SHLayout.minTouchTarget)
+                } else {
+                    Text(title)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: SHLayout.minTouchTarget)
+                }
+            }
+            .background(active ? Color.blue : Color.secondary.opacity(0.14), in: Capsule())
+            .foregroundStyle(active ? Color.white : Color.primary)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func brandChip(title: String, brand: String?) -> some View {

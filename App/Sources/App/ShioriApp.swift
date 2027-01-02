@@ -2631,7 +2631,6 @@ public struct RootNavigationShellView: View {
 
     private func handleIncomingURL(_ url: URL) {
         let ext = url.pathExtension.lowercased()
-        let lowerName = url.lastPathComponent.lowercased()
         if ext == "skey" {
             Task {
                 hasCompletedWelcomeIntro = true
@@ -2640,21 +2639,6 @@ public struct RootNavigationShellView: View {
                     ? theme.tr("已匯入圖資更新憑證", "Map credential imported", "更新証明書を読み込みました")
                     : theme.tr("憑證匯入失敗", "Credential import failed", "証明書の読み込みに失敗しました")
                 )
-            }
-            return
-        }
-        if ext == "smap" || ext == "spack" || ext == "pmtiles" || ext == "snet"
-            || (ext == "sqlite" && (lowerName.contains("alert") || lowerName.contains("search"))) {
-            Task {
-                hasCompletedWelcomeIntro = true
-                await mapManager.importFile(from: url)
-                if case .ready(let info) = mapManager.state {
-                    showTransientToast(theme.tr(
-                        "已切換至圖資 \(info.mapVersion)",
-                        "Mounted map \(info.mapVersion)",
-                        "地図 \(info.mapVersion) を適用しました"
-                    ))
-                }
             }
             return
         }

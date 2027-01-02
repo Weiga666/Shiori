@@ -568,34 +568,19 @@ public struct DualSearchSheetView: View {
                         #if compiler(>=6.2)
                         if #available(iOS 26.0, *) {
                             // iOS 26 toolbar items already sit inside a native Liquid Glass capsule — avoid double nesting!
-                            HStack(spacing: 4) {
-                                Image(systemName: nav.preferences.vehicle.sfSymbolName)
-                                    .font(.caption.weight(.semibold))
-                                Text(nav.preferences.vehicle.localizedName(theme.appLanguage))
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .padding(.horizontal, 4)
+                            SHVehicleModeGlyph(mode: nav.preferences.vehicle, style: .toolbar)
+                                .padding(.horizontal, 4)
                         } else {
-                            HStack(spacing: 4) {
-                                Image(systemName: nav.preferences.vehicle.sfSymbolName)
-                                    .font(.caption.weight(.semibold))
-                                Text(nav.preferences.vehicle.localizedName(theme.appLanguage))
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Color.secondary.opacity(0.14), in: Capsule())
+                            SHVehicleModeGlyph(mode: nav.preferences.vehicle, style: .toolbar)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Color.secondary.opacity(0.14), in: Capsule())
                         }
                         #else
-                        HStack(spacing: 4) {
-                            Image(systemName: nav.preferences.vehicle.sfSymbolName)
-                                .font(.caption.weight(.semibold))
-                            Text(nav.preferences.vehicle.localizedName(theme.appLanguage))
-                                .font(.caption.weight(.semibold))
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color.secondary.opacity(0.14), in: Capsule())
+                        SHVehicleModeGlyph(mode: nav.preferences.vehicle, style: .toolbar)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.secondary.opacity(0.14), in: Capsule())
                         #endif
                     }
                     .accessibilityLabel(theme.tr(

@@ -470,7 +470,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
         for (idx, st) in route.steps.enumerated() {
             if st.maneuver == .depart { continue }
-            let laneInfo = laneTokenInfo(laneCount: st.laneCount, mask: st.recommendedLaneMask)
+            let laneInfo = (st.maneuver == .arrive) ? nil : laneTokenInfo(laneCount: st.laneCount, mask: st.recommendedLaneMask)
             // Bug #94 (v1.0.30): Retain straight Continue steps carrying genuine turn-only trap lane guidance!
             let isStraightLaneKeep = (st.maneuver == .straight && st.voiceKey == "go_straight" && laneInfo != nil)
             if st.maneuver != .arrive && st.voiceKey == "go_straight" && !isStraightLaneKeep { continue }
@@ -1201,9 +1201,9 @@ public struct NavVoiceGuidanceEngine: Sendable {
     private static func nextPullSide(of next: SHVoiceGuidanceStep) -> Int {
         if next.isStraightLaneKeep {
             switch next.laneSlotID {
-            case "lane_left", "lane_left_two", "lane_leftmost":
+            case "lane_left", "lane_left_two", "lane_left_three", "lane_leftmost", "lane_second_from_left":
                 return -1
-            case "lane_right", "lane_right_two", "lane_rightmost":
+            case "lane_right", "lane_right_two", "lane_right_three", "lane_rightmost", "lane_second_from_right":
                 return 1
             default:
                 return 0
@@ -1445,7 +1445,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
             return tokens
         }
 
-        if let laneText = step.laneText {
+        let shouldSpeakChainedLane = (depth == 0) || (step.distanceFromPrevMeters >= 35.0)
+        if shouldSpeakChainedLane, let laneText = step.laneText {
             tokens.append(SHVoiceToken(
                 slotID: step.laneSlotID,
                 text: localizedText(slotID: step.laneSlotID, fallbackZh: laneText, language: language),
@@ -1453,7 +1454,9 @@ public struct NavVoiceGuidanceEngine: Sendable {
             ))
         }
 
-        if step.isRoundaboutExit {
+        if step.isRoundaboutExit || depth >= 1 {
+            // Chained immediate follow-up maneuver (depth >= 1) after "然後 / then / そのあとすぐ":
+            // Omit redundant spatial prefixes ("前方路口 / 在紅綠燈 / 前方 / at the intersection ahead / 前方の交差点を").
             tokens.append(contentsOf: actionTokens(for: step, language: language))
         } else if language == .english {
             // Natural English: "[Use ... lane, ]{action} [at the traffic light / at the intersection ahead / ahead]"
@@ -1732,30 +1735,66 @@ public struct NavVoiceGuidanceEngine: Sendable {
         guard laneCount >= 2, mask != 0 else { return nil }
         let total = Int(min(laneCount, 8))
         var active: [Int] = []
+        active.reserveCapacity(total)
         for idx in 0..<total {
             if (mask & UInt8(1 << idx)) != 0 {
                 active.append(idx)
             }
         }
-        guard !active.isEmpty, active.count < total else { return nil }
-        let firstIdx = active.first!
-        let lastIdx = active.last!
+        guard !active.isEmpty, active.count < total,
+              let firstIdx = active.first, let lastIdx = active.last else {
+            return nil
+        }
         let count = active.count
+        let isContiguous = (lastIdx - firstIdx + 1 == count)
+
+        if !isContiguous {
+            // Split/non-contiguous mask (e.g. 3-lane 0b101 avoiding a center bus/closed lane):
+            // NEVER misclassify as "left two lanes" when outer lanes on both sides are recommended.
+            if firstIdx == 0 && lastIdx == total - 1 {
+                return ("lane_outer_two", "請行駛左右兩側車道")
+            } else if firstIdx == 0 {
+                return ("lane_left", "請行駛左側車道")
+            } else if lastIdx == total - 1 {
+                return ("lane_right", "請行駛右側車道")
+            } else {
+                return ("lane_middle", "請行駛中間車道")
+            }
+        }
 
         if firstIdx == 0 {
             switch count {
             case 1:  return total >= 3 ? ("lane_leftmost", "請行駛最左側車道") : ("lane_left", "請行駛左側車道")
             case 2:  return ("lane_left_two", "請行駛左側兩車道")
+            case 3:  return ("lane_left_three", "請行駛左側三車道")
             default: return ("lane_left", "請行駛左側車道")
             }
         } else if lastIdx == total - 1 {
             switch count {
             case 1:  return total >= 3 ? ("lane_rightmost", "請行駛最右側車道") : ("lane_right", "請行駛右側車道")
             case 2:  return ("lane_right_two", "請行駛右側兩車道")
+            case 3:  return ("lane_right_three", "請行駛右側三車道")
             default: return ("lane_right", "請行駛右側車道")
             }
         } else {
-            return count >= 2 ? ("lane_middle_two", "請行駛中間兩車道") : ("lane_middle", "請行駛中間車道")
+            switch count {
+            case 1:
+                if total >= 4 && firstIdx * 2 != total - 1 {
+                    if firstIdx == 1 {
+                        return ("lane_second_from_left", "請行駛左起第二車道")
+                    }
+                    if firstIdx == total - 2 {
+                        return ("lane_second_from_right", "請行駛右起第二車道")
+                    }
+                }
+                return ("lane_middle", "請行駛中間車道")
+            case 2:
+                return ("lane_middle_two", "請行駛中間兩車道")
+            case 3:
+                return ("lane_middle_three", "請行駛中間三車道")
+            default:
+                return ("lane_middle", "請行駛中間車道")
+            }
         }
     }
 

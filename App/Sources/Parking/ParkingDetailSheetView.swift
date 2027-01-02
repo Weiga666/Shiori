@@ -490,31 +490,27 @@ public struct ParkingDetailSheetView: View {
 
                 Spacer(minLength: 4)
 
-                HStack(spacing: 4) {
-                    Image(systemName: vehicleMode.sfSymbolName)
-                        .font(.caption2.bold())
-                    Text(theme.tr(
-                        "目前：\(localizedVehicleName(vehicleMode))",
-                        "Mode: \(localizedVehicleName(vehicleMode))",
-                        "現在：\(localizedVehicleName(vehicleMode))"
+                SHVehicleModeGlyph(mode: vehicleMode, style: .badge, iconSize: 13)
+                    .foregroundStyle(hero.tint)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(hero.tint.opacity(0.16), in: Capsule())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(theme.tr(
+                        "目前車種：\(localizedVehicleName(vehicleMode))",
+                        "Current vehicle: \(localizedVehicleName(vehicleMode))",
+                        "現在の車種：\(localizedVehicleName(vehicleMode))"
                     ))
-                    .font(.caption2.weight(.bold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                }
-                .foregroundStyle(hero.tint)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(hero.tint.opacity(0.16), in: Capsule())
             }
 
             // Hero Card: Active Vehicle Primary Capacity & Context
             HStack(alignment: .center, spacing: 12) {
-                Image(systemName: vehicleMode.sfSymbolName)
-                    .font(.system(size: compact ? 20 : 22, weight: .bold))
+                SHVehicleModeGlyph(mode: vehicleMode, style: .badge, iconSize: compact ? 18 : 20)
                     .foregroundStyle(.white)
-                    .frame(width: compact ? 42 : 46, height: compact ? 42 : 46)
+                    .frame(width: compact ? 44 : 48, height: compact ? 44 : 48)
                     .background(hero.tint.gradient, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(localizedVehicleName(vehicleMode))
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(hero.primaryValue)
@@ -684,16 +680,11 @@ public struct ParkingDetailSheetView: View {
             }
         }()
 
-        return HStack(spacing: 6) {
-            Image(systemName: mode.sfSymbolName)
-                .font(.caption.weight(.semibold))
+        return HStack(spacing: 8) {
+            SHVehicleModeGlyph(mode: mode, style: .badge, iconSize: 14)
                 .foregroundStyle(.secondary)
-            Text(localizedVehicleName(mode))
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-            Spacer(minLength: 2)
+                .frame(minWidth: 34)
+            Spacer(minLength: 4)
             Text(value)
                 .font(.caption.weight(.bold).monospacedDigit())
                 .foregroundStyle(.primary)
@@ -701,9 +692,11 @@ public struct ParkingDetailSheetView: View {
                 .minimumScaleFactor(0.8)
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, compact ? 7 : 9)
+        .padding(.vertical, compact ? 6 : 8)
         .frame(maxWidth: .infinity)
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(localizedVehicleName(mode)) \(value)")
     }
 
     private func localizedVehicleName(_ mode: SHVehicleMode) -> String {

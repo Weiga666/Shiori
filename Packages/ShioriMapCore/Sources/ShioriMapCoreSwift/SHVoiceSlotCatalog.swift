@@ -67,8 +67,8 @@ public struct SHVoiceToken: Sendable, Equatable {
 }
 
 public enum SHVoiceSlotCatalog {
-    /// Complete 137-slot customizable voice catalog covering the Navigation Voice Guidance State Machine,
-    /// speed/section cameras, AI tech enforcement items, and session lifecycle events.
+    /// Complete 159-slot customizable voice catalog covering the Navigation Voice Guidance State Machine,
+    /// full multi-lane guidance, speed/section cameras, AI tech enforcement items, and session lifecycle events.
     public static let allSlots: [SHVoiceSlot] = [
         // 1. 距離播報（0–900 公尺、1–20 公里，共 32 句，P3 預告與 P4 動作後共用）
         .init(id: "dist_50m", slotNumber: 1,   category: .distance, title: "50 公尺後（0–74m）",      teleprompterLine: "50 公尺後"),
@@ -104,7 +104,7 @@ public enum SHVoiceSlotCatalog {
         .init(id: "dist_19km", slotNumber: 31,  category: .distance, title: "19 公里後",              teleprompterLine: "19 公里後"),
         .init(id: "dist_20km", slotNumber: 32,  category: .distance, title: "20 公里後",              teleprompterLine: "20 公里後"),
 
-        // 2. 轉彎與車道指引 (24 句)
+        // 2. 轉彎與車道指引 (30 句)
         .init(id: "prefix_at_signal", slotNumber: 33,  category: .turnAndLane, title: "在紅綠燈（號誌前綴）",    teleprompterLine: "在紅綠燈"),
         .init(id: "prefix_second_signal", slotNumber: 34,  category: .turnAndLane, title: "雙號誌預告前綴",          teleprompterLine: "過下個紅綠燈後，在第二個紅綠燈"),
         .init(id: "prefix_after_signal_junction", slotNumber: 35,  category: .turnAndLane, title: "號誌後下個路口前綴",      teleprompterLine: "過紅綠燈後的下個路口"),
@@ -129,8 +129,14 @@ public enum SHVoiceSlotCatalog {
         .init(id: "lane_right_two", slotNumber: 54,  category: .turnAndLane, title: "請行駛右側兩車道",        teleprompterLine: "請行駛右側兩車道"),
         .init(id: "lane_middle", slotNumber: 55,  category: .turnAndLane, title: "請行駛中間車道",          teleprompterLine: "請行駛中間車道"),
         .init(id: "lane_middle_two", slotNumber: 56,  category: .turnAndLane, title: "請行駛中間兩車道",        teleprompterLine: "請行駛中間兩車道"),
+        .init(id: "lane_left_three", slotNumber: 139, category: .turnAndLane, title: "請行駛左側三車道",        teleprompterLine: "請行駛左側三車道"),
+        .init(id: "lane_right_three", slotNumber: 140, category: .turnAndLane, title: "請行駛右側三車道",        teleprompterLine: "請行駛右側三車道"),
+        .init(id: "lane_middle_three", slotNumber: 141, category: .turnAndLane, title: "請行駛中間三車道",        teleprompterLine: "請行駛中間三車道"),
+        .init(id: "lane_second_from_left", slotNumber: 142, category: .turnAndLane, title: "請行駛左起第二車道",      teleprompterLine: "請行駛左起第二車道"),
+        .init(id: "lane_second_from_right", slotNumber: 143, category: .turnAndLane, title: "請行駛右起第二車道",      teleprompterLine: "請行駛右起第二車道"),
+        .init(id: "lane_outer_two", slotNumber: 144, category: .turnAndLane, title: "請行駛左右兩側車道",      teleprompterLine: "請行駛左右兩側車道"),
 
-        // 3. 高架、匝道與圓環 (26 句)
+        // 3. 高架、匝道與圓環 (33 句)
         .init(id: "enter_viaduct", slotNumber: 57,  category: .rampAndTunnel, title: "進入高架道路",          teleprompterLine: "進入高架道路"),
         .init(id: "ramp_keep_right", slotNumber: 58,  category: .rampAndTunnel, title: "靠右上匝道",            teleprompterLine: "靠右上匝道"),
         .init(id: "ramp_keep_left", slotNumber: 59,  category: .rampAndTunnel, title: "靠左上匝道",            teleprompterLine: "靠左上匝道"),
@@ -139,8 +145,14 @@ public enum SHVoiceSlotCatalog {
         .init(id: "ramp_exit_right", slotNumber: 62,  category: .rampAndTunnel, title: "靠右下匝道",            teleprompterLine: "靠右下匝道"),
         .init(id: "ramp_exit_left", slotNumber: 138,  category: .rampAndTunnel, title: "靠左下匝道",            teleprompterLine: "靠左下匝道"),
         .init(id: "enter_expressway", slotNumber: 63,  category: .rampAndTunnel, title: "進入快速道路",          teleprompterLine: "進入快速道路"),
+        .init(id: "enter_expressway_left", slotNumber: 147, category: .rampAndTunnel, title: "靠左進入快速道路",      teleprompterLine: "靠左進入快速道路"),
+        .init(id: "enter_expressway_right", slotNumber: 148, category: .rampAndTunnel, title: "靠右進入快速道路",      teleprompterLine: "靠右進入快速道路"),
         .init(id: "enter_freeway", slotNumber: 64,  category: .rampAndTunnel, title: "進入高速公路",          teleprompterLine: "進入高速公路"),
+        .init(id: "enter_freeway_left", slotNumber: 149, category: .rampAndTunnel, title: "靠左進入高速公路",      teleprompterLine: "靠左進入高速公路"),
+        .init(id: "enter_freeway_right", slotNumber: 150, category: .rampAndTunnel, title: "靠右進入高速公路",      teleprompterLine: "靠右進入高速公路"),
         .init(id: "exit_freeway", slotNumber: 65,  category: .rampAndTunnel, title: "離開高速公路",          teleprompterLine: "離開高速公路"),
+        .init(id: "exit_freeway_left", slotNumber: 145, category: .rampAndTunnel, title: "靠左離開高速公路",      teleprompterLine: "靠左離開高速公路"),
+        .init(id: "exit_freeway_right", slotNumber: 146, category: .rampAndTunnel, title: "靠右離開高速公路",      teleprompterLine: "靠右離開高速公路"),
         .init(id: "exit_expressway", slotNumber: 66,  category: .rampAndTunnel, title: "離開快速道路",          teleprompterLine: "離開快速道路"),
         .init(id: "exit_expressway_left", slotNumber: 67,  category: .rampAndTunnel, title: "靠左離開快速道路",      teleprompterLine: "靠左離開快速道路"),
         .init(id: "exit_expressway_right", slotNumber: 68,  category: .rampAndTunnel, title: "靠右離開快速道路",      teleprompterLine: "靠右離開快速道路"),
@@ -159,16 +171,24 @@ public enum SHVoiceSlotCatalog {
         .init(id: "roundabout_exit_5", slotNumber: 81,  category: .rampAndTunnel, title: "圓環第 5 個出口駛離",    teleprompterLine: "在第 5 個出口駛離"),
         .init(id: "roundabout_exit_6", slotNumber: 82,  category: .rampAndTunnel, title: "圓環第 6 個出口駛離",    teleprompterLine: "在第 6 個出口駛離"),
 
-        // 4. 測速與執法警示 (37 句)
+        // 4. 測速與執法警示 (45 句)
         .init(id: "cam_fixed_speed", slotNumber: 83,  category: .speedAndCamera, title: "固定測速照相",         teleprompterLine: "有固定測速照相"),
         .init(id: "cam_section", slotNumber: 84,  category: .speedAndCamera, title: "區間測速",             teleprompterLine: "有區間測速"),
         .init(id: "cam_red_light_speed", slotNumber: 85,  category: .speedAndCamera, title: "闖紅燈兼測速照相",     teleprompterLine: "有闖紅燈兼測速照相"),
         .init(id: "cam_red_light", slotNumber: 86,  category: .speedAndCamera, title: "闖紅燈照相",           teleprompterLine: "有闖紅燈照相"),
         .init(id: "cam_ai", slotNumber: 87,  category: .speedAndCamera, title: "科技執法",             teleprompterLine: "有科技執法"),
         .init(id: "cam_mobile_speed", slotNumber: 88,  category: .speedAndCamera, title: "員警取締超速",         teleprompterLine: "常有員警取締超速"),
+        .init(id: "limit_15", slotNumber: 151, category: .speedAndCamera, title: "限速 15 公里",         teleprompterLine: "限速 15 公里"),
+        .init(id: "limit_20", slotNumber: 152, category: .speedAndCamera, title: "限速 20 公里",         teleprompterLine: "限速 20 公里"),
+        .init(id: "limit_30", slotNumber: 153, category: .speedAndCamera, title: "限速 30 公里",         teleprompterLine: "限速 30 公里"),
+        .init(id: "limit_40", slotNumber: 154, category: .speedAndCamera, title: "限速 40 公里",         teleprompterLine: "限速 40 公里"),
         .init(id: "limit_50", slotNumber: 89,  category: .speedAndCamera, title: "限速 50 公里",         teleprompterLine: "限速 50 公里"),
         .init(id: "limit_60", slotNumber: 90,  category: .speedAndCamera, title: "限速 60 公里",         teleprompterLine: "限速 60 公里"),
+        .init(id: "limit_70", slotNumber: 155, category: .speedAndCamera, title: "限速 70 公里",         teleprompterLine: "限速 70 公里"),
         .init(id: "limit_80", slotNumber: 91,  category: .speedAndCamera, title: "限速 80 公里",         teleprompterLine: "限速 80 公里"),
+        .init(id: "limit_90", slotNumber: 156, category: .speedAndCamera, title: "限速 90 公里",         teleprompterLine: "限速 90 公里"),
+        .init(id: "limit_100", slotNumber: 157, category: .speedAndCamera, title: "限速 100 公里",        teleprompterLine: "限速 100 公里"),
+        .init(id: "limit_110", slotNumber: 158, category: .speedAndCamera, title: "限速 110 公里",        teleprompterLine: "限速 110 公里"),
         .init(id: "slow_down", slotNumber: 92,  category: .speedAndCamera, title: "請放慢速度",           teleprompterLine: "請放慢速度"),
         .init(id: "section_enter", slotNumber: 93,  category: .speedAndCamera, title: "進入區間測速",         teleprompterLine: "進入區間測速"),
         .init(id: "section_end_approaching", slotNumber: 94,  category: .speedAndCamera, title: "即將通過區間終點",     teleprompterLine: "前方即將通過區間測速終點"),
@@ -198,7 +218,7 @@ public enum SHVoiceSlotCatalog {
         .init(id: "ai_double_yellow_line", slotNumber: 118, category: .speedAndCamera, title: "科技執法：跨越雙黃線",       teleprompterLine: "跨越雙黃線"),
         .init(id: "ai_channelization", slotNumber: 119, category: .speedAndCamera, title: "科技執法：跨越槽化線",       teleprompterLine: "跨越槽化線"),
 
-        // 5. 路線狀態與行程事件 (10 句)
+        // 5. 路線狀態與行程事件 (11 句)
         .init(id: "drive_safely", slotNumber: 120, category: .sessionStatus, title: "請小心駕駛",            teleprompterLine: "請小心駕駛"),
         .init(id: "reroute", slotNumber: 121, category: .sessionStatus, title: "偏離重新規劃",          teleprompterLine: "偏離行程，重新規劃路線"),
         .init(id: "waypoint_reached", slotNumber: 122, category: .sessionStatus, title: "已到達中途點",          teleprompterLine: "已到達中途點"),
@@ -207,6 +227,7 @@ public enum SHVoiceSlotCatalog {
         .init(id: "dest_on_right", slotNumber: 125, category: .sessionStatus, title: "目的地在右側",          teleprompterLine: "目的地就在您的右側"),
         .init(id: "dest_ahead", slotNumber: 126, category: .sessionStatus, title: "目的地就在前方",        teleprompterLine: "目的地就在前方"),
         .init(id: "arrived", slotNumber: 127, category: .sessionStatus, title: "已抵達目的地",          teleprompterLine: "已抵達目的地"),
+        .init(id: "headlights_on", slotNumber: 159, category: .sessionStatus, title: "請開啟大燈",            teleprompterLine: "請開啟大燈"),
         .init(id: "sim_start", slotNumber: 128, category: .sessionStatus, title: "導航模擬開始",          teleprompterLine: "導航模擬開始"),
         .init(id: "sim_end", slotNumber: 129, category: .sessionStatus, title: "導航模擬結束",          teleprompterLine: "導航模擬結束"),
 
@@ -231,8 +252,9 @@ public enum SHVoiceSlotCatalog {
         "dist_19km", "dist_20km", "prefix_at_signal", "prefix_second_signal", "prefix_after_signal_junction", "prefix_next_junction",
         "prefix_ahead", "connector_then", "prefix_continue", "turn_left", "turn_right", "turn_slight_left",
         "turn_slight_right", "turn_sharp_left", "turn_sharp_right", "turn_u", "turn_two_stage_left", "go_straight",
-        "lane_left", "lane_right", "lane_leftmost", "lane_left_two", "lane_rightmost", "lane_right_two",
-        "lane_middle", "lane_middle_two", "enter_viaduct", "ramp_keep_right", "ramp_keep_left", "ramp_turn_right",
+        "lane_left", "lane_right", "lane_leftmost", "lane_left_two", "lane_left_three", "lane_rightmost", "lane_right_two", "lane_right_three",
+        "lane_middle", "lane_middle_two", "lane_middle_three", "lane_second_from_left", "lane_second_from_right", "lane_outer_two",
+        "enter_viaduct", "ramp_keep_right", "ramp_keep_left", "ramp_turn_right",
         "ramp_turn_left", "ramp_exit_right", "ramp_exit_left", "enter_expressway", "enter_freeway", "exit_freeway", "exit_expressway",
         "exit_expressway_left", "exit_expressway_right", "exit_freeway_left", "exit_freeway_right", "enter_expressway_left", "enter_expressway_right",
         "enter_freeway_left", "enter_freeway_right", "keep_left", "keep_right", "enter_fast_lane", "enter_slow_lane",
@@ -306,10 +328,16 @@ public enum SHVoiceSlotCatalog {
         "lane_right": "Use the right lane",
         "lane_leftmost": "Use the leftmost lane",
         "lane_left_two": "Use the left two lanes",
+        "lane_left_three": "Use the left three lanes",
         "lane_rightmost": "Use the rightmost lane",
         "lane_right_two": "Use the right two lanes",
+        "lane_right_three": "Use the right three lanes",
         "lane_middle": "Use the middle lane",
         "lane_middle_two": "Use the middle two lanes",
+        "lane_middle_three": "Use the middle three lanes",
+        "lane_second_from_left": "Use the second lane from the left",
+        "lane_second_from_right": "Use the second lane from the right",
+        "lane_outer_two": "Use the outer lanes",
         "enter_viaduct": "enter the viaduct",
         "ramp_keep_right": "keep right onto the ramp",
         "ramp_keep_left": "keep left onto the ramp",
@@ -447,7 +475,7 @@ public enum SHVoiceSlotCatalog {
         "prefix_after_signal_junction": "信号の次の交差点を",
         "prefix_next_junction": "前方の交差点を",
         "prefix_ahead": "前方",
-        "connector_then": "その先",
+        "connector_then": "そのあとすぐ",
         "prefix_continue": "このまま",
         "turn_left": "左折です",
         "turn_right": "右折です",
@@ -462,10 +490,16 @@ public enum SHVoiceSlotCatalog {
         "lane_right": "右側車線を走行してください",
         "lane_leftmost": "一番左の車線を走行してください",
         "lane_left_two": "左側2車線を走行してください",
+        "lane_left_three": "左側3車線を走行してください",
         "lane_rightmost": "一番右の車線を走行してください",
         "lane_right_two": "右側2車線を走行してください",
+        "lane_right_three": "右側3車線を走行してください",
         "lane_middle": "中央車線を走行してください",
         "lane_middle_two": "中央2車線を走行してください",
+        "lane_middle_three": "中央3車線を走行してください",
+        "lane_second_from_left": "左から2番目の車線を走行してください",
+        "lane_second_from_right": "右から2番目の車線を走行してください",
+        "lane_outer_two": "両側の車線を走行してください",
         "enter_viaduct": "高架道路に入ります",
         "ramp_keep_right": "右方向からランプへ進みます",
         "ramp_keep_left": "左方向からランプへ進みます",
@@ -656,30 +690,7 @@ public enum SHVoiceSlotCatalog {
         if let slot = slotMap[slotID] {
             return slot.teleprompterLine
         }
-        switch slotID {
-        case "dist_150m": return "150 公尺後"
-        case "dist_700m": return "700 公尺後"
-        case "dist_800m": return "800 公尺後"
-        case "dist_900m": return "900 公尺後"
-        case "dist_1_5km": return "1.5 公里後"
-        case "dist_2km": return "2 公里後"
-        case "exit_freeway_left": return "靠左離開高速公路"
-        case "exit_freeway_right": return "靠右離開高速公路"
-        case "enter_expressway_left": return "靠左進入快速道路"
-        case "enter_expressway_right": return "靠右進入快速道路"
-        case "enter_freeway_left": return "靠左進入高速公路"
-        case "enter_freeway_right": return "靠右進入高速公路"
-        case "limit_15": return "限速 15 公里"
-        case "limit_20": return "限速 20 公里"
-        case "limit_30": return "限速 30 公里"
-        case "limit_40": return "限速 40 公里"
-        case "limit_70": return "限速 70 公里"
-        case "limit_90": return "限速 90 公里"
-        case "limit_100": return "限速 100 公里"
-        case "limit_110": return "限速 110 公里"
-        case "headlights_on": return "請開啟大燈"
-        default: return ""
-        }
+        return ""
     }
 
     public static func translateTechEnforcementItem(_ zhItem: String, to language: SHVoiceLanguage) -> String {

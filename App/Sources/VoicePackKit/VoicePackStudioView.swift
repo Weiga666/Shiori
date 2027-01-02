@@ -7,7 +7,7 @@ import UIKit
 #endif
 import ShioriMapCoreSwift
 
-/// Req #78 & #89: Redesigned 137-Slot Voice Script & Audio Pack Studio (`VoicePackKit`).
+/// Req #78 & #89: Redesigned 159-Slot Voice Script & Audio Pack Studio (`VoicePackKit`).
 /// Cleanly separates System TTS text scripts (`zh-TW` / `en-US` / neutral `ja-JP`) from per-character VOICEVOX
 /// script packs (`ずんだもん`, `四国めたん`, etc.) and `.svoice` custom audio packs!
 /// Strict Playback Rules:
@@ -75,7 +75,8 @@ public struct VoicePackStudioView: View {
             : SHVoiceSlotCatalog.allSlots.filter { slot in
                 let effective = audioManager.effectiveScript(for: slot.id, target: scriptTarget)
                 let defText = audioManager.defaultScript(for: slot.id, target: scriptTarget)
-                return slot.title.localizedCaseInsensitiveContains(q) ||
+                return slot.id.localizedCaseInsensitiveContains(q) ||
+                       slot.title.localizedCaseInsensitiveContains(q) ||
                        effective.localizedCaseInsensitiveContains(q) ||
                        defText.localizedCaseInsensitiveContains(q) ||
                        "\(slot.slotNumber)".contains(q)
@@ -380,9 +381,9 @@ public struct VoicePackStudioView: View {
                     } label: {
                         Label(
                             theme.tr(
-                                "\(pack.packName)（\(pack.slotFiles.count) 句）",
-                                "\(pack.packName) (\(pack.slotFiles.count) clips)",
-                                "\(pack.packName)（\(pack.slotFiles.count)件）"
+                                "\(pack.packName)（\(pack.slotFiles.count)/\(SHVoiceSlotCatalog.allSlots.count) 句）",
+                                "\(pack.packName) (\(pack.slotFiles.count)/\(SHVoiceSlotCatalog.allSlots.count) clips)",
+                                "\(pack.packName)（\(pack.slotFiles.count)/\(SHVoiceSlotCatalog.allSlots.count)件）"
                             ),
                             systemImage: audioManager.activePackID == pack.id ? "checkmark" : "waveform"
                         )
@@ -393,7 +394,7 @@ public struct VoicePackStudioView: View {
             HStack(spacing: 5) {
                 Image(systemName: activePack != nil ? "waveform.badge.mic" : "folder")
                     .foregroundStyle(activePack != nil ? Color.green : Color.secondary)
-                Text(activePack.map { "\($0.packName) (\($0.slotFiles.count))" }
+                Text(activePack.map { "\($0.packName) (\($0.slotFiles.count)/\(SHVoiceSlotCatalog.allSlots.count))" }
                      ?? theme.tr("無錄音包", "No Pack", "パックなし"))
                     .font(.caption.bold())
                     .lineLimit(1)
@@ -890,9 +891,9 @@ private struct VoiceSlotEditorSheet: View {
                     }
                 } header: {
                     Text(theme.tr(
-                        "第 \(slot.slotNumber) 句 • \(slot.title)",
-                        "Slot \(slot.slotNumber) • \(slot.title)",
-                        "スロット \(slot.slotNumber) • \(slot.title)"
+                        "第 \(slot.slotNumber) 句 • \(slot.title)（\(slot.id)）",
+                        "Slot \(slot.slotNumber) • \(slot.title) (\(slot.id))",
+                        "スロット \(slot.slotNumber) • \(slot.title)（\(slot.id)）"
                     ))
                 }
 

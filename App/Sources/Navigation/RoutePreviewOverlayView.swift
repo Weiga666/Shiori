@@ -756,14 +756,11 @@ public struct RoutePreviewOverlayView: View {
                         Button {
                             nav.setVehicleMode(mode)
                         } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: mode.sfSymbolName)
-                                    .font(compact ? .caption2.weight(.semibold) : .caption.weight(.semibold))
-                                Text(mode.localizedName(theme.appLanguage))
-                                    .font(compact ? .caption2.weight(.semibold) : .caption.weight(.semibold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
-                            }
+                            SHVehicleModeGlyph(
+                                mode: mode,
+                                style: .segmented,
+                                iconSize: compact ? 16 : 18
+                            )
                             .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
                             .background(
                                 isSelected ? Color.primary.opacity(0.14) : Color.clear,
@@ -773,6 +770,8 @@ public struct RoutePreviewOverlayView: View {
                             .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(mode.localizedName(theme.appLanguage))
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
                 .padding(3)
