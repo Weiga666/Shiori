@@ -421,7 +421,6 @@ public final class NavSessionController {
     var activeAnnouncedCamera: SHSpeedCameraAlert?
     var activeAnnouncedCameras: [Int32: SHSpeedCameraAlert] = [:]
     var lastCameraPassedChimeTimestamp: TimeInterval = 0
-    var lastNonSectionCameraVoiceTimestamp: TimeInterval = 0
     var lastSectionStartLimitSpokenTimestamp: TimeInterval = 0
     var lastSectionStartLimitSpokenKmh: Int = 0
     var overspeedSlowDownSpokenCameraIDs: Set<Int32> = []
@@ -488,7 +487,8 @@ public final class NavSessionController {
     }
 
     /// Tiered spoken camera alert trigger distance decoupled from the early HUD radar lookahead.
-    /// Returns `0.0` below 12 km/h (red-light stops / creeping traffic) so non-overspeed chatter is suppressed.
+    /// Returns `0.0` below 5 km/h (full stop) so creeping away from a red light toward a camera still alerts in time.
+    /// Standard profile (1.0x) guarantees urban 50 km/h speed alerts finish speaking BEFORE 300m (~315–325m).
     nonisolated public static func voiceCameraTriggerDistanceMeters(
         cameraType: SHCameraType,
         speedKmh: Double,
@@ -496,28 +496,113 @@ public final class NavSessionController {
         speedLimitKmh: Int,
         profile: SHCameraAlertDistanceProfile = .standard
     ) -> Double {
-        guard speedKmh >= 12.0 else { return 0.0 }
+        guard speedKmh >= 5.0 else { return 0.0 }
         let v = speedKmh / 3.6
         let base: Double
         switch cameraType {
         case .aiEnforcement, .redLight:
-            base = min(280.0, max(150.0, v * 9.0))
+            base = min(420.0, max(320.0, v * 22.0))
         case .fixedSpeed, .mobileSpeed, .redLightSpeed:
             if speedLimitKmh > 80 {
-                base = min(650.0, max(450.0, v * 18.0))
+                base = min(950.0, max(680.0, v * 28.0))
             } else if roadFRC >= 3 || (speedLimitKmh > 0 && speedLimitKmh <= 50) {
-                base = min(320.0, max(180.0, v * 13.0))
+                base = min(540.0, max(390.0, v * 28.0))
             } else if roadFRC == 2 || (51...80).contains(speedLimitKmh) {
-                base = min(480.0, max(280.0, v * 15.0))
+                base = min(700.0, max(460.0, v * 28.0))
             } else {
-                base = min(650.0, max(450.0, v * 18.0))
+                base = min(950.0, max(680.0, v * 28.0))
             }
         case .sectionStart:
-            base = min(650.0, max(250.0, v * 16.0))
+            base = min(900.0, max(450.0, v * 28.0))
         case .sectionEnd:
             return 0.0
         }
         return base * profile.multiplier
+    }
+
+    /// Profile-aligned outer HUD/filter lookahead for non-section cameras, guaranteed `>=` the spoken trigger
+    /// distance for the current road tier across every `SHCameraAlertDistanceProfile` (including `.far = 1.35x`).
+    nonisolated public static func effectiveDynamicCameraLookaheadMeters(
+        speedKmh: Double,
+        roadFRC: UInt8,
+        profile: SHCameraAlertDistanceProfile = .standard
+    ) -> Double {
+        let baseHudDist = dynamicCameraAnnouncementDistanceMeters(speedKmh: speedKmh)
+        let tierSpeedLimit = (roadFRC <= 1) ? 110 : ((roadFRC == 2) ? 70 : 50)
+        let speedVoiceCap = voiceCameraTriggerDistanceMeters(
+            cameraType: .fixedSpeed,
+            speedKmh: max(speedKmh, 5.0),
+            roadFRC: roadFRC,
+            speedLimitKmh: tierSpeedLimit,
+            profile: profile
+        )
+        let techVoiceCap = voiceCameraTriggerDistanceMeters(
+            cameraType: .aiEnforcement,
+            speedKmh: max(speedKmh, 5.0),
+            roadFRC: roadFRC,
+            speedLimitKmh: 0,
+            profile: profile
+        )
+        return max(baseHudDist, max(speedVoiceCap, techVoiceCap))
+    }
+
+    /// Profile-aligned outer lookahead for section-speed start gates, guaranteed `>=` `voiceCameraTriggerDistanceMeters(.sectionStart)`.
+    nonisolated public static func effectiveSectionStartLookaheadMeters(
+        speedKmh: Double,
+        roadFRC: UInt8,
+        profile: SHCameraAlertDistanceProfile = .standard
+    ) -> Double {
+        let baseSectionDist = min(1300.0, max(540.0, dynamicCameraAnnouncementDistanceMeters(speedKmh: speedKmh) + 100.0))
+        let sectionVoiceCap = voiceCameraTriggerDistanceMeters(
+            cameraType: .sectionStart,
+            speedKmh: max(speedKmh, 5.0),
+            roadFRC: roadFRC,
+            speedLimitKmh: (roadFRC <= 1) ? 110 : 70,
+            profile: profile
+        )
+        return max(baseSectionDist, sectionVoiceCap)
+    }
+
+    /// Profile-aligned topology query lookahead sent to the routing engine, guaranteed `>=` the maximum possible
+    /// `voiceCameraTriggerDistanceMeters` across ALL camera types and speed-limit tiers (including highway `.far` 1282.5m).
+    nonisolated public static func effectiveCameraQueryLookaheadMeters(
+        speedKmh: Double,
+        roadFRC: UInt8,
+        profile: SHCameraAlertDistanceProfile = .standard
+    ) -> Double {
+        let dynamicCap = effectiveDynamicCameraLookaheadMeters(speedKmh: speedKmh, roadFRC: roadFRC, profile: profile)
+        let sectionCap = effectiveSectionStartLookaheadMeters(speedKmh: speedKmh, roadFRC: roadFRC, profile: profile)
+        let highwaySpeedVoiceCap = voiceCameraTriggerDistanceMeters(
+            cameraType: .fixedSpeed,
+            speedKmh: max(speedKmh, 5.0),
+            roadFRC: 1,
+            speedLimitKmh: 110,
+            profile: profile
+        )
+        let highwaySectionVoiceCap = voiceCameraTriggerDistanceMeters(
+            cameraType: .sectionStart,
+            speedKmh: max(speedKmh, 5.0),
+            roadFRC: 1,
+            speedLimitKmh: 110,
+            profile: profile
+        )
+        return max(max(dynamicCap, sectionCap), max(highwaySpeedVoiceCap, highwaySectionVoiceCap))
+    }
+
+    /// Selects the next unannounced voice camera candidate so `.sectionStart` > speed-enforced cameras > pure tech-only cameras.
+    /// Ensures pure tech enforcement (`.aiEnforcement` / `.redLight`) never blocks or delays a speed camera.
+    nonisolated public static func selectNextVoiceCameraCandidate(
+        from eligible: [SHSpeedCameraAlert]
+    ) -> SHSpeedCameraAlert? {
+        if let section = eligible.first(where: { $0.cameraType == .sectionStart }) {
+            return section
+        }
+        if let speedCam = eligible.first(where: {
+            $0.cameraType != .aiEnforcement && $0.cameraType != .redLight && $0.cameraType != .sectionEnd
+        }) {
+            return speedCam
+        }
+        return eligible.first(where: { $0.cameraType != .sectionEnd })
     }
 
     /// Pure pruning rule for `announcedCameraCoords`.
@@ -1163,6 +1248,9 @@ public final class NavSessionController {
                 let initStepRouteIdx: Int? = (voiceGuidanceEngine.activeIndex < voiceGuidanceEngine.steps.count)
                     ? voiceGuidanceEngine.steps[voiceGuidanceEngine.activeIndex].routeStepIndex
                     : nil
+                if let initStepRouteIdx {
+                    lastSpokenRouteStepIndex = initStepRouteIdx
+                }
                 audioManager.enqueueNavigationTokens(
                     combinedTokens,
                     priority: initialEmission.priority,
@@ -1453,7 +1541,6 @@ public final class NavSessionController {
         lastSpokenRouteStepIndex = nil
         announcedCameraCoords.removeAll()
         overspeedSlowDownSpokenCameraIDs.removeAll()
-        lastNonSectionCameraVoiceTimestamp = 0
         lastSectionStartLimitSpokenTimestamp = 0
         lastSectionStartLimitSpokenKmh = 0
         junctionViewCoordinator.reset()
@@ -2183,13 +2270,22 @@ public final class NavSessionController {
             }
         }
 
-        // 2. Decoupled HUD Camera Lookahead vs Tiered Voice Trigger Distances + Cross-Type Dedup & Global Throttle:
-        // HUD lookahead stays 100% unchanged (`420m..1200m`), while spoken camera prompts use
-        // `voiceCameraTriggerDistanceMeters` (no +120m boost) with 12s/6s cooldown and <= 65m intersection merging.
+        // 2. Profile-Aligned Camera Lookahead & Tiered Voice Trigger Distances + Cross-Type Dedup:
+        // Outer lookahead (`dynamicCamDist`, `sectionStartCamDist`, `queryLookaheadDist`) always stays `>=`
+        // `voiceCameraTriggerDistanceMeters` across all profiles (including `.far = 1.35x`) so `filteredCams` never clips speech.
         let camSpeedMps = max(0.0, currentSpeedKmh / 3.6)
         let currentRoadFRC: UInt8 = effectiveSnap?.roadFRC ?? 3
-        let dynamicCamDist = Self.dynamicCameraAnnouncementDistanceMeters(speedKmh: currentSpeedKmh)
-        let sectionStartCamDist = min(1300.0, max(540.0, dynamicCamDist + 100.0))
+        let distanceProfile = themeManager.cameraAlertDistanceProfile
+        let dynamicCamDist = Self.effectiveDynamicCameraLookaheadMeters(
+            speedKmh: currentSpeedKmh,
+            roadFRC: currentRoadFRC,
+            profile: distanceProfile
+        )
+        let sectionStartCamDist = Self.effectiveSectionStartLookaheadMeters(
+            speedKmh: currentSpeedKmh,
+            roadFRC: currentRoadFRC,
+            profile: distanceProfile
+        )
         // Req #51 Predictive Lookahead: Estimate Time-To-Trigger for the next P2 turn so camera alerts NEVER
         // collide with or get cut off mid-sentence by an imminent P2 navigation prompt!
         let predictedSecondsToNextP2: Double? = {
@@ -2204,7 +2300,11 @@ public final class NavSessionController {
             guard let ttt = predictedSecondsToNextP2 else { return false }
             return ttt > 0.0 && ttt <= 3.5
         }()
-        var queryLookaheadDist = sectionStartCamDist
+        var queryLookaheadDist = Self.effectiveCameraQueryLookaheadMeters(
+            speedKmh: currentSpeedKmh,
+            roadFRC: currentRoadFRC,
+            profile: distanceProfile
+        )
         // While inside a Section Speed zone, extend the topology lookahead to cover the remaining corridor so the
         // paired END gate stays continuously tracked along the road/route (proves the vehicle is still in the zone).
         if let zone = activeSectionSpeedZone {
@@ -2269,7 +2369,15 @@ public final class NavSessionController {
 
         let filteredCams = rawCams.filter { cam in
             // Bug #43/#44: section_end gates is tracked internally by updateSectionSpeedZoneMonitor
-            let camDistCap = (cam.cameraType == .sectionStart) ? sectionStartCamDist : dynamicCamDist
+            let baseCamDistCap = (cam.cameraType == .sectionStart) ? sectionStartCamDist : dynamicCamDist
+            let camVoiceCap = Self.voiceCameraTriggerDistanceMeters(
+                cameraType: cam.cameraType,
+                speedKmh: currentSpeedKmh,
+                roadFRC: currentRoadFRC,
+                speedLimitKmh: cam.speedLimitKmh,
+                profile: distanceProfile
+            )
+            let camDistCap = max(baseCamDistCap, camVoiceCap)
             guard cam.cameraType != .sectionEnd, cam.distanceMeters <= camDistCap else { return false }
             switch cam.cameraType {
             case .sectionStart, .sectionEnd:
@@ -2364,9 +2472,8 @@ public final class NavSessionController {
         }()
 
         if driveMode != .idle && driveMode != .routePreview {
-            let distanceProfile = themeManager.cameraAlertDistanceProfile
             let techVoiceStyle = themeManager.techEnforcementVoiceStyle
-            // 1) Independently find the highest-priority eligible unannounced camera (preferring sectionStart if in range).
+            // 1) Independently find the highest-priority eligible unannounced camera (sectionStart > speed > tech-only).
             let eligibleUnannounced = cams.filter { cam in
                 guard announcedCameraCoords[cam.id] == nil else { return false }
                 if activeSectionSpeedZone != nil && cam.cameraType == .sectionStart {
@@ -2385,8 +2492,7 @@ public final class NavSessionController {
                 }
                 return Self.shouldSpeakEnforcementAlert(for: cam, snap: effectiveSnap)
             }
-            let unannouncedCam = eligibleUnannounced.first(where: { $0.cameraType == .sectionStart })
-                ?? eligibleUnannounced.first
+            let unannouncedCam = Self.selectNextVoiceCameraCandidate(from: eligibleUnannounced)
 
             if let candidateCam = unannouncedCam {
                 let group = Self.resolveVoiceCameraIntersectionGroup(
@@ -2404,20 +2510,12 @@ public final class NavSessionController {
                 )
                 let isTechOnlyCam = (winner.cameraType == .aiEnforcement || winner.cameraType == .redLight)
                 let isVisualOnlySuppressed = isTechOnlyCam && techVoiceStyle == .visualOnly
-                let isSpeedCamCurrentlyOverspeed = (winner.cameraType != .sectionStart &&
-                    winner.speedLimitKmh > 0 &&
-                    currentSpeedKmh > Double(winner.speedLimitKmh + themeManager.overspeedToleranceKmh))
-                let globalCooldownSec: TimeInterval = isSpeedCamCurrentlyOverspeed ? 6.0 : 12.0
-                let blockedByGlobalCooldown = !isVisualOnlySuppressed &&
-                    (winner.cameraType != .sectionStart) &&
-                    (lastNonSectionCameraVoiceTimestamp > 0) &&
-                    ((sample.timestamp - lastNonSectionCameraVoiceTimestamp) < globalCooldownSec)
                 let urgentCloseDist = max(90.0, camSpeedMps * 5.0)
                 let isUrgentClose = !isTechOnlyCam && (winner.distanceMeters <= urgentCloseDist)
                 let blockedByPostTurnSpeech = !isVisualOnlySuppressed && audioManager.isSpeakingNavigationPostManeuver && !isUrgentClose
                 let blockedByImminentP2 = !isVisualOnlySuppressed && deferCameraForImminentP2 && winner.cameraType != .sectionStart && !isUrgentClose
 
-                if !blockedByGlobalCooldown && !blockedByPostTurnSpeech && !blockedByImminentP2 {
+                if !blockedByPostTurnSpeech && !blockedByImminentP2 {
                     let memberIDSet = Set(group.memberIDs)
                     for member in filteredCams where memberIDSet.contains(member.id) {
                         announcedCameraCoords[member.id] = AnnouncedCameraRecord(
@@ -2497,7 +2595,6 @@ public final class NavSessionController {
                                 cameraID: winner.id
                             )
                         } else if isTechOnlyCam {
-                            lastNonSectionCameraVoiceTimestamp = sample.timestamp
                             if techVoiceStyle == .chimeOnly {
                                 audioManager.playCameraPassedChime()
                             } else {
@@ -2533,7 +2630,6 @@ public final class NavSessionController {
                                 )
                             }
                         } else {
-                            lastNonSectionCameraVoiceTimestamp = sample.timestamp
                             // Bug #60 Fix: Speak exact enforcement type name matching alerts.sqlite camera_type!
                             let camSlot: String
                             if winner.cameraType.isSection {
@@ -3099,46 +3195,37 @@ public final class NavSessionController {
         }
 
         guard !route.steps.isEmpty else { return }
-        while currentStepIndex + 1 < route.steps.count {
-            let step = route.steps[currentStepIndex]
-            let radialDist = Self.planarApproxDistanceMeters(currentCoordinate, step.coordinate)
-            let isTurn = Self.isTurningManeuver(step.maneuver)
-            let passedStep: Bool
-            if isTurn {
-                // Bug #42 Fix: Never advance a turning step while waiting/stopped at an intersection or before
-                // the vehicle actually completes the turn onto the outgoing leg!
-                let outgoingBrg = Self.outgoingStepBearing(polyline: route.coordinates, vertexIndex: step.polylineVertexIndex)
-                let headingAligned = outgoingBrg.map { Self.angleDifferenceDegrees(currentHeading, $0) <= 52.0 } ?? false
-                let clearlyPastIntersection = (proj.segmentIndex >= step.polylineVertexIndex + 2) ||
-                                              (proj.segmentIndex > step.polylineVertexIndex && proj.segmentFraction >= 0.45)
-                let isMoving = (currentSpeedKmh >= 5.0 || isSimulating)
-                let completedTurnAlongPolyline = clearlyPastIntersection ||
-                    (isMoving && proj.segmentIndex > step.polylineVertexIndex && headingAligned)
-                let allowTurnRadialShortcut = (step.maneuver != .uTurn &&
-                                               step.maneuver != .sharpLeft &&
-                                               step.maneuver != .sharpRight &&
-                                               isMoving &&
-                                               headingAligned &&
-                                               proj.segmentIndex >= step.polylineVertexIndex &&
-                                               radialDist < 12.0)
-                passedStep = completedTurnAlongPolyline || allowTurnRadialShortcut
-            } else {
-                let passedAlongPolyline = (proj.segmentIndex > step.polylineVertexIndex) ||
-                                          (proj.segmentIndex == step.polylineVertexIndex && proj.segmentFraction > 0.65)
-                let allowRadialShortcut = (proj.segmentIndex + 2 >= step.polylineVertexIndex && radialDist < 16.0)
-                passedStep = passedAlongPolyline || allowRadialShortcut
-            }
-            if passedStep {
-                let completedIdx = currentStepIndex
-                currentStepIndex += 1
-                // Bug #86 Defense-in-Depth: If a delayed P2/P3 prompt for the just-completed turn is still speaking
-                // (e.g. "左轉") after the HUD already flipped to the next maneuver (e.g. "右轉"), cancel it immediately!
-                if let spokenIdx = lastSpokenRouteStepIndex, spokenIdx <= completedIdx {
-                    audioManager.cancelStaleNavigationPrompt()
-                    lastSpokenRouteStepIndex = nil
+        if Self.shouldEvaluateStepAdvancement(isPredictedSubTick: sample.isPredictedSubTick, isSimulating: isSimulating) {
+            while currentStepIndex + 1 < route.steps.count {
+                let step = route.steps[currentStepIndex]
+                let radialDist = Self.planarApproxDistanceMeters(currentCoordinate, step.coordinate)
+                let isTurn = Self.isTurningManeuver(step.maneuver)
+                let outgoingBrg = isTurn
+                    ? Self.outgoingStepBearing(polyline: route.coordinates, vertexIndex: step.polylineVertexIndex)
+                    : nil
+                let passedStep = Self.shouldAdvanceCompletedStep(
+                    maneuver: step.maneuver,
+                    stepVertexIndex: step.polylineVertexIndex,
+                    projectedSegmentIndex: proj.segmentIndex,
+                    projectedSegmentFraction: proj.segmentFraction,
+                    radialDistanceMeters: radialDist,
+                    currentSpeedKmh: currentSpeedKmh,
+                    isSimulating: isSimulating,
+                    currentHeadingDegrees: currentHeading,
+                    outgoingBearingDegrees: outgoingBrg
+                )
+                if passedStep {
+                    let completedIdx = currentStepIndex
+                    currentStepIndex += 1
+                    // Bug #86 + T-20270103-05 Defense-in-Depth: Always cancel any stale playback/queued prompt
+                    // tagged with `<= completedIdx` upon step completion (safe against nil-step easter eggs).
+                    audioManager.cancelStaleNavigationPrompt(completedStepIndex: completedIdx)
+                    if let spokenIdx = lastSpokenRouteStepIndex, spokenIdx <= completedIdx {
+                        lastSpokenRouteStepIndex = nil
+                    }
+                } else {
+                    break
                 }
-            } else {
-                break
             }
         }
 
@@ -3437,8 +3524,9 @@ public final class NavSessionController {
         let targetVtx = min(vStep.polylineVertexIndex, maxIdx)
         let targetCumRem = (targetVtx < cumulativeRemainingMeters.count) ? cumulativeRemainingMeters[targetVtx] : 0.0
 
-        // Req #99 (Option A): For an unsignalized intersection turn, count turnable same-side unsignalized
-        // cross-streets strictly between the vehicle and at least 12m before the target turn intersection!
+        // Req #99 (Option A) + T-20270103-01: For an unsignalized intersection turn, count turnable same-side
+        // unsignalized cross-streets strictly within `12.0...65.0m` before the target turn intersection so an
+        // alley 90m upstream never pins P2 all the way down to the intersection.
         var interveningUnsigCount = 0
         if !vStep.atSignal && vStep.category == .intersectionTurn {
             let isLeftTurn = ["turn_left", "turn_slight_left", "turn_sharp_left", "turn_u", "turn_two_stage_left"].contains(vStep.actionSlotID)
@@ -3446,15 +3534,12 @@ public final class NavSessionController {
             let candidates: [Int] = isLeftTurn
                 ? route.unsignalizedLeftTurnVertexIndices
                 : (isRightTurn ? route.unsignalizedRightTurnVertexIndices : [])
-            for uVtx in candidates where uVtx > currentSegIndex && uVtx < vStep.polylineVertexIndex {
-                let clamped = min(uVtx, maxIdx)
-                let distBeforeTarget = (clamped < cumulativeRemainingMeters.count)
-                    ? max(0.0, cumulativeRemainingMeters[clamped] - targetCumRem)
-                    : 0.0
-                if distBeforeTarget >= 12.0 {
-                    interveningUnsigCount += 1
-                }
-            }
+            interveningUnsigCount = Self.countInterveningUnsignalizedIntersections(
+                candidates: candidates,
+                currentSegIndex: currentSegIndex,
+                targetVertexIndex: vStep.polylineVertexIndex,
+                cumulativeRemainingMeters: cumulativeRemainingMeters
+            )
         }
 
         // Bug #133 (v1.0.60): Only accept `polylineVertexIndex + 1` if it sits within <=15m of the turn vertex
@@ -3795,7 +3880,76 @@ public final class NavSessionController {
         return fmod(atan2(y, x) * 180 / .pi + 360, 360)
     }
 
-    static func isTurningManeuver(_ m: SHManeuverKind) -> Bool {
+    /// Counts same-side unsignalized turnable alleys strictly ahead of the vehicle and within `12.0...65.0m`
+    /// before the target intersection (distant alleys > 65m upstream never stall P2).
+    nonisolated public static func countInterveningUnsignalizedIntersections(
+        candidates: [Int],
+        currentSegIndex: Int,
+        targetVertexIndex: Int,
+        cumulativeRemainingMeters: [Double]
+    ) -> Int {
+        guard !cumulativeRemainingMeters.isEmpty else { return 0 }
+        let maxIdx = cumulativeRemainingMeters.count - 1
+        let targetVtx = min(max(0, targetVertexIndex), maxIdx)
+        let targetCumRem = cumulativeRemainingMeters[targetVtx]
+        var count = 0
+        for uVtx in candidates where uVtx > currentSegIndex && uVtx < targetVertexIndex {
+            let clamped = min(max(0, uVtx), maxIdx)
+            let distBeforeTarget = max(0.0, cumulativeRemainingMeters[clamped] - targetCumRem)
+            if distBeforeTarget >= 12.0 && distBeforeTarget <= 65.0 {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    /// Only advance `currentStepIndex` on real GPS ticks or active simulation — never on 4 Hz DR predicted sub-ticks.
+    nonisolated public static func shouldEvaluateStepAdvancement(
+        isPredictedSubTick: Bool,
+        isSimulating: Bool
+    ) -> Bool {
+        !isPredictedSubTick || isSimulating
+    }
+
+    /// Pure step-completion predicate with tightened turn-exit verification.
+    /// Polyline indexing: `projectedSegmentIndex < stepVertexIndex` is the incoming leg (`stepVertexIndex - 1` is the
+    /// last incoming segment), while `projectedSegmentIndex == stepVertexIndex` is already the first outgoing leg
+    /// (`polyline[stepVertexIndex] -> polyline[stepVertexIndex + 1]`).
+    nonisolated public static func shouldAdvanceCompletedStep(
+        maneuver: SHManeuverKind,
+        stepVertexIndex: Int,
+        projectedSegmentIndex: Int,
+        projectedSegmentFraction: Double,
+        radialDistanceMeters: Double,
+        currentSpeedKmh: Double,
+        isSimulating: Bool,
+        currentHeadingDegrees: Double,
+        outgoingBearingDegrees: Double?
+    ) -> Bool {
+        if isTurningManeuver(maneuver) {
+            let headingAligned = outgoingBearingDegrees.map {
+                angleDifferenceDegrees(currentHeadingDegrees, $0) <= 35.0
+            } ?? false
+            let clearlyPastIntersection =
+                (projectedSegmentIndex >= stepVertexIndex + 2 && radialDistanceMeters >= 12.0) ||
+                (projectedSegmentIndex > stepVertexIndex && radialDistanceMeters >= 15.0) ||
+                (projectedSegmentIndex == stepVertexIndex && projectedSegmentFraction > 0.05 && radialDistanceMeters >= 15.0)
+            let isMoving = (currentSpeedKmh >= 5.0 || isSimulating)
+            let isSharpOrUTurn = (maneuver == .uTurn || maneuver == .sharpLeft || maneuver == .sharpRight)
+            let minAlignedExitMeters: Double = isSharpOrUTurn ? 10.0 : 6.0
+            let onOutgoingLegPastCorner =
+                (projectedSegmentIndex > stepVertexIndex && radialDistanceMeters >= minAlignedExitMeters) ||
+                (projectedSegmentIndex == stepVertexIndex && projectedSegmentFraction > 0.0 && radialDistanceMeters >= minAlignedExitMeters)
+            return clearlyPastIntersection || (isMoving && headingAligned && onOutgoingLegPastCorner)
+        } else {
+            let passedAlongPolyline = (projectedSegmentIndex > stepVertexIndex) ||
+                                      (projectedSegmentIndex == stepVertexIndex && projectedSegmentFraction > 0.65)
+            let allowRadialShortcut = (projectedSegmentIndex + 2 >= stepVertexIndex && radialDistanceMeters < 16.0)
+            return passedAlongPolyline || allowRadialShortcut
+        }
+    }
+
+    nonisolated static func isTurningManeuver(_ m: SHManeuverKind) -> Bool {
         switch m {
         case .slightRight, .turnRight, .sharpRight,
              .slightLeft, .turnLeft, .sharpLeft,

@@ -1754,57 +1754,59 @@ public struct RootNavigationShellView: View {
                 )
                 .transition(.move(edge: .top).combined(with: .opacity))
             } else if nav.driveMode == .routePreview {
-                RoutePreviewOverlayView(
-                    nav: nav,
-                    theme: theme,
-                    onExitPreview: {
-                        isEditingRouteStops = false
-                        previewBottomOcclusionHeight = 0.0
-                        nav.exitRoutePreview()
-                        if !popBackNavigation() {
+                if !isMainDrawerOpen {
+                    RoutePreviewOverlayView(
+                        nav: nav,
+                        theme: theme,
+                        onExitPreview: {
+                            isEditingRouteStops = false
+                            previewBottomOcclusionHeight = 0.0
+                            nav.exitRoutePreview()
+                            if !popBackNavigation() {
+                                isFollowingMapCamera = true
+                                wakeHudControls()
+                            }
+                        },
+                        onStartNavigation: {
+                            isEditingRouteStops = false
+                            previewBottomOcclusionHeight = 0.0
+                            navigationReturnStack.removeAll()
+                            pendingSearchRestoreSnapshot = nil
+                            pendingParkingRestoreSnapshot = nil
+                            parkingDetailVehicleModeOverride = nil
                             isFollowingMapCamera = true
                             wakeHudControls()
+                            Task { await nav.startNavigationFromPreview() }
+                        },
+                        onStartSimulation: {
+                            isEditingRouteStops = false
+                            previewBottomOcclusionHeight = 0.0
+                            navigationReturnStack.removeAll()
+                            pendingSearchRestoreSnapshot = nil
+                            pendingParkingRestoreSnapshot = nil
+                            parkingDetailVehicleModeOverride = nil
+                            isFollowingMapCamera = true
+                            wakeHudControls()
+                            Task { await nav.startSimulationFromPreview() }
+                        },
+                        onOpenWaypoints: {
+                            openLiveRouteStopsEditor()
+                        },
+                        onOpenParking: {
+                            isEditingRouteStops = false
+                            parkingInitialLandmark = nil
+                            pushReturnStep(.routePreviewOverlay)
+                            openGlassDrawer(.parking, resetReturnStack: false)
+                        },
+                        canReturnToPreviousPage: !navigationReturnStack.isEmpty,
+                        onBottomOcclusionHeightChanged: { height in
+                            if Swift.abs(previewBottomOcclusionHeight - height) > 2.0 {
+                                previewBottomOcclusionHeight = height
+                            }
                         }
-                    },
-                    onStartNavigation: {
-                        isEditingRouteStops = false
-                        previewBottomOcclusionHeight = 0.0
-                        navigationReturnStack.removeAll()
-                        pendingSearchRestoreSnapshot = nil
-                        pendingParkingRestoreSnapshot = nil
-                        parkingDetailVehicleModeOverride = nil
-                        isFollowingMapCamera = true
-                        wakeHudControls()
-                        Task { await nav.startNavigationFromPreview() }
-                    },
-                    onStartSimulation: {
-                        isEditingRouteStops = false
-                        previewBottomOcclusionHeight = 0.0
-                        navigationReturnStack.removeAll()
-                        pendingSearchRestoreSnapshot = nil
-                        pendingParkingRestoreSnapshot = nil
-                        parkingDetailVehicleModeOverride = nil
-                        isFollowingMapCamera = true
-                        wakeHudControls()
-                        Task { await nav.startSimulationFromPreview() }
-                    },
-                    onOpenWaypoints: {
-                        openLiveRouteStopsEditor()
-                    },
-                    onOpenParking: {
-                        isEditingRouteStops = false
-                        parkingInitialLandmark = nil
-                        pushReturnStep(.routePreviewOverlay)
-                        openGlassDrawer(.parking, resetReturnStack: false)
-                    },
-                    canReturnToPreviousPage: !navigationReturnStack.isEmpty,
-                    onBottomOcclusionHeightChanged: { height in
-                        if Swift.abs(previewBottomOcclusionHeight - height) > 2.0 {
-                            previewBottomOcclusionHeight = height
-                        }
-                    }
-                )
-                .transition(.opacity)
+                    )
+                    .transition(.opacity)
+                }
             } else {
                 NavigationHUDView(
                     nav: nav,

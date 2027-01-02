@@ -328,45 +328,32 @@ public struct ParkingSearchDrawerView: View {
         let isLandscapeCompact = (verticalSizeClass == .compact)
         let windowViewport = Self.activeWindowViewportSize
         let isUltraShortPortrait = !isLandscapeCompact && SHLayout.isUltraShortPortrait(viewport: windowViewport)
-        let foldHeaderIntoScroll = isLandscapeCompact || isUltraShortPortrait
-        let compactChrome = foldHeaderIntoScroll || SHLayout.isShortPortrait(viewport: windowViewport)
+        let compactChrome = isLandscapeCompact || isUltraShortPortrait || SHLayout.isShortPortrait(viewport: windowViewport)
         let lots = displayedLots
 
         NavigationStack {
-            Group {
-                if foldHeaderIntoScroll {
-                    // Landscape side drawer or ultra-short outer display:
-                    // fold all top filter controls into the unified ScrollView so cards stay generously visible!
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            LazyVStack(spacing: 8) {
-                                topFilterControls(compact: true)
-
-                                resultsBodyItems(lots: lots, compact: true)
-                            }
-                            .padding(.top, 4)
-                            .padding(.bottom, 20)
-                        }
-                        .scrollDismissesKeyboard(.interactively)
-                        .shDrawerScrollBottomInset()
-                        .refreshable {
-                            await performQuery(forceLiveRefresh: true)
-                        }
-                        .onChange(of: focusedLotID) { _, newID in
-                            guard let newID else { return }
-                            withAnimation(.easeInOut(duration: 0.25)) {
-                                proxy.scrollTo(newID, anchor: .center)
-                            }
-                        }
-                    }
-                } else {
-                    VStack(spacing: compactChrome ? 6 : 8) {
+            // Unified ScrollView across ALL portrait, landscape, and iPad heights so top filter controls
+            // scroll seamlessly with parking results instead of pinning 90% of a half-sheet height!
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: compactChrome ? 8 : 10) {
                         topFilterControls(compact: compactChrome)
 
-                        resultsContent(lots: lots)
+                        resultsBodyItems(lots: lots, compact: compactChrome)
                     }
                     .padding(.top, 4)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.bottom, 24)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .shDrawerScrollBottomInset()
+                .refreshable {
+                    await performQuery(forceLiveRefresh: true)
+                }
+                .onChange(of: focusedLotID) { _, newID in
+                    guard let newID else { return }
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(newID, anchor: .center)
+                    }
                 }
             }
             .shDrawerNavigationBackground(managesScrollBottomInset: true)
@@ -987,73 +974,6 @@ public struct ParkingSearchDrawerView: View {
                 )
                 .id(lot.id)
                 .padding(.horizontal, hPad)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func resultsContent(lots: [SHParkingLotItem]) -> some View {
-        if isLoadingOffline && rawLots.isEmpty && landmarkSuggestions.isEmpty {
-            VStack(spacing: 12) {
-                ProgressView()
-                Text(theme.tr("正在搜尋離線停車場…", "Searching offline parking…", "オフライン駐車場を検索中…"))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .padding(.top, 40)
-        } else if lots.isEmpty && landmarkSuggestions.isEmpty {
-            ScrollView {
-                ContentUnavailableView {
-                    Label(
-                        theme.tr("附近查無符合條件的停車場", "No Matching Parking Found", "条件に合う駐車場がありません"),
-                        systemImage: "parkingsign.circle"
-                    )
-                } description: {
-                    Text(theme.tr(
-                        "試著放寬篩選條件、擴大搜尋半徑、切換其他車種，或直接輸入地標名稱查詢附近停車場。",
-                        "Try clearing filters, expanding search radius, switching vehicle mode, or searching a landmark.",
-                        "条件を緩めるか、施設名を入力して周辺の駐車場を検索してみてください。"
-                    ))
-                } actions: {
-                    if hasActiveFilters {
-                        Button(theme.tr("重設篩選條件", "Reset Filters", "条件をリセット")) {
-                            filter.onlyWithLiveAvailability = false
-                            filter.onlyFree = false
-                            filter.onlyEVCharging = false
-                            filter.onlyHeavyMotoFriendlyOrDedicated = false
-                            filter.excludeMechanical = false
-                            filter.minHeightMeters = nil
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                }
-                .padding(.vertical, 16)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .shDrawerScrollBottomInset()
-            .refreshable {
-                await performQuery(forceLiveRefresh: true)
-            }
-        } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 10) {
-                        resultsBodyItems(lots: lots, compact: false)
-                    }
-                    .padding(.bottom, 24)
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .shDrawerScrollBottomInset()
-                .refreshable {
-                    await performQuery(forceLiveRefresh: true)
-                }
-                .onChange(of: focusedLotID) { _, newID in
-                    guard let newID else { return }
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        proxy.scrollTo(newID, anchor: .center)
-                    }
-                }
             }
         }
     }

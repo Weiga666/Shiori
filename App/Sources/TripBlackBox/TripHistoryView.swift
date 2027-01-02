@@ -2,6 +2,12 @@ import SwiftUI
 import SwiftData
 import CoreLocation
 import ShioriMapCoreSwift
+#if canImport(UIKit)
+import UIKit
+#endif
+#if canImport(MapLibre)
+import MapLibre
+#endif
 
 /// Post-drive `TripBlackBox` Battle Report UI (`DATA-02` Option B & `ARCH-02` Hardened):
 /// - Uses SwiftData `@Query` (`SHTripRecordModel` + `.cascade` `cameraPasses`) with `$tripRecords.fetchError` handling!
@@ -216,14 +222,14 @@ private struct TripDetailReportView: View {
                 if isLoadingTripDetails {
                     ProgressView(theme.tr("正在載入 1Hz 軌跡與組裝 GPX 檔案...", "Loading 1 Hz track & building GPX...", "1Hz軌跡を読み込み・GPX生成中..."))
                         .frame(maxWidth: .infinity)
-                        .frame(height: 220)
+                        .frame(height: 270)
                 } else {
-                    SpeedGradientTrajectoryCanvas(
+                    SHTripTrajectoryMapView(
                         points: selectedPoints,
                         cameraPasses: selectedCameraPasses,
                         theme: theme
                     )
-                    .frame(height: 220)
+                    .frame(height: 270)
                     .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 }
 
@@ -379,6 +385,533 @@ private struct StatTile: View {
     }
 }
 
+/// Offline MapLibre trajectory view for `TripDetailReportView` (with `#else` fallback to `SpeedGradientTrajectoryCanvas`).
+/// Renders real offline PMTiles basemap via `ShioriTileURLProtocol` + `MapStyleGenerator` using a dedicated temporary style file
+/// (`shiori_trip_detail_style.json`) so it never touches the main navigation map's `shiori_active_style.json`.
+private struct SHTripTrajectoryMapView: View {
+    let points: [SHTripTrackPoint]
+    let cameraPasses: [SHRecordedCameraPass]
+    let theme: ThemeManager
+
+    @State private var fitBoundsTrigger: Int = 0
+
+    var body: some View {
+        #if canImport(MapLibre) && canImport(UIKit)
+        ZStack {
+            SHTripTrajectoryMapRepresentable(
+                points: points,
+                cameraPasses: cameraPasses,
+                isDarkMap: theme.effectiveDarkMapMode,
+                routeGlowHex: theme.effectiveRouteHex,
+                highContrast: theme.isSunlightHighContrast,
+                fitBoundsTrigger: fitBoundsTrigger
+            )
+
+            if points.count < 2 {
+                VStack(spacing: 8) {
+                    Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
+                        .font(.title2)
+                        .foregroundStyle(Color.white.opacity(0.92))
+                    Text(theme.tr(
+                        "本次行程無足夠 GPS 軌跡點",
+                        "Not enough GPS track points to plot",
+                        "軌跡を描画するためのGPS地点が不足しています"
+                    ))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.white.opacity(0.95))
+                    .multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(Color.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .padding(.horizontal, 20)
+                .allowsHitTesting(false)
+            }
+
+            VStack {
+                HStack {
+                    Spacer()
+                    if points.count >= 2 || !cameraPasses.isEmpty {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            fitBoundsTrigger &+= 1
+                        } label: {
+                            Image(systemName: "viewfinder")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 34, height: 34)
+                                .background(Color.black.opacity(0.56), in: Circle())
+                                .overlay(Circle().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8))
+                                .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(theme.tr("置中檢視完整軌跡", "Center Full Trajectory", "軌跡全体を表示"))
+                    }
+                }
+                .padding(.top, 6)
+                .padding(.trailing, 6)
+
+                Spacer(minLength: 0)
+
+                HStack(spacing: 10) {
+                    legendDot(color: .green, label: "<40")
+                    legendDot(color: .cyan, label: "40–70")
+                    legendDot(color: .orange, label: "70–95")
+                    legendDot(color: .red, label: "95+ km/h")
+                }
+                .font(.caption2.monospacedDigit().weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.78)
+                .foregroundStyle(Color.white.opacity(0.92))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.56), in: Capsule())
+                .padding(.bottom, 8)
+                .allowsHitTesting(false)
+            }
+        }
+        #else
+        SpeedGradientTrajectoryCanvas(
+            points: points,
+            cameraPasses: cameraPasses,
+            theme: theme
+        )
+        #endif
+    }
+
+    private func legendDot(color: Color, label: String) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(label)
+        }
+    }
+}
+
+#if canImport(MapLibre) && canImport(UIKit)
+private struct SHTripTrajectoryMapRepresentable: UIViewRepresentable {
+    let points: [SHTripTrackPoint]
+    let cameraPasses: [SHRecordedCameraPass]
+    let isDarkMap: Bool
+    let routeGlowHex: String
+    let highContrast: Bool
+    let fitBoundsTrigger: Int
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> MLNMapView {
+        ShioriTileURLProtocol.registerProtocol()
+        let styleURL = context.coordinator.writeTripStyleFile(
+            isDark: isDarkMap,
+            accentHex: routeGlowHex,
+            highContrast: highContrast
+        )
+        let mapView = MLNMapView(frame: CGRect(x: 0, y: 0, width: 360, height: 270), styleURL: styleURL)
+        mapView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        mapView.delegate = context.coordinator
+        mapView.minimumZoomLevel = 5.5
+        mapView.maximumZoomLevel = 18.2
+        mapView.preferredFramesPerSecond = .default
+        mapView.allowsScrolling = true
+        mapView.allowsZooming = true
+        mapView.allowsRotating = false
+        mapView.allowsTilting = false
+        mapView.automaticallyAdjustsContentInset = false
+        mapView.compassView.isHidden = true
+        mapView.logoView.isHidden = true
+        mapView.attributionButton.isHidden = true
+        mapView.showsUserLocation = false
+        mapView.showsUserHeadingIndicator = false
+        context.coordinator.applyInitialCenter(on: mapView)
+        return mapView
+    }
+
+    func updateUIView(_ mapView: MLNMapView, context: Context) {
+        context.coordinator.parent = self
+
+        let styleChanged = context.coordinator.lastDark != isDarkMap
+            || context.coordinator.lastAccentHex != routeGlowHex
+            || context.coordinator.lastHighContrast != highContrast
+        if styleChanged {
+            let url = context.coordinator.writeTripStyleFile(
+                isDark: isDarkMap,
+                accentHex: routeGlowHex,
+                highContrast: highContrast
+            )
+            context.coordinator.invalidateOverlayState()
+            mapView.styleURL = url
+        } else {
+            context.coordinator.syncTrajectoryLayersIfNeeded(on: mapView, force: false)
+        }
+
+        if context.coordinator.lastHandledFitTrigger != fitBoundsTrigger {
+            context.coordinator.lastHandledFitTrigger = fitBoundsTrigger
+            context.coordinator.fitTrajectoryBounds(on: mapView, animated: true)
+        } else if !context.coordinator.hasPerformedInitialFit,
+                  mapView.bounds.width > 40,
+                  mapView.bounds.height > 40 {
+            context.coordinator.fitTrajectoryBounds(on: mapView, animated: false)
+        }
+    }
+
+    static func dismantleUIView(_ uiView: MLNMapView, coordinator: Coordinator) {
+        uiView.delegate = nil
+        uiView.preferredFramesPerSecond = .default
+        coordinator.teardown()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, MLNMapViewDelegate {
+        var parent: SHTripTrajectoryMapRepresentable
+        var lastDark: Bool?
+        var lastAccentHex: String?
+        var lastHighContrast: Bool?
+        var lastHandledFitTrigger: Int = 0
+        var hasPerformedInitialFit: Bool = false
+
+        private var lastRenderedSignature: Int?
+
+        init(parent: SHTripTrajectoryMapRepresentable) {
+            self.parent = parent
+            self.lastHandledFitTrigger = parent.fitBoundsTrigger
+        }
+
+        func teardown() {
+            lastRenderedSignature = nil
+        }
+
+        func invalidateOverlayState() {
+            lastRenderedSignature = nil
+        }
+
+        func writeTripStyleFile(isDark: Bool, accentHex: String, highContrast: Bool) -> URL {
+            lastDark = isDark
+            lastAccentHex = accentHex
+            lastHighContrast = highContrast
+            let data = MapStyleGenerator.makeStyleJSONData(
+                isDark: isDark,
+                accentHex: accentHex,
+                highContrast: highContrast,
+                showTrafficOverlay: false,
+                mapVersionTag: "trip_history"
+            )
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("shiori_trip_detail_style.json")
+            try? data.write(to: url, options: .atomic)
+            return url
+        }
+
+        nonisolated func mapView(_ mapView: MLNMapView, didFinishLoading _: MLNStyle) {
+            MainActor.assumeIsolated {
+                self.syncTrajectoryLayersIfNeeded(on: mapView, force: true)
+                if !self.hasPerformedInitialFit {
+                    self.fitTrajectoryBounds(on: mapView, animated: false)
+                }
+            }
+        }
+
+        private static func speedBucket(for speedKmh: Double) -> Int {
+            if speedKmh < 40.0 { return 0 }
+            if speedKmh < 70.0 { return 1 }
+            if speedKmh < 95.0 { return 2 }
+            return 3
+        }
+
+        private static func bucketColor(for bucket: Int) -> UIColor {
+            switch bucket {
+            case 0: return UIColor(red: 0.133, green: 0.773, blue: 0.369, alpha: 1.0) // emerald <40
+            case 1: return UIColor(red: 0.024, green: 0.714, blue: 0.831, alpha: 1.0) // cyan 40..<70
+            case 2: return UIColor(red: 0.976, green: 0.451, blue: 0.086, alpha: 1.0) // orange 70..<95
+            default: return UIColor(red: 0.937, green: 0.267, blue: 0.267, alpha: 1.0) // crimson >=95
+            }
+        }
+
+        private func validTrackPoints() -> [SHTripTrackPoint] {
+            parent.points.filter {
+                CLLocationCoordinate2DIsValid(CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude))
+            }
+        }
+
+        private func validCameraPasses() -> [SHRecordedCameraPass] {
+            parent.cameraPasses.filter {
+                CLLocationCoordinate2DIsValid(CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude))
+            }
+        }
+
+        private func computeDataSignature() -> Int {
+            var hasher = Hasher()
+            hasher.combine(parent.points.count)
+            hasher.combine(parent.points.first?.timestamp ?? 0)
+            hasher.combine(parent.points.last?.timestamp ?? 0)
+            hasher.combine(parent.cameraPasses.count)
+            hasher.combine(parent.cameraPasses.first?.id ?? "")
+            hasher.combine(parent.cameraPasses.last?.id ?? "")
+            hasher.combine(parent.isDarkMap)
+            return hasher.finalize()
+        }
+
+        func applyInitialCenter(on mapView: MLNMapView) {
+            let coords = collectAllValidCoordinates()
+            if let first = coords.first {
+                let avgLat = coords.reduce(0.0) { $0 + $1.latitude } / Double(coords.count)
+                let avgLon = coords.reduce(0.0) { $0 + $1.longitude } / Double(coords.count)
+                let center = CLLocationCoordinate2D(latitude: avgLat, longitude: avgLon)
+                mapView.setCenter(CLLocationCoordinate2DIsValid(center) ? center : first, zoomLevel: 13.0, direction: 0, animated: false)
+            } else {
+                mapView.setCenter(CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468), zoomLevel: 12.0, direction: 0, animated: false)
+            }
+        }
+
+        private func collectAllValidCoordinates() -> [CLLocationCoordinate2D] {
+            var coords: [CLLocationCoordinate2D] = []
+            coords.reserveCapacity(parent.points.count + parent.cameraPasses.count)
+            for p in parent.points {
+                let c = CLLocationCoordinate2D(latitude: p.latitude, longitude: p.longitude)
+                if CLLocationCoordinate2DIsValid(c) {
+                    coords.append(c)
+                }
+            }
+            for cam in parent.cameraPasses {
+                let c = CLLocationCoordinate2D(latitude: cam.latitude, longitude: cam.longitude)
+                if CLLocationCoordinate2DIsValid(c) {
+                    coords.append(c)
+                }
+            }
+            return coords
+        }
+
+        func fitTrajectoryBounds(on mapView: MLNMapView, animated: Bool) {
+            guard mapView.bounds.width > 40, mapView.bounds.height > 40 else { return }
+            let coords = collectAllValidCoordinates()
+            guard !coords.isEmpty else {
+                hasPerformedInitialFit = true
+                return
+            }
+
+            var minLat = Double.greatestFiniteMagnitude
+            var maxLat = -Double.greatestFiniteMagnitude
+            var minLon = Double.greatestFiniteMagnitude
+            var maxLon = -Double.greatestFiniteMagnitude
+            for c in coords {
+                minLat = min(minLat, c.latitude)
+                maxLat = max(maxLat, c.latitude)
+                minLon = min(minLon, c.longitude)
+                maxLon = max(maxLon, c.longitude)
+            }
+            guard minLat <= maxLat, minLon <= maxLon else { return }
+
+            hasPerformedInitialFit = true
+            let latSpan = maxLat - minLat
+            let lonSpan = maxLon - minLon
+            if latSpan < 0.0004 && lonSpan < 0.0004 {
+                let center = CLLocationCoordinate2D(
+                    latitude: (minLat + maxLat) * 0.5,
+                    longitude: (minLon + maxLon) * 0.5
+                )
+                mapView.setCenter(center, zoomLevel: 15.5, direction: 0, animated: animated)
+            } else {
+                let bounds = MLNCoordinateBounds(
+                    sw: CLLocationCoordinate2D(latitude: minLat, longitude: minLon),
+                    ne: CLLocationCoordinate2D(latitude: maxLat, longitude: maxLon)
+                )
+                let insets = UIEdgeInsets(top: 26, left: 26, bottom: 44, right: 26)
+                mapView.setVisibleCoordinateBounds(bounds, edgePadding: insets, animated: animated, completionHandler: nil)
+            }
+        }
+
+        func syncTrajectoryLayersIfNeeded(on mapView: MLNMapView, force: Bool) {
+            guard let style = mapView.style else { return }
+            let signature = computeDataSignature()
+            guard force || lastRenderedSignature != signature else { return }
+            lastRenderedSignature = signature
+
+            let validPts = validTrackPoints()
+            let validCams = validCameraPasses()
+
+            // 1. Base contrast casing polyline covering the full trajectory
+            var fullCoords = validPts.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
+            let casingShape: MLNShape
+            if fullCoords.count >= 2 {
+                casingShape = MLNPolylineFeature(coordinates: &fullCoords, count: UInt(fullCoords.count))
+            } else {
+                casingShape = MLNShapeCollectionFeature(shapes: [])
+            }
+            upsertLineLayer(
+                in: style,
+                sourceID: "shiori-trip-casing-src",
+                layerID: "shiori-trip-casing-layer",
+                shape: casingShape,
+                color: parent.isDarkMap
+                    ? UIColor(red: 0.035, green: 0.059, blue: 0.102, alpha: 0.85)
+                    : UIColor(red: 0.059, green: 0.090, blue: 0.165, alpha: 0.62),
+                width: 8.5
+            )
+
+            // 2. Merge consecutive same-speed-bucket segments into 4 clean polyline layers
+            var bucketRuns: [[[CLLocationCoordinate2D]]] = [[], [], [], []]
+            if validPts.count >= 2 {
+                var currentBucket = Self.speedBucket(for: validPts[0].speedKmh)
+                var currentRun: [CLLocationCoordinate2D] = [
+                    CLLocationCoordinate2D(latitude: validPts[0].latitude, longitude: validPts[0].longitude),
+                    CLLocationCoordinate2D(latitude: validPts[1].latitude, longitude: validPts[1].longitude)
+                ]
+                for i in 1..<(validPts.count - 1) {
+                    let b = Self.speedBucket(for: validPts[i].speedKmh)
+                    let nextCoord = CLLocationCoordinate2D(latitude: validPts[i + 1].latitude, longitude: validPts[i + 1].longitude)
+                    if b == currentBucket {
+                        currentRun.append(nextCoord)
+                    } else {
+                        bucketRuns[currentBucket].append(currentRun)
+                        let pivotCoord = CLLocationCoordinate2D(latitude: validPts[i].latitude, longitude: validPts[i].longitude)
+                        currentBucket = b
+                        currentRun = [pivotCoord, nextCoord]
+                    }
+                }
+                bucketRuns[currentBucket].append(currentRun)
+            }
+
+            for bucket in 0..<4 {
+                let features: [MLNPolylineFeature] = bucketRuns[bucket].compactMap { run in
+                    guard run.count >= 2 else { return nil }
+                    var coords = run
+                    return MLNPolylineFeature(coordinates: &coords, count: UInt(coords.count))
+                }
+                let collection = MLNShapeCollectionFeature(shapes: features)
+                upsertLineLayer(
+                    in: style,
+                    sourceID: "shiori-trip-speed-\(bucket)-src",
+                    layerID: "shiori-trip-speed-\(bucket)-layer",
+                    shape: collection,
+                    color: Self.bucketColor(for: bucket),
+                    width: 5.0
+                )
+            }
+
+            // 3. Start (blue) & End (red) endpoint markers with crisp white stroke
+            let startShapes: [MLNPointFeature] = validPts.first.map { p in
+                let f = MLNPointFeature()
+                f.coordinate = CLLocationCoordinate2D(latitude: p.latitude, longitude: p.longitude)
+                return [f]
+            } ?? []
+            upsertCircleLayer(
+                in: style,
+                sourceID: "shiori-trip-start-src",
+                layerID: "shiori-trip-start-layer",
+                shapes: startShapes,
+                radius: 6.5,
+                fillColor: UIColor(red: 0.145, green: 0.388, blue: 0.922, alpha: 1.0),
+                strokeColor: UIColor.white,
+                strokeWidth: 2.5
+            )
+
+            let endShapes: [MLNPointFeature] = (validPts.count >= 2 ? validPts.last : nil).map { p in
+                let f = MLNPointFeature()
+                f.coordinate = CLLocationCoordinate2D(latitude: p.latitude, longitude: p.longitude)
+                return [f]
+            } ?? []
+            upsertCircleLayer(
+                in: style,
+                sourceID: "shiori-trip-end-src",
+                layerID: "shiori-trip-end-layer",
+                shapes: endShapes,
+                radius: 6.5,
+                fillColor: UIColor(red: 0.937, green: 0.267, blue: 0.267, alpha: 1.0),
+                strokeColor: UIColor.white,
+                strokeWidth: 2.5
+            )
+
+            // 4. Passed speed camera markers (safe yellow underneath overspeed red)
+            let safeCamShapes: [MLNPointFeature] = validCams.filter { $0.speedDeltaKmh <= 0 }.map { cam in
+                let f = MLNPointFeature()
+                f.coordinate = CLLocationCoordinate2D(latitude: cam.latitude, longitude: cam.longitude)
+                return f
+            }
+            upsertCircleLayer(
+                in: style,
+                sourceID: "shiori-trip-cam-safe-src",
+                layerID: "shiori-trip-cam-safe-layer",
+                shapes: safeCamShapes,
+                radius: 6.0,
+                fillColor: UIColor(red: 0.980, green: 0.800, blue: 0.082, alpha: 1.0),
+                strokeColor: UIColor.white,
+                strokeWidth: 2.0
+            )
+
+            let overCamShapes: [MLNPointFeature] = validCams.filter { $0.speedDeltaKmh > 0 }.map { cam in
+                let f = MLNPointFeature()
+                f.coordinate = CLLocationCoordinate2D(latitude: cam.latitude, longitude: cam.longitude)
+                return f
+            }
+            upsertCircleLayer(
+                in: style,
+                sourceID: "shiori-trip-cam-over-src",
+                layerID: "shiori-trip-cam-over-layer",
+                shapes: overCamShapes,
+                radius: 6.5,
+                fillColor: UIColor(red: 0.937, green: 0.267, blue: 0.267, alpha: 1.0),
+                strokeColor: UIColor.white,
+                strokeWidth: 2.2
+            )
+        }
+
+        private func upsertLineLayer(
+            in style: MLNStyle,
+            sourceID: String,
+            layerID: String,
+            shape: MLNShape,
+            color: UIColor,
+            width: Double
+        ) {
+            if let existingSrc = style.source(withIdentifier: sourceID) as? MLNShapeSource {
+                existingSrc.shape = shape
+                if let existingLayer = style.layer(withIdentifier: layerID) as? MLNLineStyleLayer {
+                    existingLayer.lineColor = NSExpression(forConstantValue: color)
+                    existingLayer.lineWidth = NSExpression(forConstantValue: NSNumber(value: width))
+                }
+            } else {
+                let src = MLNShapeSource(identifier: sourceID, shape: shape, options: nil)
+                style.addSource(src)
+                let layer = MLNLineStyleLayer(identifier: layerID, source: src)
+                layer.lineColor = NSExpression(forConstantValue: color)
+                layer.lineWidth = NSExpression(forConstantValue: NSNumber(value: width))
+                layer.lineCap = NSExpression(forConstantValue: "round")
+                layer.lineJoin = NSExpression(forConstantValue: "round")
+                style.addLayer(layer)
+            }
+        }
+
+        private func upsertCircleLayer(
+            in style: MLNStyle,
+            sourceID: String,
+            layerID: String,
+            shapes: [MLNPointFeature],
+            radius: Double,
+            fillColor: UIColor,
+            strokeColor: UIColor,
+            strokeWidth: Double
+        ) {
+            let collection = MLNShapeCollectionFeature(shapes: shapes)
+            if let existingSrc = style.source(withIdentifier: sourceID) as? MLNShapeSource {
+                existingSrc.shape = collection
+            } else {
+                let src = MLNShapeSource(identifier: sourceID, shape: collection, options: nil)
+                style.addSource(src)
+                let layer = MLNCircleStyleLayer(identifier: layerID, source: src)
+                layer.circleRadius = NSExpression(forConstantValue: NSNumber(value: radius))
+                layer.circleColor = NSExpression(forConstantValue: fillColor)
+                layer.circleStrokeColor = NSExpression(forConstantValue: strokeColor)
+                layer.circleStrokeWidth = NSExpression(forConstantValue: NSNumber(value: strokeWidth))
+                layer.circlePitchAlignment = NSExpression(forConstantValue: "map")
+                style.addLayer(layer)
+            }
+        }
+    }
+}
+#endif
+
+/// Fallback trajectory canvas used when `MapLibre` is unavailable (e.g. non-iOS SwiftUI previews / tests).
 /// Renders the recorded trajectory colored by instantaneous speed (`<40` emerald -> `40..70` cyan -> `70..95` amber -> `>=95` crimson).
 private struct SpeedGradientTrajectoryCanvas: View {
     let points: [SHTripTrackPoint]

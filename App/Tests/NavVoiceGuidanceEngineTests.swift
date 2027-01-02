@@ -500,10 +500,10 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             return (eng, em)
         }
 
-        // Band 1 (< D_postClose(40) ≈ 142.78m, e.g. 80m, 110m & 120m): Immediate P2 -> WAIT_COMPLETE (1 prompt total!)
-        for remStart in [80.0, 110.0, 120.0] {
+        // Band 1 (< D_postClose(40) ≈ 92.78m, e.g. 60m & 80m): Immediate P2 -> WAIT_COMPLETE (1 prompt total!)
+        for remStart in [60.0, 80.0] {
             let (eng, postEm) = enterPostManeuverAt40Kmh(segmentB: remStart, initialRemB: remStart)
-            XCTAssertEqual(postEm?.priority, .p2PreManeuver, "At 40 km/h with L=\(remStart)m (<142.78m), POST_MANEUVER must immediately emit P2")
+            XCTAssertEqual(postEm?.priority, .p2PreManeuver, "At 40 km/h with L=\(remStart)m (<92.78m), POST_MANEUVER must immediately emit P2")
             XCTAssertEqual(postEm?.renderedDefaultText, "在紅綠燈左轉")
             XCTAssertEqual(eng.state, .waitComplete)
             XCTAssertTrue(eng.steps[1].postAnnounced)
@@ -511,8 +511,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             XCTAssertTrue(eng.steps[1].preAnnounced)
         }
 
-        // Band 2 (143m ~ 249m, e.g. 160m & 249m): Immediate EARLY P3 (zero silence after turn!) -> P2 at <= 77.78m (2 prompts total!)
-        for remStart in [160.0, 249.0] {
+        // Band 2 (92.78m ~ 249m, e.g. 110m, 160m & 249m): Immediate EARLY P3 (zero silence after turn!) -> P2 at <= 77.78m (2 prompts total!)
+        for remStart in [110.0, 160.0, 249.0] {
             var (eng, postEm) = enterPostManeuverAt40Kmh(segmentB: remStart, initialRemB: remStart)
             XCTAssertEqual(postEm?.priority, .p3Preview, "At 40 km/h with L=\(remStart)m, POST_MANEUVER must immediately emit early P3")
             XCTAssertEqual(eng.state, .preManeuver)
@@ -539,21 +539,21 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             XCTAssertEqual(eng.state, .waitComplete)
         }
 
-        // Band 3 (250m & 449m): Speaks P4, skips P3 (`previewAnnounced = true`, `.preManeuver`), then speaks P2!
-        for remStart in [250.0, 449.0] {
+        // Band 3 (250m ~ 359m without lane guidance, e.g. 250m & 350m): Speaks P4, skips P3 (`previewAnnounced = true`, `.preManeuver`), then speaks P2!
+        for remStart in [250.0, 350.0] {
             var (eng, postEm) = enterPostManeuverAt40Kmh(segmentB: remStart, initialRemB: remStart)
             XCTAssertEqual(postEm?.priority, .p4PostManeuver, "At 40 km/h with L=\(remStart)m, POST_MANEUVER must emit P4")
             XCTAssertEqual(eng.state, .preManeuver)
             XCTAssertTrue(eng.steps[1].postAnnounced)
             XCTAssertTrue(eng.steps[1].previewAnnounced)
 
-            // Passing through D_preview(40) = 300m -> 250m MUST stay silent (P3 skipped!)
+            // Passing through D_preview(40) = 300m -> 240m MUST stay silent (P3 skipped!)
             let midEm = eng.evaluateWithCurrentSpeed(
                 remainingDistanceToStep: { _ in 240.0 },
                 currentRouteStepIndex: 2,
                 trafficLightsAheadCount: { _ in 1 }
             )
-            XCTAssertNil(midEm, "P3 must be skipped for L=\(remStart)m (< 480m)")
+            XCTAssertNil(midEm, "P3 must be skipped for L=\(remStart)m (< 360m, no lane guidance)")
 
             // Crossing <= D_pre(40) = 77.78m fires P2
             let preEm = eng.evaluateWithCurrentSpeed(
@@ -566,8 +566,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             XCTAssertEqual(eng.state, .waitComplete)
         }
 
-        // Band 4 (>= 480m, e.g. 500m & 600m): Full P4 -> P3 -> P2 sequence!
-        for remStart in [500.0, 600.0] {
+        // Band 4 (>= D_preview(40) + 60m = 360m, e.g. 449m, 500m & 600m): Full P4 -> P3 -> P2 sequence!
+        for remStart in [449.0, 500.0, 600.0] {
             var (eng, postEm) = enterPostManeuverAt40Kmh(segmentB: remStart, initialRemB: remStart)
             XCTAssertEqual(postEm?.priority, .p4PostManeuver)
             XCTAssertEqual(eng.state, .preview)
@@ -601,14 +601,14 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
     func testTightenedInitCheckBandsAt40Kmh() {
         let stepA = makeStep(routeIdx: 1, distFromPrev: 600, atSignal: true, actionSlot: "turn_left", actionText: "左轉")
 
-        // 1. rem < D_postClose (100m): immediate P2 -> WAIT_COMPLETE
+        // 1. rem < D_postClose (80m < 92.78m): immediate P2 -> WAIT_COMPLETE
         var eng1 = NavVoiceGuidanceEngine()
         eng1.reset(steps: [stepA], initialSpeedKmh: 40.0)
-        let em1 = eng1.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 100.0 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 1 })
+        let em1 = eng1.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 80.0 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 1 })
         XCTAssertEqual(em1?.priority, .p2PreManeuver)
         XCTAssertEqual(eng1.state, .waitComplete)
 
-        // 2. D_postClose <= rem < D_postP4Min (200m): immediate EARLY P3 -> PRE_MANEUVER -> P2 at 75m
+        // 2. D_postClose <= rem < D_postP4Min (150m & 200m): immediate EARLY P3 -> PRE_MANEUVER -> P2 at 75m
         var eng2 = NavVoiceGuidanceEngine()
         eng2.reset(steps: [stepA], initialSpeedKmh: 40.0)
         let em2Init = eng2.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 200.0 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 1 })
@@ -618,7 +618,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         let em2Pre = eng2.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 75.0 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 1 })
         XCTAssertEqual(em2Pre?.priority, .p2PreManeuver)
 
-        // 3. D_postP4Min <= rem < D_preview + D_buffer (350m): immediate P4 (skip P3) -> PRE_MANEUVER -> P2 at 75m
+        // 3. D_postP4Min <= rem < D_preview + 60 (350m < 360m, no lane): immediate P4 (skip P3) -> PRE_MANEUVER -> P2 at 75m
         var eng3 = NavVoiceGuidanceEngine()
         eng3.reset(steps: [stepA], initialSpeedKmh: 40.0)
         let em3Init = eng3.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 350.0 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 1 })
@@ -730,7 +730,9 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             XCTAssertEqual(eng.state, .waitComplete)
         }
 
-        // Scenario 2: 2 lights 50m apart (L1 at 50m, target L2 at 0m), 40 km/h
+        // Scenario 2a: 2 lights 50m apart (L1 at 50m, target L2 at 0m), 40 km/h — at 300m (`distToFirstLight = 250m > 120m`)
+        // P3 uses standard distance preview (not premature dual-signal), then P2 at 78m (`distToFirstLight = 28m <= 120m`)
+        // speaks clear dual-signal wording!
         do {
             let target = makeStep(routeIdx: 1, distFromPrev: 600, atSignal: true, actionSlot: "turn_left", actionText: "左轉")
             var eng = NavVoiceGuidanceEngine(steps: [target])
@@ -738,21 +740,38 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             _ = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 600 }, currentRouteStepIndex: 1) { _ in
                 SHSignalAheadContext(countAhead: 2, distToFirstLightMeters: 550, spacingBetweenLastTwoLightsMeters: 50)
             }
-            // P3 at 300m: already announces dual-signal!
             let p3 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 300 }, currentRouteStepIndex: 1) { _ in
                 SHSignalAheadContext(countAhead: 2, distToFirstLightMeters: 250, spacingBetweenLastTwoLightsMeters: 50)
             }
             XCTAssertEqual(p3?.priority, .p3Preview)
-            XCTAssertEqual(p3?.renderedDefaultText, "過下個紅綠燈後，在第二個紅綠燈左轉")
+            XCTAssertEqual(p3?.renderedDefaultText, "300 公尺後，在紅綠燈左轉")
 
-            // At 78m (28m BEFORE L1): must HOLD P2 instead of prematurely saying "在紅綠燈左轉"!
+            let p2 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 78 }, currentRouteStepIndex: 1) { _ in
+                SHSignalAheadContext(countAhead: 2, distToFirstLightMeters: 28, spacingBetweenLastTwoLightsMeters: 50)
+            }
+            XCTAssertEqual(p2?.priority, .p2PreManeuver)
+            XCTAssertEqual(p2?.renderedDefaultText, "過下個紅綠燈後，在第二個紅綠燈左轉")
+            XCTAssertEqual(eng.state, .waitComplete)
+        }
+
+        // Scenario 2b: 2 lights 50m apart when early-P3 at 150m (`distToFirstLight = 100m <= 120m`) already spoke dual-signal:
+        // At 78m (28m BEFORE L1) MUST hold P2, then at 48m (just PASSED L1, countAhead == 1) speaks crisp "在紅綠燈左轉"!
+        do {
+            let target = makeStep(routeIdx: 1, distFromPrev: 150, atSignal: true, actionSlot: "turn_left", actionText: "左轉")
+            var eng = NavVoiceGuidanceEngine(steps: [target])
+            eng.updateSmoothedSpeed(speedKmh: 40.0, timestamp: 1.0)
+            let earlyP3 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 150 }, currentRouteStepIndex: 1) { _ in
+                SHSignalAheadContext(countAhead: 2, distToFirstLightMeters: 100, spacingBetweenLastTwoLightsMeters: 50)
+            }
+            XCTAssertEqual(earlyP3?.priority, .p3Preview)
+            XCTAssertEqual(earlyP3?.renderedDefaultText, "過下個紅綠燈後，在第二個紅綠燈左轉")
+
             let held = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 78 }, currentRouteStepIndex: 1) { _ in
                 SHSignalAheadContext(countAhead: 2, distToFirstLightMeters: 28, spacingBetweenLastTwoLightsMeters: 50)
             }
             XCTAssertNil(held)
             XCTAssertEqual(eng.state, .preManeuver)
 
-            // At 48m (just PASSED L1, countAhead == 1): immediately speaks crisp "在紅綠燈左轉"!
             let p2 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 48 }, currentRouteStepIndex: 1) { _ in
                 SHSignalAheadContext(countAhead: 1, distToFirstLightMeters: 48, spacingBetweenLastTwoLightsMeters: 9999)
             }
@@ -6616,10 +6635,10 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
     }
 
     func testVoiceCameraTriggerDistanceTiersLowSpeedAndProfiles() {
-        // HUD lookahead stays unchanged at 420m @ 40 km/h
+        // Baseline HUD lookahead stays unchanged at 420m @ 40 km/h
         XCTAssertEqual(NavSessionController.dynamicCameraAnnouncementDistanceMeters(speedKmh: 40.0), 420.0, accuracy: 0.1)
 
-        // Low-speed suppression (< 12 km/h)
+        // Low-speed suppression (< 5 km/h; >= 5 km/h alerts when pulling away from a red light)
         XCTAssertEqual(
             NavSessionController.voiceCameraTriggerDistanceMeters(
                 cameraType: .fixedSpeed, speedKmh: 0.0, roadFRC: 4, speedLimitKmh: 50, profile: .standard
@@ -6629,119 +6648,127 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         )
         XCTAssertEqual(
             NavSessionController.voiceCameraTriggerDistanceMeters(
-                cameraType: .aiEnforcement, speedKmh: 11.9, roadFRC: 4, speedLimitKmh: 0, profile: .far
+                cameraType: .aiEnforcement, speedKmh: 4.9, roadFRC: 4, speedLimitKmh: 0, profile: .far
             ),
             0.0,
             accuracy: 0.001
         )
         XCTAssertGreaterThan(
             NavSessionController.voiceCameraTriggerDistanceMeters(
-                cameraType: .aiEnforcement, speedKmh: 12.0, roadFRC: 4, speedLimitKmh: 0, profile: .standard
+                cameraType: .aiEnforcement, speedKmh: 5.0, roadFRC: 4, speedLimitKmh: 0, profile: .standard
             ),
             0.0
         )
 
-        // Urban AI / red-light: clamp(v * 9, 150, 280) * mult
+        // Urban AI / red-light: clamp(v * 22, 320, 420) * mult
         XCTAssertEqual(
             NavSessionController.voiceCameraTriggerDistanceMeters(
-                cameraType: .aiEnforcement, speedKmh: 40.0, roadFRC: 4, speedLimitKmh: 0, profile: .standard
-            ),
-            150.0,
-            accuracy: 0.1
-        )
-        XCTAssertEqual(
-            NavSessionController.voiceCameraTriggerDistanceMeters(
-                cameraType: .redLight, speedKmh: 80.0, roadFRC: 3, speedLimitKmh: 0, profile: .standard
-            ),
-            200.0,
-            accuracy: 0.1
-        )
-        XCTAssertEqual(
-            NavSessionController.voiceCameraTriggerDistanceMeters(
-                cameraType: .aiEnforcement, speedKmh: 120.0, roadFRC: 2, speedLimitKmh: 0, profile: .standard
-            ),
-            280.0,
-            accuracy: 0.1
-        )
-
-        // Fixed / mobile / redLightSpeed: 3 road/limit tiers (180..320 / 280..480 / 450..650)
-        XCTAssertEqual(
-            NavSessionController.voiceCameraTriggerDistanceMeters(
-                cameraType: .fixedSpeed, speedKmh: 30.0, roadFRC: 4, speedLimitKmh: 50, profile: .standard
-            ),
-            180.0,
-            accuracy: 0.1
-        )
-        XCTAssertEqual(
-            NavSessionController.voiceCameraTriggerDistanceMeters(
-                cameraType: .mobileSpeed, speedKmh: 60.0, roadFRC: 3, speedLimitKmh: 50, profile: .standard
-            ),
-            (60.0 / 3.6) * 13.0,
-            accuracy: 0.1
-        )
-        XCTAssertEqual(
-            NavSessionController.voiceCameraTriggerDistanceMeters(
-                cameraType: .redLightSpeed, speedKmh: 100.0, roadFRC: 4, speedLimitKmh: 50, profile: .standard
+                cameraType: .aiEnforcement, speedKmh: 50.0, roadFRC: 4, speedLimitKmh: 0, profile: .standard
             ),
             320.0,
             accuracy: 0.1
         )
         XCTAssertEqual(
             NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .redLight, speedKmh: 60.0, roadFRC: 3, speedLimitKmh: 0, profile: .standard
+            ),
+            (60.0 / 3.6) * 22.0,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .aiEnforcement, speedKmh: 80.0, roadFRC: 2, speedLimitKmh: 0, profile: .standard
+            ),
+            420.0,
+            accuracy: 0.1
+        )
+
+        // Fixed / mobile / redLightSpeed: 3 road/limit tiers (390..540 / 460..700 / 680..950)
+        // Urban 50 km/h triggers at 390m so ~4.5-5.0s speech (~70m) finishes well BEFORE 300m (~320m)!
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .fixedSpeed, speedKmh: 50.0, roadFRC: 4, speedLimitKmh: 50, profile: .standard
+            ),
+            390.0,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .mobileSpeed, speedKmh: 60.0, roadFRC: 3, speedLimitKmh: 50, profile: .standard
+            ),
+            (60.0 / 3.6) * 28.0,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .redLightSpeed, speedKmh: 80.0, roadFRC: 4, speedLimitKmh: 50, profile: .standard
+            ),
+            540.0,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
                 cameraType: .fixedSpeed, speedKmh: 50.0, roadFRC: 2, speedLimitKmh: 70, profile: .standard
             ),
-            280.0,
+            460.0,
             accuracy: 0.1
         )
         XCTAssertEqual(
             NavSessionController.voiceCameraTriggerDistanceMeters(
-                cameraType: .fixedSpeed, speedKmh: 80.0, roadFRC: 2, speedLimitKmh: 70, profile: .standard
+                cameraType: .fixedSpeed, speedKmh: 70.0, roadFRC: 2, speedLimitKmh: 70, profile: .standard
             ),
-            (80.0 / 3.6) * 15.0,
+            (70.0 / 3.6) * 28.0,
             accuracy: 0.1
         )
         XCTAssertEqual(
             NavSessionController.voiceCameraTriggerDistanceMeters(
-                cameraType: .fixedSpeed, speedKmh: 120.0, roadFRC: 2, speedLimitKmh: 70, profile: .standard
+                cameraType: .fixedSpeed, speedKmh: 100.0, roadFRC: 2, speedLimitKmh: 70, profile: .standard
             ),
-            480.0,
+            700.0,
             accuracy: 0.1
         )
         XCTAssertEqual(
             NavSessionController.voiceCameraTriggerDistanceMeters(
                 cameraType: .fixedSpeed, speedKmh: 70.0, roadFRC: 1, speedLimitKmh: 100, profile: .standard
             ),
-            450.0,
+            680.0,
             accuracy: 0.1
         )
         XCTAssertEqual(
             NavSessionController.voiceCameraTriggerDistanceMeters(
                 cameraType: .fixedSpeed, speedKmh: 100.0, roadFRC: 1, speedLimitKmh: 100, profile: .standard
             ),
-            500.0,
+            (100.0 / 3.6) * 28.0,
             accuracy: 0.1
         )
         XCTAssertEqual(
             NavSessionController.voiceCameraTriggerDistanceMeters(
-                cameraType: .fixedSpeed, speedKmh: 140.0, roadFRC: 1, speedLimitKmh: 100, profile: .standard
+                cameraType: .fixedSpeed, speedKmh: 130.0, roadFRC: 1, speedLimitKmh: 100, profile: .standard
             ),
-            650.0,
+            950.0,
             accuracy: 0.1
         )
 
-        // Section start & section end
+        // Section start (450..900) & section end (0)
         XCTAssertEqual(
             NavSessionController.voiceCameraTriggerDistanceMeters(
                 cameraType: .sectionStart, speedKmh: 40.0, roadFRC: 2, speedLimitKmh: 60, profile: .standard
             ),
-            250.0,
+            450.0,
             accuracy: 0.1
         )
         XCTAssertEqual(
             NavSessionController.voiceCameraTriggerDistanceMeters(
                 cameraType: .sectionStart, speedKmh: 100.0, roadFRC: 1, speedLimitKmh: 80, profile: .standard
             ),
-            (100.0 / 3.6) * 16.0,
+            (100.0 / 3.6) * 28.0,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .sectionStart, speedKmh: 130.0, roadFRC: 1, speedLimitKmh: 100, profile: .standard
+            ),
+            900.0,
             accuracy: 0.1
         )
         XCTAssertEqual(
@@ -6755,30 +6782,44 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         // Distance profile multipliers (.near = 0.75x, .far = 1.35x)
         XCTAssertEqual(
             NavSessionController.voiceCameraTriggerDistanceMeters(
-                cameraType: .aiEnforcement, speedKmh: 40.0, roadFRC: 4, speedLimitKmh: 0, profile: .near
+                cameraType: .aiEnforcement, speedKmh: 50.0, roadFRC: 4, speedLimitKmh: 0, profile: .near
             ),
-            112.5,
+            240.0,
             accuracy: 0.1
         )
         XCTAssertEqual(
             NavSessionController.voiceCameraTriggerDistanceMeters(
-                cameraType: .aiEnforcement, speedKmh: 40.0, roadFRC: 4, speedLimitKmh: 0, profile: .far
+                cameraType: .aiEnforcement, speedKmh: 50.0, roadFRC: 4, speedLimitKmh: 0, profile: .far
             ),
-            202.5,
+            432.0,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .fixedSpeed, speedKmh: 50.0, roadFRC: 4, speedLimitKmh: 50, profile: .far
+            ),
+            526.5,
             accuracy: 0.1
         )
         XCTAssertEqual(
             NavSessionController.voiceCameraTriggerDistanceMeters(
                 cameraType: .fixedSpeed, speedKmh: 100.0, roadFRC: 1, speedLimitKmh: 100, profile: .near
             ),
-            375.0,
+            (100.0 / 3.6) * 28.0 * 0.75,
             accuracy: 0.1
         )
         XCTAssertEqual(
             NavSessionController.voiceCameraTriggerDistanceMeters(
                 cameraType: .fixedSpeed, speedKmh: 100.0, roadFRC: 1, speedLimitKmh: 100, profile: .far
             ),
-            675.0,
+            1050.0,
+            accuracy: 0.1
+        )
+        XCTAssertEqual(
+            NavSessionController.voiceCameraTriggerDistanceMeters(
+                cameraType: .fixedSpeed, speedKmh: 130.0, roadFRC: 1, speedLimitKmh: 100, profile: .far
+            ),
+            1282.5,
             accuracy: 0.1
         )
     }
@@ -7294,5 +7335,458 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(SHVoiceSlotCatalog.defaultText(for: "lane_left_three", language: .japanese), "左側3車線を走行してください")
         XCTAssertEqual(SHVoiceSlotCatalog.defaultText(for: "lane_outer_two", language: .japanese), "両側の車線を走行してください")
         XCTAssertEqual(SHVoiceSlotCatalog.voicevoxDefaultText(for: "lane_second_from_left", characterName: "ずんだもん", useZundamonTone: true), "左から2番目の車線を走るのだ")
+    }
+
+    // MARK: - T-20270103-01: Speed Camera Lookahead Alignment, Tightened Dual-Signal, P2/P3/P4 & Step-Advance Fixes
+
+    /// Verifies urban 50 km/h speed alerts finish speaking before 300m, outer lookahead NEVER clips `.far` profile
+    /// across any speed/road/camera tier, and speed cameras always take precedence over tech-only cameras without cooldown.
+    func testT20270103CameraLookaheadAlignmentAndNoCooldownBlocking() {
+        // 1. Urban 50 km/h speed camera trigger >= 390m -> 5.0s speech (~69.4m) finishes at ~320.6m (> 300m!)
+        let urban50Trigger = NavSessionController.voiceCameraTriggerDistanceMeters(
+            cameraType: .fixedSpeed, speedKmh: 50.0, roadFRC: 3, speedLimitKmh: 50, profile: .standard
+        )
+        XCTAssertGreaterThanOrEqual(urban50Trigger, 390.0)
+        let urban50FinishDist = urban50Trigger - (50.0 / 3.6) * 5.0
+        XCTAssertGreaterThan(urban50FinishDist, 300.0)
+
+        // 2. Exhaustive matrix: outer query lookahead & tier lookahead NEVER clip voice trigger under any profile (incl. .far)
+        let speeds: [Double] = [5.0, 20.0, 40.0, 50.0, 60.0, 70.0, 80.0, 100.0, 120.0, 140.0]
+        let frcs: [UInt8] = [1, 2, 3, 4]
+        let limits: [Int] = [0, 40, 50, 70, 90, 110]
+        let camTypes: [SHCameraType] = [.fixedSpeed, .mobileSpeed, .redLightSpeed, .sectionStart, .aiEnforcement, .redLight]
+        for profile in SHCameraAlertDistanceProfile.allCases {
+            for speed in speeds {
+                for frc in frcs {
+                    let queryCap = NavSessionController.effectiveCameraQueryLookaheadMeters(
+                        speedKmh: speed, roadFRC: frc, profile: profile
+                    )
+                    let sectionCap = NavSessionController.effectiveSectionStartLookaheadMeters(
+                        speedKmh: speed, roadFRC: frc, profile: profile
+                    )
+                    let dynamicCap = NavSessionController.effectiveDynamicCameraLookaheadMeters(
+                        speedKmh: speed, roadFRC: frc, profile: profile
+                    )
+                    for camType in camTypes {
+                        for limit in limits {
+                            let voiceDist = NavSessionController.voiceCameraTriggerDistanceMeters(
+                                cameraType: camType, speedKmh: speed, roadFRC: frc, speedLimitKmh: limit, profile: profile
+                            )
+                            XCTAssertGreaterThanOrEqual(
+                                queryCap, voiceDist,
+                                "queryLookahead clipped \(camType) at \(speed)km/h FRC=\(frc) lim=\(limit) profile=\(profile)"
+                            )
+                            if camType == .sectionStart {
+                                XCTAssertGreaterThanOrEqual(sectionCap, voiceDist)
+                            }
+                            if camType == .aiEnforcement || camType == .redLight {
+                                XCTAssertGreaterThanOrEqual(dynamicCap, voiceDist)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Spot-check key `.far` values explicitly
+        XCTAssertGreaterThanOrEqual(
+            NavSessionController.effectiveDynamicCameraLookaheadMeters(speedKmh: 50.0, roadFRC: 4, profile: .far),
+            526.5
+        )
+        XCTAssertGreaterThanOrEqual(
+            NavSessionController.effectiveDynamicCameraLookaheadMeters(speedKmh: 100.0, roadFRC: 1, profile: .far),
+            1050.0
+        )
+        XCTAssertGreaterThanOrEqual(
+            NavSessionController.effectiveCameraQueryLookaheadMeters(speedKmh: 130.0, roadFRC: 1, profile: .far),
+            1282.5
+        )
+
+        // 3. Priority selection: `.sectionStart` > speed cameras > tech-only cameras (AI/redLight never blocks/delays speed)
+        let coordA = CLLocationCoordinate2D(latitude: 25.03396, longitude: 121.56446)
+        let coordB = CLLocationCoordinate2D(latitude: 25.03580, longitude: 121.56446)
+        let coordC = CLLocationCoordinate2D(latitude: 25.03760, longitude: 121.56446)
+        let techCam = SHSpeedCameraAlert(id: 101, coordinate: coordA, distanceMeters: 150.0, speedLimitKmh: 0, cameraType: .aiEnforcement)
+        let speedCam1 = SHSpeedCameraAlert(id: 102, coordinate: coordB, distanceMeters: 340.0, speedLimitKmh: 50, cameraType: .fixedSpeed)
+        let speedCam2 = SHSpeedCameraAlert(id: 103, coordinate: coordC, distanceMeters: 380.0, speedLimitKmh: 50, cameraType: .mobileSpeed)
+        let sectionCam = SHSpeedCameraAlert(id: 104, coordinate: coordC, distanceMeters: 420.0, speedLimitKmh: 60, cameraType: .sectionStart)
+        let sectionEndCam = SHSpeedCameraAlert(id: 105, coordinate: coordA, distanceMeters: 100.0, speedLimitKmh: 60, cameraType: .sectionEnd)
+
+        XCTAssertEqual(NavSessionController.selectNextVoiceCameraCandidate(from: [sectionEndCam, techCam, speedCam1, speedCam2])?.id, speedCam1.id)
+        XCTAssertEqual(NavSessionController.selectNextVoiceCameraCandidate(from: [techCam, speedCam2])?.id, speedCam2.id)
+        XCTAssertEqual(NavSessionController.selectNextVoiceCameraCandidate(from: [techCam, speedCam1, sectionCam])?.id, sectionCam.id)
+        XCTAssertEqual(NavSessionController.selectNextVoiceCameraCandidate(from: [sectionEndCam, techCam])?.id, techCam.id)
+        XCTAssertNil(NavSessionController.selectNextVoiceCameraCandidate(from: [sectionEndCam]))
+    }
+
+    /// Verifies dual-signal spacing tightened to `40m..110m` and `distToFirstLight <= 120m`:
+    /// spacing 150m / 200m never triggers dual-signal; spacing 80m + distToFirstLight <= 120m triggers cleanly.
+    func testT20270103DualSignalSpacingTightened110mAnd120mLookahead() {
+        // 1. Spacing 150m & 200m MUST NOT trigger dual-signal in P3 or Band 2 even when distToFirstLight <= 120m
+        for wideSpacing in [150.0, 200.0] {
+            let step = makeStep(routeIdx: 1, distFromPrev: 500, atSignal: true, actionSlot: "turn_left", actionText: "左轉")
+            var eng = NavVoiceGuidanceEngine()
+            eng.reset(steps: [step], initialSpeedKmh: 50.0)
+            _ = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 500.0 }, currentRouteStepIndex: 1) { _ in
+                SHSignalAheadContext(countAhead: 2, distToFirstLightMeters: 500.0 - wideSpacing, spacingBetweenLastTwoLightsMeters: wideSpacing)
+            }
+            let p3 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 250.0 }, currentRouteStepIndex: 1) { _ in
+                SHSignalAheadContext(countAhead: 2, distToFirstLightMeters: 250.0 - wideSpacing, spacingBetweenLastTwoLightsMeters: wideSpacing)
+            }
+            XCTAssertEqual(p3?.priority, .p3Preview)
+            XCTAssertFalse(p3?.renderedDefaultText.contains("第二個紅綠燈") ?? true, "Spacing \(wideSpacing)m must NOT emit dual-signal")
+            XCTAssertFalse(eng.steps[0].dualSignalPreAnnounced)
+
+            // Once vehicle clears 1st light (countAhead == 1 at 90m <= D_pre(50)=97.2m), P2 releases immediately!
+            let p2 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 90.0 }, currentRouteStepIndex: 1) { _ in
+                SHSignalAheadContext(countAhead: 1, distToFirstLightMeters: 90.0, spacingBetweenLastTwoLightsMeters: 9999.0)
+            }
+            XCTAssertEqual(p2?.priority, .p2PreManeuver)
+            XCTAssertEqual(p2?.renderedDefaultText, "在紅綠燈左轉")
+        }
+
+        // 2. Spacing 80m with distToFirstLight = 160m (> 120m) -> standard distance P3, NOT dual-signal yet
+        do {
+            let step = makeStep(routeIdx: 1, distFromPrev: 500, atSignal: true, actionSlot: "turn_right", actionText: "右轉")
+            var eng = NavVoiceGuidanceEngine()
+            eng.reset(steps: [step], initialSpeedKmh: 40.0)
+            _ = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 500.0 }, currentRouteStepIndex: 1) { _ in
+                SHSignalAheadContext(countAhead: 2, distToFirstLightMeters: 420.0, spacingBetweenLastTwoLightsMeters: 80.0)
+            }
+            let farP3 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 240.0 }, currentRouteStepIndex: 1) { _ in
+                SHSignalAheadContext(countAhead: 2, distToFirstLightMeters: 160.0, spacingBetweenLastTwoLightsMeters: 80.0)
+            }
+            XCTAssertEqual(farP3?.priority, .p3Preview)
+            XCTAssertEqual(farP3?.renderedDefaultText, "250 公尺後，在紅綠燈右轉")
+            XCTAssertFalse(eng.steps[0].dualSignalPreAnnounced)
+        }
+
+        // 3. Spacing 80m with distToFirstLight = 90m (35...120m) -> emits dual-signal P3 cleanly
+        do {
+            let step = makeStep(routeIdx: 1, distFromPrev: 170, atSignal: true, actionSlot: "turn_right", actionText: "右轉")
+            var eng = NavVoiceGuidanceEngine()
+            eng.reset(steps: [step], initialSpeedKmh: 50.0)
+            let closeEarlyP3 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 170.0 }, currentRouteStepIndex: 1) { _ in
+                SHSignalAheadContext(countAhead: 2, distToFirstLightMeters: 90.0, spacingBetweenLastTwoLightsMeters: 80.0)
+            }
+            XCTAssertEqual(closeEarlyP3?.priority, .p3Preview)
+            XCTAssertEqual(closeEarlyP3?.renderedDefaultText, "過下個紅綠燈後，在第二個紅綠燈右轉")
+            XCTAssertTrue(eng.steps[0].dualSignalPreAnnounced)
+        }
+    }
+
+    /// Verifies narrowed Band 1b `dPostClose`, Band 3 lane-guidance P3 retention (D-10),
+    /// and highway/long-sentence P2 trigger lead.
+    func testT20270103Band1bBand3HighwayAndLongSentenceTiming() {
+        // 1. Narrowed `dPostClose`: <= 130m and always <= dPostP4Min - 20m
+        XCTAssertEqual(NavVoiceGuidanceEngine.dPostClose(speedMps: 40.0 / 3.6), (40.0 / 3.6) * 7.0 + 15.0, accuracy: 0.2)
+        XCTAssertEqual(NavVoiceGuidanceEngine.dPostClose(speedMps: 50.0 / 3.6), (50.0 / 3.6) * 8.2, accuracy: 0.2)
+        XCTAssertEqual(NavVoiceGuidanceEngine.dPostClose(speedMps: 70.0 / 3.6), 130.0, accuracy: 0.1)
+        XCTAssertEqual(NavVoiceGuidanceEngine.dPostClose(speedMps: 100.0 / 3.6), 130.0, accuracy: 0.1)
+        for kmh in stride(from: 0.0, through: 140.0, by: 10.0) {
+            let v = kmh / 3.6
+            XCTAssertLessThanOrEqual(NavVoiceGuidanceEngine.dPostClose(speedMps: v), NavVoiceGuidanceEngine.dPostP4Min(speedMps: v) - 20.0)
+        }
+
+        // 2. 150m segment at 50 km/h enters Band 2 (early-P3 + formal P2) instead of Band 1b immediate P2
+        let seg150 = makeStep(routeIdx: 1, distFromPrev: 150, atSignal: true, actionSlot: "turn_left", actionText: "左轉")
+        var eng150 = NavVoiceGuidanceEngine()
+        eng150.reset(steps: [seg150], initialSpeedKmh: 50.0)
+        let emEarlyP3 = eng150.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 150.0 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 1 })
+        XCTAssertEqual(emEarlyP3?.priority, .p3Preview)
+        XCTAssertEqual(eng150.state, .preManeuver)
+        let emFormalP2 = eng150.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 90.0 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 1 })
+        XCTAssertEqual(emFormalP2?.priority, .p2PreManeuver)
+        XCTAssertEqual(emFormalP2?.renderedDefaultText, "在紅綠燈左轉")
+
+        // 3. Band 3 (rem = 300m at 40 km/h): real lane guidance (`laneSlotID != nil`) keeps `.preview` (does NOT skip P3),
+        //    while no-lane step skips P3 (strict D-10!).
+        let laneStep = makeStep(
+            routeIdx: 1, distFromPrev: 320, atSignal: true,
+            actionSlot: "turn_left", actionText: "左轉",
+            laneSlot: "lane_left_two", laneText: "請行駛左側兩車道"
+        )
+        var engLane = NavVoiceGuidanceEngine()
+        engLane.reset(steps: [laneStep], initialSpeedKmh: 40.0)
+        let laneP4 = engLane.evaluateTick(
+            remainingDistanceToStep: { _ in 320.0 },
+            currentRouteStepIndex: 1,
+            signalContextForStep: { _ in SHSignalAheadContext(countAhead: 1) },
+            speedKmh: 40.0,
+            timestamp: 0.0
+        )
+        XCTAssertEqual(laneP4?.priority, .p4PostManeuver)
+        XCTAssertEqual(engLane.state, .preview, "Band 3 step with real lane guidance MUST keep P3 preview")
+        let laneP3 = engLane.evaluateTick(
+            remainingDistanceToStep: { _ in 240.0 },
+            currentRouteStepIndex: 1,
+            signalContextForStep: { _ in SHSignalAheadContext(countAhead: 1) },
+            speedKmh: 40.0,
+            timestamp: 7.5
+        )
+        XCTAssertEqual(laneP3?.priority, .p3Preview)
+        XCTAssertTrue(laneP3?.renderedDefaultText.contains("請行駛左側兩車道") ?? false)
+
+        // 4. Highway (`roadFRC <= 1`) & long-sentence P2 trigger lead
+        let v100 = 100.0 / 3.6
+        let dPre100 = NavVoiceGuidanceEngine.dPre(speedMps: v100)
+        let dPrev100 = NavVoiceGuidanceEngine.dPreview(speedMps: v100)
+        let hwyPlain = makeStep(routeIdx: 1, distFromPrev: 1200, category: .rampOrHighway, atSignal: false, roadFRC: 1, actionSlot: "ramp_exit_right", actionText: "靠右出匝道")
+        let hwyLane = makeStep(routeIdx: 1, distFromPrev: 1200, category: .rampOrHighway, atSignal: false, roadFRC: 1, actionSlot: "ramp_exit_right", actionText: "靠右出匝道", laneSlot: "lane_right", laneText: "請行駛右側車道")
+        let plainTrig = NavVoiceGuidanceEngine.effectivePreTriggerMeters(step: hwyPlain, nextStep: nil, speedMps: v100, dPreVal: dPre100, dPreviewVal: dPrev100, dChainCloseVal: 140.0)
+        let laneTrig = NavVoiceGuidanceEngine.effectivePreTriggerMeters(step: hwyLane, nextStep: nil, speedMps: v100, dPreVal: dPre100, dPreviewVal: dPrev100, dChainCloseVal: 140.0)
+        XCTAssertEqual(plainTrig, v100 * 8.5, accuracy: 0.2)
+        XCTAssertGreaterThan(plainTrig, dPre100)
+        XCTAssertEqual(laneTrig, v100 * 8.5 + v100 * 1.4, accuracy: 0.2)
+        XCTAssertLessThanOrEqual(laneTrig, dPrev100 - 40.0)
+    }
+
+    /// Verifies intervening unsignalized alley filter (`12...65m`) and raised anti-early-turn safety floor (`max(35, v * 2.5)`).
+    func testT20270103AntiEarlyTurnFloorAndUnsignalizedAlleyWindow() {
+        // 1. `countInterveningUnsignalizedIntersections`: only alleys within 12...65m before target are counted
+        // Cumulative remaining meters along vertices 0..5: [200, 150, 110, 55, 28, 20] (target at vtx 5, cumRem=20)
+        // vtx 2 is 90m before target (>65m -> ignored!), vtx 3 is 35m before target (counted!), vtx 4 is 8m (<12m -> ignored!)
+        let cumRem: [Double] = [200.0, 150.0, 110.0, 55.0, 28.0, 20.0]
+        XCTAssertEqual(
+            NavSessionController.countInterveningUnsignalizedIntersections(
+                candidates: [2], currentSegIndex: 0, targetVertexIndex: 5, cumulativeRemainingMeters: cumRem
+            ),
+            0,
+            "Alley 90m before target (> 65m) must NOT pin P2"
+        )
+        XCTAssertEqual(
+            NavSessionController.countInterveningUnsignalizedIntersections(
+                candidates: [4], currentSegIndex: 0, targetVertexIndex: 5, cumulativeRemainingMeters: cumRem
+            ),
+            0,
+            "Alley 8m before target (< 12m) must NOT count as separate intervening alley"
+        )
+        XCTAssertEqual(
+            NavSessionController.countInterveningUnsignalizedIntersections(
+                candidates: [2, 3, 4], currentSegIndex: 0, targetVertexIndex: 5, cumulativeRemainingMeters: cumRem
+            ),
+            1,
+            "Only alley at 35m (12...65m) before target should count"
+        )
+
+        // 2. Unsignalized & signalized anti-early-turn emergency floor >= 35m (and v * 2.5 at 60 km/h = 41.67m)
+        let unsigStep = makeStep(routeIdx: 1, distFromPrev: 500, atSignal: false, actionSlot: "turn_right", actionText: "右轉")
+        var eng40 = NavVoiceGuidanceEngine()
+        eng40.reset(steps: [unsigStep], initialSpeedKmh: 40.0)
+        _ = eng40.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 500 }, currentRouteStepIndex: 1) { _ in
+            SHSignalAheadContext(countAhead: 0, interveningSameSideUnsigIntersectionCount: 1)
+        }
+        _ = eng40.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 290 }, currentRouteStepIndex: 1) { _ in
+            SHSignalAheadContext(countAhead: 0, interveningSameSideUnsigIntersectionCount: 1)
+        }
+        // Held at 50m (> 35m), released at 34m (<= 35m safety floor — no longer pinned to 22m!)
+        XCTAssertNil(eng40.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 50 }, currentRouteStepIndex: 1) { _ in
+            SHSignalAheadContext(countAhead: 0, interveningSameSideUnsigIntersectionCount: 1)
+        })
+        let floorRelease40 = eng40.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 34 }, currentRouteStepIndex: 1) { _ in
+            SHSignalAheadContext(countAhead: 0, interveningSameSideUnsigIntersectionCount: 1)
+        }
+        XCTAssertEqual(floorRelease40?.priority, .p2PreManeuver)
+        XCTAssertEqual(floorRelease40?.renderedDefaultText, "前方路口右轉")
+
+        // At 60 km/h (`v * 2.5 = 41.67m`): held at 60m, released at 40m (<= 41.67m)
+        var eng60 = NavVoiceGuidanceEngine()
+        eng60.reset(steps: [unsigStep], initialSpeedKmh: 60.0)
+        _ = eng60.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 500 }, currentRouteStepIndex: 1) { _ in
+            SHSignalAheadContext(countAhead: 0, interveningSameSideUnsigIntersectionCount: 1)
+        }
+        _ = eng60.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 300 }, currentRouteStepIndex: 1) { _ in
+            SHSignalAheadContext(countAhead: 0, interveningSameSideUnsigIntersectionCount: 1)
+        }
+        XCTAssertNil(eng60.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 60 }, currentRouteStepIndex: 1) { _ in
+            SHSignalAheadContext(countAhead: 0, interveningSameSideUnsigIntersectionCount: 1)
+        })
+        let floorRelease60 = eng60.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 40 }, currentRouteStepIndex: 1) { _ in
+            SHSignalAheadContext(countAhead: 0, interveningSameSideUnsigIntersectionCount: 1)
+        }
+        XCTAssertEqual(floorRelease60?.priority, .p2PreManeuver)
+    }
+
+    /// Verifies 4 Hz predicted sub-ticks never advance `currentStepIndex` and mid-turn heading > 35° / micro-vertices
+    /// never prematurely complete a turning step and steal P4 mid-turn.
+    func testT20270103PredictedSubTickAndTightenedTurnCompletion() {
+        // 1. 4 Hz DR predicted sub-tick gate
+        XCTAssertFalse(NavSessionController.shouldEvaluateStepAdvancement(isPredictedSubTick: true, isSimulating: false))
+        XCTAssertTrue(NavSessionController.shouldEvaluateStepAdvancement(isPredictedSubTick: false, isSimulating: false))
+        XCTAssertTrue(NavSessionController.shouldEvaluateStepAdvancement(isPredictedSubTick: true, isSimulating: true))
+
+        // 2. Mid-turn heading diff 42° (> 35°) on outgoing segment at radialDist 8m (< 15m) -> MUST NOT advance!
+        XCTAssertFalse(NavSessionController.shouldAdvanceCompletedStep(
+            maneuver: .turnLeft,
+            stepVertexIndex: 10,
+            projectedSegmentIndex: 11,
+            projectedSegmentFraction: 0.6,
+            radialDistanceMeters: 8.0,
+            currentSpeedKmh: 20.0,
+            isSimulating: false,
+            currentHeadingDegrees: 42.0,
+            outgoingBearingDegrees: 0.0
+        ))
+
+        // 3. Micro-vertex (+2 vertices inside intersection) at radialDist 5m (< 12m) with 45° heading error -> MUST NOT advance!
+        XCTAssertFalse(NavSessionController.shouldAdvanceCompletedStep(
+            maneuver: .turnRight,
+            stepVertexIndex: 10,
+            projectedSegmentIndex: 12,
+            projectedSegmentFraction: 0.5,
+            radialDistanceMeters: 5.0,
+            currentSpeedKmh: 18.0,
+            isSimulating: false,
+            currentHeadingDegrees: 135.0,
+            outgoingBearingDegrees: 90.0
+        ))
+
+        // 4a. True incoming segment (`projectedSegmentIndex == stepVertexIndex - 1`): even at radialDist 6m & aligned -> MUST NOT advance!
+        XCTAssertFalse(NavSessionController.shouldAdvanceCompletedStep(
+            maneuver: .turnLeft,
+            stepVertexIndex: 10,
+            projectedSegmentIndex: 9,
+            projectedSegmentFraction: 0.9,
+            radialDistanceMeters: 6.0,
+            currentSpeedKmh: 20.0,
+            isSimulating: false,
+            currentHeadingDegrees: 10.0,
+            outgoingBearingDegrees: 0.0
+        ))
+
+        // 4b. Just crossed onto 1st outgoing segment (`projectedSegmentIndex == stepVertexIndex`) at radialDist 2.0m (< 6m) -> MUST NOT advance!
+        XCTAssertFalse(NavSessionController.shouldAdvanceCompletedStep(
+            maneuver: .turnLeft,
+            stepVertexIndex: 10,
+            projectedSegmentIndex: 10,
+            projectedSegmentFraction: 0.02,
+            radialDistanceMeters: 2.0,
+            currentSpeedKmh: 20.0,
+            isSimulating: false,
+            currentHeadingDegrees: 10.0,
+            outgoingBearingDegrees: 0.0
+        ))
+
+        // 5a. 2-vertex straight outgoing leg (`projectedSegmentIndex == stepVertexIndex`, frac 0.08, radialDist 8m, heading 20° <= 35°) -> ADVANCES!
+        XCTAssertTrue(NavSessionController.shouldAdvanceCompletedStep(
+            maneuver: .turnLeft,
+            stepVertexIndex: 10,
+            projectedSegmentIndex: 10,
+            projectedSegmentFraction: 0.08,
+            radialDistanceMeters: 8.0,
+            currentSpeedKmh: 20.0,
+            isSimulating: false,
+            currentHeadingDegrees: 20.0,
+            outgoingBearingDegrees: 0.0
+        ))
+
+        // 5b. 2-vertex straight outgoing leg with compass lag (45° > 35°) but radialDist 16m >= 15m & frac 0.12 > 0.05 -> ADVANCES!
+        XCTAssertTrue(NavSessionController.shouldAdvanceCompletedStep(
+            maneuver: .turnLeft,
+            stepVertexIndex: 10,
+            projectedSegmentIndex: 10,
+            projectedSegmentFraction: 0.12,
+            radialDistanceMeters: 16.0,
+            currentSpeedKmh: 25.0,
+            isSimulating: false,
+            currentHeadingDegrees: 45.0,
+            outgoingBearingDegrees: 0.0
+        ))
+
+        // 5c. Final turn before destination on 2-vertex terminal segment (`stepVertexIndex == 10, projectedSegmentIndex == 10`, frac 0.5, radialDist 20m) -> ADVANCES (never deadlocks)!
+        XCTAssertTrue(NavSessionController.shouldAdvanceCompletedStep(
+            maneuver: .turnRight,
+            stepVertexIndex: 10,
+            projectedSegmentIndex: 10,
+            projectedSegmentFraction: 0.5,
+            radialDistanceMeters: 20.0,
+            currentSpeedKmh: 22.0,
+            isSimulating: false,
+            currentHeadingDegrees: 130.0,
+            outgoingBearingDegrees: 90.0
+        ))
+
+        // 5d. Sharp turn / U-turn protection: requires >= 10m exit clearance on aligned outgoing leg (7m -> false, 11m -> true)
+        XCTAssertFalse(NavSessionController.shouldAdvanceCompletedStep(
+            maneuver: .uTurn,
+            stepVertexIndex: 10,
+            projectedSegmentIndex: 10,
+            projectedSegmentFraction: 0.1,
+            radialDistanceMeters: 7.0,
+            currentSpeedKmh: 15.0,
+            isSimulating: false,
+            currentHeadingDegrees: 10.0,
+            outgoingBearingDegrees: 0.0
+        ))
+        XCTAssertFalse(NavSessionController.shouldAdvanceCompletedStep(
+            maneuver: .sharpLeft,
+            stepVertexIndex: 10,
+            projectedSegmentIndex: 10,
+            projectedSegmentFraction: 0.1,
+            radialDistanceMeters: 7.0,
+            currentSpeedKmh: 15.0,
+            isSimulating: false,
+            currentHeadingDegrees: 10.0,
+            outgoingBearingDegrees: 0.0
+        ))
+        XCTAssertTrue(NavSessionController.shouldAdvanceCompletedStep(
+            maneuver: .uTurn,
+            stepVertexIndex: 10,
+            projectedSegmentIndex: 10,
+            projectedSegmentFraction: 0.2,
+            radialDistanceMeters: 11.0,
+            currentSpeedKmh: 18.0,
+            isSimulating: false,
+            currentHeadingDegrees: 10.0,
+            outgoingBearingDegrees: 0.0
+        ))
+        XCTAssertTrue(NavSessionController.shouldAdvanceCompletedStep(
+            maneuver: .sharpLeft,
+            stepVertexIndex: 10,
+            projectedSegmentIndex: 10,
+            projectedSegmentFraction: 0.2,
+            radialDistanceMeters: 11.0,
+            currentSpeedKmh: 18.0,
+            isSimulating: false,
+            currentHeadingDegrees: 10.0,
+            outgoingBearingDegrees: 0.0
+        ))
+
+        // 5e. Completed turn on subsequent outgoing segment (`> stepVertexIndex`) & heading aligned 25° (<= 35°) -> ADVANCES!
+        XCTAssertTrue(NavSessionController.shouldAdvanceCompletedStep(
+            maneuver: .turnLeft,
+            stepVertexIndex: 10,
+            projectedSegmentIndex: 11,
+            projectedSegmentFraction: 0.3,
+            radialDistanceMeters: 8.0,
+            currentSpeedKmh: 20.0,
+            isSimulating: false,
+            currentHeadingDegrees: 25.0,
+            outgoingBearingDegrees: 0.0
+        ))
+
+        // 6. Clearly past intersection fallback: `> stepVertexIndex` & radialDist >= 15m (or >= +2 vertices & >= 12m) -> ADVANCES!
+        XCTAssertTrue(NavSessionController.shouldAdvanceCompletedStep(
+            maneuver: .turnLeft,
+            stepVertexIndex: 10,
+            projectedSegmentIndex: 11,
+            projectedSegmentFraction: 0.7,
+            radialDistanceMeters: 16.0,
+            currentSpeedKmh: 25.0,
+            isSimulating: false,
+            currentHeadingDegrees: 50.0,
+            outgoingBearingDegrees: 0.0
+        ))
+        XCTAssertTrue(NavSessionController.shouldAdvanceCompletedStep(
+            maneuver: .turnRight,
+            stepVertexIndex: 10,
+            projectedSegmentIndex: 12,
+            projectedSegmentFraction: 0.2,
+            radialDistanceMeters: 13.0,
+            currentSpeedKmh: 25.0,
+            isSimulating: false,
+            currentHeadingDegrees: 140.0,
+            outgoingBearingDegrees: 90.0
+        ))
     }
 }

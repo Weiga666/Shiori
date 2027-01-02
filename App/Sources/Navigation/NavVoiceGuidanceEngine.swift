@@ -269,10 +269,12 @@ public struct NavVoiceGuidanceEngine: Sendable {
         min(250.0, max(60.0, v * 7.0))
     }
 
-    /// Threshold below which a newly entered segment immediately speaks P2 (instead of early P3),
-    /// ensuring at least 65m / 5s separation between early P3 and P2 so post-maneuver speech is never cut off.
+    /// Threshold below which a newly entered segment immediately speaks P2 (instead of early P3).
+    /// Capped at 130m (and always `<= dPostP4Min - 20m`) so 130–250m segments emit distance-prefixed early P3
+    /// right after turning and preserve the formal P2 cue before the intersection.
     public static func dPostClose(speedMps v: Double) -> Double {
-        max(95.0, dPre(speedMps: v) + max(65.0, v * 5.0))
+        let raw = min(130.0, max(75.0, dPre(speedMps: v) + max(15.0, v * 1.2)))
+        return min(raw, dPostP4Min(speedMps: v) - 20.0)
     }
 
     /// Dynamic Band 3/4 separation buffer replacing the fixed 150m margin.
@@ -289,6 +291,36 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
     public static func dPreview(speedMps v: Double) -> Double {
         min(800.0, max(300.0, v * 22.0))
+    }
+
+    /// Effective P2 pre-maneuver trigger distance:
+    /// - Straight lane-keep: early single lane-change window (`130m..260m`)
+    /// - Highway/expressway (`roadFRC <= 1`): raised cap up to `min(320m, max(dPre, v * 8.5))`
+    /// - Long sentence (real lane guidance or chained follow-up): +~1.4s lead (capped at `dPreview - 40m`)
+    public static func effectivePreTriggerMeters(
+        step: SHVoiceGuidanceStep,
+        nextStep: SHVoiceGuidanceStep?,
+        speedMps v: Double,
+        dPreVal: Double,
+        dPreviewVal: Double,
+        dChainCloseVal: Double
+    ) -> Double {
+        if step.isStraightLaneKeep {
+            return min(260.0, max(130.0, dPreVal * 1.6))
+        }
+        var trigger: Double
+        if step.roadFRC <= 1 && !step.isDestination && !step.isTunnelOrUnderpassEntry {
+            trigger = min(320.0, max(dPreVal, v * 8.5))
+        } else {
+            trigger = dPreVal
+        }
+        let hasLongSentence = (step.laneSlotID != nil) ||
+            canChainNextStep(from: step, to: nextStep, dCloseMeters: dChainCloseVal)
+        if hasLongSentence && !step.isDestination && !step.isTunnelOrUnderpassEntry {
+            let extraLead = max(15.0, v * 1.4)
+            trigger = min(max(trigger, dPreviewVal - 40.0), trigger + extraLead)
+        }
+        return trigger
     }
 
     public mutating func updateSmoothedSpeed(speedKmh: Double, timestamp: TimeInterval) {
@@ -310,10 +342,13 @@ public struct NavVoiceGuidanceEngine: Sendable {
         smoothedSpeedMps = smoothedSpeedMps + alpha * (rawMps - smoothedSpeedMps)
     }
 
-    /// Bug #133 (v1.0.60): Genuine dual-signal intersections must be two DISTINCT traffic lights (`>= 40m` apart,
-    /// excluding wide divided single intersections) within practical two-light lookahead (`<= 240m`).
+    /// Bug #133 (v1.0.60) + T-20270103-01: Genuine dual-signal intersections must be two tightly spaced DISTINCT
+    /// traffic lights (`40m..110m` apart, excluding wide divided single intersections and distant blocks)
+    /// with the vehicle already within `120m` of the first light.
     private static func isValidDualSignalSpacing(_ ctx: SHSignalAheadContext) -> Bool {
-        ctx.spacingBetweenLastTwoLightsMeters >= 40.0 && ctx.spacingBetweenLastTwoLightsMeters <= 240.0
+        ctx.spacingBetweenLastTwoLightsMeters >= 40.0 &&
+        ctx.spacingBetweenLastTwoLightsMeters <= 110.0 &&
+        ctx.distToFirstLightMeters <= 120.0
     }
 
     /// Directly sets smoothed speed (useful for deterministic unit tests & instant simulation start).
@@ -568,7 +603,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 return SHSignalAheadContext(
                     countAhead: c,
                     distToFirstLightMeters: (c == 2) ? 90.0 : 9999.0,
-                    spacingBetweenLastTwoLightsMeters: (c == 2) ? 140.0 : 9999.0
+                    spacingBetweenLastTwoLightsMeters: (c == 2) ? 80.0 : 9999.0
                 )
             },
             tunnelLaneOverrideForStep: tunnelLaneOverrideForStep
@@ -639,7 +674,9 @@ public struct NavVoiceGuidanceEngine: Sendable {
                                 state = .preManeuver
                             } else if steps[nextIdx].isTunnelOrUnderpassEntry {
                                 state = .preview
-                            } else if nextRem >= dPreviewVal + dBufferVal {
+                            } else if nextRem >= dPreviewVal + dBufferVal ||
+                                      (includeLaneGuidance && steps[nextIdx].laneSlotID != nil) ||
+                                      nextRem >= dPreviewVal + 60.0 {
                                 state = .preview
                             } else {
                                 steps[nextIdx].previewAnnounced = true
@@ -740,15 +777,24 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     state = .preManeuver
                     continue
                 }
-                // Condition A (Staleness Skip): already inside D_pre(v) -> drop P3 and transition to PRE_MANEUVER
-                if rem <= dPreVal {
+                let effectivePreTrigger = Self.effectivePreTriggerMeters(
+                    step: spokenStep,
+                    nextStep: spokenNextStep,
+                    speedMps: v,
+                    dPreVal: dPreVal,
+                    dPreviewVal: dPreviewVal,
+                    dChainCloseVal: dChainCloseVal
+                )
+                // Condition A (Staleness Skip): already inside effective P2 trigger -> drop P3 and transition to PRE_MANEUVER
+                if rem <= effectivePreTrigger {
                     steps[activeIndex].previewAnnounced = true
                     state = .preManeuver
                     continue
                 }
-                // Condition B (Normal Trigger): D_pre(v) < rem <= D_preview(v)
+                // Condition B (Normal Trigger): effectivePreTrigger < rem <= D_preview(v)
                 if rem <= dPreviewVal {
-                    // Same-step P4 -> P3 minimum time guard: suppress duplicate P3 right after P4.
+                    // Same-step P4 -> P3 minimum time guard: wait in `.preview` while safe distance remains so
+                    // lane-guided or Band 3 previews are never silently discarded right after P4.
                     if lastEmissionStepIndex == step.routeStepIndex,
                        lastEmissionPriority == .p4PostManeuver,
                        let nowTs = lastSpeedTimestamp,
@@ -756,6 +802,9 @@ public struct NavVoiceGuidanceEngine: Sendable {
                         let elapsed = nowTs - lastTs
                         let minGapSec = max(6.0, lastEmissionEstimatedDurationSec + 2.0)
                         if elapsed >= 0.0 && elapsed < minGapSec {
+                            if spokenStep.laneSlotID != nil || rem > effectivePreTrigger + max(25.0, v * 2.0) {
+                                return nil
+                            }
                             steps[activeIndex].previewAnnounced = true
                             state = .preManeuver
                             return nil
@@ -764,10 +813,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     steps[activeIndex].previewAnnounced = true
                     state = .preManeuver
                     let sigCtx = signalContextForStep(step)
-                    // Req #22 + Bug #133 (v1.0.60) + v3.1.29 Fix: Require genuine two-intersection spacing (`40m..240m`)
-                    // AND `distToFirstLightMeters >= 35m` before using dual-signal wording ("過下個紅綠燈後，在第二個紅綠燈").
-                    // When `< 35m` from the 1st light (e.g. stopped at the intervening red light 200m before the turn),
-                    // emit normal distance-prefixed P3 ("200 公尺後，…在紅綠燈…") instead of stripping distance into bare P2!
+                    // Req #22 + Bug #133 + T-20270103-01: Require genuine close two-intersection spacing (`40m..110m`)
+                    // AND `35m <= distToFirstLightMeters <= 120m` before using dual-signal wording.
                     let validDualSpacing = Self.isValidDualSignalSpacing(sigCtx)
                     let nearPrevSignal = step.atSignal &&
                         sigCtx.countAhead == 2 &&
@@ -797,11 +844,15 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     state = .waitComplete
                     continue
                 }
-                // Bug #94 (v1.0.30): Give drivers an earlier single lane-change window (`130m ~ 260m`)
-                // on straight roads to avoid entering left/right turn-only trap lanes before solid lane lines!
-                let effectivePreTrigger = step.isStraightLaneKeep
-                    ? min(260.0, max(130.0, dPreVal * 1.6))
-                    : dPreVal
+                let effectivePreTrigger = Self.effectivePreTriggerMeters(
+                    step: spokenStep,
+                    nextStep: spokenNextStep,
+                    speedMps: v,
+                    dPreVal: dPreVal,
+                    dPreviewVal: dPreviewVal,
+                    dChainCloseVal: dChainCloseVal
+                )
+                let antiEarlyTurnFloor = max(35.0, v * 2.5)
                 if rem <= effectivePreTrigger {
                     if shouldHoldOppositePullAfterFork(
                         step: step,
@@ -850,10 +901,9 @@ public struct NavVoiceGuidanceEngine: Sendable {
                             stepIndex: step.routeStepIndex
                         )
                     } else if step.isStraightLaneKeep {
-                        // Req #99 (v1.0.54 — Option A): Dense unsignalized intersection anti-early-turn guard!
-                        // When an unsignalized turn lies behind another close turnable unsignalized cross-street on the
-                        // same side, hold P2 ("前方路口左轉／右轉") until clearing the intervening cross-street (with 22m safety floor)!
-                        if !step.atSignal && step.category == .intersectionTurn && rem > 22.0 {
+                        // Req #99 (v1.0.54 — Option A) + T-20270103-01: Dense unsignalized intersection anti-early-turn guard
+                        // with raised `max(35.0, v * 2.5)` safety floor.
+                        if !step.atSignal && step.category == .intersectionTurn && rem > antiEarlyTurnFloor {
                             let sigCtx = signalContextForStep(step)
                             if sigCtx.interveningSameSideUnsigIntersectionCount > 0 {
                                 return nil
@@ -885,11 +935,11 @@ public struct NavVoiceGuidanceEngine: Sendable {
                             return nil
                         }
 
-                        // Bug #121 / Req #95 / Bug #133 (v1.0.60): Dense traffic-light anti-early-turn guard!
-                        // When consecutive DISTINCT signals (`spacing >= 40m`) are closer than D_pre(v), never prematurely
-                        // say "在紅綠燈左轉" BEFORE clearing the intervening traffic light — while a single wide divided
-                        // intersection (`spacing < 40m`) or distant prior light (`spacing > 240m`) NEVER emits false dual-signal!
-                        if step.atSignal && rem > 22.0 {
+                        // Bug #121 / Req #95 / Bug #133 / T-20270103-01: Dense traffic-light anti-early-turn guard!
+                        // Hold P2 only while an intervening signal is still ahead (`countAhead >= 2`) and `rem > max(35, v*2.5)`.
+                        // If two tight signals (`40m..110m`) sit ahead with `20m <= distToFirstLight <= 120m` and dual-signal
+                        // was not yet spoken, emit clear dual-signal P2 immediately.
+                        if step.atSignal && rem > antiEarlyTurnFloor {
                             let sigCtx = signalContextForStep(step)
                             if sigCtx.countAhead >= 2 &&
                                !(sigCtx.countAhead == 2 && sigCtx.spacingBetweenLastTwoLightsMeters < 40.0) {
@@ -923,10 +973,9 @@ public struct NavVoiceGuidanceEngine: Sendable {
                             }
                         }
 
-                        // Req #99 (v1.0.54 — Option A): Dense unsignalized intersection anti-early-turn guard!
-                        // When an unsignalized turn lies behind another close turnable unsignalized cross-street on the
-                        // same side, hold P2 ("前方路口左轉／右轉") until clearing the intervening cross-street (with 22m safety floor)!
-                        if !step.atSignal && step.category == .intersectionTurn && rem > 22.0 {
+                        // Req #99 (v1.0.54 — Option A) + T-20270103-01: Dense unsignalized intersection anti-early-turn guard
+                        // with raised `max(35.0, v * 2.5)` safety floor so P2 is never pinned down to 22m!
+                        if !step.atSignal && step.category == .intersectionTurn && rem > antiEarlyTurnFloor {
                             let sigCtx = signalContextForStep(step)
                             if sigCtx.interveningSameSideUnsigIntersectionCount > 0 {
                                 return nil
@@ -976,10 +1025,10 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     if rem >= dPreviewVal + dBufferVal {
                         state = .preview
                     } else {
-                        // Req #99 (v1.0.54 — Option A): Dense unsignalized intersection anti-early-turn guard!
-                        // When an unsignalized turn lies behind another close turnable unsignalized cross-street on the
-                        // same side, hold P2 ("前方路口左轉／右轉") until clearing the intervening cross-street (with 22m safety floor)!
-                        if !step.atSignal && step.category == .intersectionTurn && rem > 22.0 {
+                        // Req #99 (v1.0.54 — Option A) + T-20270103-01: Dense unsignalized intersection anti-early-turn guard
+                        // with raised `max(35.0, v * 2.5)` safety floor.
+                        let antiEarlyTurnFloor = max(35.0, v * 2.5)
+                        if !step.atSignal && step.category == .intersectionTurn && rem > antiEarlyTurnFloor {
                             let sigCtx = signalContextForStep(step)
                             if sigCtx.interveningSameSideUnsigIntersectionCount > 0 {
                                 return nil
@@ -1164,9 +1213,12 @@ public struct NavVoiceGuidanceEngine: Sendable {
         }
 
         // Band 3 & 4 (`rem >= D_postP4Min(v)`): Emit P4 ("繼續行駛 {距離} 後，{下一動作}") then route:
-        // - `rem >= D_preview(v) + D_buffer(v)` -> PREVIEW (P4 -> P3 -> P2)
-        // - `rem <  D_preview(v) + D_buffer(v)` -> skip P3 (`previewAnnounced = true`) -> PRE_MANEUVER (P4 -> P2)
-        if rem >= dPreviewVal + dBufferVal {
+        // - `rem >= D_preview(v) + D_buffer(v)` OR real lane guidance (`step.laneSlotID != nil`, D-10) OR `rem >= D_preview(v) + 60m`
+        //   -> PREVIEW (P4 -> P3 -> P2) so lane guidance is announced well ahead of P2!
+        // - Otherwise -> skip P3 (`previewAnnounced = true`) -> PRE_MANEUVER (P4 -> P2)
+        if rem >= dPreviewVal + dBufferVal ||
+           step.laneSlotID != nil ||
+           rem >= dPreviewVal + 60.0 {
             state = .preview
         } else {
             steps[activeIndex].previewAnnounced = true

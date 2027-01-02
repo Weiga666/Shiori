@@ -134,8 +134,6 @@ public struct RoutePreviewOverlayView: View {
         )
     }
 
-    private static let collapsedPreviewStepLimit: Int = 2
-
     private var actionableSteps: [SHRouteStep] {
         NavSessionController.actionableSteps(for: selectedRoute)
     }
@@ -145,14 +143,13 @@ public struct RoutePreviewOverlayView: View {
         return actionableSteps.firstIndex(where: { $0.id == focusedID })
     }
 
-    private func compactPreviewStepsHeight(isUltraShort: Bool) -> CGFloat {
-        let visibleCount = min(Self.collapsedPreviewStepLimit, actionableSteps.count)
-        guard visibleCount > 0 else { return 0 }
-        let rowHeight: CGFloat = isUltraShort ? 44 : 48
-        let rowSpacing: CGFloat = isUltraShort ? 4 : 5
-        let rowsTotal = CGFloat(visibleCount) * rowHeight + CGFloat(max(0, visibleCount - 1)) * rowSpacing
-        let expandRowH: CGFloat = actionableSteps.count > Self.collapsedPreviewStepLimit ? (SHLayout.minTouchTarget + 4) : 0
-        return rowsTotal + expandRowH
+    private func mediumStepsViewportHeight(isUltraShort: Bool) -> CGFloat {
+        let count = actionableSteps.count
+        guard count > 0 else { return 0 }
+        if count == 1 {
+            return isUltraShort ? 52 : 58
+        }
+        return isUltraShort ? 100 : 112
     }
 
     private func stepsViewportHeight(
@@ -160,26 +157,19 @@ public struct RoutePreviewOverlayView: View {
         viewportHeight: CGFloat,
         isUltraShort: Bool = false
     ) -> CGFloat {
-        if detent == .compact {
-            return compactPreviewStepsHeight(isUltraShort: isUltraShort)
-        }
-        if isUltraShort {
-            switch detent {
-            case .compact:
-                return compactPreviewStepsHeight(isUltraShort: true)
-            case .medium:
-                return min(136, max(96, viewportHeight * 0.23))
-            case .expanded:
-                return min(196, max(128, viewportHeight * 0.34))
-            }
-        }
+        guard !actionableSteps.isEmpty else { return 0 }
         switch detent {
         case .compact:
-            return compactPreviewStepsHeight(isUltraShort: false)
+            return 0
         case .medium:
-            return min(240, max(180, viewportHeight * 0.40 - 208))
+            return mediumStepsViewportHeight(isUltraShort: isUltraShort)
         case .expanded:
-            return max(220, viewportHeight * 0.56 - 216)
+            let mediumH = mediumStepsViewportHeight(isUltraShort: isUltraShort)
+            if isUltraShort {
+                return min(210, max(mediumH + 64, viewportHeight * 0.36))
+            }
+            let target = max(240, viewportHeight * 0.52 - 190)
+            return min(viewportHeight * 0.52, max(mediumH + 110, target))
         }
     }
 
@@ -192,10 +182,11 @@ public struct RoutePreviewOverlayView: View {
         let hasSteps = !actionableSteps.isEmpty && !nav.isRecalculatingPreview
         let weatherH: CGFloat = (nav.destinationEtaWeather != nil && detent != .expanded) ? (isUltraShort ? 28 : 34) : 0
         let fixedChrome: CGFloat = (isUltraShort ? 40 : 44) + weatherH + (isUltraShort ? 74 : 86) + (isUltraShort ? 52 : 62) + (isUltraShort ? 20 : 28) + bottomMargin
-        if !hasSteps {
+        let stepsH = stepsViewportHeight(for: detent, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
+        if !hasSteps || stepsH <= 0 {
             return min(viewportHeight * 0.45, fixedChrome)
         }
-        let stepsBlockH = stepsViewportHeight(for: detent, viewportHeight: viewportHeight, isUltraShort: isUltraShort) + (isUltraShort ? 12 : 16)
+        let stepsBlockH = stepsH + (isUltraShort ? 12 : 16)
         return min(viewportHeight * (isUltraShort ? 0.62 : 0.68), fixedChrome + stepsBlockH)
     }
 
@@ -216,17 +207,17 @@ public struct RoutePreviewOverlayView: View {
     ) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         if !isLandscape && sheetDetent == .expanded {
-            let compactEst = estimatedBottomOcclusionHeight(
-                for: .compact,
+            let mediumEst = estimatedBottomOcclusionHeight(
+                for: .medium,
                 viewportHeight: viewportHeight,
                 bottomMargin: bottomMargin,
                 isUltraShort: isUltraShort
             )
             dragTranslationY = 0
-            lastReportedOcclusionHeight = compactEst
-            onBottomOcclusionHeightChanged?(compactEst)
+            lastReportedOcclusionHeight = mediumEst
+            onBottomOcclusionHeightChanged?(mediumEst)
             withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
-                sheetDetent = .compact
+                sheetDetent = .medium
             }
         }
         nav.focusRouteStep(step)
@@ -318,17 +309,17 @@ public struct RoutePreviewOverlayView: View {
                 }
                 .onChange(of: nav.focusedStepID) { _, newID in
                     if let newID, sheetDetent == .expanded {
-                        let compactEst = estimatedBottomOcclusionHeight(
-                            for: .compact,
+                        let mediumEst = estimatedBottomOcclusionHeight(
+                            for: .medium,
                             viewportHeight: geo.size.height,
                             bottomMargin: bottomMargin,
                             isUltraShort: isUltraShort
                         )
                         dragTranslationY = 0
-                        lastReportedOcclusionHeight = compactEst
-                        onBottomOcclusionHeightChanged?(compactEst)
+                        lastReportedOcclusionHeight = mediumEst
+                        onBottomOcclusionHeightChanged?(mediumEst)
                         withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
-                            sheetDetent = .compact
+                            sheetDetent = .medium
                         }
                         Task { @MainActor in
                             await Task.yield()
@@ -336,6 +327,12 @@ public struct RoutePreviewOverlayView: View {
                                 nav.focusRouteStep(id: newID)
                             }
                         }
+                    }
+                }
+                .onChange(of: actionableSteps.isEmpty) { _, isEmpty in
+                    if isEmpty && sheetDetent != .compact {
+                        dragTranslationY = 0
+                        sheetDetent = .compact
                     }
                 }
             }
@@ -436,35 +433,25 @@ public struct RoutePreviewOverlayView: View {
                     }
 
                     if !actionableSteps.isEmpty {
-                        let hasMoreSteps = actionableSteps.count > Self.collapsedPreviewStepLimit
-                        let visibleLandscapeSteps = isLandscapeFullSteps
-                            ? actionableSteps
-                            : Array(actionableSteps.prefix(Self.collapsedPreviewStepLimit))
-
                         HStack(spacing: 6) {
                             Text(
-                                (!isLandscapeFullSteps && hasMoreSteps)
-                                    ? theme.tr(
-                                        "前 \(Self.collapsedPreviewStepLimit) / \(actionableSteps.count) 個轉向 • 點擊檢視路口",
-                                        "First \(Self.collapsedPreviewStepLimit) of \(actionableSteps.count) turns • Tap to inspect",
-                                        "先頭\(Self.collapsedPreviewStepLimit)/\(actionableSteps.count)件 • タップで確認"
-                                    )
-                                    : theme.tr(
-                                        "共 \(actionableSteps.count) 個轉向 • 點擊可檢視路口",
-                                        "\(actionableSteps.count) turns • Tap to inspect",
-                                        "全\(actionableSteps.count)案内 • タップで確認"
-                                    )
+                                theme.tr(
+                                    "共 \(actionableSteps.count) 個轉向 • 可滑動並點擊檢視路口",
+                                    "\(actionableSteps.count) turns • Scroll & tap to inspect",
+                                    "全\(actionableSteps.count)案内 • スクロール＆タップで確認"
+                                )
                             )
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                             Spacer(minLength: 0)
                         }
 
                         ScrollViewReader { proxy in
                             ScrollView(.vertical) {
                                 LazyVStack(spacing: 5) {
-                                    ForEach(Array(visibleLandscapeSteps.enumerated()), id: \.element.id) { idx, step in
+                                    ForEach(Array(actionableSteps.enumerated()), id: \.element.id) { idx, step in
                                         previewStepRow(
                                             step: step,
                                             stepNumber: idx + 1,
@@ -476,31 +463,18 @@ public struct RoutePreviewOverlayView: View {
                                         }
                                         .id(step.id)
                                     }
-
-                                    if hasMoreSteps {
-                                        stepsExpandToggleButton(
-                                            isExpanded: isLandscapeFullSteps,
-                                            totalCount: actionableSteps.count,
-                                            cornerRadius: nestedRadius
-                                        ) {
-                                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                            withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
-                                                isLandscapeFullSteps.toggle()
-                                            }
-                                        }
-                                    }
                                 }
                                 .padding(.vertical, 2)
                             }
-                            .scrollIndicators(isLandscapeFullSteps ? .visible : .hidden)
+                            .scrollIndicators(.visible)
                             .frame(maxHeight: .infinity)
+                            .onAppear {
+                                if let focusedID = nav.focusedStepID {
+                                    proxy.scrollTo(focusedID, anchor: .center)
+                                }
+                            }
                             .onChange(of: nav.focusedStepID) { _, newID in
                                 guard let newID else { return }
-                                if !isLandscapeFullSteps,
-                                   let focusedIdx = actionableSteps.firstIndex(where: { $0.id == newID }),
-                                   focusedIdx >= Self.collapsedPreviewStepLimit {
-                                    return
-                                }
                                 withAnimation(.easeInOut(duration: 0.25)) {
                                     proxy.scrollTo(newID, anchor: .center)
                                 }
@@ -535,10 +509,11 @@ public struct RoutePreviewOverlayView: View {
                             onOpenParking()
                         } label: {
                             Image(systemName: "parkingsign.circle.fill")
-                                .font(.body.weight(.bold))
-                                .frame(minWidth: SHLayout.minTouchTarget, minHeight: SHLayout.minTouchTarget)
+                                .font(.system(size: 19, weight: .semibold))
+                                .frame(width: SHLayout.minTouchTarget, height: SHLayout.minTouchTarget)
                                 .background(Color.blue.opacity(0.14), in: Circle())
                                 .foregroundStyle(Color.blue)
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(theme.tr("搜尋目的地附近停車場", "Search Parking Near Destination", "目的地周辺の駐車場を検索"))
@@ -551,7 +526,7 @@ public struct RoutePreviewOverlayView: View {
                             Label(theme.tr("模擬", "Sim", "模擬"), systemImage: "play.fill")
                                 .font(.caption.weight(.semibold))
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.8)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 9)
                                 .frame(minHeight: SHLayout.minTouchTarget)
                                 .background(Color.primary.opacity(0.10), in: Capsule())
@@ -565,23 +540,23 @@ public struct RoutePreviewOverlayView: View {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         isLandscapeFullSteps.toggle()
                     } label: {
-                        Label(
-                            isLandscapeFullSteps ? theme.tr("並存", "Split", "両方") : theme.tr("步驟", "Steps", "手順"),
-                            systemImage: isLandscapeFullSteps ? "rectangle.split.1x2" : "list.bullet"
-                        )
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .padding(.horizontal, nav.isDeveloperDebugMode ? 9 : 12)
-                        .frame(minHeight: SHLayout.minTouchTarget)
-                        .background(
-                            isLandscapeFullSteps ? Color.blue : Color.primary.opacity(0.10),
-                            in: Capsule()
-                        )
-                        .foregroundStyle(isLandscapeFullSteps ? Color.white : Color.primary)
+                        Image(systemName: isLandscapeFullSteps ? "rectangle.split.1x2" : "list.bullet")
+                            .font(.system(size: 16, weight: .semibold))
+                            .frame(width: SHLayout.minTouchTarget, height: SHLayout.minTouchTarget)
+                            .background(
+                                isLandscapeFullSteps ? Color.blue : Color.primary.opacity(0.10),
+                                in: Circle()
+                            )
+                            .foregroundStyle(isLandscapeFullSteps ? Color.white : Color.primary)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .disabled(actionableSteps.isEmpty)
+                    .accessibilityLabel(
+                        isLandscapeFullSteps
+                            ? theme.tr("並存顯示路線方案與步驟", "Show routes and steps together", "ルート案と手順を両方表示")
+                            : theme.tr("全高顯示轉向步驟", "Expand turn steps list", "案内手順を広く表示")
+                    )
                 }
             }
             .padding(.horizontal, innerPad)
@@ -976,31 +951,61 @@ public struct RoutePreviewOverlayView: View {
     private func bottomSheetDragGesture(viewportHeight: CGFloat, bottomMargin: CGFloat, isUltraShort: Bool = false) -> some Gesture {
         DragGesture(minimumDistance: 6, coordinateSpace: .local)
             .onChanged { value in
+                guard !actionableSteps.isEmpty, !nav.isRecalculatingPreview else { return }
                 guard Swift.abs(value.translation.height) >= Swift.abs(value.translation.width) * 0.6 else { return }
                 // Local @State only — NEVER emits to RootNavigationShellView or NavSessionController mid-drag (120Hz isolation!)
                 if !isDraggingSheet {
                     isDraggingSheet = true
                 }
-                let compactH = stepsViewportHeight(for: .compact, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
                 let expandedH = stepsViewportHeight(for: .expanded, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
                 let baseH = stepsViewportHeight(for: sheetDetent, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
                 let proposedH = baseH - value.translation.height
-                let clampedH = min(expandedH + 28, max(compactH - 28, proposedH))
+                let clampedH = min(expandedH + 24, max(0, proposedH))
                 dragTranslationY = baseH - clampedH
             }
             .onEnded { value in
-                let compactH = stepsViewportHeight(for: .compact, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
+                guard !actionableSteps.isEmpty, !nav.isRecalculatingPreview else {
+                    isDraggingSheet = false
+                    dragTranslationY = 0
+                    return
+                }
                 let mediumH = stepsViewportHeight(for: .medium, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
                 let expandedH = stepsViewportHeight(for: .expanded, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
                 let baseH = stepsViewportHeight(for: sheetDetent, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
-                let predictedH = baseH - value.predictedEndTranslation.height
+                let dy = value.translation.height
+                let predictedDy = value.predictedEndTranslation.height
+                let predictedH = baseH - predictedDy
 
-                let candidates: [(PreviewSheetDetent, CGFloat)] = [
-                    (.compact, compactH),
-                    (.medium, mediumH),
-                    (.expanded, expandedH)
-                ]
-                let targetDetent = candidates.min(by: { Swift.abs($0.1 - predictedH) < Swift.abs($1.1 - predictedH) })?.0 ?? sheetDetent
+                let targetDetent: PreviewSheetDetent = {
+                    switch sheetDetent {
+                    case .compact:
+                        if dy > -22 && predictedDy > -40 {
+                            return .compact
+                        }
+                        if predictedH >= (mediumH + expandedH) * 0.55 &&
+                            (-dy >= mediumH + 40 || -predictedDy >= expandedH * 0.92) {
+                            return .expanded
+                        }
+                        return .medium
+                    case .medium:
+                        if dy < -24 || predictedDy < -55 {
+                            return .expanded
+                        }
+                        if dy > 24 || predictedDy > 55 {
+                            return .compact
+                        }
+                        return .medium
+                    case .expanded:
+                        if dy < 22 && predictedDy < 40 {
+                            return .expanded
+                        }
+                        if predictedH <= mediumH * 0.35 &&
+                            (dy >= (expandedH - mediumH) + 45 || predictedDy >= expandedH * 0.92) {
+                            return .compact
+                        }
+                        return .medium
+                    }
+                }()
 
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 isDraggingSheet = false
@@ -1021,11 +1026,48 @@ public struct RoutePreviewOverlayView: View {
     private func bottomPreviewSheet(viewportHeight: CGFloat, bottomMargin: CGFloat, isUltraShort: Bool = false) -> some View {
         let expandedStepsH = stepsViewportHeight(for: .expanded, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
         let baseStepsH = stepsViewportHeight(for: sheetDetent, viewportHeight: viewportHeight, isUltraShort: isUltraShort)
-        let liveStepsH = min(expandedStepsH + 24, max(isUltraShort ? 64 : 96, baseStepsH - dragTranslationY))
-        let isShowingAllSteps = (sheetDetent != .compact) || (isDraggingSheet && dragTranslationY < -14)
-        let isExpanded = (sheetDetent != .compact)
-        let hasMoreSteps = actionableSteps.count > Self.collapsedPreviewStepLimit
+        let liveStepsH = min(expandedStepsH + 24, max(0, baseStepsH - dragTranslationY))
+        let shouldShowStepsList = !nav.isRecalculatingPreview && !actionableSteps.isEmpty && liveStepsH > 8
         let stepCornerRadius: CGFloat = isUltraShort ? 10 : 12
+
+        let grabberIconName: String = {
+            switch sheetDetent {
+            case .compact, .medium: return "chevron.up"
+            case .expanded: return "chevron.down"
+            }
+        }()
+        let grabberHintText: String = {
+            switch sheetDetent {
+            case .compact:
+                return theme.tr(
+                    "上拉檢視 \(actionableSteps.count) 個轉向步驟",
+                    "Pull up for \(actionableSteps.count) turn steps",
+                    "上に引いて全\(actionableSteps.count)件の手順を表示"
+                )
+            case .medium:
+                return theme.tr(
+                    "共 \(actionableSteps.count) 個步驟 • 可上下滑動或再上拉看更多",
+                    "\(actionableSteps.count) steps • Scroll or pull up for more",
+                    "全\(actionableSteps.count)件 • スクロール／上に引いて拡大"
+                )
+            case .expanded:
+                return theme.tr(
+                    "共 \(actionableSteps.count) 個轉向 • 下拉縮小或收合",
+                    "\(actionableSteps.count) turns • Pull down to resize",
+                    "全\(actionableSteps.count)案内 • 下に引いて縮小"
+                )
+            }
+        }()
+        let grabberAccessibilityLabel: String = {
+            switch sheetDetent {
+            case .compact:
+                return theme.tr("展開 2 筆轉向步驟", "Show 2 turn steps", "案内手順を2件表示")
+            case .medium:
+                return theme.tr("展開更多轉向步驟", "Show more turn steps", "さらに案内手順を表示")
+            case .expanded:
+                return theme.tr("收合轉向步驟", "Hide turn steps", "案内手順を閉じる")
+            }
+        }()
 
         return VStack(alignment: .leading, spacing: isUltraShort ? 6 : 8) {
             // Dedicated 44pt HIG grabber header owns DragGesture so inner steps ScrollView NEVER fights gestures!
@@ -1033,22 +1075,16 @@ public struct RoutePreviewOverlayView: View {
                 Capsule()
                     .fill(Color.primary.opacity(0.24))
                     .frame(width: 40, height: 4.5)
-                if !actionableSteps.isEmpty {
+                if !actionableSteps.isEmpty && !nav.isRecalculatingPreview {
                     HStack(spacing: 5) {
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.up")
+                        Image(systemName: grabberIconName)
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(.secondary)
-                        Text(
-                            isExpanded
-                                ? theme.tr("共 \(actionableSteps.count) 個轉向 • 下拉或點「收合」", "\(actionableSteps.count) turns • Pull down or tap Hide", "全\(actionableSteps.count)案内 • 下に引いて縮小")
-                                : (hasMoreSteps
-                                    ? theme.tr("顯示前 \(Self.collapsedPreviewStepLimit) / \(actionableSteps.count) 個步驟 • 上拉或展開全部", "Showing \(Self.collapsedPreviewStepLimit) of \(actionableSteps.count) steps • Pull up to expand", "\(Self.collapsedPreviewStepLimit)/\(actionableSteps.count)件表示 • 上に引いて展開")
-                                    : theme.tr("共 \(actionableSteps.count) 個轉向", "\(actionableSteps.count) turns", "全\(actionableSteps.count)案内"))
-                        )
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                        Text(grabberHintText)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                 }
             }
@@ -1056,11 +1092,11 @@ public struct RoutePreviewOverlayView: View {
             .frame(minHeight: isUltraShort ? 40 : SHLayout.minTouchTarget)
             .contentShape(Rectangle())
             .onTapGesture {
-                guard !actionableSteps.isEmpty else { return }
+                guard !actionableSteps.isEmpty, !nav.isRecalculatingPreview else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 let nextDetent: PreviewSheetDetent = {
                     switch sheetDetent {
-                    case .compact: return .expanded
+                    case .compact: return .medium
                     case .medium: return .expanded
                     case .expanded: return .compact
                     }
@@ -1072,9 +1108,7 @@ public struct RoutePreviewOverlayView: View {
             }
             .highPriorityGesture(bottomSheetDragGesture(viewportHeight: viewportHeight, bottomMargin: bottomMargin, isUltraShort: isUltraShort))
             .accessibilityAddTraits(.isButton)
-            .accessibilityLabel(isExpanded
-                ? theme.tr("收合路線轉向步驟", "Collapse route turn steps", "ルート案内手順を折りたたむ")
-                : theme.tr("展開路線轉向步驟", "Expand route turn steps", "ルート案内手順を展開"))
+            .accessibilityLabel(grabberAccessibilityLabel)
 
             // Compact Weather Pill (hide in .expanded to give maximum vertical budget to steps list)
             if let weather = nav.destinationEtaWeather, sheetDetent != .expanded {
@@ -1130,86 +1164,43 @@ public struct RoutePreviewOverlayView: View {
                 .padding(.vertical, 8)
             }
 
-            // Default collapsed mode shows only the first 2 steps to maximize live route visibility on the map;
-            // tapping Expand (or pulling up) reveals the full scrollable turn-by-turn list.
-            if !nav.isRecalculatingPreview && !actionableSteps.isEmpty {
+            // 3-Detent Progressive Steps List:
+            // .compact (0pt hidden) -> .medium (~2-row scrollable full list) -> .expanded (tall scrollable full list)
+            if shouldShowStepsList {
                 Rectangle()
                     .fill(Color.primary.opacity(0.10))
                     .frame(height: 0.5)
 
-                if isShowingAllSteps {
-                    ScrollViewReader { proxy in
-                        ScrollView(.vertical) {
-                            LazyVStack(spacing: 6) {
-                                ForEach(Array(actionableSteps.enumerated()), id: \.element.id) { idx, step in
-                                    previewStepRow(
-                                        step: step,
-                                        stepNumber: idx + 1,
-                                        isFocused: nav.focusedStepID == step.id,
-                                        compact: isUltraShort,
-                                        cornerRadius: stepCornerRadius
-                                    ) {
-                                        handleSelectStep(step, isLandscape: false, viewportHeight: viewportHeight, bottomMargin: bottomMargin, isUltraShort: isUltraShort)
-                                    }
-                                    .id(step.id)
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) {
+                        LazyVStack(spacing: isUltraShort ? 5 : 6) {
+                            ForEach(Array(actionableSteps.enumerated()), id: \.element.id) { idx, step in
+                                previewStepRow(
+                                    step: step,
+                                    stepNumber: idx + 1,
+                                    isFocused: nav.focusedStepID == step.id,
+                                    compact: isUltraShort,
+                                    cornerRadius: stepCornerRadius
+                                ) {
+                                    handleSelectStep(step, isLandscape: false, viewportHeight: viewportHeight, bottomMargin: bottomMargin, isUltraShort: isUltraShort)
                                 }
-                            }
-                            .padding(.vertical, 2)
-                        }
-                        .scrollIndicators(.visible)
-                        .frame(height: liveStepsH)
-                        .onAppear {
-                            if let focusedID = nav.focusedStepID {
-                                proxy.scrollTo(focusedID, anchor: .center)
+                                .id(step.id)
                             }
                         }
-                        .onChange(of: nav.focusedStepID) { _, newID in
-                            guard let newID else { return }
-                            withAnimation(.easeInOut(duration: 0.25)) {
-                                proxy.scrollTo(newID, anchor: .center)
-                            }
+                        .padding(.vertical, 2)
+                    }
+                    .scrollIndicators(.visible)
+                    .frame(height: liveStepsH)
+                    .clipped()
+                    .onAppear {
+                        if let focusedID = nav.focusedStepID {
+                            proxy.scrollTo(focusedID, anchor: .center)
                         }
                     }
-
-                    if hasMoreSteps {
-                        stepsExpandToggleButton(
-                            isExpanded: true,
-                            totalCount: actionableSteps.count,
-                            cornerRadius: stepCornerRadius
-                        ) {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                                dragTranslationY = 0
-                                sheetDetent = .compact
-                            }
-                        }
-                    }
-                } else {
-                    VStack(spacing: isUltraShort ? 4 : 5) {
-                        ForEach(Array(actionableSteps.prefix(Self.collapsedPreviewStepLimit).enumerated()), id: \.element.id) { idx, step in
-                            previewStepRow(
-                                step: step,
-                                stepNumber: idx + 1,
-                                isFocused: nav.focusedStepID == step.id,
-                                compact: isUltraShort,
-                                cornerRadius: stepCornerRadius
-                            ) {
-                                handleSelectStep(step, isLandscape: false, viewportHeight: viewportHeight, bottomMargin: bottomMargin, isUltraShort: isUltraShort)
-                            }
-                        }
-
-                        if hasMoreSteps {
-                            stepsExpandToggleButton(
-                                isExpanded: false,
-                                totalCount: actionableSteps.count,
-                                cornerRadius: stepCornerRadius
-                            ) {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                                    dragTranslationY = 0
-                                    sheetDetent = .expanded
-                                }
-                            }
+                    .onChange(of: nav.focusedStepID) { _, newID in
+                        guard let newID else { return }
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            proxy.scrollTo(newID, anchor: .center)
                         }
                     }
                 }
@@ -1239,23 +1230,12 @@ public struct RoutePreviewOverlayView: View {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         onOpenParking()
                     } label: {
-                        Group {
-                            if nav.isDeveloperDebugMode {
-                                Image(systemName: "parkingsign.circle.fill")
-                                    .font(.title3.weight(.bold))
-                                    .frame(width: ctaHeight, height: ctaHeight)
-                                    .background(Color.blue.opacity(0.14), in: Circle())
-                            } else {
-                                Label(theme.tr("停車", "Parking", "駐車"), systemImage: "parkingsign.circle.fill")
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                                    .padding(.horizontal, isUltraShort ? 11 : 13)
-                                    .frame(minHeight: ctaHeight)
-                                    .background(Color.blue.opacity(0.14), in: Capsule())
-                            }
-                        }
-                        .foregroundStyle(Color.blue)
+                        Image(systemName: "parkingsign.circle.fill")
+                            .font(.system(size: 20, weight: .semibold))
+                            .frame(width: ctaHeight, height: ctaHeight)
+                            .background(Color.blue.opacity(0.14), in: Circle())
+                            .foregroundStyle(Color.blue)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(theme.tr("搜尋目的地附近停車場", "Search Parking Near Destination", "目的地周辺の駐車場を検索"))
@@ -1265,10 +1245,10 @@ public struct RoutePreviewOverlayView: View {
                     Button {
                         onStartSimulation()
                     } label: {
-                        Label(theme.tr("模擬", "Sim"), systemImage: "play.fill")
+                        Label(theme.tr("模擬", "Sim", "模擬"), systemImage: "play.fill")
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                            .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, isUltraShort ? 11 : 14)
                             .frame(minHeight: ctaHeight)
                             .background(Color.primary.opacity(0.10), in: Capsule())
@@ -1278,31 +1258,52 @@ public struct RoutePreviewOverlayView: View {
                     .disabled(selectedRoute == nil || nav.isRecalculatingPreview)
                 }
 
+                let stepsCtaIcon: String = {
+                    switch sheetDetent {
+                    case .compact: return "list.bullet"
+                    case .medium: return "chevron.up"
+                    case .expanded: return "chevron.down"
+                    }
+                }()
+                let stepsCtaBg: Color = {
+                    switch sheetDetent {
+                    case .compact: return Color.primary.opacity(0.10)
+                    case .medium: return Color.blue.opacity(0.16)
+                    case .expanded: return Color.blue
+                    }
+                }()
+                let stepsCtaFg: Color = {
+                    switch sheetDetent {
+                    case .compact: return .primary
+                    case .medium: return .blue
+                    case .expanded: return .white
+                    }
+                }()
+
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    let target: PreviewSheetDetent = (sheetDetent != .compact) ? .compact : .expanded
+                    let target: PreviewSheetDetent = {
+                        switch sheetDetent {
+                        case .compact: return .medium
+                        case .medium: return .expanded
+                        case .expanded: return .compact
+                        }
+                    }()
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
                         dragTranslationY = 0
                         sheetDetent = target
                     }
                 } label: {
-                    Label(
-                        isExpanded ? theme.tr("收合", "Hide", "縮小") : theme.tr("步驟", "Steps", "手順"),
-                        systemImage: isExpanded ? "chevron.down" : "list.bullet"
-                    )
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .padding(.horizontal, isUltraShort ? 11 : 14)
-                    .frame(minHeight: ctaHeight)
-                    .background(
-                        isExpanded ? Color.blue : Color.primary.opacity(0.10),
-                        in: Capsule()
-                    )
-                    .foregroundStyle(isExpanded ? Color.white : Color.primary)
+                    Image(systemName: stepsCtaIcon)
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(width: ctaHeight, height: ctaHeight)
+                        .background(stepsCtaBg, in: Circle())
+                        .foregroundStyle(stepsCtaFg)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .disabled(actionableSteps.isEmpty)
+                .disabled(actionableSteps.isEmpty || nav.isRecalculatingPreview)
+                .accessibilityLabel(grabberAccessibilityLabel)
             }
         }
         .padding(.horizontal, isUltraShort ? 11 : 14)
@@ -1320,38 +1321,6 @@ public struct RoutePreviewOverlayView: View {
             }
         )
         .shAppleMapsSheetGlass(theme, cornerRadius: SHLayout.primaryCardRadius(compact: isUltraShort))
-    }
-
-    private func stepsExpandToggleButton(
-        isExpanded: Bool,
-        totalCount: Int,
-        cornerRadius: CGFloat,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Text(
-                    isExpanded
-                        ? theme.tr("收合步驟", "Collapse Steps", "手順を折りたたむ")
-                        : theme.tr("展開全部 \(totalCount) 個步驟", "Show All \(totalCount) Steps", "全\(totalCount)件の手順を展開")
-                )
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                    .font(.caption2.weight(.bold))
-            }
-            .foregroundStyle(Color.blue)
-            .frame(maxWidth: .infinity, minHeight: SHLayout.minTouchTarget)
-            .background(Color.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(
-            isExpanded
-                ? theme.tr("收合路線轉向步驟", "Collapse route turn steps", "ルート案内手順を折りたたむ")
-                : theme.tr("展開全部 \(totalCount) 個轉向步驟", "Show all \(totalCount) route turn steps", "全\(totalCount)件のルート案内手順を展開")
-        )
     }
 
     private func previewStepRow(
