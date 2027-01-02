@@ -222,6 +222,77 @@ class TestV50PipelineGuardrails(unittest.TestCase):
             self.assertEqual(st2["width_level_updated"], 0)
             ocon.close()
 
+    def test_v52_two_stage_left_turns_link_id_hint_and_require_road_form(self):
+        import json as _json
+
+        # Parallel fast_lane (idx=0) vs slow_lane (idx=1) separated by ~6m heading North in Taipei
+        lon_f, lat_f0, lat_f1 = 121.540000, 25.041000, 25.041540
+        lon_s, lat_s0, lat_s1 = 121.540060, 25.041000, 25.041540
+        pf0, pf1 = bom.wgs84_to_twd97(lon_f, lat_f0), bom.wgs84_to_twd97(lon_f, lat_f1)
+        ps0, ps1 = bom.wgs84_to_twd97(lon_s, lat_s0), bom.wgs84_to_twd97(lon_s, lat_s1)
+        links = [
+            {
+                "link_id": 0, "from_node": 0, "to_node": 1, "name": "忠孝東路", "name_norm": "忠孝東路",
+                "road_class": "arterial", "road_form": "fast_lane", "oneway": "forward", "length_m": 60,
+                "allow_car": 1, "allow_bigbike": 1, "allow_scooter": 0, "is_elevated": 0, "is_tunnel": 0, "is_ramp": 0,
+                "coords": [(lon_f, lat_f0), (lon_f, lat_f1)],
+                "pts97": [pf0, pf1],
+            },
+            {
+                "link_id": 1, "from_node": 2, "to_node": 3, "name": "忠孝東路", "name_norm": "忠孝東路",
+                "road_class": "arterial", "road_form": "slow_lane", "oneway": "forward", "length_m": 60,
+                "allow_car": 1, "allow_bigbike": 1, "allow_scooter": 1, "is_elevated": 0, "is_tunnel": 0, "is_ramp": 0,
+                "coords": [(lon_s, lat_s0), (lon_s, lat_s1)],
+                "pts97": [ps0, ps1],
+            },
+        ]
+        sidx = bom.OsmSpatialIndex(links)
+        # Query point closer to fast_lane (~2m east of fast_lane, ~4m west of slow_lane) MUST match slow_lane when require_road_form="slow_lane"
+        q_lon, q_lat = 121.540020, 25.041520
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Hinted match
+            ov1 = os.path.join(tmp, "ov_hinted.json")
+            with open(ov1, "w", encoding="utf-8") as f:
+                _json.dump({
+                    "two_stage_left_turns": [{
+                        "id": "t_hinted", "enabled": True, "action": "add",
+                        "lat": q_lat, "lon": q_lon, "heading_deg": 0.0,
+                        "radius_m": 12.0, "require_road_form": "slow_lane", "link_id_hint": 1,
+                    }]
+                }, f)
+            hooks1, _, app1 = bom.apply_custom_overrides(ov1, links, sidx, [], [])
+            self.assertEqual(app1, 1)
+            self.assertEqual(hooks1, [(1, "forward", "custom_override")])
+
+            # 2) Hintless pure-coordinate match with require_road_form prevents snapping onto closer fast_lane
+            ov2 = os.path.join(tmp, "ov_hintless.json")
+            with open(ov2, "w", encoding="utf-8") as f:
+                _json.dump({
+                    "two_stage_left_turns": [{
+                        "id": "t_hintless", "enabled": True, "action": "add",
+                        "lat": q_lat, "lon": q_lon, "heading_deg": 0.0,
+                        "radius_m": 12.0, "require_road_form": "slow_lane",
+                    }]
+                }, f)
+            hooks2, _, app2 = bom.apply_custom_overrides(ov2, links, sidx, [], [])
+            self.assertEqual(app2, 1)
+            self.assertEqual(hooks2, [(1, "forward", "custom_override")])
+
+            # 3) Wrong link_id_hint (fast_lane) rejected by require_road_form and safely falls back to slow_lane
+            ov3 = os.path.join(tmp, "ov_wrong_hint.json")
+            with open(ov3, "w", encoding="utf-8") as f:
+                _json.dump({
+                    "two_stage_left_turns": [{
+                        "id": "t_wrong_hint", "enabled": True, "action": "add",
+                        "lat": q_lat, "lon": q_lon, "heading_deg": 0.0,
+                        "radius_m": 12.0, "require_road_form": "slow_lane", "link_id_hint": 0,
+                    }]
+                }, f)
+            hooks3, _, app3 = bom.apply_custom_overrides(ov3, links, sidx, [], [])
+            self.assertEqual(app3, 1)
+            self.assertEqual(hooks3, [(1, "forward", "custom_override")])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

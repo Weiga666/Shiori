@@ -62,6 +62,7 @@ double polylineChordBearing(const std::vector<Twd97Coord>& poly, bool from_start
             }
             acc += seg;
         }
+        if (acc < 0.2) return -1.0;
         return GeoProjection::planarBearingDeg(origin.x, origin.y, poly.back().x, poly.back().y);
     } else {
         const Twd97Coord tip = poly.back();
@@ -76,6 +77,7 @@ double polylineChordBearing(const std::vector<Twd97Coord>& poly, bool from_start
             }
             acc += seg;
         }
+        if (acc < 0.2) return -1.0;
         return GeoProjection::planarBearingDeg(poly.front().x, poly.front().y, tip.x, tip.y);
     }
 }
@@ -2948,13 +2950,20 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         if (prev_exists && opts.vehicle == VehicleType::Scooter && !prev_cl.isElevated() && prev_cl.frc >= 2u) {
             approach_has_hook = net_.hasHookTurn(prev_gl, prev_forward_se);
             if (!approach_has_hook && i >= 2 && (prev_cl.isJunctionInternal() || prev_cl.length_m <= 32u)) {
-                const uint32_t prev2_st = state_seq[i - 2];
+                // B-10 Gate 1 Guard #4a: Scan back across one or more zero-displacement slivers so a 0m sliver
+                // immediately preceding a left turn NEVER suppresses scooter TwoStageLeftTurn.
+                size_t back_k = i - 1;
+                while (back_k > 0 && polylineChordBearing(link_polys[back_k], true, 22.0) < 0.0) {
+                    --back_k;
+                }
+                const size_t cand_k = (back_k == i - 1) ? (i - 2) : back_k;
+                const uint32_t prev2_st = state_seq[cand_k];
                 const uint32_t prev2_gl = prev2_st >> 1;
                 const bool prev2_se = ((prev2_st & 1u) == 0);
                 if (net_.hasHookTurn(prev2_gl, prev2_se)) {
-                    const double b2 = polylineChordBearing(link_polys[i - 2], false, 22.0);
+                    const double b2 = polylineChordBearing(link_polys[cand_k], false, 22.0);
                     const double b1 = polylineChordBearing(link_polys[i - 1], true, 22.0);
-                    if (b2 >= 0.0 && b1 >= 0.0 && std::abs(signedAngleDeltaDeg(b2, b1)) <= 30.0) {
+                    if (b1 < 0.0 || (b2 >= 0.0 && std::abs(signedAngleDeltaDeg(b2, b1)) <= 30.0)) {
                         approach_has_hook = true;
                     }
                 }
@@ -2968,20 +2977,21 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
         double prev_bearing = -1.0;
         double cur_bearing = -1.0;
         size_t lookthrough_end_idx = i;
+        const double cur_own_brg = polylineChordBearing(poly, true, 22.0);
         if (prev_exists) {
             if (suppressed_flare_pre_brg >= 0.0) {
                 prev_bearing = suppressed_flare_pre_brg;
             } else {
                 prev_bearing = walkRouteChordBearing(route_twd97, step_vtx_idx, last_turn_vtx_idx, step_vtx_idx, false, 22.0);
-                if (prev_bearing < 0.0) {
-                    prev_bearing = polylineChordBearing(link_polys[i - 1], false, 22.0);
+                for (int k = static_cast<int>(i) - 1; k >= 0 && prev_bearing < 0.0; --k) {
+                    prev_bearing = polylineChordBearing(link_polys[static_cast<size_t>(k)], false, 22.0);
                 }
             }
             // Bug #132 (v1.0.60): Only peek through genuine intersection-box links (`fac == 11`) or tiny `<= 20m` stubs
             // that continue roughly along the SAME direction (`< 55°` for `fac == 11`, `< 42°` otherwise) — NEVER peek
             // across a real `> 20m` road link (e.g. 安興路 41m unnamed connector) or an orthogonal turn (swallowing right/left turns)!
             size_t forward_limit = link_end_vtx[i];
-            const double cl_own_brg = polylineChordBearing(poly, true, 22.0);
+            const double cl_own_brg = cur_own_brg;
             const bool cl_is_box = (cl.isJunctionInternal() && cl.length_m <= 55u);
             const bool cl_is_tiny_stub = (cl.length_m <= 20u &&
                                           (rname.empty() ||
@@ -3355,6 +3365,23 @@ RouteResult ShioriRouter::computeRoute(Wgs84Coord origin, Wgs84Coord destination
                     precomputed_trap_lg = std::move(cand_lg);
                 }
             }
+        }
+
+        // B-10 Fix + Gate 1 Guard #4b: Transparently skip quantized zero-displacement sliver links (< 0.2m chord)
+        // when no structural transition occurs (roundabout/ramp/tunnel), forwarding any junction view image to i+1
+        // and preserving cur_rname, last_turn_vtx_idx, and suppressed_flare_pre_brg while advancing signal tracking.
+        if (cur_own_brg < 0.0 && i > 0 && !res.steps.empty() &&
+            !cl.isRoundabout() && cl.isRamp() == prev_cl.isRamp() && cl.isTunnel() == prev_cl.isTunnel()) {
+            if (!junc_img.empty() && i + 1 < n_links) {
+                if (auto jit = junction_img_at_idx.find(i);
+                    jit != junction_img_at_idx.end() && junction_img_at_idx.find(i + 1) == junction_img_at_idx.end()) {
+                    junction_img_at_idx[i + 1] = jit->second;
+                }
+            }
+            res.steps.back().distance_m += seg_dist;
+            res.steps.back().duration_sec += seg_dur;
+            advanceSignalTracking();
+            continue;
         }
 
         if (i == 0) {

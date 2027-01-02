@@ -1795,17 +1795,28 @@ class OsmSpatialIndex:
         leg_mid: tuple[float, float] | None = None,
         leg_inner: tuple[float, float] | None = None,
         leg_form: str = "",
+        require_road_form: str | set[str] | list[str] | tuple[str, ...] | None = None,
     ) -> tuple[int, str] | None:
         inv = 1.0 / self.cell_m
         gx = int(math.floor(x * inv))
         gy = int(math.floor(y * inv))
         pref_norm = norm_road_name(prefer_name) if prefer_name else ""
+        req_forms: set[str] | None = None
+        if require_road_form:
+            if isinstance(require_road_form, str):
+                req_forms = {require_road_form}
+            else:
+                req_forms = {str(rf) for rf in require_road_form if rf}
         best = None
         best_score = 1e18
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
                 for lid, is_fwd, ex, ey, brg in self.end_grid.get((gx + dx, gy + dy), ()):
                     l = self.links[lid]
+                    if l.get("_removed_from_graph"):
+                        continue
+                    if req_forms is not None and l.get("road_form") not in req_forms:
+                        continue
                     if require_scooter is not None and bool(l["allow_scooter"]) != require_scooter:
                         continue
                     if forbid_elevated_hwy:
@@ -4655,21 +4666,66 @@ def apply_custom_overrides(
                 l[k] = v
         applied += 1
 
-    # 6. Scooter 2-stage left turns
+    # 6. Scooter 2-stage left turns (supports optional link_id_hint + require_road_form + radius_m guard)
     hook_map = {(lid, d): src for lid, d, src in hooks_list}
     for rule in cfg.get("two_stage_left_turns", []):
         if not rule.get("enabled", True):
             continue
+        raw_rf = rule.get("require_road_form")
+        req_forms: set[str] | None = None
+        if isinstance(raw_rf, str) and raw_rf.strip():
+            req_forms = {raw_rf.strip()}
+        elif isinstance(raw_rf, (list, tuple, set)) and raw_rf:
+            req_forms = {str(x).strip() for x in raw_rf if str(x).strip()}
+        eff_default_rad = 15.0 if req_forms is not None else 35.0
+        rad_m = float(rule.get("radius_m", eff_default_rad))
+        max_ang = float(rule.get("max_angle_deg", 45.0))
+        hdg = float(rule["heading_deg"])
+        req_dir = str(rule.get("direction") or "").strip().lower()
         x97, y97 = wgs84_to_twd97(float(rule["lon"]), float(rule["lat"]))
-        m = sidx.match_approach_endpoint(
-            x97, y97,
-            heading=float(rule["heading_deg"]),
-            max_dist_m=float(rule.get("radius_m", 35.0)),
-            max_angle_deg=45.0,
-        )
+
+        m: tuple[int, str] | None = None
+        hint = rule.get("link_id_hint")
+        if hint is not None:
+            h_idx = int(hint)
+            if 0 <= h_idx < len(links):
+                cand = links[h_idx]
+                if (
+                    not cand.get("_removed_from_graph")
+                    and (req_forms is None or cand.get("road_form") in req_forms)
+                    and cand.get("pts97")
+                ):
+                    dist, _off, brg_fwd = sidx._project_point_to_link(x97, y97, cand["pts97"])
+                    if dist <= rad_m:
+                        ow = cand.get("oneway", "both")
+                        ad_fwd = angle_diff_deg(hdg, brg_fwd) if ow in ("both", "forward") else 999.0
+                        ad_bwd = angle_diff_deg(hdg, (brg_fwd + 180.0) % 360.0) if ow in ("both", "backward") else 999.0
+                        if req_dir == "forward" and ad_fwd <= max_ang:
+                            m = (h_idx, "forward")
+                        elif req_dir == "backward" and ad_bwd <= max_ang:
+                            m = (h_idx, "backward")
+                        elif not req_dir and min(ad_fwd, ad_bwd) <= max_ang:
+                            m = (h_idx, "forward" if ad_fwd <= ad_bwd else "backward")
+
         if not m:
-            ml = sidx.match_link(x97, y97, heading=float(rule["heading_deg"]), max_dist_m=float(rule.get("radius_m", 35.0)), max_angle_deg=45.0)
-            if ml:
+            m = sidx.match_approach_endpoint(
+                x97, y97,
+                heading=hdg,
+                max_dist_m=rad_m,
+                max_angle_deg=max_ang,
+                require_road_form=req_forms,
+            )
+            if m and req_dir and m[1] != req_dir:
+                m = None
+        if not m:
+            ml = sidx.match_link(
+                x97, y97,
+                heading=hdg,
+                max_dist_m=rad_m,
+                max_angle_deg=max_ang,
+                require_road_form=req_forms,
+            )
+            if ml and (not req_dir or ml[1] == req_dir):
                 m = (ml[0], ml[1])
         if not m:
             continue

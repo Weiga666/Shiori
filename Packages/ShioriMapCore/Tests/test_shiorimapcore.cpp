@@ -2538,6 +2538,331 @@ int main(int argc, char** argv) {
         }
     }
 
+    // 24. B-10 Zero-Displacement Sliver Regression Suite (5 synthetic edge cases + live Jianguo 08:00 Case A)
+    {
+        auto testB10ZeroDisplacementSliverNoPhantomUTurn = [&]() -> int {
+            struct SynNode { int32_t x; int32_t y; };
+            struct SynLink {
+                uint32_t u;
+                uint32_t v;
+                std::string name;
+                uint16_t length_m;
+                uint8_t frc;
+                uint8_t flags; // b0=fwd, b1=bwd
+                bool hook_fwd = false;
+            };
+            auto buildAndRoute = [&](const char* tag,
+                                     const std::vector<SynNode>& snodes,
+                                     const std::vector<SynLink>& slinks,
+                                     shiori::Twd97Coord orig97,
+                                     shiori::Twd97Coord dest97,
+                                     shiori::VehicleType vt,
+                                     shiori::RouteResult& out_route) -> bool {
+                std::vector<char> spool;
+                spool.push_back('\0');
+                auto internStr = [&](const std::string& s) -> uint32_t {
+                    if (s.empty()) return 0u;
+                    const uint32_t off = static_cast<uint32_t>(spool.size());
+                    spool.insert(spool.end(), s.begin(), s.end());
+                    spool.push_back('\0');
+                    return off;
+                };
+
+                std::vector<std::vector<shiori::SnetAdjEdge>> adj(snodes.size());
+                std::vector<shiori::SnetLink> links(slinks.size());
+                std::vector<shiori::SnetPoint97> pts;
+                std::vector<uint32_t> hooks;
+                for (uint32_t li = 0; li < slinks.size(); ++li) {
+                    const auto& sl = slinks[li];
+                    shiori::SnetLink L{};
+                    L.u_node = sl.u;
+                    L.v_node = sl.v;
+                    L.name_str_off = internStr(sl.name);
+                    L.geom_pt_begin = static_cast<uint32_t>(pts.size());
+                    L.geom_pt_count = 2u;
+                    pts.push_back({snodes[sl.u].x, snodes[sl.u].y});
+                    pts.push_back({snodes[sl.v].x, snodes[sl.v].y});
+                    L.length_m = sl.length_m;
+                    L.allow_mask = static_cast<uint16_t>(shiori::kAccessCar | shiori::kAccessBigBike | shiori::kAccessScooter);
+                    L.speed_se = 40u;
+                    L.speed_es = 40u;
+                    L.frc = sl.frc;
+                    L.flags = sl.flags;
+                    L.width_dm = 3u;
+                    L.road_form = static_cast<uint8_t>(shiori::SnetRoadForm::Normal);
+                    links[li] = L;
+                    adj[sl.u].push_back({li, sl.v, 1u, {0, 0, 0}});
+                    adj[sl.v].push_back({li, sl.u, 0u, {0, 0, 0}});
+                    if (sl.hook_fwd) hooks.push_back((li << 1) | 0u);
+                }
+                std::sort(hooks.begin(), hooks.end());
+
+                std::vector<shiori::SnetNode> nodes(snodes.size());
+                std::vector<shiori::SnetAdjEdge> flat_adj;
+                for (size_t ni = 0; ni < snodes.size(); ++ni) {
+                    nodes[ni].x = snodes[ni].x;
+                    nodes[ni].y = snodes[ni].y;
+                    nodes[ni].adj_begin = static_cast<uint32_t>(flat_adj.size());
+                    flat_adj.insert(flat_adj.end(), adj[ni].begin(), adj[ni].end());
+                    nodes[ni].adj_end = static_cast<uint32_t>(flat_adj.size());
+                }
+
+                // 5x5 grid (cell=100m, x in [303000..303500), y in [2767700..2768200)):
+                // put ONLY link 0 in column gx=0 (origin) and ONLY last_li in column gx=4 (dest)
+                // so routing deterministically traverses 0 -> ... -> last!
+                const uint32_t last_li = static_cast<uint32_t>(links.size() - 1);
+                std::vector<uint32_t> grid_offsets(26u, 0u);
+                std::vector<uint32_t> grid_links;
+                for (int gy = 0; gy < 5; ++gy) {
+                    for (int gx = 0; gx < 5; ++gx) {
+                        const size_t cid = static_cast<size_t>(gy * 5 + gx);
+                        grid_offsets[cid] = static_cast<uint32_t>(grid_links.size());
+                        if (gx == 0) grid_links.push_back(0u);
+                        else if (gx == 4) grid_links.push_back(last_li);
+                    }
+                }
+                grid_offsets[25] = static_cast<uint32_t>(grid_links.size());
+
+                shiori::SnetHeader hdr{};
+                std::memcpy(hdr.magic, shiori::kSnetMagic, 8);
+                hdr.version = shiori::kSnetVersion;
+                std::snprintf(hdr.network_epoch, sizeof(hdr.network_epoch), "b10-synthetic");
+                hdr.grid_min_x = 303000;
+                hdr.grid_min_y = 2767700;
+                hdr.grid_cell_m = 100;
+                hdr.grid_nx = 5;
+                hdr.grid_ny = 5;
+
+                std::vector<uint8_t> buf(sizeof(shiori::SnetHeader), 0u);
+                auto appendSec = [&](shiori::SnetSectionId sid, const void* data, size_t count, size_t elem_sz) {
+                    if (count == 0) return;
+                    while (buf.size() % 8 != 0) buf.push_back(0u);
+                    hdr.sections[sid].offset = buf.size();
+                    hdr.sections[sid].count = count;
+                    hdr.sections[sid].byte_size = count * elem_sz;
+                    const auto* p = static_cast<const uint8_t*>(data);
+                    buf.insert(buf.end(), p, p + count * elem_sz);
+                };
+                appendSec(shiori::SNET_SEC_NODES, nodes.data(), nodes.size(), sizeof(shiori::SnetNode));
+                appendSec(shiori::SNET_SEC_LINKS, links.data(), links.size(), sizeof(shiori::SnetLink));
+                appendSec(shiori::SNET_SEC_ADJ_EDGES, flat_adj.data(), flat_adj.size(), sizeof(shiori::SnetAdjEdge));
+                appendSec(shiori::SNET_SEC_SHAPE_PTS, pts.data(), pts.size(), sizeof(shiori::SnetPoint97));
+                appendSec(shiori::SNET_SEC_GRID_OFFSETS, grid_offsets.data(), grid_offsets.size(), sizeof(uint32_t));
+                appendSec(shiori::SNET_SEC_GRID_LINKS, grid_links.data(), grid_links.size(), sizeof(uint32_t));
+                appendSec(shiori::SNET_SEC_HOOK_TURNS, hooks.data(), hooks.size(), sizeof(uint32_t));
+                appendSec(shiori::SNET_SEC_STRING_POOL, spool.data(), spool.size(), sizeof(char));
+                std::memcpy(buf.data(), &hdr, sizeof(shiori::SnetHeader));
+
+                const auto tmp_path = std::filesystem::temp_directory_path() / (std::string("shiori_b10_") + tag + ".snet");
+                {
+                    std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
+                    ofs.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+                }
+                shiori::ShioriMapContext sctx;
+                shiori::MapBundlePaths spaths{};
+                spaths.routing_snet = tmp_path.string();
+                const bool ok_open = sctx.openBundle(spaths);
+                if (!ok_open) {
+                    std::error_code ec;
+                    std::filesystem::remove(tmp_path, ec);
+                    return false;
+                }
+                shiori::RouteOptions ro{};
+                ro.vehicle = vt;
+                ro.use_offline_traffic = false;
+                out_route = sctx.calculateRoute(
+                    shiori::GeoProjection::twd97ToWgs84(orig97.x, orig97.y),
+                    shiori::GeoProjection::twd97ToWgs84(dest97.x, dest97.y),
+                    ro);
+                sctx.close();
+                std::error_code ec;
+                std::filesystem::remove(tmp_path, ec);
+                return true;
+            };
+
+            const std::string kTingzhou = "\xE6\xB1\x80\xE5\xB7\x9E\xE8\xB7\xAF\xE4\xB8\x89\xE6\xAE\xB5"; // 汀州路三段
+            const std::string kXinhai   = "\xE8\xBE\x9B\xE4\xBA\xA5\xE8\xB7\xAF\xE4\xB8\x80\xE6\xAE\xB5"; // 辛亥路一段
+
+            // 24a. Classic B-10: Tingzhou SE (brg=135 deg) -> 0m sliver -> Xinhai NE (brg=~68 deg)
+            {
+                std::vector<SynNode> nd = {
+                    {303050, 2768076}, // 0: NW start (in cell 0)
+                    {303236, 2767890}, // 1: sliver start (quantized same xy)
+                    {303236, 2767890}, // 2: sliver end   (quantized same xy)
+                    {303450, 2767976}, // 3: Xinhai NE end (in cell 4, brg=~68 deg, delta=-67 deg Left)
+                };
+                std::vector<SynLink> lk = {
+                    {0, 1, kTingzhou, 263u, 4u, 0x01u, false},
+                    {1, 2, kTingzhou, 1u,   4u, 0x01u, false}, // zero-displacement sliver!
+                    {2, 3, kXinhai,   231u, 3u, 0x01u, false},
+                };
+                shiori::RouteResult r{};
+                ASSERT_TRUE(buildAndRoute("24a", nd, lk, {303060.0, 2768066.0}, {303440.0, 2767972.0},
+                                          shiori::VehicleType::Car, r) && r.success,
+                            "Test 24a synthetic B-10 route failed");
+                int uturns = 0, rights = 0, lefts_xinhai = 0;
+                for (const auto& st : r.steps) {
+                    if (st.maneuver == shiori::ManeuverType::UTurn) ++uturns;
+                    if (st.maneuver == shiori::ManeuverType::TurnRight) ++rights;
+                    if (st.maneuver == shiori::ManeuverType::TurnLeft && st.road_name.find(kXinhai) != std::string::npos)
+                        ++lefts_xinhai;
+                }
+                ASSERT_TRUE(r.link_ids.size() == 3u && uturns == 0 && rights == 0 && lefts_xinhai == 1,
+                            "Test 24a must traverse all 3 links and emit 0 UTurn, 0 TurnRight, 1 TurnLeft onto 辛亥路一段");
+            }
+
+            // 24b. Leading zero-displacement sliver at i==0 (no empty-vector crash!)
+            {
+                std::vector<SynNode> nd = {
+                    {303050, 2768076}, // 0: leading sliver start (in cell 0)
+                    {303050, 2768076}, // 1: leading sliver end
+                    {303236, 2767890}, // 2: junction
+                    {303450, 2767976}, // 3: Xinhai NE (in cell 4)
+                };
+                std::vector<SynLink> lk = {
+                    {0, 1, kTingzhou, 1u,   4u, 0x01u, false}, // leading sliver at i==0
+                    {1, 2, kTingzhou, 263u, 4u, 0x01u, false},
+                    {2, 3, kXinhai,   231u, 3u, 0x01u, false},
+                };
+                shiori::RouteResult r{};
+                ASSERT_TRUE(buildAndRoute("24b", nd, lk, {303050.0, 2768076.0}, {303440.0, 2767972.0},
+                                          shiori::VehicleType::Car, r) && r.success,
+                            "Test 24b leading sliver route failed");
+                int uturns = 0, lefts_xinhai = 0;
+                for (const auto& st : r.steps) {
+                    if (st.maneuver == shiori::ManeuverType::UTurn) ++uturns;
+                    if (st.maneuver == shiori::ManeuverType::TurnLeft && st.road_name.find(kXinhai) != std::string::npos)
+                        ++lefts_xinhai;
+                }
+                ASSERT_TRUE(!r.link_ids.empty() && r.link_ids.front() == 0u && uturns == 0 && lefts_xinhai == 1,
+                            "Test 24b leading sliver must start on sliver (i==0), not crash, and emit 1 TurnLeft onto 辛亥路一段");
+            }
+
+            // 24c. Two consecutive zero-displacement slivers before left turn
+            {
+                std::vector<SynNode> nd = {
+                    {303050, 2768076}, // 0
+                    {303236, 2767890}, // 1
+                    {303236, 2767890}, // 2: sliver 1
+                    {303236, 2767890}, // 3: sliver 2
+                    {303450, 2767976}, // 4: Xinhai NE
+                };
+                std::vector<SynLink> lk = {
+                    {0, 1, kTingzhou, 263u, 4u, 0x01u, false},
+                    {1, 2, kTingzhou, 1u,   4u, 0x01u, false},
+                    {2, 3, kTingzhou, 1u,   4u, 0x01u, false},
+                    {3, 4, kXinhai,   231u, 3u, 0x01u, false},
+                };
+                shiori::RouteResult r{};
+                ASSERT_TRUE(buildAndRoute("24c", nd, lk, {303060.0, 2768066.0}, {303440.0, 2767972.0},
+                                          shiori::VehicleType::Car, r) && r.success,
+                            "Test 24c double sliver route failed");
+                int uturns = 0, rights = 0, lefts_xinhai = 0;
+                for (const auto& st : r.steps) {
+                    if (st.maneuver == shiori::ManeuverType::UTurn) ++uturns;
+                    if (st.maneuver == shiori::ManeuverType::TurnRight) ++rights;
+                    if (st.maneuver == shiori::ManeuverType::TurnLeft && st.road_name.find(kXinhai) != std::string::npos)
+                        ++lefts_xinhai;
+                }
+                ASSERT_TRUE(r.link_ids.size() == 4u && uturns == 0 && rights == 0 && lefts_xinhai == 1,
+                            "Test 24c double consecutive slivers must emit 0 UTurn, 0 TurnRight, 1 TurnLeft onto 辛亥路一段");
+            }
+
+            // 24d. Trailing zero-displacement sliver at i==n_links-1
+            {
+                std::vector<SynNode> nd = {
+                    {303050, 2768076}, // 0
+                    {303236, 2767890}, // 1
+                    {303450, 2767976}, // 2
+                    {303450, 2767976}, // 3: trailing sliver (in cell 4)
+                };
+                std::vector<SynLink> lk = {
+                    {0, 1, kTingzhou, 263u, 4u, 0x01u, false},
+                    {1, 2, kXinhai,   231u, 3u, 0x01u, false},
+                    {2, 3, kXinhai,   1u,   3u, 0x01u, false},
+                };
+                shiori::RouteResult r{};
+                ASSERT_TRUE(buildAndRoute("24d", nd, lk, {303060.0, 2768066.0}, {303450.0, 2767976.0},
+                                          shiori::VehicleType::Car, r) && r.success,
+                            "Test 24d trailing sliver route failed");
+                int uturns = 0, lefts_xinhai = 0;
+                for (const auto& st : r.steps) {
+                    if (st.maneuver == shiori::ManeuverType::UTurn) ++uturns;
+                    if (st.maneuver == shiori::ManeuverType::TurnLeft && st.road_name.find(kXinhai) != std::string::npos)
+                        ++lefts_xinhai;
+                }
+                ASSERT_TRUE(!r.link_ids.empty() && r.link_ids.back() == 2u && uturns == 0 && lefts_xinhai == 1 &&
+                            !r.steps.empty() && r.steps.back().maneuver == shiori::ManeuverType::Arrive,
+                            "Test 24d trailing sliver must end on sliver (i==n-1), emit 0 UTurn, 1 TurnLeft, and clean Arrive");
+            }
+
+            // 24e. Scooter TwoStageLeftTurn immediately following a zero-displacement sliver (Gate 1 Guard #4a)
+            {
+                std::vector<SynNode> nd = {
+                    {303050, 2768076}, // 0
+                    {303236, 2767890}, // 1
+                    {303236, 2767890}, // 2: sliver after hook-flagged approach
+                    {303450, 2767976}, // 3: Xinhai NE
+                };
+                std::vector<SynLink> lk = {
+                    {0, 1, kTingzhou, 263u, 4u, 0x01u, true},  // hook_fwd=true!
+                    {1, 2, kTingzhou, 1u,   4u, 0x01u, false}, // 0m sliver!
+                    {2, 3, kXinhai,   231u, 3u, 0x01u, false},
+                };
+                shiori::RouteResult r{};
+                ASSERT_TRUE(buildAndRoute("24e", nd, lk, {303060.0, 2768066.0}, {303440.0, 2767972.0},
+                                          shiori::VehicleType::Scooter, r) && r.success,
+                            "Test 24e scooter hook-turn after sliver route failed");
+                int uturns = 0, hook_steps = 0;
+                for (const auto& st : r.steps) {
+                    if (st.maneuver == shiori::ManeuverType::UTurn) ++uturns;
+                    if (st.maneuver == shiori::ManeuverType::TwoStageLeftTurn) ++hook_steps;
+                }
+                ASSERT_TRUE(r.link_ids.size() == 3u && uturns == 0 && r.hook_turn_count >= 1u && hook_steps == 1,
+                            "Test 24e scooter TwoStageLeftTurn must NOT be suppressed after a 0m sliver");
+            }
+
+            // 24f. Live Pack Jianguo 08:00 Case A (Shida Rd -> Neihu, Tingzhou Rd Sec 3 -> Xinhai Rd Sec 1)
+            {
+                shiori::RouteOptions opts{};
+                opts.vehicle = shiori::VehicleType::Car;
+                opts.has_origin_heading = true;
+                opts.origin_heading_deg = 90.0;
+                opts.use_offline_traffic = true;
+                opts.has_eval_time = true;
+                opts.eval_mmdd = 1216;
+                opts.eval_hhmm = 800;
+                opts.eval_weekday_bit = static_cast<uint8_t>(1u << 3);
+                const auto r = ctx.calculateRoute({121.52505, 25.02091}, {121.59200, 25.07500}, opts);
+                ASSERT_TRUE(r.success, "Test 24f Jianguo 08:00 Case A route failed");
+                int uturn_cnt = 0;
+                int zero_gap_uturn_right = 0;
+                bool found_xinhai_left = false;
+                for (size_t si = 0; si < r.steps.size(); ++si) {
+                    const auto& st = r.steps[si];
+                    if (st.maneuver == shiori::ManeuverType::UTurn) {
+                        ++uturn_cnt;
+                        if (si + 1 < r.steps.size() &&
+                            r.steps[si + 1].maneuver == shiori::ManeuverType::TurnRight &&
+                            st.distance_m <= 2.0) {
+                            ++zero_gap_uturn_right;
+                        }
+                    }
+                    if (st.maneuver == shiori::ManeuverType::TurnLeft &&
+                        st.road_name.find(kXinhai) != std::string::npos) {
+                        found_xinhai_left = true;
+                    }
+                }
+                ASSERT_TRUE(uturn_cnt == 0 && zero_gap_uturn_right == 0 && found_xinhai_left,
+                            "Test 24f Jianguo 08:00 Case A must have 0 UTurn, 0 UTurn+TurnRight(<=2m), and TurnLeft onto 辛亥路一段");
+                std::printf("[PASS] Test 24 B-10 Zero-Displacement Sliver Suite (5 synthetic edge cases + Live Jianguo 08:00 Case A: %.0fm, %zu steps, 0 UTurn, TurnLeft onto Xinhai Rd Sec 1)\n",
+                            r.total_distance_m, r.steps.size());
+            }
+            return 0;
+        };
+        if (testB10ZeroDisplacementSliverNoPhantomUTurn() != 0) return 1;
+    }
+
     ctx.close();
     std::printf("=== ALL SHIORIMAPCORE V2 TESTS PASSED ===\n");
     return 0;

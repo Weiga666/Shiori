@@ -23011,6 +23011,177 @@
       "set": {
         "name": "中華路一段261巷"
       }
+    },
+    {
+      "id": "v52_veh001_V02_L587336",
+      "enabled": true,
+      "note": "v52 Stream B narrow alley scooter-only (0,0,1): V02_L587336 西園路二段52巷14弄 (SV 2025年1月)",
+      "lat": 25.0313748,
+      "lon": 121.4962547,
+      "heading_deg": 197.3,
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "min_length_m": 85,
+      "max_length_m": 95,
+      "link_id_hint": 587336,
+      "set": {
+        "allow_car": 0,
+        "allow_bigbike": 0,
+        "allow_scooter": 1
+      }
+    },
+    {
+      "id": "v52_veh001_V06_L1204999",
+      "enabled": true,
+      "note": "v52 Stream B narrow alley scooter-only (0,0,1): V06_L1204999 忠孝街69巷 (SV 2025年9月)",
+      "lat": 23.9746657,
+      "lon": 121.6057394,
+      "heading_deg": 55.1,
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "min_length_m": 31,
+      "max_length_m": 41,
+      "link_id_hint": 1204999,
+      "set": {
+        "allow_car": 0,
+        "allow_bigbike": 0,
+        "allow_scooter": 1
+      }
+    },
+    {
+      "id": "v52_veh001_V07_L1347175",
+      "enabled": true,
+      "note": "v52 Stream B narrow alley scooter-only (0,0,1): V07_L1347175 仁安街103巷 (SV 2024年4月)",
+      "lat": 25.1461686,
+      "lon": 121.7464379,
+      "heading_deg": 121.0,
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "min_length_m": 31,
+      "max_length_m": 41,
+      "link_id_hint": 1347175,
+      "set": {
+        "allow_car": 0,
+        "allow_bigbike": 0,
+        "allow_scooter": 1
+      }
+    },
+    {
+      "id": "v52_veh001_V08_L1348600",
+      "enabled": true,
+      "note": "v52 Stream B narrow alley scooter-only (0,0,1): V08_L1348600 精武路393巷 (SV 2025年12月)",
+      "lat": 24.1483677,
+      "lon": 120.6788535,
+      "heading_deg": 132.7,
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "min_length_m": 13,
+      "max_length_m": 23,
+      "link_id_hint": 1348600,
+      "set": {
+        "allow_car": 0,
+        "allow_bigbike": 0,
+        "allow_scooter": 1
+      }
+    },
+    {
+      "id": "v52_veh001_V09_L1348603",
+      "enabled": true,
+      "note": "v52 Stream B narrow alley scooter-only (0,0,1): V09_L1348603 原子街26巷 (SV 2024年11月)",
+      "lat": 24.1459836,
+      "lon": 120.6745887,
+      "heading_deg": 131.2,
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "min_length_m": 28,
+      "max_length_m": 38,
+      "link_id_hint": 1348603,
+      "set": {
+        "allow_car": 0,
+        "allow_bigbike": 0,
+        "allow_scooter": 1
+      }
+    },
+    {
+      "id": "v52_veh001_V10_L1353218",
+      "enabled": true,
+      "note": "v52 Stream B narrow alley scooter-only (0,0,1): V10_L1353218 文光路36巷 (SV 2026年5月)",
+      "lat": 23.5719269,
+      "lon": 119.5701008,
+      "heading_deg": 117.1,
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "min_length_m": 26,
+      "max_length_m": 36,
+      "link_id_hint": 1353218,
+      "set": {
+        "allow_car": 0,
+        "allow_bigbike": 0,
+        "allow_scooter": 1
+      }
+    },
+    {
+      "id": "v52_veh001_V11_L1357702",
+      "enabled": true,
+      "note": "v52 Stream B narrow alley scooter-only (0,0,1): V11_L1357702 林森路347巷 (SV 2026年2月)",
+      "lat": 23.6789158,
+      "lon": 121.4189874,
+      "heading_deg": 239.1,
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "min_length_m": 20,
+      "max_length_m": 30,
+      "link_id_hint": 1357702,
+      "set": {
+        "allow_car": 0,
+        "allow_bigbike": 0,
+        "allow_scooter": 1
+      }
+    },
+    {
+      "id": "v52_veh001_V12_L1357842",
+      "enabled": true,
+      "note": "v52 Stream B narrow alley scooter-only (0,0,1): V12_L1357842 光復街44巷 (SV 2025年9月)",
+      "lat": 23.9765011,
+      "lon": 121.6079335,
+      "heading_deg": 53.0,
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "min_length_m": 15,
+      "max_length_m": 25,
+      "link_id_hint": 1357842,
+      "set": {
+        "allow_car": 0,
+        "allow_bigbike": 0,
+        "allow_scooter": 1
+      }
+    },
+    {
+      "id": "v52_veh001_V15_L1358514",
+      "enabled": true,
+      "note": "v52 Stream B narrow alley scooter-only (0,0,1): V15_L1358514 南京西路412巷15弄 (SV 2025年2月)",
+      "lat": 25.052858,
+      "lon": 121.5094459,
+      "heading_deg": 272.9,
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "min_length_m": 44,
+      "max_length_m": 54,
+      "link_id_hint": 1358514,
+      "set": {
+        "allow_car": 0,
+        "allow_bigbike": 0,
+        "allow_scooter": 1
+      }
     }
   ],
   "two_stage_left_turns": [
@@ -23023,6 +23194,538 @@
       "lon": 121.5438,
       "heading_deg": 270,
       "radius_m": 35
+    },
+    {
+      "id": "v52_tst_T02_L1192884",
+      "enabled": true,
+      "note": "v52 Stream B TST T02_L1192884 (西平路, arterial/normal, SV 2024年7月)",
+      "action": "add",
+      "lat": 23.7108015,
+      "lon": 120.5369508,
+      "heading_deg": 312.7,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 1192884
+    },
+    {
+      "id": "v52_tst_T03_L989615",
+      "enabled": true,
+      "note": "v52 Stream B TST T03_L989615 (中科二林大道二段, minor_road/normal, SV 2024年4月)",
+      "action": "add",
+      "lat": 23.9430215,
+      "lon": 120.4167069,
+      "heading_deg": 319.3,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 989615
+    },
+    {
+      "id": "v52_tst_T04_L1264597",
+      "enabled": true,
+      "note": "v52 Stream B TST T04_L1264597 (南部橫貫公路, arterial/normal, SV 2025年7月)",
+      "action": "add",
+      "lat": 23.0635132,
+      "lon": 120.3358277,
+      "heading_deg": 241.8,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 1264597
+    },
+    {
+      "id": "v52_tst_T05_L430275",
+      "enabled": true,
+      "note": "v52 Stream B TST T05_L430275 (縱貫公路, arterial/normal, SV 2026年4月)",
+      "action": "add",
+      "lat": 23.1746954,
+      "lon": 120.3383844,
+      "heading_deg": 2.7,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 430275
+    },
+    {
+      "id": "v52_tst_T06_L1112066",
+      "enabled": true,
+      "note": "v52 Stream B TST T06_L1112066 (奇美路二段, arterial/normal, SV 2026年3月)",
+      "action": "add",
+      "lat": 23.2912481,
+      "lon": 120.3255485,
+      "heading_deg": 161.5,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 1112066
+    },
+    {
+      "id": "v52_tst_T15_L433424",
+      "enabled": true,
+      "note": "v52 Stream B TST T15_L433424 (縱貫公路, arterial/normal, SV 2026年3月)",
+      "action": "add",
+      "lat": 23.2484515,
+      "lon": 120.3138362,
+      "heading_deg": 346.0,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 433424
+    },
+    {
+      "id": "v52_tst_T16_L436109",
+      "enabled": true,
+      "note": "v52 Stream B TST T16_L436109 (環西路二段, collector/normal, SV 2025年8月)",
+      "action": "add",
+      "lat": 23.10396,
+      "lon": 120.2743403,
+      "heading_deg": 162.3,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 436109
+    },
+    {
+      "id": "v52_tst_T17_L1197620",
+      "enabled": true,
+      "note": "v52 Stream B TST T17_L1197620 (安明路一段, arterial/normal, SV 2023年7月)",
+      "action": "add",
+      "lat": 23.0185393,
+      "lon": 120.1782222,
+      "heading_deg": 140.0,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 1197620
+    },
+    {
+      "id": "v52_tst_T18_L447325",
+      "enabled": true,
+      "note": "v52 Stream B TST T18_L447325 (成功路, arterial/normal, SV 2026年3月)",
+      "action": "add",
+      "lat": 22.7577168,
+      "lon": 120.3103105,
+      "heading_deg": 344.2,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 447325
+    },
+    {
+      "id": "v52_tst_T19_L205317",
+      "enabled": true,
+      "note": "v52 Stream B TST T19_L205317 (聖森路, collector/normal, SV 2024年7月)",
+      "action": "add",
+      "lat": 22.801799,
+      "lon": 120.3116481,
+      "heading_deg": 175.6,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 205317
+    },
+    {
+      "id": "v52_tst_T20_L428322",
+      "enabled": true,
+      "note": "v52 Stream B TST T20_L428322 (高鐵二路, collector/normal, SV 2025年1月)",
+      "action": "add",
+      "lat": 22.9299583,
+      "lon": 120.2800961,
+      "heading_deg": 341.9,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 428322
+    },
+    {
+      "id": "v52_tst_T23_L413296",
+      "enabled": true,
+      "note": "v52 Stream B TST T23_L413296 (北安路一段, minor_road/normal, SV 2025年2月)",
+      "action": "add",
+      "lat": 23.0163079,
+      "lon": 120.2108131,
+      "heading_deg": 100.5,
+      "direction": "backward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 413296
+    },
+    {
+      "id": "v52_tst_T25_L299064",
+      "enabled": true,
+      "note": "v52 Stream B TST T25_L299064 (瑞隆東路, minor_road/normal, SV 2026年1月)",
+      "action": "add",
+      "lat": 22.6061966,
+      "lon": 120.3407861,
+      "heading_deg": 264.9,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 299064
+    },
+    {
+      "id": "v52_tst_T26_L16864",
+      "enabled": true,
+      "note": "v52 Stream B TST T26_L16864 (市道188線, major_road/under_viaduct, SV 2026年5月)",
+      "action": "add",
+      "lat": 22.5863012,
+      "lon": 120.4097803,
+      "heading_deg": 90.5,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "under_viaduct",
+      "link_id_hint": 16864
+    },
+    {
+      "id": "v52_tst_T27_L340178",
+      "enabled": true,
+      "note": "v52 Stream B TST T27_L340178 (市道188線, major_road/under_viaduct, SV 2024年9月)",
+      "action": "add",
+      "lat": 22.5866537,
+      "lon": 120.4101897,
+      "heading_deg": 274.1,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "under_viaduct",
+      "link_id_hint": 340178
+    },
+    {
+      "id": "v52_tst_T28_L334731",
+      "enabled": true,
+      "note": "v52 Stream B TST T28_L334731 (高鳳一路, minor_road/normal, SV 2026年10月)",
+      "action": "add",
+      "lat": 22.5866933,
+      "lon": 120.3669522,
+      "heading_deg": 157.6,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 334731
+    },
+    {
+      "id": "v52_tst_T29_L1311735",
+      "enabled": true,
+      "note": "v52 Stream B TST T29_L1311735 (過埤路, major_road/under_viaduct, SV 2026年10月)",
+      "action": "add",
+      "lat": 22.5898887,
+      "lon": 120.3627663,
+      "heading_deg": 91.7,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "under_viaduct",
+      "link_id_hint": 1311735
+    },
+    {
+      "id": "v52_tst_T31_L18771",
+      "enabled": true,
+      "note": "v52 Stream B TST T31_L18771 (班超路, minor_road/normal, SV 2024年8月)",
+      "action": "add",
+      "lat": 22.5990482,
+      "lon": 120.3264712,
+      "heading_deg": 342.4,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 18771
+    },
+    {
+      "id": "v52_tst_T32_L13069",
+      "enabled": true,
+      "note": "v52 Stream B TST T32_L13069 (中山二路, arterial/slow_lane, SV 2026年6月)",
+      "action": "add",
+      "lat": 22.6088986,
+      "lon": 120.3065539,
+      "heading_deg": 340.7,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "slow_lane",
+      "link_id_hint": 13069
+    },
+    {
+      "id": "v52_tst_T34_L9971",
+      "enabled": true,
+      "note": "v52 Stream B TST T34_L9971 (四維四路, minor_road/slow_lane, SV 2026年6月)",
+      "action": "add",
+      "lat": 22.6142919,
+      "lon": 120.2929346,
+      "heading_deg": 117.5,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "slow_lane",
+      "link_id_hint": 9971
+    },
+    {
+      "id": "v52_tst_T35_L1265177",
+      "enabled": true,
+      "note": "v52 Stream B TST T35_L1265177 (博愛四路, major_road/normal, SV 2026年2月)",
+      "action": "add",
+      "lat": 22.6890128,
+      "lon": 120.3180458,
+      "heading_deg": 13.9,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 1265177
+    },
+    {
+      "id": "v52_tst_T39_L1069417",
+      "enabled": true,
+      "note": "v52 Stream B TST T39_L1069417 (新生南路一段, major_road/slow_lane, SV 2025年4月)",
+      "action": "add",
+      "lat": 25.0368197,
+      "lon": 121.5326676,
+      "heading_deg": 180.9,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "slow_lane",
+      "link_id_hint": 1069417
+    },
+    {
+      "id": "v52_tst_T40_L301974",
+      "enabled": true,
+      "note": "v52 Stream B TST T40_L301974 (長安東路二段, minor_road/normal, SV 2025年4月)",
+      "action": "add",
+      "lat": 25.0483936,
+      "lon": 121.5364913,
+      "heading_deg": 272.3,
+      "direction": "backward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 301974
+    },
+    {
+      "id": "v52_tst_T41_L6332",
+      "enabled": true,
+      "note": "v52 Stream B TST T41_L6332 (民族路, major_road/normal, SV 2025年5月)",
+      "action": "add",
+      "lat": 25.0069719,
+      "lon": 121.4701572,
+      "heading_deg": 289.0,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 6332
+    },
+    {
+      "id": "v52_tst_T42_L862093",
+      "enabled": true,
+      "note": "v52 Stream B TST T42_L862093 (新北大道三段, arterial/under_viaduct, SV 2025年4月)",
+      "action": "add",
+      "lat": 25.0605378,
+      "lon": 121.457748,
+      "heading_deg": 270.4,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "under_viaduct",
+      "link_id_hint": 862093
+    },
+    {
+      "id": "v52_tst_T44_L1250920",
+      "enabled": true,
+      "note": "v52 Stream B TST T44_L1250920 (忠義路二段, lane/normal, SV 2025年11月)",
+      "action": "add",
+      "lat": 25.0415101,
+      "lon": 121.354388,
+      "heading_deg": 31.5,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 1250920
+    },
+    {
+      "id": "v52_tst_T45_L651229",
+      "enabled": true,
+      "note": "v52 Stream B TST T45_L651229 (忠義路一段, major_road/slow_lane, SV 2025年11月)",
+      "action": "add",
+      "lat": 25.0313098,
+      "lon": 121.3556638,
+      "heading_deg": 176.0,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "slow_lane",
+      "link_id_hint": 651229
+    },
+    {
+      "id": "v52_tst_T46_L1278334",
+      "enabled": true,
+      "note": "v52 Stream B TST T46_L1278334 (忠義路一段, major_road/slow_lane, SV 2026年7月)",
+      "action": "add",
+      "lat": 25.0089068,
+      "lon": 121.3451245,
+      "heading_deg": 14.6,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "slow_lane",
+      "link_id_hint": 1278334
+    },
+    {
+      "id": "v52_tst_T47_L403636",
+      "enabled": true,
+      "note": "v52 Stream B TST T47_L403636 (高鐵北路三段, arterial/slow_lane, SV 2026年3月)",
+      "action": "add",
+      "lat": 25.0242578,
+      "lon": 121.2258848,
+      "heading_deg": 222.4,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "slow_lane",
+      "link_id_hint": 403636
+    },
+    {
+      "id": "v52_tst_T48_L473853",
+      "enabled": true,
+      "note": "v52 Stream B TST T48_L473853 (領航北路四段, minor_road/slow_lane, SV 2026年3月)",
+      "action": "add",
+      "lat": 25.0213723,
+      "lon": 121.2235909,
+      "heading_deg": 130.5,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "slow_lane",
+      "link_id_hint": 473853
+    },
+    {
+      "id": "v52_tst_T49_L211711",
+      "enabled": true,
+      "note": "v52 Stream B TST T49_L211711 (園航路, minor_road/normal, SV 2026年4月)",
+      "action": "add",
+      "lat": 25.0619355,
+      "lon": 121.1751628,
+      "heading_deg": 335.2,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 211711
+    },
+    {
+      "id": "v52_tst_T50_L638564",
+      "enabled": true,
+      "note": "v52 Stream B TST T50_L638564 (南青路, arterial/normal, SV 2026年10月)",
+      "action": "add",
+      "lat": 25.0544841,
+      "lon": 121.2636182,
+      "heading_deg": 63.4,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 638564
+    },
+    {
+      "id": "v52_tst_T52_L17324",
+      "enabled": true,
+      "note": "v52 Stream B TST T52_L17324 (普忠路, minor_road/normal, SV 2026年5月)",
+      "action": "add",
+      "lat": 24.9577191,
+      "lon": 121.249135,
+      "heading_deg": 139.3,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 17324
+    },
+    {
+      "id": "v52_tst_T54_L824540",
+      "enabled": true,
+      "note": "v52 Stream B TST T54_L824540 (銅科六路, collector/normal, SV 2026年4月)",
+      "action": "add",
+      "lat": 24.4606911,
+      "lon": 120.7576658,
+      "heading_deg": 49.9,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 824540
+    },
+    {
+      "id": "v52_tst_T57_L827365",
+      "enabled": true,
+      "note": "v52 Stream B TST T57_L827365 (台灣大道四段, arterial/slow_lane, SV 2025年12月)",
+      "action": "add",
+      "lat": 24.1812073,
+      "lon": 120.6188915,
+      "heading_deg": 118.1,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "slow_lane",
+      "link_id_hint": 827365
+    },
+    {
+      "id": "v52_tst_T59_L46647",
+      "enabled": true,
+      "note": "v52 Stream B TST T59_L46647 (臨港路四段, arterial/slow_lane, SV 2026年1月)",
+      "action": "add",
+      "lat": 24.2561968,
+      "lon": 120.5258579,
+      "heading_deg": 21.6,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "slow_lane",
+      "link_id_hint": 46647
+    },
+    {
+      "id": "v52_tst_T60_L790642",
+      "enabled": true,
+      "note": "v52 Stream B TST T60_L790642 (民安路, minor_road/normal, SV 2026年1月)",
+      "action": "add",
+      "lat": 24.2553446,
+      "lon": 120.5453497,
+      "heading_deg": 201.4,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 790642
+    },
+    {
+      "id": "v52_tst_T61_L45307",
+      "enabled": true,
+      "note": "v52 Stream B TST T61_L45307 (東大高架道, major_road/normal, SV 2026年2月)",
+      "action": "add",
+      "lat": 24.8108223,
+      "lon": 120.970073,
+      "heading_deg": 325.1,
+      "direction": "forward",
+      "radius_m": 12.0,
+      "max_angle_deg": 25.0,
+      "require_road_form": "normal",
+      "link_id_hint": 45307
     }
   ],
   "turn_restrictions": [
@@ -39825,6 +40528,1506 @@
       "applies_scooter": 1,
       "days": "all",
       "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B6_B_139724_1400",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B6_B_139724_1400 (+1289019,+1289007): 新竹交流道(freeway/freeway_ramp) -> 新竹交流道(freeway/freeway_ramp)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.7977347,
+          "lon": 121.0084847,
+          "heading_deg": 148.2,
+          "link_id_hint": 1289019
+        },
+        {
+          "lat": 24.7976906,
+          "lon": 121.0084594,
+          "heading_deg": 264.3,
+          "link_id_hint": 1289007
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B6_B_1019513_4930",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B6_B_1019513_4930 (+1289015,+1289020): 新竹交流道(freeway/freeway_ramp) -> 新竹交流道(freeway/freeway_ramp)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.7978294,
+          "lon": 121.0083921,
+          "heading_deg": 66.9,
+          "link_id_hint": 1289015
+        },
+        {
+          "lat": 24.7978064,
+          "lon": 121.0084373,
+          "heading_deg": 149.8,
+          "link_id_hint": 1289020
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B6_B_217159_1882",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B6_B_217159_1882 (+247501,+318299): 環中路二段(arterial/interchange_ramp) -> 環中路一段(minor_road/normal)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.1996475,
+          "lon": 120.655636,
+          "heading_deg": 199.6,
+          "link_id_hint": 247501
+        },
+        {
+          "lat": 24.1995886,
+          "lon": 120.6556897,
+          "heading_deg": 67.8,
+          "link_id_hint": 318299
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B6_B_948233_4695",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B6_B_948233_4695 (+1167020,+1167025): 中山路(expressway/interchange_ramp) -> 中山路(expressway/interchange_ramp)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.9778742,
+          "lon": 121.5236149,
+          "heading_deg": 208.8,
+          "link_id_hint": 1167020
+        },
+        {
+          "lat": 24.9778094,
+          "lon": 121.5236233,
+          "heading_deg": 121.7,
+          "link_id_hint": 1167025
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B7_B_78536_1032",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B7_B_78536_1032 (+279335,+73241): 環河路(lane/normal) -> 環河路(major_road/normal)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 22.6539583,
+          "lon": 120.4492111,
+          "heading_deg": 275.6,
+          "link_id_hint": 279335
+        },
+        {
+          "lat": 22.6539214,
+          "lon": 120.4491653,
+          "heading_deg": 162.5,
+          "link_id_hint": 73241
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B7_B_78537_1033",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B7_B_78537_1033 (+73241,+365589): 環河路(major_road/normal) -> 環河路(lane/normal)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 22.6539214,
+          "lon": 120.4491653,
+          "heading_deg": 162.5,
+          "link_id_hint": 73241
+        },
+        {
+          "lat": 22.6539161,
+          "lon": 120.4492256,
+          "heading_deg": 49.2,
+          "link_id_hint": 365589
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B7_B_572000_3721",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B7_B_572000_3721 (+717340,+638606): 高鐵北路三段(lane/normal) -> 高鐵北路三段(expressway/normal)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 25.0283385,
+          "lon": 121.2302455,
+          "heading_deg": 128.8,
+          "link_id_hint": 717340
+        },
+        {
+          "lat": 25.0283441,
+          "lon": 121.2304011,
+          "heading_deg": 43.8,
+          "link_id_hint": 638606
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B4_B4_50387_37",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B4_B4_50387_37 (+288450,+494261,+11378): 東大路一段(major_road/interchange_ramp) -> 東大路一段(local/underpass_surface)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.8048691,
+          "lon": 120.9746752,
+          "heading_deg": 324.4,
+          "link_id_hint": 288450
+        },
+        {
+          "lat": 24.805771,
+          "lon": 120.9738315,
+          "heading_deg": 233.7,
+          "link_id_hint": 494261
+        },
+        {
+          "lat": 24.8052848,
+          "lon": 120.9740005,
+          "heading_deg": 146.1,
+          "link_id_hint": 11378
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B4_B4_50387_38",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B4_B4_50387_38 (+288450,+494261,+45292): 東大路一段(major_road/interchange_ramp) -> 東大陸橋(minor_road/arterial_viaduct)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.8048691,
+          "lon": 120.9746752,
+          "heading_deg": 324.4,
+          "link_id_hint": 288450
+        },
+        {
+          "lat": 24.805771,
+          "lon": 120.9738315,
+          "heading_deg": 233.7,
+          "link_id_hint": 494261
+        },
+        {
+          "lat": 24.8040991,
+          "lon": 120.9749615,
+          "heading_deg": 144.8,
+          "link_id_hint": 45292
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B4_B4_62993_58",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B4_B4_62993_58 (+1285645,-585785,+1285649): 三重交流道(expressway/interchange_ramp) -> 三重交流道(expressway/interchange_ramp)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 25.0622841,
+          "lon": 121.4715291,
+          "heading_deg": 119.7,
+          "link_id_hint": 1285645
+        },
+        {
+          "lat": 25.0618697,
+          "lon": 121.4722233,
+          "heading_deg": 32.1,
+          "link_id_hint": 585785
+        },
+        {
+          "lat": 25.0625723,
+          "lon": 121.4714202,
+          "heading_deg": 300.1,
+          "link_id_hint": 1285649
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B4_B4_109707_99",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B4_B4_109707_99 (+104559,-1230754,+188651): 台南支線高速公路(freeway/freeway_viaduct) -> 台南支線高速公路(freeway/freeway_viaduct)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 23.0830323,
+          "lon": 120.1974202,
+          "heading_deg": 220.9,
+          "link_id_hint": 104559
+        },
+        {
+          "lat": 23.0804172,
+          "lon": 120.195374,
+          "heading_deg": 116.0,
+          "link_id_hint": 1230754
+        },
+        {
+          "lat": 23.0829937,
+          "lon": 120.1975194,
+          "heading_deg": 41.0,
+          "link_id_hint": 188651
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B4_B4_158176_135",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B4_B4_158176_135 (+1221235,-154467,+314703): 林厝交流道(expressway/interchange_ramp) -> 林厝交流道(expressway/interchange_ramp)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 23.9412594,
+          "lon": 120.6002069,
+          "heading_deg": 263.4,
+          "link_id_hint": 1221235
+        },
+        {
+          "lat": 23.9411171,
+          "lon": 120.6000499,
+          "heading_deg": 194.6,
+          "link_id_hint": 154467
+        },
+        {
+          "lat": 23.9412994,
+          "lon": 120.6025762,
+          "heading_deg": 81.6,
+          "link_id_hint": 314703
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B4_B4_245091_220",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B4_B4_245091_220 (+245888,+369051,+245898): 萬丹交流道(expressway/interchange_ramp) -> 萬丹交流道(expressway/interchange_ramp)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 22.5724903,
+          "lon": 120.4752029,
+          "heading_deg": 125.2,
+          "link_id_hint": 245888
+        },
+        {
+          "lat": 22.5722735,
+          "lon": 120.4758234,
+          "heading_deg": 11.4,
+          "link_id_hint": 369051
+        },
+        {
+          "lat": 22.572778,
+          "lon": 120.4753428,
+          "heading_deg": 305.7,
+          "link_id_hint": 245898
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B4_B4_245102_221",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B4_B4_245102_221 (+245897,-369051,+245889): 萬丹交流道(expressway/interchange_ramp) -> 萬丹交流道(expressway/interchange_ramp)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 22.5721126,
+          "lon": 120.4764061,
+          "heading_deg": 302.0,
+          "link_id_hint": 245897
+        },
+        {
+          "lat": 22.5722735,
+          "lon": 120.4758234,
+          "heading_deg": 191.4,
+          "link_id_hint": 369051
+        },
+        {
+          "lat": 22.5720542,
+          "lon": 120.4758743,
+          "heading_deg": 125.2,
+          "link_id_hint": 245889
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B4_B4_254828_229",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B4_B4_254828_229 (+256209,+256229,+2699): 基隆路四段(major_road/interchange_ramp) -> 基隆路四段(major_road/under_viaduct)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 25.013422,
+          "lon": 121.5398464,
+          "heading_deg": 226.4,
+          "link_id_hint": 256209
+        },
+        {
+          "lat": 25.0130837,
+          "lon": 121.5395466,
+          "heading_deg": 130.4,
+          "link_id_hint": 256229
+        },
+        {
+          "lat": 25.0134346,
+          "lon": 121.5400363,
+          "heading_deg": 47.3,
+          "link_id_hint": 2699
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B4_B4_258124_233",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B4_B4_258124_233 (+259984,-1110802,+1110808): 澄觀路二段(major_road/tunnel) -> 澄觀路一段(major_road/under_viaduct)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 22.7023114,
+          "lon": 120.3596592,
+          "heading_deg": 188.2,
+          "link_id_hint": 259984
+        },
+        {
+          "lat": 22.7017838,
+          "lon": 120.3596848,
+          "heading_deg": 111.0,
+          "link_id_hint": 1110802
+        },
+        {
+          "lat": 22.7021955,
+          "lon": 120.3598504,
+          "heading_deg": 10.3,
+          "link_id_hint": 1110808
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B4_B4_261654_234",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B4_B4_261654_234 (+436218,+374952,+436220): 台61線匝道(major_road/interchange_ramp) -> 台61線匝道(major_road/interchange_ramp)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.224055,
+          "lon": 120.5222418,
+          "heading_deg": 128.6,
+          "link_id_hint": 436218
+        },
+        {
+          "lat": 24.223977,
+          "lon": 120.5224482,
+          "heading_deg": 20.8,
+          "link_id_hint": 374952
+        },
+        {
+          "lat": 24.2241103,
+          "lon": 120.5222644,
+          "heading_deg": 292.6,
+          "link_id_hint": 436220
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B4_B4_261654_235",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B4_B4_261654_235 (+1221173,+374952,+436220): 台61線匝道(major_road/interchange_ramp) -> 台61線匝道(major_road/interchange_ramp)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.2241704,
+          "lon": 120.5216932,
+          "heading_deg": 110.5,
+          "link_id_hint": 1221173
+        },
+        {
+          "lat": 24.223977,
+          "lon": 120.5224482,
+          "heading_deg": 20.8,
+          "link_id_hint": 374952
+        },
+        {
+          "lat": 24.2241103,
+          "lon": 120.5222644,
+          "heading_deg": 292.6,
+          "link_id_hint": 436220
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B4_B4_315691_363",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B4_B4_315691_363 (+427065,-1119799,+6765): 台北聯絡線(freeway/normal) -> 台北聯絡線(freeway/normal)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 25.0019826,
+          "lon": 121.5997477,
+          "heading_deg": 90.6,
+          "link_id_hint": 427065
+        },
+        {
+          "lat": 25.0019931,
+          "lon": 121.6000623,
+          "heading_deg": 14.9,
+          "link_id_hint": 1119799
+        },
+        {
+          "lat": 25.0020655,
+          "lon": 121.5998285,
+          "heading_deg": 270.8,
+          "link_id_hint": 6765
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B3_B_791798_4404",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B3_B_791798_4404 (+1300502,+1069749): 濱江街(major_road/under_viaduct) -> 濱江街(major_road/under_viaduct)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 25.0733078,
+          "lon": 121.5343193,
+          "heading_deg": 289.5,
+          "link_id_hint": 1300502
+        },
+        {
+          "lat": 25.0732865,
+          "lon": 121.5342439,
+          "heading_deg": 115.4,
+          "link_id_hint": 1069749
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B3_B_2735_54",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B3_B_2735_54 (+257051,+275937): 羅斯福路一段(arterial/divided_road) -> 羅斯福路一段(arterial/divided_road)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 25.0341291,
+          "lon": 121.517333,
+          "heading_deg": 326.8,
+          "link_id_hint": 257051
+        },
+        {
+          "lat": 25.0342561,
+          "lon": 121.5170998,
+          "heading_deg": 146.5,
+          "link_id_hint": 275937
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B3_B_756302_4332",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B3_B_756302_4332 (+1253933,+1253934): 中正路(major_road/fast_lane) -> 中正路(major_road/under_viaduct)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.9935954,
+          "lon": 121.5036283,
+          "heading_deg": 253.7,
+          "link_id_hint": 1253933
+        },
+        {
+          "lat": 24.9934901,
+          "lon": 121.5035912,
+          "heading_deg": 108.3,
+          "link_id_hint": 1253934
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B3_B_287663_2426",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P1_B3_B_287663_2426 (+299697,+292416): 中豐公路(arterial/divided_road) -> 中豐公路(arterial/normal)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.7037526,
+          "lon": 121.0598886,
+          "heading_deg": 33.8,
+          "link_id_hint": 299697
+        },
+        {
+          "lat": 24.7038328,
+          "lon": 121.059781,
+          "heading_deg": 214.0,
+          "link_id_hint": 292416
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L643223",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L643223 (+650924,+1039076,+1039070): 市道153甲線(major_road/bridge) -> (lane/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 23.7821026,
+          "lon": 120.274391,
+          "heading_deg": 190.6,
+          "link_id_hint": 650924
+        },
+        {
+          "lat": 23.7819383,
+          "lon": 120.2743918,
+          "heading_deg": 98.7,
+          "link_id_hint": 1039076
+        },
+        {
+          "lat": 23.781908,
+          "lon": 120.2745401,
+          "heading_deg": 103.9,
+          "link_id_hint": 1039070
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L645970",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L645970 (+1260879,-405679,+405663): 西部濱海公路(arterial/under_viaduct) -> 東西路(lane/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 23.8556637,
+          "lon": 120.2962126,
+          "heading_deg": 190.4,
+          "link_id_hint": 1260879
+        },
+        {
+          "lat": 23.8547538,
+          "lon": 120.2959946,
+          "heading_deg": 286.0,
+          "link_id_hint": 405679
+        },
+        {
+          "lat": 23.8551915,
+          "lon": 120.2940979,
+          "heading_deg": 284.3,
+          "link_id_hint": 405663
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L649689",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L649689 (+6206,-61900,-3000): 民族二路(major_road/normal) -> 六合路(local/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 22.6317995,
+          "lon": 120.31345,
+          "heading_deg": 5.3,
+          "link_id_hint": 6206
+        },
+        {
+          "lat": 22.6321742,
+          "lon": 120.3135346,
+          "heading_deg": 94.8,
+          "link_id_hint": 61900
+        },
+        {
+          "lat": 22.6321285,
+          "lon": 120.3144805,
+          "heading_deg": 93.2,
+          "link_id_hint": 3000
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L651428",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L651428 (+1089395,+530334,+571787): 東西向快速公路 芳苑草屯線(expressway/normal) -> 芳漢路永興段(arterial/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 23.9370648,
+          "lon": 120.3273247,
+          "heading_deg": 291.9,
+          "link_id_hint": 1089395
+        },
+        {
+          "lat": 23.9378254,
+          "lon": 120.3253772,
+          "heading_deg": 294.2,
+          "link_id_hint": 530334
+        },
+        {
+          "lat": 23.9377865,
+          "lon": 120.325298,
+          "heading_deg": 206.9,
+          "link_id_hint": 571787
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L667037",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L667037 (+510053,-996615): (track/normal) -> 西埔橋(arterial/bridge)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 23.0455259,
+          "lon": 120.4420333,
+          "heading_deg": 115.5,
+          "link_id_hint": 510053
+        },
+        {
+          "lat": 23.0468619,
+          "lon": 120.4438628,
+          "heading_deg": 37.7,
+          "link_id_hint": 996615
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L669026",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L669026 (+20022,-407805): 新光陸橋(arterial/overpass) -> 光聖路(local/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 23.6840662,
+          "lon": 120.4902837,
+          "heading_deg": 286.4,
+          "link_id_hint": 20022
+        },
+        {
+          "lat": 23.6847075,
+          "lon": 120.4877159,
+          "heading_deg": 163.8,
+          "link_id_hint": 407805
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L670201",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L670201 (+1015435,+1015436,+92625,+522049): 九如路三段(arterial/normal) -> 九如路三段(arterial/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 22.7515037,
+          "lon": 120.4913046,
+          "heading_deg": 188.2,
+          "link_id_hint": 1015435
+        },
+        {
+          "lat": 22.7513096,
+          "lon": 120.4912798,
+          "heading_deg": 182.3,
+          "link_id_hint": 1015436
+        },
+        {
+          "lat": 22.7512792,
+          "lon": 120.4913363,
+          "heading_deg": 77.3,
+          "link_id_hint": 92625
+        },
+        {
+          "lat": 22.7521474,
+          "lon": 120.4915188,
+          "heading_deg": 8.5,
+          "link_id_hint": 522049
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L672434",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L672434 (+814319,+629382): 市道172乙線(major_road/normal) -> (lane/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 23.3421667,
+          "lon": 120.4720885,
+          "heading_deg": 7.6,
+          "link_id_hint": 814319
+        },
+        {
+          "lat": 23.3434135,
+          "lon": 120.4716931,
+          "heading_deg": 67.7,
+          "link_id_hint": 629382
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L676111",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L676111 (-1223021,+1212346): 清水路(minor_road/normal) -> 清水路(arterial/interchange_ramp)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 22.9658359,
+          "lon": 120.5332497,
+          "heading_deg": 12.0,
+          "link_id_hint": 1223021
+        },
+        {
+          "lat": 22.9659435,
+          "lon": 120.5332681,
+          "heading_deg": 212.0,
+          "link_id_hint": 1212346
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L689225",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L689225 (+505349,+312469,+312470): 環中路二段(minor_road/under_viaduct) -> 廣福路(major_road/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.1955153,
+          "lon": 120.6459674,
+          "heading_deg": 240.5,
+          "link_id_hint": 505349
+        },
+        {
+          "lat": 24.1947052,
+          "lon": 120.6442942,
+          "heading_deg": 321.8,
+          "link_id_hint": 312469
+        },
+        {
+          "lat": 24.1954089,
+          "lon": 120.6436808,
+          "heading_deg": 321.5,
+          "link_id_hint": 312470
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L689232",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L689232 (+505351,-312467,-888183): 環中路二段(minor_road/under_viaduct) -> 廣福路(major_road/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.1920168,
+          "lon": 120.6416028,
+          "heading_deg": 37.8,
+          "link_id_hint": 505351
+        },
+        {
+          "lat": 24.1944638,
+          "lon": 120.644486,
+          "heading_deg": 147.3,
+          "link_id_hint": 312467
+        },
+        {
+          "lat": 24.19421,
+          "lon": 120.6446402,
+          "heading_deg": 152.9,
+          "link_id_hint": 888183
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L689302",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L689302 (+51554,+836584,+1215350): 環中路四段(minor_road/under_viaduct) -> 向上路四段(major_road/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.1473862,
+          "lon": 120.6232196,
+          "heading_deg": 183.4,
+          "link_id_hint": 51554
+        },
+        {
+          "lat": 24.1451836,
+          "lon": 120.6230235,
+          "heading_deg": 272.2,
+          "link_id_hint": 836584
+        },
+        {
+          "lat": 24.1452015,
+          "lon": 120.6226265,
+          "heading_deg": 273.2,
+          "link_id_hint": 1215350
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L689770",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L689770 (-287216,-287215,+953463): 光日路(major_road/underpass_surface) -> (local/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.1074809,
+          "lon": 120.6252357,
+          "heading_deg": 189.9,
+          "link_id_hint": 287216
+        },
+        {
+          "lat": 24.1072805,
+          "lon": 120.6251981,
+          "heading_deg": 189.7,
+          "link_id_hint": 287215
+        },
+        {
+          "lat": 24.107214,
+          "lon": 120.6255568,
+          "heading_deg": 99.2,
+          "link_id_hint": 953463
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L697506",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L697506 (+860902,+110370): 龍汶公路(arterial/normal) -> (arterial/interchange_ramp)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.6113672,
+          "lon": 120.76016,
+          "heading_deg": 104.9,
+          "link_id_hint": 860902
+        },
+        {
+          "lat": 24.6112433,
+          "lon": 120.7603796,
+          "heading_deg": 202.1,
+          "link_id_hint": 110370
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L699789",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L699789 (+1003005,+1300363): 銅鑼交流道(freeway/freeway_ramp) -> 銅鑼交流道(freeway/freeway_ramp)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.4760602,
+          "lon": 120.7851146,
+          "heading_deg": 101.7,
+          "link_id_hint": 1003005
+        },
+        {
+          "lat": 24.476019,
+          "lon": 120.7851476,
+          "heading_deg": 203.2,
+          "link_id_hint": 1300363
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 0,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L712605",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L712605 (+131713,+9521,+311780): 新竹交流道(freeway/freeway_ramp) -> 光復路二段(major_road/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.7911278,
+          "lon": 121.0051398,
+          "heading_deg": 240.5,
+          "link_id_hint": 131713
+        },
+        {
+          "lat": 24.7909826,
+          "lon": 121.0045451,
+          "heading_deg": 217.6,
+          "link_id_hint": 9521
+        },
+        {
+          "lat": 24.7908711,
+          "lon": 121.0045955,
+          "heading_deg": 126.1,
+          "link_id_hint": 311780
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "80",
+      "time_windows": [
+        {
+          "date_from": "01-01",
+          "date_to": "12-31",
+          "time_from": "07:00",
+          "time_to": "09:30"
+        }
+      ]
+    },
+    {
+      "id": "v52_P2_L719076",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L719076 (+1290499,+492183,+1290503): 中正路(major_road/normal) -> 中正路(major_road/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.8547449,
+          "lon": 121.2200929,
+          "heading_deg": 152.3,
+          "link_id_hint": 1290499
+        },
+        {
+          "lat": 24.8545429,
+          "lon": 121.220264,
+          "heading_deg": 64.5,
+          "link_id_hint": 492183
+        },
+        {
+          "lat": 24.8551703,
+          "lon": 121.2200063,
+          "heading_deg": 342.4,
+          "link_id_hint": 1290503
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L736708",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L736708 (-56254,-56253,-56252,-602588,+502874): 延平北路七段(minor_road/normal) -> 洲美快速道路(expressway/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 25.0949025,
+          "lon": 121.4968546,
+          "heading_deg": 137.7,
+          "link_id_hint": 56254
+        },
+        {
+          "lat": 25.0947263,
+          "lon": 121.4970512,
+          "heading_deg": 119.5,
+          "link_id_hint": 56253
+        },
+        {
+          "lat": 25.0946495,
+          "lon": 121.4972145,
+          "heading_deg": 112.1,
+          "link_id_hint": 56252
+        },
+        {
+          "lat": 25.0946525,
+          "lon": 121.4973411,
+          "heading_deg": 69.7,
+          "link_id_hint": 602588
+        },
+        {
+          "lat": 25.0947382,
+          "lon": 121.4973928,
+          "heading_deg": 343.9,
+          "link_id_hint": 502874
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L740259",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L740259 (+1300642,-262535): 景平路(major_road/under_viaduct) -> 景安路(major_road/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.993601,
+          "lon": 121.5053306,
+          "heading_deg": 276.4,
+          "link_id_hint": 1300642
+        },
+        {
+          "lat": 24.993857,
+          "lon": 121.5050498,
+          "heading_deg": 16.9,
+          "link_id_hint": 262535
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L741067",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L741067 (-1257108,+89484,+89485): 中正路(major_road/under_viaduct) -> 中興街(lane/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.9935556,
+          "lon": 121.501928,
+          "heading_deg": 271.1,
+          "link_id_hint": 1257108
+        },
+        {
+          "lat": 24.9936672,
+          "lon": 121.5005266,
+          "heading_deg": 32.0,
+          "link_id_hint": 89484
+        },
+        {
+          "lat": 24.994011,
+          "lon": 121.5006645,
+          "heading_deg": 19.3,
+          "link_id_hint": 89485
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L748742",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L748742 (+276644,+1300758,+1300757): 研究院路二段(major_road/normal) -> 研究院路二段(major_road/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 25.0466359,
+          "lon": 121.6152541,
+          "heading_deg": 200.1,
+          "link_id_hint": 276644
+        },
+        {
+          "lat": 25.0463026,
+          "lon": 121.6151635,
+          "heading_deg": 100.1,
+          "link_id_hint": 1300758
+        },
+        {
+          "lat": 25.046469,
+          "lon": 121.6152697,
+          "heading_deg": 18.7,
+          "link_id_hint": 1300757
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L750141",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L750141 (+336030,-423212,+336033): 八堵路(arterial/normal) -> 八堵路(arterial/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 25.1080747,
+          "lon": 121.7289822,
+          "heading_deg": 52.9,
+          "link_id_hint": 336030
+        },
+        {
+          "lat": 25.108241,
+          "lon": 121.7291776,
+          "heading_deg": 327.4,
+          "link_id_hint": 423212
+        },
+        {
+          "lat": 25.1081321,
+          "lon": 121.7289427,
+          "heading_deg": 232.9,
+          "link_id_hint": 336033
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L750142",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L750142 (+336032,+423212,+336031): 八堵路(arterial/normal) -> 八堵路(arterial/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 25.1084984,
+          "lon": 121.7295995,
+          "heading_deg": 243.3,
+          "link_id_hint": 336032
+        },
+        {
+          "lat": 25.108241,
+          "lon": 121.7291776,
+          "heading_deg": 147.4,
+          "link_id_hint": 423212
+        },
+        {
+          "lat": 25.1084429,
+          "lon": 121.7296177,
+          "heading_deg": 65.3,
+          "link_id_hint": 336031
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L753420",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L753420 (+651144,+486269,-193069): 環市東路三段(arterial/bridge) -> 七張路(minor_road/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.7645352,
+          "lon": 121.771194,
+          "heading_deg": 174.6,
+          "link_id_hint": 651144
+        },
+        {
+          "lat": 24.7644164,
+          "lon": 121.7711652,
+          "heading_deg": 290.5,
+          "link_id_hint": 486269
+        },
+        {
+          "lat": 24.7645468,
+          "lon": 121.7707636,
+          "heading_deg": 289.1,
+          "link_id_hint": 193069
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P2_L754425",
+      "enabled": true,
+      "note": "v52 ADD_NEW_TR P2_L754425 (-39190,+630922): 倉前路(major_road/underpass_surface) -> 倉前路(collector/normal)",
+      "source": "manual_audit_t20_b05",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 24.6803398,
+          "lon": 121.7740482,
+          "heading_deg": 244.2,
+          "link_id_hint": 39190
+        },
+        {
+          "lat": 24.6802197,
+          "lon": 121.7739515,
+          "heading_deg": 65.9,
+          "link_id_hint": 630922
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 0,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B7_B_27118_4171",
+      "enabled": true,
+      "note": "v52 UPDATE_EXISTING_TR P1_B7_B_27118_4171 (+1263134,+1069494): 新生北路一段(minor_road/normal) -> 新生北路一段(major_road/normal)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 25.0459013,
+          "lon": 121.5329162,
+          "heading_deg": 312.8,
+          "link_id_hint": 1263134
+        },
+        {
+          "lat": 25.0459124,
+          "lon": 121.5328161,
+          "heading_deg": 215.7,
+          "link_id_hint": 1069494
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
+    },
+    {
+      "id": "v52_P1_B3_B_7466_144",
+      "enabled": true,
+      "note": "v52 UPDATE_EXISTING_TR P1_B3_B_7466_144 (+6489,+48384): 建國一路(minor_road/fast_lane) -> 建國一路(arterial/normal)",
+      "source": "manual_audit_t20_b04",
+      "rule_type": "no_path",
+      "links": [
+        {
+          "lat": 22.6370944,
+          "lon": 120.3138505,
+          "heading_deg": 316.9,
+          "link_id_hint": 6489
+        },
+        {
+          "lat": 22.6370185,
+          "lon": 120.3137431,
+          "heading_deg": 141.5,
+          "link_id_hint": 48384
+        }
+      ],
+      "applies_car": 1,
+      "applies_bigbike": 1,
+      "applies_scooter": 1,
+      "days": "all",
+      "time_window_ids": "26"
     }
   ],
   "split_links": [
@@ -39836,6 +42039,15 @@
       "lat": 25.1331259,
       "heading_deg": 30.8,
       "radius_m": 15.0
+    },
+    {
+      "id": "v52_4e_gap_G7_split_L211608",
+      "enabled": true,
+      "note": "v52 G7 (TR#69980) split 大觀路556巷 (L211608) at planar junction with 大觀路558巷聯絡巷",
+      "lon": 121.1771043,
+      "lat": 25.0649657,
+      "heading_deg": 326.2,
+      "radius_m": 12.0
     }
   ],
   "added_links": [
@@ -66815,6 +69027,144 @@
       "allow_bigbike": 0,
       "allow_scooter": 1,
       "width_level": 1
+    },
+    {
+      "id": "v52_4e_gap_G1_nan26_levee_road",
+      "enabled": true,
+      "note": "v52 G1 (TR#69686) 臺南市將軍區南26線↔南30鄉道 585m 公共鋪裝堤防路 (legacy leg#490447)",
+      "coords": [
+        [
+          120.120389,
+          23.1850565
+        ],
+        [
+          120.1203565,
+          23.1855406
+        ],
+        [
+          120.1203354,
+          23.1857843
+        ],
+        [
+          120.1203348,
+          23.1858836
+        ],
+        [
+          120.120332,
+          23.186308
+        ],
+        [
+          120.1203407,
+          23.1864706
+        ],
+        [
+          120.1203423,
+          23.1877167
+        ],
+        [
+          120.1203219,
+          23.187852
+        ],
+        [
+          120.1202819,
+          23.1879873
+        ],
+        [
+          120.1201727,
+          23.1882666
+        ],
+        [
+          120.1200823,
+          23.1886363
+        ],
+        [
+          120.1200615,
+          23.1888348
+        ],
+        [
+          120.1200974,
+          23.1893226
+        ],
+        [
+          120.1201057,
+          23.1895394
+        ],
+        [
+          120.1201318,
+          23.1900272
+        ],
+        [
+          120.1202453,
+          23.1903069
+        ]
+      ],
+      "snap_radius_m": 12.0,
+      "auto_split_on_snap": false,
+      "name": "",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "width_level": 2
+    },
+    {
+      "id": "v52_4e_gap_G7_daguan_ln558_connector",
+      "enabled": true,
+      "note": "v52 G7 (TR#69980) 桃園市大園區大觀路558巷↔556巷 50m 公共鋪裝聯絡巷 (legacy leg#1190252)",
+      "coords": [
+        [
+          121.1766843,
+          25.0647234
+        ],
+        [
+          121.1767421,
+          25.0647584
+        ],
+        [
+          121.1767917,
+          25.0647764
+        ],
+        [
+          121.1768313,
+          25.0647944
+        ],
+        [
+          121.1768413,
+          25.0648305
+        ],
+        [
+          121.1768612,
+          25.0648666
+        ],
+        [
+          121.1768909,
+          25.0648936
+        ],
+        [
+          121.1769703,
+          25.0649206
+        ],
+        [
+          121.1771043,
+          25.0649657
+        ]
+      ],
+      "snap_radius_m": 6.0,
+      "auto_split_on_snap": true,
+      "name": "大觀路558巷聯絡巷",
+      "road_class": "lane",
+      "road_form": "normal",
+      "oneway": "both",
+      "speed_fwd_kmh": 30,
+      "speed_bwd_kmh": 30,
+      "allow_car": 1,
+      "allow_bigbike": 1,
+      "allow_scooter": 1,
+      "width_level": 2
     }
   ],
   "geometry_overrides": [],
@@ -229253,6 +231603,86 @@
           "link_id_hint": 1078301
         }
       ]
+    },
+    {
+      "id": "v52_rm_g3_tr63529",
+      "enabled": true,
+      "note": "v52 G3 remove misplanted migrated_v45 TR#63529 (+232119,+232529): 彰濱路北上快車道 × 彰濱東十一路",
+      "source_filter": "migrated_v45",
+      "links": [
+        {
+          "lat": 24.1500072,
+          "lon": 120.4404593,
+          "heading_deg": 36.1,
+          "link_id_hint": 232119
+        },
+        {
+          "lat": 24.151646,
+          "lon": 120.4416789,
+          "heading_deg": 309.0,
+          "link_id_hint": 232529
+        }
+      ]
+    },
+    {
+      "id": "v52_rm_g3_tr63533",
+      "enabled": true,
+      "note": "v52 G3 remove misplanted migrated_v45 TR#63533 (+568986,-232226): 彰濱路南下快車道 × 彰濱東十路",
+      "source_filter": "migrated_v45",
+      "links": [
+        {
+          "lat": 24.1500506,
+          "lon": 120.4403922,
+          "heading_deg": 215.6,
+          "link_id_hint": 568986
+        },
+        {
+          "lat": 24.1484162,
+          "lon": 120.4391658,
+          "heading_deg": 120.2,
+          "link_id_hint": 232226
+        }
+      ]
+    },
+    {
+      "id": "v52_upgrade_rm_tr1948",
+      "enabled": true,
+      "note": "v52 Step 7b remove peak-only TR#1948 (+1263134,+1069494) before Step 8 full-day 1/1/1 upgrade",
+      "source_filter": "osm",
+      "links": [
+        {
+          "lat": 25.0459013,
+          "lon": 121.5329162,
+          "heading_deg": 312.8,
+          "link_id_hint": 1263134
+        },
+        {
+          "lat": 25.0459124,
+          "lon": 121.5328161,
+          "heading_deg": 215.7,
+          "link_id_hint": 1069494
+        }
+      ]
+    },
+    {
+      "id": "v52_upgrade_rm_tr35486",
+      "enabled": true,
+      "note": "v52 Step 7b remove peak-only TR#35486 (+6489,+48384) before Step 8 full-day 1/1/1 upgrade",
+      "source_filter": "migrated",
+      "links": [
+        {
+          "lat": 22.6370944,
+          "lon": 120.3138505,
+          "heading_deg": 316.9,
+          "link_id_hint": 6489
+        },
+        {
+          "lat": 22.6370185,
+          "lon": 120.3137431,
+          "heading_deg": 141.5,
+          "link_id_hint": 48384
+        }
+      ]
     }
   ],
   "camera_overrides": [
@@ -236075,6 +238505,935 @@
         }
       ],
       "note": "v51 upgrade existing has_signal=0 JG#22357 containing 169-signal node(s) [1073451] to prevent signal_lost"
+    },
+    {
+      "id": "v52_b02_B01_jg184",
+      "enabled": true,
+      "action": "group",
+      "name": "屏鵝公路 × 德隆路",
+      "has_signal": 1,
+      "center_lon": 120.6920298,
+      "center_lat": 22.1947924,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.6920153,
+          "lat": 22.1947298,
+          "node_id_hint": 1256
+        },
+        {
+          "lon": 120.6921115,
+          "lat": 22.1947664,
+          "node_id_hint": 1257
+        },
+        {
+          "lon": 120.6920471,
+          "lat": 22.194862,
+          "node_id_hint": 33166
+        },
+        {
+          "lon": 120.6919452,
+          "lat": 22.1948113,
+          "node_id_hint": 204803
+        }
+      ],
+      "note": "v52 B-02 PASS B01 (orig_idx_101=0) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B03_jg828",
+      "enabled": true,
+      "action": "group",
+      "name": "中山路 × 中華路",
+      "has_signal": 1,
+      "center_lon": 120.5814019,
+      "center_lat": 24.2819819,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.5812812,
+          "lat": 24.282007,
+          "node_id_hint": 5441
+        },
+        {
+          "lon": 120.5813523,
+          "lat": 24.2818498,
+          "node_id_hint": 5442
+        },
+        {
+          "lon": 120.5815111,
+          "lat": 24.2819549,
+          "node_id_hint": 5444
+        },
+        {
+          "lon": 120.5814628,
+          "lat": 24.2821161,
+          "node_id_hint": 123284
+        }
+      ],
+      "note": "v52 B-02 PASS B03 (orig_idx_101=2) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B05_jg1749",
+      "enabled": true,
+      "action": "group",
+      "name": "民航路 × 東51",
+      "has_signal": 1,
+      "center_lon": 121.1173811,
+      "center_lat": 22.7535875,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 121.1173247,
+          "lat": 22.7535365,
+          "node_id_hint": 12300
+        },
+        {
+          "lon": 121.1174686,
+          "lat": 22.7536031,
+          "node_id_hint": 12306
+        },
+        {
+          "lon": 121.11735,
+          "lat": 22.753623,
+          "node_id_hint": 12307
+        }
+      ],
+      "note": "v52 B-02 PASS B05 (orig_idx_101=5) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B07_jg2173",
+      "enabled": true,
+      "action": "group",
+      "name": "統嶺路 × 台22線",
+      "has_signal": 1,
+      "center_lon": 120.449215,
+      "center_lat": 22.7711692,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.4492605,
+          "lat": 22.7710996,
+          "node_id_hint": 16620
+        },
+        {
+          "lon": 120.4492943,
+          "lat": 22.771199,
+          "node_id_hint": 16643
+        },
+        {
+          "lon": 120.4491341,
+          "lat": 22.771145,
+          "node_id_hint": 33420
+        },
+        {
+          "lon": 120.4491711,
+          "lat": 22.7712331,
+          "node_id_hint": 611988
+        }
+      ],
+      "note": "v52 B-02 PASS B07 (orig_idx_101=8) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B09_jg2431",
+      "enabled": true,
+      "action": "group",
+      "name": "南興路 × 興南路",
+      "has_signal": 1,
+      "center_lon": 120.4566832,
+      "center_lat": 22.4809718,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.456754,
+          "lat": 22.480936,
+          "node_id_hint": 18915
+        },
+        {
+          "lon": 120.456614,
+          "lat": 22.481007,
+          "node_id_hint": 658518
+        },
+        {
+          "lon": 120.4566471,
+          "lat": 22.4809077,
+          "node_id_hint": 658519
+        },
+        {
+          "lon": 120.4567176,
+          "lat": 22.4810364,
+          "node_id_hint": 693830
+        }
+      ],
+      "note": "v52 B-02 PASS B09 (orig_idx_101=10) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B10_jg3153",
+      "enabled": true,
+      "action": "group",
+      "name": "中正路二段 × 台興東路",
+      "has_signal": 1,
+      "center_lon": 121.7695002,
+      "center_lat": 24.694749,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 121.7695742,
+          "lat": 24.6947049,
+          "node_id_hint": 26494
+        },
+        {
+          "lon": 121.7695529,
+          "lat": 24.6948188,
+          "node_id_hint": 26495
+        },
+        {
+          "lon": 121.7694254,
+          "lat": 24.6947917,
+          "node_id_hint": 554790
+        },
+        {
+          "lon": 121.7694485,
+          "lat": 24.6946805,
+          "node_id_hint": 554791
+        }
+      ],
+      "note": "v52 B-02 PASS B10 (orig_idx_101=12) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B12_jg21558",
+      "enabled": true,
+      "action": "group",
+      "name": "北堤路",
+      "has_signal": 1,
+      "center_lon": 120.5257397,
+      "center_lat": 24.2923842,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.5258131,
+          "lat": 24.2922888,
+          "node_id_hint": 33328
+        },
+        {
+          "lon": 120.5256844,
+          "lat": 24.2923102,
+          "node_id_hint": 715888
+        },
+        {
+          "lon": 120.525674,
+          "lat": 24.2924838,
+          "node_id_hint": 715889
+        },
+        {
+          "lon": 120.5257873,
+          "lat": 24.2924541,
+          "node_id_hint": 1005461
+        }
+      ],
+      "note": "v52 B-02 PASS B12 (orig_idx_101=15) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B13_jg3761",
+      "enabled": true,
+      "action": "group",
+      "name": "科虎三路",
+      "has_signal": 1,
+      "center_lon": 120.3960065,
+      "center_lat": 23.7351638,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.3960647,
+          "lat": 23.7351125,
+          "node_id_hint": 36599
+        },
+        {
+          "lon": 120.3960631,
+          "lat": 23.7352155,
+          "node_id_hint": 36600
+        },
+        {
+          "lon": 120.3959488,
+          "lat": 23.7352152,
+          "node_id_hint": 411877
+        },
+        {
+          "lon": 120.3959495,
+          "lat": 23.7351121,
+          "node_id_hint": 411878
+        }
+      ],
+      "note": "v52 B-02 PASS B13 (orig_idx_101=17) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B20_jg6465",
+      "enabled": true,
+      "action": "group",
+      "name": "海港大道 × 西濱公路",
+      "has_signal": 1,
+      "center_lon": 120.1602692,
+      "center_lat": 23.3813944,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.1603204,
+          "lat": 23.3814642,
+          "node_id_hint": 78417
+        },
+        {
+          "lon": 120.1602188,
+          "lat": 23.3813248,
+          "node_id_hint": 78420
+        },
+        {
+          "lon": 120.1601955,
+          "lat": 23.3814294,
+          "node_id_hint": 233320
+        },
+        {
+          "lon": 120.160342,
+          "lat": 23.381359,
+          "node_id_hint": 373389
+        }
+      ],
+      "note": "v52 B-02 PASS B20 (orig_idx_101=26) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B22_jg7689",
+      "enabled": true,
+      "action": "group",
+      "name": "南灣路",
+      "has_signal": 1,
+      "center_lon": 120.763192,
+      "center_lat": 21.9610759,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.7633074,
+          "lat": 21.961056,
+          "node_id_hint": 110898
+        },
+        {
+          "lon": 120.7632415,
+          "lat": 21.9610812,
+          "node_id_hint": 110899
+        },
+        {
+          "lon": 120.7631107,
+          "lat": 21.961129,
+          "node_id_hint": 110900
+        },
+        {
+          "lon": 120.7630834,
+          "lat": 21.9610838,
+          "node_id_hint": 262815
+        },
+        {
+          "lon": 120.7632168,
+          "lat": 21.9610296,
+          "node_id_hint": 262816
+        }
+      ],
+      "note": "v52 B-02 PASS B22 (orig_idx_101=29) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B27_jg9791",
+      "enabled": true,
+      "action": "group",
+      "name": "中山路",
+      "has_signal": 1,
+      "center_lon": 121.2838343,
+      "center_lat": 24.9875952,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 121.2837987,
+          "lat": 24.9875301,
+          "node_id_hint": 173269
+        },
+        {
+          "lon": 121.2839128,
+          "lat": 24.9875826,
+          "node_id_hint": 173270
+        },
+        {
+          "lon": 121.2838659,
+          "lat": 24.9876635,
+          "node_id_hint": 373189
+        },
+        {
+          "lon": 121.2837597,
+          "lat": 24.9876044,
+          "node_id_hint": 373190
+        }
+      ],
+      "note": "v52 B-02 PASS B27 (orig_idx_101=36) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B29_jg10547",
+      "enabled": true,
+      "action": "group",
+      "name": "航翔路",
+      "has_signal": 1,
+      "center_lon": 121.2540129,
+      "center_lat": 25.0917993,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 121.2540043,
+          "lat": 25.0918844,
+          "node_id_hint": 194036
+        },
+        {
+          "lon": 121.25393,
+          "lat": 25.0918361,
+          "node_id_hint": 194037
+        },
+        {
+          "lon": 121.2540163,
+          "lat": 25.091714,
+          "node_id_hint": 194044
+        },
+        {
+          "lon": 121.2541009,
+          "lat": 25.0917629,
+          "node_id_hint": 194045
+        }
+      ],
+      "note": "v52 B-02 PASS B29 (orig_idx_101=40) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B30_jg10935",
+      "enabled": true,
+      "action": "group",
+      "name": "市道172線",
+      "has_signal": 1,
+      "center_lon": 120.4274281,
+      "center_lat": 23.3452595,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.4273746,
+          "lat": 23.345207,
+          "node_id_hint": 204746
+        },
+        {
+          "lon": 120.427498,
+          "lat": 23.3452152,
+          "node_id_hint": 406868
+        },
+        {
+          "lon": 120.4274747,
+          "lat": 23.345311,
+          "node_id_hint": 715876
+        },
+        {
+          "lon": 120.4273651,
+          "lat": 23.345305,
+          "node_id_hint": 715877
+        }
+      ],
+      "note": "v52 B-02 PASS B30 (orig_idx_101=41) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B32_jg11511",
+      "enabled": true,
+      "action": "group",
+      "name": "橫山路",
+      "has_signal": 1,
+      "center_lon": 120.375067,
+      "center_lat": 22.7649532,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.3750117,
+          "lat": 22.7648799,
+          "node_id_hint": 217937
+        },
+        {
+          "lon": 120.3749698,
+          "lat": 22.764936,
+          "node_id_hint": 351607
+        },
+        {
+          "lon": 120.3751624,
+          "lat": 22.7649673,
+          "node_id_hint": 351617
+        },
+        {
+          "lon": 120.3751241,
+          "lat": 22.7650295,
+          "node_id_hint": 351618
+        }
+      ],
+      "note": "v52 B-02 PASS B32 (orig_idx_101=44) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B33_jg11555",
+      "enabled": true,
+      "action": "group",
+      "name": "路科二路",
+      "has_signal": 1,
+      "center_lon": 120.2585523,
+      "center_lat": 22.8285314,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.2586268,
+          "lat": 22.8286349,
+          "node_id_hint": 218349
+        },
+        {
+          "lon": 120.2584773,
+          "lat": 22.8284277,
+          "node_id_hint": 218356
+        },
+        {
+          "lon": 120.2586604,
+          "lat": 22.8284488,
+          "node_id_hint": 218357
+        },
+        {
+          "lon": 120.2584446,
+          "lat": 22.8286143,
+          "node_id_hint": 544659
+        }
+      ],
+      "note": "v52 B-02 PASS B33 (orig_idx_101=46) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B34_jg11797",
+      "enabled": true,
+      "action": "group",
+      "name": "豐興路二段",
+      "has_signal": 1,
+      "center_lon": 120.7218573,
+      "center_lat": 24.2083905,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.7217707,
+          "lat": 24.2084156,
+          "node_id_hint": 223094
+        },
+        {
+          "lon": 120.721937,
+          "lat": 24.2083077,
+          "node_id_hint": 268281
+        },
+        {
+          "lon": 120.7218643,
+          "lat": 24.2084483,
+          "node_id_hint": 268282
+        }
+      ],
+      "note": "v52 B-02 PASS B34 (orig_idx_101=48) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B35_jg12440",
+      "enabled": true,
+      "action": "group",
+      "name": "尖豐公路",
+      "has_signal": 1,
+      "center_lon": 120.7535377,
+      "center_lat": 24.3859397,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.75356,
+          "lat": 24.3858645,
+          "node_id_hint": 239045
+        },
+        {
+          "lon": 120.7535909,
+          "lat": 24.3859867,
+          "node_id_hint": 239046
+        },
+        {
+          "lon": 120.753512,
+          "lat": 24.3860105,
+          "node_id_hint": 336566
+        },
+        {
+          "lon": 120.7534878,
+          "lat": 24.3858969,
+          "node_id_hint": 336568
+        }
+      ],
+      "note": "v52 B-02 PASS B35 (orig_idx_101=52) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B37_jg12726",
+      "enabled": true,
+      "action": "group",
+      "name": "北港路二段",
+      "has_signal": 1,
+      "center_lon": 120.3785156,
+      "center_lat": 23.4972361,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.3784409,
+          "lat": 23.4972033,
+          "node_id_hint": 246276
+        },
+        {
+          "lon": 120.3785716,
+          "lat": 23.4971867,
+          "node_id_hint": 246277
+        },
+        {
+          "lon": 120.3785947,
+          "lat": 23.4972684,
+          "node_id_hint": 300329
+        },
+        {
+          "lon": 120.3784552,
+          "lat": 23.4972862,
+          "node_id_hint": 300330
+        }
+      ],
+      "note": "v52 B-02 PASS B37 (orig_idx_101=54) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B38_jg12947",
+      "enabled": true,
+      "action": "group",
+      "name": "月眉東路一段",
+      "has_signal": 1,
+      "center_lon": 120.6935792,
+      "center_lat": 24.3179546,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.6936458,
+          "lat": 24.3179922,
+          "node_id_hint": 253985
+        },
+        {
+          "lon": 120.6935519,
+          "lat": 24.3180092,
+          "node_id_hint": 253986
+        },
+        {
+          "lon": 120.6935398,
+          "lat": 24.3178625,
+          "node_id_hint": 730652
+        }
+      ],
+      "note": "v52 B-02 PASS B38 (orig_idx_101=55) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B39_jg13171",
+      "enabled": true,
+      "action": "group",
+      "name": "省北路二段",
+      "has_signal": 1,
+      "center_lon": 120.7338543,
+      "center_lat": 22.0415027,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.7339391,
+          "lat": 22.0414862,
+          "node_id_hint": 260569
+        },
+        {
+          "lon": 120.7338564,
+          "lat": 22.0415901,
+          "node_id_hint": 260570
+        },
+        {
+          "lon": 120.733778,
+          "lat": 22.0415119,
+          "node_id_hint": 260603
+        },
+        {
+          "lon": 120.7338437,
+          "lat": 22.0414226,
+          "node_id_hint": 260604
+        }
+      ],
+      "note": "v52 B-02 PASS B39 (orig_idx_101=57) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B43_jg14650",
+      "enabled": true,
+      "action": "group",
+      "name": "新興路",
+      "has_signal": 1,
+      "center_lon": 121.007304,
+      "center_lat": 24.8799895,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 121.0073136,
+          "lat": 24.879901,
+          "node_id_hint": 302046
+        },
+        {
+          "lon": 121.0073914,
+          "lat": 24.8799897,
+          "node_id_hint": 302047
+        },
+        {
+          "lon": 121.0072928,
+          "lat": 24.8800777,
+          "node_id_hint": 635985
+        },
+        {
+          "lon": 121.0072183,
+          "lat": 24.8799896,
+          "node_id_hint": 635986
+        }
+      ],
+      "note": "v52 B-02 PASS B43 (orig_idx_101=64) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B48_jg17461",
+      "enabled": true,
+      "action": "group",
+      "name": "豐勢路",
+      "has_signal": 1,
+      "center_lon": 120.7892337,
+      "center_lat": 24.2737831,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.7891747,
+          "lat": 24.2738661,
+          "node_id_hint": 402282
+        },
+        {
+          "lon": 120.7891271,
+          "lat": 24.2737623,
+          "node_id_hint": 402283
+        },
+        {
+          "lon": 120.7892944,
+          "lat": 24.2737001,
+          "node_id_hint": 402285
+        },
+        {
+          "lon": 120.7893385,
+          "lat": 24.2738039,
+          "node_id_hint": 402286
+        }
+      ],
+      "note": "v52 B-02 PASS B48 (orig_idx_101=70) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B49_jg17747",
+      "enabled": true,
+      "action": "group",
+      "name": "萬丹路二段 × 丹榮路",
+      "has_signal": 1,
+      "center_lon": 120.4883248,
+      "center_lat": 22.6026788,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.4883977,
+          "lat": 22.6026684,
+          "node_id_hint": 410021
+        },
+        {
+          "lon": 120.4883326,
+          "lat": 22.6025804,
+          "node_id_hint": 515628
+        },
+        {
+          "lon": 120.4882464,
+          "lat": 22.6026916,
+          "node_id_hint": 658120
+        },
+        {
+          "lon": 120.4883223,
+          "lat": 22.6027749,
+          "node_id_hint": 658121
+        }
+      ],
+      "note": "v52 B-02 PASS B49 (orig_idx_101=72) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B50_jg18116",
+      "enabled": true,
+      "action": "group",
+      "name": "豐興路一段",
+      "has_signal": 1,
+      "center_lon": 120.7197058,
+      "center_lat": 24.1935189,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.7196431,
+          "lat": 24.1934884,
+          "node_id_hint": 432581
+        },
+        {
+          "lon": 120.7197242,
+          "lat": 24.1934675,
+          "node_id_hint": 432582
+        },
+        {
+          "lon": 120.7197668,
+          "lat": 24.193548,
+          "node_id_hint": 432597
+        },
+        {
+          "lon": 120.7196891,
+          "lat": 24.1935716,
+          "node_id_hint": 432598
+        }
+      ],
+      "note": "v52 B-02 PASS B50 (orig_idx_101=73) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B53_jg19225",
+      "enabled": true,
+      "action": "group",
+      "name": "中二路一段",
+      "has_signal": 1,
+      "center_lon": 120.5242443,
+      "center_lat": 24.2599296,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.5242771,
+          "lat": 24.2598023,
+          "node_id_hint": 494072
+        },
+        {
+          "lon": 120.5243628,
+          "lat": 24.2600035,
+          "node_id_hint": 494073
+        },
+        {
+          "lon": 120.5242124,
+          "lat": 24.260059,
+          "node_id_hint": 715771
+        },
+        {
+          "lon": 120.524125,
+          "lat": 24.2598537,
+          "node_id_hint": 716548
+        }
+      ],
+      "note": "v52 B-02 PASS B53 (orig_idx_101=78) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B58_jg20854",
+      "enabled": true,
+      "action": "group",
+      "name": "功湖路草湖段 × 功湖北路二段",
+      "has_signal": 1,
+      "center_lon": 120.3695273,
+      "center_lat": 23.9599507,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.3695167,
+          "lat": 23.959888,
+          "node_id_hint": 648051
+        },
+        {
+          "lon": 120.3695988,
+          "lat": 23.959937,
+          "node_id_hint": 648052
+        },
+        {
+          "lon": 120.3695379,
+          "lat": 23.9600101,
+          "node_id_hint": 648053
+        },
+        {
+          "lon": 120.3694557,
+          "lat": 23.9599678,
+          "node_id_hint": 648054
+        }
+      ],
+      "note": "v52 B-02 PASS B58 (orig_idx_101=85) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B62_jg21717",
+      "enabled": true,
+      "action": "group",
+      "name": "新生南路",
+      "has_signal": 1,
+      "center_lon": 120.3595237,
+      "center_lat": 22.7818602,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 120.3595859,
+          "lat": 22.7819146,
+          "node_id_hint": 744102
+        },
+        {
+          "lon": 120.3594793,
+          "lat": 22.7819269,
+          "node_id_hint": 744103
+        },
+        {
+          "lon": 120.3594652,
+          "lat": 22.7818472,
+          "node_id_hint": 744107
+        },
+        {
+          "lon": 120.3595731,
+          "lat": 22.781833,
+          "node_id_hint": 744108
+        },
+        {
+          "lon": 120.3594497,
+          "lat": 22.7817766,
+          "node_id_hint": 927788
+        },
+        {
+          "lon": 120.3595631,
+          "lat": 22.7817569,
+          "node_id_hint": 927789
+        },
+        {
+          "lon": 120.3595497,
+          "lat": 22.7819659,
+          "node_id_hint": 927790
+        }
+      ],
+      "note": "v52 B-02 PASS B62 (orig_idx_101=92) single-signal compound junction"
+    },
+    {
+      "id": "v52_b02_B65_jg22215",
+      "enabled": true,
+      "action": "group",
+      "name": "領航北路四段 × 航青路二段",
+      "has_signal": 1,
+      "center_lon": 121.2185454,
+      "center_lat": 25.0256872,
+      "radius_m": 12.0,
+      "node_anchors": [
+        {
+          "lon": 121.218641,
+          "lat": 25.0257363,
+          "node_id_hint": 969698
+        },
+        {
+          "lon": 121.2184286,
+          "lat": 25.0257157,
+          "node_id_hint": 981153
+        },
+        {
+          "lon": 121.2186035,
+          "lat": 25.0256313,
+          "node_id_hint": 985126
+        },
+        {
+          "lon": 121.2185084,
+          "lat": 25.0256655,
+          "node_id_hint": 985129
+        }
+      ],
+      "note": "v52 B-02 PASS B65 (orig_idx_101=98) single-signal compound junction"
     }
   ]
 }
